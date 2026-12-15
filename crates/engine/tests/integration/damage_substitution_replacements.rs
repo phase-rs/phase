@@ -2752,9 +2752,7 @@ fn answer_counter_orders(
 /// CR 704.5q the 5/5 has two +1/+1 counters. Soul-Scar Mage first replaces all 4, and Test of
 /// Faith has nothing left to prevent (CR 616.1f) and isn't used up (CR 609.7b).
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174), so
-/// its three counters are three events of 1; the card puts one event of 3. The order and the
-/// totals hold under both.
+/// Test of Faith puts its three counters on the same creature in one placement (CR 615.5).
 #[test]
 fn an_earlier_rider_follows_a_soul_scar_substitution() {
     for faith_first in [true, false] {
@@ -2815,16 +2813,14 @@ fn an_earlier_rider_follows_a_soul_scar_substitution() {
 /// The board of `an_earlier_rider_follows_a_soul_scar_substitution`, Test of Faith first, with
 /// P1's Hardened Scales and Doubling Season. The substitute's -1/-1 counter comes first
 /// (CR 614.6), and Doubling Season alone applies to it, so no order is asked: 2. Test of Faith's
-/// counters follow it (CR 615.5) and meet both, in P1's order (CR 616.1). So at P1's first
+/// counters follow it (CR 615.5) and meet both, in P1's order (CR 616.1). So at P1's only
 /// counter order the 5/5 already has its two -1/-1 counters and no +1/+1 counter.
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174),
-/// so the engine asks three orders and puts 12 (Scales first) or 9 (Season first), 10 or 7 after
-/// CR 704.5q. The card puts three counters in one event: 8 or 7, with one order (6 or 5 after
-/// CR 704.5q).
+/// Both replacements modify one placement (CR 614.16). Scales first gives (3 + 1) × 2 = 8,
+/// Season first gives 3 × 2 + 1 = 7. Cancelling the two -1/-1 counters leaves 6 or 5 (CR 704.5q).
 #[test]
 fn an_earlier_riders_prompt_follows_a_soul_scar_substitution() {
-    for (scales_first, each, total, after_sba) in [(true, 4, 12, 10), (false, 3, 9, 7)] {
+    for (scales_first, total, after_sba) in [(true, 8, 6), (false, 7, 5)] {
         let mut scenario = scenario();
         soul_scar_mage(&mut scenario, P0);
         let creature = scenario.add_creature(P1, "Vanilla 5/5", 5, 5).id();
@@ -2848,23 +2844,14 @@ fn an_earlier_riders_prompt_follows_a_soul_scar_substitution() {
         assert_eq!(counters(&runner, creature, &CounterType::Minus1Minus1), 2);
         assert_eq!(plus_counters(&runner, creature), 0);
         let first = if scales_first { scales } else { season };
-        let mut seen = Vec::new();
-        while matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ) {
-            assert_eq!(
-                replacement_prompt(&runner),
-                (P1, BTreeSet::from([scales, season]))
-            );
-            seen.push(plus_counters(&runner, creature));
-            choose_source(&mut runner, &mut events, first);
-        }
-
-        assert_eq!(seen, vec![0, each, 2 * each]);
+        choose_source(&mut runner, &mut events, first);
+        assert_eq!(prevented(&events), 1);
         assert_eq!(
-            counters_put_total(&events, creature, &CounterType::Plus1Plus1),
-            total
+            counters_put(&events, creature),
+            vec![
+                (CounterType::Minus1Minus1, 2),
+                (CounterType::Plus1Plus1, total)
+            ]
         );
         assert_eq!(plus_counters(&runner, creature), after_sba);
         assert_eq!(counters(&runner, creature, &CounterType::Minus1Minus1), 0);
@@ -2940,18 +2927,13 @@ fn an_earlier_rider_waits_behind_a_soul_scar_substitutions_prompt() {
 /// permanents instead." The sacrifice is the modified event (CR 614.6), so it is asked first,
 /// before any counter, and Test of Faith's counters follow it immediately afterward (CR 615.5),
 /// under the Hardened Scales and Doubling Season the sacrifice left. Sacrificing Hardened Scales
-/// leaves Doubling Season alone, one applicable replacement per counter event, and Dralnu ends
-/// at 3 × 2 = 6 with no order asked. Sacrificing a land leaves both, so every counter event is
-/// ordered (CR 616.1). (This row used to expect the counters, ordered, before the sacrifice
-/// prompt, and 12 or 9 with Hardened Scales sacrificed.)
-///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174),
-/// so with a land sacrificed the engine asks three orders and puts 12 (Scales first) or 9
-/// (Season first). The card puts three counters in one event: 8 or 7, with one order.
+/// leaves Doubling Season alone, so Dralnu gets 3 × 2 = 6 without a choice. Sacrificing a
+/// land leaves both replacements for one placement (CR 614.16, CR 616.1). Scales first gives
+/// (3 + 1) × 2 = 8 and Season first gives 3 × 2 + 1 = 7.
 #[test]
 fn an_earlier_riders_counters_follow_the_substitutions_sacrifice() {
-    // `None`: sacrifice Hardened Scales. `Some((scales_first, each, total))`: sacrifice a land.
-    for land_order in [None, Some((true, 4, 12)), Some((false, 3, 9))] {
+    // Sacrifice Hardened Scales for None or a land for either order.
+    for (land_order, total) in [(None, 6), (Some(true), 8), (Some(false), 7)] {
         let mut scenario = self::scenario();
         let id = dralnu(&mut scenario, P0);
         let scales = scenario
@@ -2994,27 +2976,31 @@ fn an_earlier_riders_counters_follow_the_substitutions_sacrifice() {
                     ),
                     "Doubling Season alone asks no order"
                 );
-                assert_eq!(plus_counters(&runner, id), 6);
             }
-            Some((scales_first, each, total)) => {
+            Some(scales_first) => {
+                assert_eq!(
+                    replacement_prompt(&runner),
+                    (P0, BTreeSet::from([scales, season]))
+                );
                 let first = if scales_first { scales } else { season };
                 let seen = answer_counter_orders(&mut runner, &mut events, id, first);
-                assert_eq!(seen, vec![0, each, 2 * each]);
-                assert_eq!(plus_counters(&runner, id), total);
+                assert_eq!(seen, vec![0]);
             }
         }
+        assert_eq!(prevented(&events), 1);
+        assert_eq!(
+            counters_put(&events, id),
+            vec![(CounterType::Plus1Plus1, total)]
+        );
+        assert_eq!(plus_counters(&runner, id), total);
         assert_eq!(zone(&runner, id), Zone::Battlefield);
         assert_eq!(damage(&runner, id), 0);
         assert_at_rest(&runner);
     }
 
     // Phytohydra: "put that many +1/+1 counters on it instead" is the modified event
-    // (CR 614.6), one ordered counter event of 1, and Test of Faith's counters follow it
-    // (CR 615.5). Under Hardened Scales first every 1-counter event gives (1+1)×2 = 4, so these
-    // totals don't show the order (`an_earlier_riders_prompt_follows_a_soul_scar_substitution`
-    // does). strict-failure: Test of Faith's three counters are three ordered events (Command
-    // Zone #174), so 4 + 12; the card puts them in one event: 4, then (3+1)×2 = 8: 12, with two
-    // orders.
+    // (CR 614.6). With Scales first, Phytohydra gets (1 + 1) × 2 = 4 before the order
+    // for Test of Faith's separate placement of (3 + 1) × 2 = 8 (CR 615.5, CR 614.16).
     let mut scenario = self::scenario();
     let hydra = phytohydra(&mut scenario, P0);
     let scales = scenario
@@ -3028,8 +3014,13 @@ fn an_earlier_riders_counters_follow_the_substitutions_sacrifice() {
     let mut events = cast(&mut runner, slash, vec![object_target(hydra)]);
     choose_shield(&mut runner, &mut events);
     let seen = answer_counter_orders(&mut runner, &mut events, hydra, scales);
-    assert_eq!(seen, vec![0, 4, 8, 12]);
-    assert_eq!(plus_counters(&runner, hydra), 16);
+    assert_eq!(seen, vec![0, 4]);
+    assert_eq!(prevented(&events), 1);
+    assert_eq!(
+        counters_put(&events, hydra),
+        vec![(CounterType::Plus1Plus1, 4), (CounterType::Plus1Plus1, 8)]
+    );
+    assert_eq!(plus_counters(&runner, hydra), 12);
     assert_at_rest(&runner);
 
     // Kicked Hurloon Battle Hymn: "If this spell was kicked, you gain 4 life." is the spell's
@@ -3073,6 +3064,10 @@ fn an_earlier_riders_counters_follow_the_substitutions_sacrifice() {
         })
         .expect("sacrifice")
         .events;
+    assert_eq!(
+        counters_put(&sacrifice, id),
+        vec![(CounterType::Plus1Plus1, 6)]
+    );
     let last_counter = sacrifice.iter().rposition(|event| {
         matches!(
             event,
@@ -3120,9 +3115,8 @@ fn an_earlier_riders_counters_follow_the_substitutions_sacrifice() {
 /// Dralnu beside a Bear under Test of Faith, in either creation order, the Bear gets its counters
 /// and Dralnu sacrifices two lands.
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174),
-/// so each Bear's 2 prevented damage is two ordered counter events of 4 (8). The card puts two
-/// counters in one event: 6, with one order.
+/// Each Bear's controller orders one placement (CR 614.16, CR 616.1). Applying Scales
+/// before Season gives (2 + 1) × 2 = 6 counters per Bear.
 #[test]
 fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
     let mut scenario = self::scenario();
@@ -3131,7 +3125,9 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
     let scales = scenario
         .add_enchantment_from_oracle(P1, "Hardened Scales", HARDENED_SCALES)
         .id();
-    scenario.add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON);
+    let season = scenario
+        .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+        .id();
     let faith_a = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
     let faith_b = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
     let spell = sorcery(&mut scenario, "Pyroclasm", PYROCLASM);
@@ -3139,19 +3135,25 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
     cast(&mut runner, faith_a, vec![object_target(a)]);
     cast(&mut runner, faith_b, vec![object_target(b)]);
     let mut events = cast(&mut runner, spell, vec![]);
-    let mut prompts = 0;
-    while matches!(
-        runner.state().waiting_for,
-        WaitingFor::ReplacementChoice { .. }
-    ) {
-        prompts += 1;
+    for before in [(0, 0), (6, 0)] {
+        assert_eq!(
+            replacement_prompt(&runner),
+            (P1, BTreeSet::from([scales, season]))
+        );
+        assert_eq!(
+            (plus_counters(&runner, a), plus_counters(&runner, b)),
+            before
+        );
         choose_source(&mut runner, &mut events, scales);
     }
-    assert_eq!(prompts, 4);
-    assert_eq!(
-        (plus_counters(&runner, a), plus_counters(&runner, b)),
-        (8, 8)
-    );
+    assert_eq!(prevented(&events), 2);
+    for bear in [a, b] {
+        assert_eq!(
+            counters_put(&events, bear),
+            vec![(CounterType::Plus1Plus1, 6)]
+        );
+        assert_eq!(plus_counters(&runner, bear), 6);
+    }
     assert_at_rest(&runner);
 
     for bear_first in [true, false] {
@@ -3162,7 +3164,9 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
         let scales = scenario
             .add_enchantment_from_oracle(P1, "Hardened Scales", HARDENED_SCALES)
             .id();
-        scenario.add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON);
+        let season = scenario
+            .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+            .id();
         let land = lands(&mut scenario, P1, 2);
         let faith = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
         let spell = sorcery(&mut scenario, "Pyroclasm", PYROCLASM);
@@ -3172,9 +3176,13 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
 
         let mut sacrificed_at = None;
         let mut orders = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..2 {
             match runner.state().waiting_for.clone() {
                 WaitingFor::ReplacementChoice { .. } => {
+                    assert_eq!(
+                        replacement_prompt(&runner),
+                        (P1, BTreeSet::from([scales, season]))
+                    );
                     orders.push(plus_counters(&runner, bear));
                     choose_source(&mut runner, &mut events, scales);
                 }
@@ -3193,14 +3201,19 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
                 _ => break,
             }
         }
-        assert_eq!(orders, vec![0, 4]);
+        assert_eq!(orders, vec![0]);
         // strict-failure: the order between Dralnu's substitution and the Bear's counters is not
         // asserted: by CR 614.6 + CR 615.5 the substitution comes first, which the engine doesn't
         // yet do in every creation order (Command Zone #348). That order decides what P1 can
         // sacrifice (Hardened Scales before or after the Bear's counters). Coverage does not see
         // this order.
-        assert!(sacrificed_at.is_some());
-        assert_eq!(plus_counters(&runner, bear), 8);
+        assert!(matches!(sacrificed_at, Some(0 | 6)));
+        assert_eq!(prevented(&events), 1);
+        assert_eq!(
+            counters_put(&events, bear),
+            vec![(CounterType::Plus1Plus1, 6)]
+        );
+        assert_eq!(plus_counters(&runner, bear), 6);
         assert_eq!(zone(&runner, id), Zone::Battlefield);
         assert!(land
             .iter()
@@ -3218,9 +3231,8 @@ fn a_paused_rider_keeps_the_batchs_later_riders_behind_it() {
 /// is not asserted: by CR 614.6 + CR 615.5 the substitution comes first, which the engine doesn't
 /// yet do in every creation order (Command Zone #172).
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174),
-/// so the Bear's 2 prevented damage is two ordered counter events of 4 (8). The card puts two
-/// counters in one event: 6, with one order.
+/// Test of Faith puts both counters on the Bear together (CR 615.5, CR 614.16).
+/// Its one order gives (2 + 1) × 2 = 6.
 #[test]
 fn every_rider_queued_behind_a_paused_rider_runs() {
     let mut scenario = self::scenario();
@@ -3238,16 +3250,26 @@ fn every_rider_queued_behind_a_paused_rider_runs() {
     let scales = scenario
         .add_enchantment_from_oracle(P1, "Hardened Scales", HARDENED_SCALES)
         .id();
-    scenario.add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON);
+    let season = scenario
+        .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+        .id();
     let faith = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
     let spell = sorcery(&mut scenario, "Pyroclasm", PYROCLASM);
     let mut runner = scenario.build();
     cast(&mut runner, faith, vec![object_target(bear)]);
     let mut events = cast(&mut runner, spell, vec![]);
+    assert_eq!(
+        replacement_prompt(&runner),
+        (P1, BTreeSet::from([scales, season]))
+    );
     let orders = answer_counter_orders(&mut runner, &mut events, bear, scales);
 
-    assert_eq!(orders, vec![0, 4]);
-    assert_eq!(plus_counters(&runner, bear), 8);
+    assert_eq!(orders, vec![0]);
+    assert_eq!(
+        counters_put(&events, bear),
+        vec![(CounterType::Plus1Plus1, 6)]
+    );
+    assert_eq!(plus_counters(&runner, bear), 6);
     assert_eq!(counters(&runner, hydra, &CounterType::Minus1Minus1), 4);
     assert_eq!(
         counters(&runner, second_hydra, &CounterType::Minus1Minus1),
@@ -3530,9 +3552,8 @@ fn a_resolution_time_division_parks_its_other_portions_behind_an_order_choice() 
 /// (CR 608.2c, CR 615.5): Bear B's, then Bear C's. Dralnu sacrifices two lands, and every Bear
 /// gets its counters.
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174),
-/// so each Bear's 2 prevented damage is two ordered counter events of 4 (8). The card puts two
-/// counters in one event: 6, with one order.
+/// Each Test of Faith produces one placement (CR 614.16, CR 615.5). With Scales first,
+/// each Bear gets (2 + 1) × 2 = 6 before the next order.
 #[test]
 fn work_queued_behind_a_paused_rider_runs_in_the_order_it_was_queued() {
     let mut scenario = self::scenario();
@@ -3543,7 +3564,9 @@ fn work_queued_behind_a_paused_rider_runs_in_the_order_it_was_queued() {
     let scales = scenario
         .add_enchantment_from_oracle(P1, "Hardened Scales", HARDENED_SCALES)
         .id();
-    scenario.add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON);
+    let season = scenario
+        .add_enchantment_from_oracle(P1, "Doubling Season", DOUBLING_SEASON)
+        .id();
     let land = lands(&mut scenario, P1, 2);
     let faith_a = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
     let faith_b = instant(&mut scenario, "Test of Faith", TEST_OF_FAITH);
@@ -3563,6 +3586,10 @@ fn work_queued_behind_a_paused_rider_runs_in_the_order_it_was_queued() {
     loop {
         match runner.state().waiting_for.clone() {
             WaitingFor::ReplacementChoice { .. } => {
+                assert_eq!(
+                    replacement_prompt(&runner),
+                    (P1, BTreeSet::from([scales, season]))
+                );
                 orders.push((
                     plus_counters(&runner, a),
                     plus_counters(&runner, b),
@@ -3584,26 +3611,16 @@ fn work_queued_behind_a_paused_rider_runs_in_the_order_it_was_queued() {
             _ => break,
         }
     }
-    assert_eq!(
-        orders,
-        vec![
-            (0, 0, 0),
-            (4, 0, 0),
-            (8, 0, 0),
-            (8, 4, 0),
-            (8, 8, 0),
-            (8, 8, 4)
-        ]
-    );
+    assert_eq!(orders, vec![(0, 0, 0), (6, 0, 0), (6, 6, 0)]);
     assert_eq!(sacrifices, 1);
-    assert_eq!(
-        (
-            plus_counters(&runner, a),
-            plus_counters(&runner, b),
-            plus_counters(&runner, c)
-        ),
-        (8, 8, 8)
-    );
+    assert_eq!(prevented(&events), 3);
+    for bear in [a, b, c] {
+        assert_eq!(
+            counters_put(&events, bear),
+            vec![(CounterType::Plus1Plus1, 6)]
+        );
+        assert_eq!(plus_counters(&runner, bear), 6);
+    }
     assert!(land
         .iter()
         .all(|land| zone(&runner, *land) == Zone::Graveyard));
@@ -5429,14 +5446,12 @@ fn soul_scar_mage_fight_replaces_one_direction() {
 /// player's Doubling Season reads "a permanent you control", so neither appears in the other's
 /// prompt.
 ///
-/// strict-failure: Test of Faith's counters parse as one counter at a time (Command Zone #174), so
-/// P0 is asked three times, (1+1) × 2 = 4 or 1 × 2 + 1 = 3 each: 12 or 9, and the prompts are P1,
-/// P0, P0, P0. The card puts its three counters in one event: (3+1) × 2 = 8 or 3 × 2 + 1 = 7, and
-/// the prompts are P1, P0.
+/// P0 orders the single placement of three counters (CR 614.16) after P1's choice.
+/// Scales first gives (3 + 1) × 2 = 8 and Season first gives 3 × 2 + 1 = 7.
 #[test]
 fn a_soul_scar_fight_substitution_comes_with_the_event() {
-    for (p1_season_first, p0_scales_first, minus, each, total) in
-        [(true, true, 3, 4, 12), (false, false, 2, 3, 9)]
+    for (p1_season_first, p0_scales_first, minus, total) in
+        [(true, true, 3, 8), (false, false, 2, 7)]
     {
         let mut scenario = scenario();
         soul_scar_mage(&mut scenario, P0);
@@ -5462,34 +5477,28 @@ fn a_soul_scar_fight_substitution_comes_with_the_event() {
             vec![object_target(bears), object_target(theirs)],
         );
 
-        let mut prompts = Vec::new();
-        while matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { .. }
-        ) {
-            let (chooser, sources) = replacement_prompt(&runner);
-            prompts.push((chooser, sources, plus_counters(&runner, bears)));
-            let pick = match (chooser == P1, p1_season_first, p0_scales_first) {
-                (true, true, _) => season_p1,
-                (true, false, _) => vizier,
-                (false, _, true) => scales,
-                (false, _, false) => season_p0,
-            };
-            choose_source(&mut runner, &mut events, pick);
-        }
-
-        assert_eq!(prompts.len(), 4, "{prompts:?}");
-        let choosers: Vec<PlayerId> = prompts.iter().map(|(chooser, _, _)| *chooser).collect();
-        assert_eq!(choosers, vec![P1, P0, P0, P0], "{prompts:?}");
-        assert_eq!(prompts[0].1, BTreeSet::from([season_p1, vizier]));
-        assert!(
-            prompts[1..]
-                .iter()
-                .all(|(_, sources, _)| *sources == BTreeSet::from([scales, season_p0])),
-            "{prompts:?}"
+        assert_eq!(
+            replacement_prompt(&runner),
+            (P1, BTreeSet::from([season_p1, vizier]))
         );
-        let seen: Vec<u32> = prompts.iter().map(|(_, _, plus)| *plus).collect();
-        assert_eq!(seen, vec![0, 0, each, 2 * each], "{prompts:?}");
+        assert_eq!(plus_counters(&runner, bears), 0);
+        let first = if p1_season_first { season_p1 } else { vizier };
+        choose_source(&mut runner, &mut events, first);
+
+        assert_eq!(
+            replacement_prompt(&runner),
+            (P0, BTreeSet::from([scales, season_p0]))
+        );
+        assert_eq!(counters(&runner, theirs, &CounterType::Minus1Minus1), minus);
+        assert_eq!(plus_counters(&runner, bears), 0);
+        let first = if p0_scales_first { scales } else { season_p0 };
+        choose_source(&mut runner, &mut events, first);
+
+        assert_eq!(prevented(&events), 1);
+        assert_eq!(
+            counters_put(&events, bears),
+            vec![(CounterType::Plus1Plus1, total)]
+        );
         assert_eq!(counters(&runner, theirs, &CounterType::Minus1Minus1), minus);
         assert_eq!(damage(&runner, theirs), 0);
         assert_eq!(plus_counters(&runner, bears), total);
