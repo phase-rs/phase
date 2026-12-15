@@ -5741,37 +5741,55 @@ fn plan_aware_bottom_cards(
     // The retained hand must still be able to meet the floor through a legal
     // development line: preserving a source ID alone is not enough when that
     // source needs another kept card (Drum needs its untapped creature fuel).
-    let mut kept_ids: Vec<ObjectId> = kept.iter().map(|(id, _)| *id).collect();
-    while crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(&kept_ids, state)
-        .len()
-        < sources_to_keep
-    {
-        let current = crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
-            &kept_ids, state,
-        )
-        .len();
-        let mut best = None;
-        let mut best_count = current;
-        for (bottom_index, (bottom_id, _)) in bottomed.iter().enumerate() {
-            for kept_index in 0..kept_ids.len() {
-                let mut trial = kept_ids.clone();
-                trial[kept_index] = *bottom_id;
-                let count =
-                    crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
-                        &trial, state,
-                    )
-                    .len();
-                if count > best_count {
-                    best_count = count;
-                    best = Some((bottom_index, kept_index));
+    // Only nonland renewable sources have that cross-card dependency, so the
+    // ordinary all-land case pays no extra payment probes.
+    let has_dependent_source = all_sources.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| !crate::policies::mulligan::is_land_source(object))
+    });
+    if has_dependent_source {
+        let mut kept_ids: Vec<ObjectId> = kept.iter().map(|(id, _)| *id).collect();
+        loop {
+            let current = crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                &kept_ids, state,
+            )
+            .len();
+            if current >= sources_to_keep {
+                break;
+            }
+            let mut best = None;
+            let mut best_count = current;
+            let mut satisfied = None;
+            for (bottom_index, (bottom_id, _)) in bottomed.iter().enumerate() {
+                for kept_index in 0..kept_ids.len() {
+                    let mut trial = kept_ids.clone();
+                    trial[kept_index] = *bottom_id;
+                    let count =
+                        crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                            &trial, state,
+                        )
+                        .len();
+                    if count >= sources_to_keep {
+                        satisfied = Some((bottom_index, kept_index));
+                        break;
+                    }
+                    if count > best_count {
+                        best_count = count;
+                        best = Some((bottom_index, kept_index));
+                    }
+                }
+                if satisfied.is_some() {
+                    break;
                 }
             }
+            let Some((bottom_index, kept_index)) = satisfied.or(best) else {
+                break;
+            };
+            std::mem::swap(&mut bottomed[bottom_index].0, &mut kept[kept_index].0);
+            kept_ids[kept_index] = kept[kept_index].0;
         }
-        let Some((bottom_index, kept_index)) = best else {
-            break;
-        };
-        std::mem::swap(&mut bottomed[bottom_index].0, &mut kept[kept_index].0);
-        kept_ids[kept_index] = kept[kept_index].0;
     }
     bottomed.into_iter().map(|(id, _)| id).collect()
 }
@@ -20886,6 +20904,103 @@ mod tests {
         );
     }
 
+    /// Round-6 regressions: tap-cost fetch exclusion, color-relevant fetch
+    /// target ordering, entry-counter lands, competing fetches, and carried
+    /// mana from a sacrificed land.
+    #[test]
+    fn live_chooser_closes_round_six_fetch_and_line_cases() {
+        // F1: Urza's Cave cannot pay its {3} fetch activation by tapping itself
+        // together with Ancient Tomb's {C}{C}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_tomb = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_tomb),
+            "Urza's Cave cannot exclude its own tap cost with Ancient Tomb"
+        );
+
+        // F2: snow and ordinary nonblue basics before the only Island must not
+        // hide the Island from Evolving Wilds.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for name in [
+            "Snow-Covered Plains",
+            "Snow-Covered Swamp",
+            "Snow-Covered Mountain",
+            "Snow-Covered Forest",
+            "Plains",
+            "Swamp",
+            "Mountain",
+            "Forest",
+        ] {
+            add_real_library(&mut scenario, name);
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_snow),
+            "the blue Island target after eight distinct nonblue basics is still found"
+        );
+
+        // F3: Gemstone Mine's enters-with mining counters make it a usable
+        // second source in a depth-two redraw.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Gemstone Mine");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let mine_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&mine_state),
+            "Mountain plus Gemstone Mine with its entry counters is a keep"
+        );
+
+        // F4: two competing Brokers Hideouts with one library Island still form
+        // a viable two-source assignment when one declines the used search.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let competing_fetches = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&competing_fetches),
+            "one Hideout fetches Island while the second declines the used target"
+        );
+
+        // F5: Tinder Farm's sacrificed {R}{W} funds Bolt and Inspector in one
+        // main phase, with the unused white mana carried forward.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Tinder Farm");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Lightning Bolt");
+        add_real_hand(&mut scenario, "Thraben Inspector");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Divination");
+        }
+        let farm_state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&farm_state),
+            "Tinder Farm funds Lightning Bolt and Thraben Inspector from one activation"
+        );
+    }
+
     /// F8: a Keep followed by the public London SelectCards prompt retains both
     /// mana sources the lenient keep relied on.
     #[test]
@@ -20982,6 +21097,26 @@ mod tests {
         assert!(
             hand.contains(&mountain) && hand.contains(&drum) && hand.contains(&rograkh),
             "the final kept hand retains the source and its fuel"
+        );
+
+        // Round-6 F4: two competing Hideouts keep a working fetch source
+        // through London bottoming.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let hideout_a = add_real_hand(&mut scenario, "Brokers Hideout");
+        let hideout_b = add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (_, after) = keep_and_bottom(state);
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(hand.contains(&mountain));
+        assert!(
+            hand.contains(&hideout_a) || hand.contains(&hideout_b),
+            "at least one working Brokers Hideout remains after bottoming"
         );
     }
 

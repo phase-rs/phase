@@ -220,7 +220,22 @@ struct AssignmentPlan {
 
 fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> LandForecast {
     let land_ids = land_cards(hand, state);
-    let default_projection = HandProjection::for_cards(state, player, land_ids.iter().copied());
+    let default_projection = land_ids
+        .iter()
+        .any(|id| state.objects.get(id).is_some_and(land_has_activated_search))
+        .then(|| {
+            let mut projection = HandProjection::for_cards(state, player, land_ids.iter().copied());
+            {
+                let projected = projection.state_mut();
+                projected.active_player = player;
+                projected.priority_player = player;
+                projected.phase = engine::types::phase::Phase::PreCombatMain;
+                projected.stack.clear();
+                projected.waiting_for = WaitingFor::Priority { player };
+            }
+            projection
+        });
+    let needed_colors = hand_needed_color_letters(hand, state);
     let fetch_copy_cap = land_ids.len().max(1);
     let library: Vec<ObjectId> = state.players[player.0 as usize]
         .library
@@ -269,7 +284,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 land_search_filter(
                     &face.abilities,
                     face.trigger_definitions.iter_all(),
-                    default_projection.state(),
+                    default_projection.as_ref().map(HandProjection::state),
                     player,
                     id,
                 )
@@ -280,7 +295,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                         .trigger_definitions
                         .iter_all()
                         .map(|entry| &entry.definition),
-                    default_projection.state(),
+                    default_projection.as_ref().map(HandProjection::state),
                     player,
                     id,
                 )
@@ -288,9 +303,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
             let matched: Vec<ObjectId> = filter
                 .map(|filter| {
                     let ctx = FilterContext::from_source_with_controller(id, player);
-                    let mut signature_counts: BTreeMap<String, usize> = BTreeMap::new();
-                    let mut distinct_outcomes = 0usize;
-                    let mut representatives = Vec::new();
+                    let mut groups: BTreeMap<String, Vec<ObjectId>> = BTreeMap::new();
                     for candidate in &library {
                         let Some(library_object) = state.objects.get(candidate) else {
                             continue;
@@ -302,35 +315,41 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                         }
                         let signature = format!(
                             "{:?}|{:?}",
-                            library_object.card_types, library_object.abilities
+                            library_object.card_types.subtypes, library_object.abilities
                         );
-                        let entry = signature_counts.entry(signature).or_insert(0);
-                        if *entry == 0 {
-                            if distinct_outcomes >= 8 {
-                                continue;
-                            }
-                            distinct_outcomes += 1;
-                        }
-                        if *entry < fetch_copy_cap {
-                            *entry += 1;
-                            representatives.push(*candidate);
-                        }
+                        groups.entry(signature).or_default().push(*candidate);
                     }
-                    representatives
+                    let mut ordered: Vec<(String, Vec<ObjectId>)> = groups.into_iter().collect();
+                    ordered.sort_by_key(|(_, candidates)| {
+                        let relevant = candidates.first().is_some_and(|candidate| {
+                            state.objects.get(candidate).is_some_and(|object| {
+                                object.card_types.subtypes.iter().any(|subtype| {
+                                    subtype_color_letter(subtype)
+                                        .is_some_and(|letter| needed_colors.contains(&letter))
+                                })
+                            })
+                        });
+                        !relevant
+                    });
+                    ordered
+                        .into_iter()
+                        .take(16)
+                        .flat_map(|(_, candidates)| candidates.into_iter().take(fetch_copy_cap))
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            if matched.is_empty() {
+            // CR 701.23b: a hidden-zone search may find nothing even when a
+            // legal card is present, so keep the no-fetch branch as a partial
+            // assignment (competing fetch lands can decline a used copy).
+            land_options.push(LandOption {
+                use_back,
+                fetched: None,
+            });
+            for fetched in matched {
                 land_options.push(LandOption {
                     use_back,
-                    fetched: None,
+                    fetched: Some(fetched),
                 });
-            } else {
-                for fetched in matched {
-                    land_options.push(LandOption {
-                        use_back,
-                        fetched: Some(fetched),
-                    });
-                }
             }
         }
         choices.push((id, land_options));
@@ -472,10 +491,26 @@ fn effect_reduces_board(effect: &Effect) -> bool {
 /// Wilds, Brokers Hideout). An activated fetch counts only when its activation
 /// cost is payable on the projected lands (CR 602.1); an entry-triggered fetch
 /// has no activation cost of its own.
+fn land_has_activated_search(object: &GameObject) -> bool {
+    let front = object.abilities.iter().any(|ability| {
+        ability.kind == AbilityKind::Activated
+            && !engine::game::mana_abilities::is_mana_ability(ability)
+            && ability_chain_search_filter(ability).is_some()
+    });
+    let back = modal_back_face(object).is_some_and(|face| {
+        face.abilities.iter().any(|ability| {
+            ability.kind == AbilityKind::Activated
+                && !engine::game::mana_abilities::is_mana_ability(ability)
+                && ability_chain_search_filter(ability).is_some()
+        })
+    });
+    front || back
+}
+
 fn land_search_filter<'a>(
     abilities: &'a [AbilityDefinition],
     triggers: impl Iterator<Item = &'a TriggerDefinition>,
-    projection_state: &GameState,
+    projection_state: Option<&GameState>,
     player: PlayerId,
     land_id: ObjectId,
 ) -> Option<&'a TargetFilter> {
@@ -488,14 +523,15 @@ fn land_search_filter<'a>(
         let Some(filter) = ability_chain_search_filter(ability) else {
             continue;
         };
-        if activation_cost_payable(
-            projection_state,
-            player,
-            land_id,
-            ability_index,
-            ability.cost.as_ref(),
-        ) {
-            return Some(filter);
+        if let Some(projection_state) = projection_state {
+            if engine::game::casting::can_activate_ability_now(
+                projection_state,
+                player,
+                land_id,
+                ability_index,
+            ) {
+                return Some(filter);
+            }
         }
     }
     triggers
@@ -503,29 +539,42 @@ fn land_search_filter<'a>(
         .find_map(ability_chain_search_filter)
 }
 
-fn activation_cost_payable(
-    state: &GameState,
-    player: PlayerId,
-    source_id: ObjectId,
-    ability_index: usize,
-    cost: Option<&AbilityCost>,
-) -> bool {
-    let Some(cost) = cost else {
-        return true;
+fn hand_needed_color_letters(hand: &[ObjectId], state: &GameState) -> Vec<char> {
+    let mut needed = Vec::new();
+    let mut add_cost = |cost: &ManaCost| {
+        if let ManaCost::Cost { shards, .. } = cost {
+            for shard in shards {
+                for letter in shard.symbol().chars() {
+                    if matches!(letter, 'W' | 'U' | 'B' | 'R' | 'G') && !needed.contains(&letter) {
+                        needed.push(letter);
+                    }
+                }
+            }
+        }
     };
-    if !cost.is_payable_for_activation(state, player, source_id, Some(ability_index)) {
-        return false;
+    for id in hand {
+        let Some(object) = state.objects.get(id) else {
+            continue;
+        };
+        if is_land_source(object) {
+            continue;
+        }
+        add_cost(&object.mana_cost);
+        if let Some(face) = modal_back_face(object) {
+            add_cost(&face.mana_cost);
+        }
     }
-    match ability_cost_mana(cost) {
-        Some(mana) => engine::game::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-            state,
-            player,
-            source_id,
-            Some(ability_index),
-            &mana,
-            &std::collections::HashSet::new(),
-        ),
-        None => true,
+    needed
+}
+
+fn subtype_color_letter(subtype: &str) -> Option<char> {
+    match subtype {
+        "Plains" => Some('W'),
+        "Island" => Some('U'),
+        "Swamp" => Some('B'),
+        "Mountain" => Some('R'),
+        "Forest" => Some('G'),
+        _ => None,
     }
 }
 
@@ -744,16 +793,22 @@ fn evaluate_assignment(
             player,
             CHEAP_PLAY_MAX_MANA_VALUE,
             SpellFaceRole::ManaSource,
+            1,
         );
         let required = required_cheap_plays(turn_order);
-        let cheap_plays = count_cheap_plays(
-            assignment,
-            state,
-            hand,
-            player,
-            CHEAP_PLAY_MAX_MANA_VALUE,
-            SpellFaceRole::AnySpell,
-        );
+        let cheap_plays = if cheap_mana_sources > 0 {
+            required
+        } else {
+            count_cheap_plays(
+                assignment,
+                state,
+                hand,
+                player,
+                CHEAP_PLAY_MAX_MANA_VALUE,
+                SpellFaceRole::AnySpell,
+                required,
+            )
+        };
         if cheap_mana_sources == 0 && cheap_plays < required {
             return MulliganScore::ForceMulligan {
                 reason: PolicyReason::new("hand_two_lands_no_cheap_plays")
@@ -776,8 +831,8 @@ fn evaluate_assignment(
 
 /// CR 701.21a: a cheap play that sacrifices its land source consumes that
 /// source for later plays in the same development line. Count selectable cheap
-/// plays greedily, preferring casts that consume no source, and carry each
-/// consumed source out of the remaining projection.
+/// plays greedily up to `limit`, preferring casts that consume no source, and
+/// carry each consumed source plus its resulting mana forward.
 fn count_cheap_plays(
     assignment: &LandAssignment,
     state: &GameState,
@@ -785,7 +840,11 @@ fn count_cheap_plays(
     player: PlayerId,
     max_mana_value: u32,
     role: SpellFaceRole,
+    limit: usize,
 ) -> usize {
+    if limit == 0 {
+        return 0;
+    }
     let mut remaining_state = assignment.lands.state().clone();
     let mut candidates: Vec<ObjectId> = hand
         .iter()
@@ -798,8 +857,36 @@ fn count_cheap_plays(
         })
         .collect();
     let mut counted = 0usize;
-    while !candidates.is_empty() {
-        let projection = HandProjection::from_state(&remaining_state, player);
+    let mut projection = HandProjection::from_state(&remaining_state, player);
+    let has_sacrificial_source = remaining_state
+        .battlefield
+        .iter()
+        .copied()
+        .any(|id| object_has_self_removing_mana_ability(&remaining_state, id));
+    if !has_sacrificial_source {
+        for id in candidates {
+            let Some(object) = state.objects.get(&id) else {
+                continue;
+            };
+            if has_castable_face(
+                std::slice::from_ref(&projection),
+                state,
+                hand,
+                player,
+                object,
+                max_mana_value,
+                role,
+            ) {
+                counted += 1;
+                if counted >= limit {
+                    break;
+                }
+            }
+        }
+        return counted;
+    }
+
+    while counted < limit && !candidates.is_empty() {
         let mut best: Option<(ObjectId, Vec<ObjectId>)> = None;
         for &id in &candidates {
             let Some(object) = state.objects.get(&id) else {
@@ -843,17 +930,142 @@ fn count_cheap_plays(
         };
         candidates.retain(|candidate| *candidate != id);
         counted += 1;
-        for source_id in consumed {
-            if let Some(object) = remaining_state.objects.get_mut(&source_id) {
-                object.zone = engine::types::zones::Zone::Graveyard;
-                object.tapped = true;
-            }
-            remaining_state
-                .battlefield
-                .retain(|battlefield_id| *battlefield_id != source_id);
+        if counted >= limit {
+            break;
         }
+        let spell_cost = state.objects.get(&id).and_then(|object| {
+            castable_face_cost(
+                &projection,
+                state,
+                hand,
+                player,
+                object,
+                max_mana_value,
+                role,
+            )
+        });
+        if consumed.is_empty() {
+            if let Some(cost) = spell_cost.as_ref() {
+                pay_cost_from_pool_if_possible(&mut remaining_state, player, cost);
+                projection = HandProjection::from_state(&remaining_state, player);
+            }
+            continue;
+        }
+        for source_id in consumed {
+            activate_self_removing_mana_ability(&mut remaining_state, player, source_id);
+        }
+        if let Some(cost) = spell_cost.as_ref() {
+            pay_cost_from_pool_if_possible(&mut remaining_state, player, cost);
+        }
+        projection = HandProjection::from_state(&remaining_state, player);
     }
     counted
+}
+
+fn castable_face_cost(
+    projection: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    object: &GameObject,
+    max_mana_value: u32,
+    role: SpellFaceRole,
+) -> Option<ManaCost> {
+    let front_cost = match &object.mana_cost {
+        ManaCost::NoCost => engine::game::keywords::effective_suspend_cost(state, object.id),
+        cost => Some(cost.clone()),
+    };
+    if let Some(cost) = front_cost {
+        if spell_face_is_castable(
+            std::slice::from_ref(projection),
+            state,
+            hand,
+            player,
+            object.id,
+            false,
+            &object.card_types.core_types,
+            &object.abilities,
+            &cost,
+            object.additional_cost.as_ref(),
+            max_mana_value,
+            role,
+        ) {
+            return Some(cost);
+        }
+    }
+    modal_back_face(object).and_then(|face| {
+        spell_face_is_castable(
+            std::slice::from_ref(projection),
+            state,
+            hand,
+            player,
+            object.id,
+            true,
+            &face.card_types.core_types,
+            &face.abilities,
+            &face.mana_cost,
+            face.additional_cost.as_ref(),
+            max_mana_value,
+            role,
+        )
+        .then(|| face.mana_cost.clone())
+    })
+}
+
+fn activate_self_removing_mana_ability(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) {
+    if let Some(object) = state.objects.get_mut(&source_id) {
+        object.tapped = false;
+    }
+    let ability_index = state.objects.get(&source_id).and_then(|object| {
+        object.abilities.iter().position(|ability| {
+            ability.kind == AbilityKind::Activated
+                && engine::game::mana_abilities::is_mana_ability(ability)
+                && ability.cost.as_ref().is_some_and(ability_cost_removes_self)
+        })
+    });
+    if let Some(ability_index) = ability_index {
+        let _ = engine::game::engine::apply_for_simulation(
+            state,
+            player,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            },
+        );
+    }
+    if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|object| object.zone == engine::types::zones::Zone::Battlefield)
+    {
+        if let Some(object) = state.objects.get_mut(&source_id) {
+            object.zone = engine::types::zones::Zone::Graveyard;
+            object.tapped = true;
+        }
+        state
+            .battlefield
+            .retain(|battlefield_id| *battlefield_id != source_id);
+    }
+    state.waiting_for = WaitingFor::Priority { player };
+    state.priority_player = player;
+}
+
+fn pay_cost_from_pool_if_possible(state: &mut GameState, player: PlayerId, cost: &ManaCost) {
+    let Some(player_data) = state.players.iter_mut().find(|p| p.id == player) else {
+        return;
+    };
+    if player_data.mana_pool.is_empty() {
+        return;
+    }
+    let mut pool = player_data.mana_pool.clone();
+    if engine::game::mana_payment::pay_from_pool(&mut pool, cost).is_ok() {
+        player_data.mana_pool = pool;
+    }
 }
 
 fn consumed_sources_for_cheap_face(

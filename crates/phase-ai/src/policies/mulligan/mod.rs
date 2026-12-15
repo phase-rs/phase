@@ -81,7 +81,7 @@ pub(super) fn modal_back_face(
 /// Whether this hand card can be played as a land. MDFCs are one card, so an
 /// alternative land face contributes one land source even while its spell face
 /// remains available to the rest of mulligan evaluation (CR 712.12).
-pub(super) fn is_land_source(object: &engine::game::game_object::GameObject) -> bool {
+pub(crate) fn is_land_source(object: &engine::game::game_object::GameObject) -> bool {
     object.card_types.core_types.contains(&CoreType::Land)
         || modal_back_face(object)
             .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Land))
@@ -362,6 +362,53 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
         // controller's control since their last turn began.
         object.summoning_sick = false;
         object.entered_battlefield_turn = Some(turn.saturating_sub(1));
+    }
+    // CR 614.1c: model "enters with" self-counters before activation readiness
+    // is queried (Gemstone Mine's mining counters and their kin).
+    let entry_counters = state
+        .objects
+        .get(&id)
+        .map(|object| {
+            let mut counters = Vec::new();
+            for replacement in object.replacement_definitions.iter_all() {
+                if let Some(execute) = replacement.execute.as_deref() {
+                    collect_self_entry_counters(execute, &mut counters);
+                }
+            }
+            counters
+        })
+        .unwrap_or_default();
+    for (counter_type, count) in entry_counters {
+        let amount =
+            engine::game::quantity::resolve_quantity(state, &count, player, id).max(0) as u32;
+        if amount > 0 {
+            if let Some(object) = state.objects.get_mut(&id) {
+                *object.counters.entry(counter_type).or_insert(0) += amount;
+            }
+        }
+    }
+}
+
+fn collect_self_entry_counters(
+    ability: &engine::types::ability::AbilityDefinition,
+    counters: &mut Vec<(
+        engine::types::counter::CounterType,
+        engine::types::ability::QuantityExpr,
+    )>,
+) {
+    if let engine::types::ability::Effect::PutCounter {
+        target: engine::types::ability::TargetFilter::SelfRef,
+        counter_type,
+        count,
+    } = &*ability.effect
+    {
+        counters.push((counter_type.clone(), count.clone()));
+    }
+    if let Some(sub) = ability.sub_ability.as_deref() {
+        collect_self_entry_counters(sub, counters);
+    }
+    if let Some(otherwise) = ability.else_ability.as_deref() {
+        collect_self_entry_counters(otherwise, counters);
     }
 }
 
