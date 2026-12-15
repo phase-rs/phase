@@ -158,18 +158,21 @@ afterEach(() => {
   useUiStore.setState({ pendingAbilityChoice: null });
 });
 
-it("keeps the battlefield anchored while a hand preview lifts and returns", () => {
+it("keeps the battlefield anchored while a hand preview lifts and returns", async () => {
   setHand(2);
   const demand = vi.fn();
   const { container } = render(<PlayerHand slimBar onDemand={demand} />);
-  const source = container.querySelector('[data-hand-card][data-object-id="402"]')!;
+  const source = container.querySelector<HTMLElement>('[data-hand-card][data-object-id="402"]')!;
+  const layer = Number(source.style.zIndex);
   const resting = demand.mock.lastCall?.[0].reach;
   expect(resting).toBeLessThan(0);
   fireEvent.pointerOver(source, { pointerType: "mouse", buttons: 0 });
+  await waitFor(() => expect(Number(source.style.zIndex)).toBeGreaterThan(layer));
   expect(demand.mock.lastCall?.[0].reach).toBe(resting);
   act(() => useUiStore.getState().dismissPreview());
   expect(demand.mock.lastCall?.[0].reach).toBe(resting);
   fireEvent.pointerOut(source, { pointerType: "mouse" });
+  await waitFor(() => expect(Number(source.style.zIndex)).toBe(layer));
   expect(demand.mock.lastCall?.[0].reach).toBe(resting);
 });
 
