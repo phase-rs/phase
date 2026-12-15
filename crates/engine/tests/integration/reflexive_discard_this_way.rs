@@ -101,6 +101,8 @@
 //!     effect on the zone-change instruction (Silvan Reveler's "... onto the
 //!     battlefield tapped").
 
+use std::collections::HashSet;
+
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::scenario::{GameRunner, GameScenario};
@@ -112,9 +114,9 @@ use engine::types::ability::{
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -982,10 +984,408 @@ fn narset_printed_minus_two_reflexive_keeps_its_declared_target() {
             reflexive.effect.as_ref(),
             Effect::DealDamage {
                 target: TargetFilter::Or { filters },
+                damage_source: None,
                 ..
             } if filters.len() == 2
         ),
         "got {:?}",
         reflexive.effect
+    );
+}
+
+/// Murder, verbatim from Scryfall.
+const MURDER_ORACLE: &str = "Destroy target creature.";
+
+/// Library of Leng, verbatim from Scryfall.
+const LIBRARY_OF_LENG_ORACLE: &str = "You have no maximum hand size.\n\
+If an effect causes you to discard a card, discard it, but you may put it on top of your library instead of into your graveyard.";
+
+/// Chandra, Torch of Defiance, verbatim from Scryfall.
+const CHANDRA_TORCH_OF_DEFIANCE_ORACLE: &str = "+1: Exile the top card of your library. You may cast that card. If you don't, Chandra deals 2 damage to each opponent.\n\
++1: Add {R}{R}.\n\
+\u{2212}3: Chandra deals 4 damage to target creature.\n\
+\u{2212}7: You get an emblem with \"Whenever you cast a spell, this emblem deals 5 damage to any target.\"";
+
+struct NarsetFixture {
+    runner: GameRunner,
+    narset: ObjectId,
+    murder: ObjectId,
+    forest: ObjectId,
+    baloth: ObjectId,
+    chandra: ObjectId,
+}
+
+#[derive(Debug, Default)]
+struct NarsetDrive {
+    discard_choices: usize,
+    replacement_prompts: usize,
+    target_prompts: usize,
+    reflexive_on_stack: usize,
+    offered_targets: Vec<TargetRef>,
+    damage_events: Vec<(ObjectId, TargetRef, u32)>,
+}
+
+fn build_narset_fixture(with_library_of_leng: bool) -> NarsetFixture {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    // P0 controls printed Narset of the Ancient Way (MV 4 != Murder's MV 3, loyalty 4).
+    let narset = scenario
+        .add_planeswalker_from_oracle(P0, "Narset of the Ancient Way", "Narset", 4, NARSET_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Blue,
+                ManaCostShard::Red,
+                ManaCostShard::White,
+            ],
+            generic: 1,
+        })
+        .id();
+
+    if with_library_of_leng {
+        scenario.add_artifact_from_oracle(P0, "Library of Leng", LIBRARY_OF_LENG_ORACLE);
+    }
+
+    // P0 holds Murder (MV 3) + Forest, with Plains on top of library so after
+    // drawing P0 holds 3 cards (>= 2) and routes through interactive DiscardChoice.
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 1,
+        })
+        .id();
+    let forest = scenario.add_land_to_hand(P0, "Forest").id();
+    scenario.add_land_to_library_top(P0, "Plains");
+
+    // P1 controls printed Rumbling Baloth (4/4) and Chandra, Torch of Defiance (loyalty 4).
+    let baloth = scenario
+        .add_creature(P1, "Rumbling Baloth", 4, 4)
+        .with_subtypes(vec!["Beast"])
+        .id();
+    let chandra = scenario
+        .add_planeswalker_from_oracle(
+            P1,
+            "Chandra, Torch of Defiance",
+            "Chandra",
+            4,
+            CHANDRA_TORCH_OF_DEFIANCE_ORACLE,
+        )
+        .id();
+
+    NarsetFixture {
+        runner: scenario.build(),
+        narset,
+        murder,
+        forest,
+        baloth,
+        chandra,
+    }
+}
+
+fn drive_narset_minus_two(
+    fx: &mut NarsetFixture,
+    discard_card: Option<ObjectId>,
+    apply_leng_replacement: Option<bool>,
+    chosen_target: Option<TargetRef>,
+) -> NarsetDrive {
+    let mut out = NarsetDrive::default();
+    let mut seen_reflexives = HashSet::new();
+
+    let record_events = |out: &mut NarsetDrive, events: &[GameEvent]| {
+        for event in events {
+            if let GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } = event
+            {
+                out.damage_events
+                    .push((*source_id, target.clone(), *amount));
+            }
+        }
+    };
+
+    let res = fx
+        .runner
+        .act(GameAction::ActivateAbility {
+            source_id: fx.narset,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Narset -2");
+    record_events(&mut out, &res.events);
+
+    for _ in 0..40 {
+        for entry in &fx.runner.state().stack {
+            if matches!(
+                entry.kind,
+                StackEntryKind::TriggeredAbility { source_id, .. } if source_id == fx.narset
+            ) && seen_reflexives.insert(entry.id)
+            {
+                out.reflexive_on_stack += 1;
+            }
+        }
+
+        match fx.runner.state().waiting_for.clone() {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                let res = fx
+                    .runner
+                    .act(GameAction::DecideOptionalEffect {
+                        accept: discard_card.is_some(),
+                    })
+                    .expect("decide optional discard");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::DiscardChoice { cards, .. } => {
+                let card = discard_card.expect("DiscardChoice should open only when discarding");
+                assert!(
+                    cards.contains(&card),
+                    "expected discard card {card:?} in offered hand {cards:?}"
+                );
+                out.discard_choices += 1;
+                let res = fx
+                    .runner
+                    .act(GameAction::SelectCards { cards: vec![card] })
+                    .expect("discard chosen card");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let apply = apply_leng_replacement
+                    .expect("unexpected ReplacementChoice without Library of Leng policy");
+                out.replacement_prompts += 1;
+                let index = candidates
+                    .iter()
+                    .position(|candidate| (candidate.description == "Decline") != apply)
+                    .expect("matching replacement candidate");
+                let res = fx
+                    .runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .expect("choose Library of Leng replacement");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                assert_eq!(target_slots.len(), 1);
+                out.target_prompts += 1;
+                out.offered_targets = target_slots[0].legal_targets.clone();
+                let target = chosen_target
+                    .clone()
+                    .expect("unexpected reflexive TriggerTargetSelection");
+                assert!(
+                    out.offered_targets.contains(&target),
+                    "chosen target {target:?} must be legal in {:?}",
+                    out.offered_targets
+                );
+                let res = fx
+                    .runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("choose Narset reflexive target");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::Priority { .. } if fx.runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                let res = fx
+                    .runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority");
+                record_events(&mut out, &res.events);
+            }
+            other => panic!("unexpected waiting state while resolving Narset -2: {other:?}"),
+        }
+    }
+
+    assert!(fx.runner.state().stack.is_empty());
+    assert!(matches!(
+        fx.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    out
+}
+
+/// CR 115.1d + CR 603.12 + CR 603.3d: Printed Narset of the Ancient Way −2
+/// activated through the real pipeline prompts for "target creature or
+/// planeswalker" after discarding Murder (MV 3 != Narset MV 4), offers both
+/// opponent's Rumbling Baloth (4/4) and Chandra, Torch of Defiance (loyalty 4),
+/// and deals 3 damage from Narset to whichever recipient is chosen.
+#[test]
+fn narset_minus_two_public_nonland_discard_prompts_creature_or_planeswalker_and_deals_mv_damage() {
+    // Run 1: choose opponent's Rumbling Baloth (4/4 creature).
+    let mut fx_creature = build_narset_fixture(false);
+    let murder_c = fx_creature.murder;
+    let baloth_c = fx_creature.baloth;
+    let chandra_c = fx_creature.chandra;
+    let out_c = drive_narset_minus_two(
+        &mut fx_creature,
+        Some(murder_c),
+        None,
+        Some(TargetRef::Object(baloth_c)),
+    );
+    assert_eq!(out_c.discard_choices, 1);
+    assert_eq!(out_c.reflexive_on_stack, 1);
+    assert_eq!(out_c.target_prompts, 1);
+    assert!(
+        out_c.offered_targets.contains(&TargetRef::Object(baloth_c))
+            && out_c
+                .offered_targets
+                .contains(&TargetRef::Object(chandra_c)),
+        "CR 115.1d: Narset -2 reflexive must offer both creature and planeswalker targets: {:?}",
+        out_c.offered_targets
+    );
+    assert!(
+        out_c.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx_creature.narset && *tgt == TargetRef::Object(baloth_c) && *amt == 3
+        }),
+        "Narset must deal 3 damage (Murder's MV) to Rumbling Baloth; got {:?}",
+        out_c.damage_events
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&baloth_c].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&baloth_c].damage_marked,
+        3
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&chandra_c].loyalty,
+        Some(4)
+    );
+    assert_eq!(
+        fx_creature.runner.state().objects[&fx_creature.narset].loyalty,
+        Some(2)
+    );
+
+    // Run 2: choose opponent's Chandra, Torch of Defiance (loyalty 4 planeswalker).
+    let mut fx_pw = build_narset_fixture(false);
+    let murder_p = fx_pw.murder;
+    let baloth_p = fx_pw.baloth;
+    let chandra_p = fx_pw.chandra;
+    let out_p = drive_narset_minus_two(
+        &mut fx_pw,
+        Some(murder_p),
+        None,
+        Some(TargetRef::Object(chandra_p)),
+    );
+    assert_eq!(out_p.discard_choices, 1);
+    assert_eq!(out_p.reflexive_on_stack, 1);
+    assert_eq!(out_p.target_prompts, 1);
+    assert!(
+        out_p.offered_targets.contains(&TargetRef::Object(baloth_p))
+            && out_p
+                .offered_targets
+                .contains(&TargetRef::Object(chandra_p)),
+        "CR 115.1d: Narset -2 reflexive must offer both creature and planeswalker targets: {:?}",
+        out_p.offered_targets
+    );
+    assert!(
+        out_p.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx_pw.narset && *tgt == TargetRef::Object(chandra_p) && *amt == 3
+        }),
+        "Narset must deal 3 damage (Murder's MV) to Chandra; got {:?}",
+        out_p.damage_events
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&chandra_p].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(fx_pw.runner.state().objects[&chandra_p].loyalty, Some(1));
+    assert_eq!(fx_pw.runner.state().objects[&baloth_p].damage_marked, 0);
+    assert_eq!(fx_pw.runner.state().objects[&fx_pw.narset].loyalty, Some(2));
+}
+
+/// CR 701.9c + CR 603.12: Discarding Murder to the top of the hidden library
+/// via Library of Leng leaves its characteristics undefined, so Narset −2's
+/// "When you discard a nonland card this way" reflexive does NOT trigger.
+#[test]
+fn narset_minus_two_hidden_library_of_leng_murder_creates_no_reflexive_trigger() {
+    let mut fx = build_narset_fixture(true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+    let chandra = fx.chandra;
+
+    let out = drive_narset_minus_two(&mut fx, Some(murder), Some(true), None);
+    assert_eq!(out.discard_choices, 1, "reach guard: DiscardChoice opened");
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to hidden library"
+    );
+    assert_eq!(out.reflexive_on_stack, 0);
+    assert_eq!(out.target_prompts, 0);
+    assert!(out.damage_events.is_empty());
+    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 0);
+    assert_eq!(fx.runner.state().objects[&chandra].loyalty, Some(4));
+}
+
+/// Paired positive control for Library of Leng on Narset −2: declining Library
+/// of Leng sends Murder publicly to the graveyard, triggering the reflexive and
+/// dealing 3 damage.
+#[test]
+fn narset_minus_two_declined_library_of_leng_murder_still_triggers_reflexive() {
+    let mut fx = build_narset_fixture(true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(false),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(out.discard_choices, 1);
+    assert_eq!(out.replacement_prompts, 1);
+    assert_eq!(fx.runner.state().objects[&murder].zone, Zone::Graveyard);
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(out.damage_events.iter().any(|(src, tgt, amt)| {
+        *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+    }));
+    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
+}
+
+/// CR 603.12 + CR 608.2c: Discarding a public land (Forest) or declining the
+/// optional discard creates no reflexive trigger and prompts no targets.
+#[test]
+fn narset_minus_two_land_discard_and_declined_discard_create_no_reflexive_trigger() {
+    // Public land discard.
+    let mut fx_land = build_narset_fixture(false);
+    let forest = fx_land.forest;
+    let baloth_l = fx_land.baloth;
+    let chandra_l = fx_land.chandra;
+    let out_land = drive_narset_minus_two(&mut fx_land, Some(forest), None, None);
+    assert_eq!(out_land.discard_choices, 1);
+    assert_eq!(
+        fx_land.runner.state().objects[&forest].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(out_land.reflexive_on_stack, 0);
+    assert_eq!(out_land.target_prompts, 0);
+    assert!(out_land.damage_events.is_empty());
+    assert_eq!(fx_land.runner.state().objects[&baloth_l].damage_marked, 0);
+    assert_eq!(fx_land.runner.state().objects[&chandra_l].loyalty, Some(4));
+
+    // Declined optional discard.
+    let mut fx_decline = build_narset_fixture(false);
+    let baloth_d = fx_decline.baloth;
+    let chandra_d = fx_decline.chandra;
+    let out_decline = drive_narset_minus_two(&mut fx_decline, None, None, None);
+    assert_eq!(out_decline.discard_choices, 0);
+    assert_eq!(out_decline.reflexive_on_stack, 0);
+    assert_eq!(out_decline.target_prompts, 0);
+    assert!(out_decline.damage_events.is_empty());
+    assert_eq!(
+        fx_decline.runner.state().objects[&baloth_d].damage_marked,
+        0
+    );
+    assert_eq!(
+        fx_decline.runner.state().objects[&chandra_d].loyalty,
+        Some(4)
     );
 }

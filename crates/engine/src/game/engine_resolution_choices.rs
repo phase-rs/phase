@@ -8000,6 +8000,15 @@ pub(super) fn handle_resolution_choice(
                 discard_frame,
                 &events[events_before_effect..],
             );
+            let is_may_cost_discard = state
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|pending| pending.may_cost_paid);
+            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
+                effects::settle_discard_result(state, source_id, &events[events_before_effect..]);
+            } else {
+                state.supersede_discard_zone_change_ledger();
+            }
             events.push(GameEvent::EffectResolved {
                 kind: effect_kind,
                 source_id,
@@ -8014,11 +8023,7 @@ pub(super) fn handle_resolution_choice(
             // `may_cost_remaining`, and finishes entering the permanent. This
             // runs instead of the ordinary continuation drain (there is no
             // `Effect::PayCost` chain behind a replacement-originated discard).
-            if state
-                .pending_replacement
-                .as_ref()
-                .is_some_and(|pending| pending.may_cost_paid)
-            {
+            if is_may_cost_discard {
                 let waiting_for =
                     super::engine_replacement::handle_replacement_choice(state, 0, events)?;
                 if let Some(outcome) = batch_or_drain_observer_triggers(
@@ -10022,6 +10027,7 @@ pub(super) fn handle_resolution_choice(
                     _ => None,
                 })
                 .collect();
+            state.supersede_discard_zone_change_ledger();
 
             // Step B: resolve the reflexive `WhenYouDo` continuation (Grist's
             // `[-2]`). `waiting_for` is still `Priority` here, so
@@ -12803,6 +12809,7 @@ pub(crate) fn run_batch_completion(
             // Peace) correctly fails the gate without any extra bookkeeping
             // here.
             state.last_zone_changed_ids = graveyard_bound;
+            state.supersede_discard_zone_change_ledger();
             surveil_keep_on_top(state, player, &top_cards);
             finish_with_continuation(state, player, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
@@ -13132,10 +13139,12 @@ pub(crate) fn run_batch_completion(
                 // ledger even when every kept move was prevented or redirected
                 // so a `ZoneChangedThisWay` rider cannot read stale data.
                 state.last_zone_changed_ids = kept_completed;
+                state.supersede_discard_zone_change_ledger();
             } else if rest_delivery.destination.is_some() {
                 // A non-Dig reveal-rest completion has no kept delivery, so its
                 // settled rest pile remains the resolution's event population.
                 state.last_zone_changed_ids = rest_completed;
+                state.supersede_discard_zone_change_ledger();
             }
             if let Some(source_id) = emit_reveal_until_resolved {
                 events.push(crate::types::events::GameEvent::EffectResolved {
@@ -13494,6 +13503,7 @@ pub(crate) fn run_batch_completion(
                 .iter()
                 .map(|record| record.object_id)
                 .collect();
+            state.supersede_discard_zone_change_ledger();
             // CR 608.2c: a population that paused is completed outside the producer's chain
             // driver, which published from the events of its own slice. A following instruction
             // that names "those creatures" reads the chain's tracked set, so the arrivals in the

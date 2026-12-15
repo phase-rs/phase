@@ -2370,6 +2370,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                 // clause — every seat's moves, not only the last answer's.
                 if let Some(ledger) = scope.zone_changed_this_way.take() {
                     state.last_zone_changed_ids = ledger;
+                    state.supersede_discard_zone_change_ledger();
                 }
                 // CR 608.2c + CR 608.2i: the paused clause has completed; its
                 // tail's "that many" reads every seat's own count.
@@ -6293,6 +6294,71 @@ fn try_materialize_reflexive_trigger(
     .map(|progress| progress.is_some())
 }
 
+/// CR 120.2b + CR 603.12 + CR 608.2h: Pin the unique permanent that entered the
+/// battlefield to satisfy a reflexive `ZoneChangedThisWay` head (e.g. Vivien's
+/// Invocation) so `DamageSource::Referent` and its power/toughness query read
+/// that exact incarnation (or its exit LKI if it later leaves the battlefield).
+fn reflexive_zone_change_damage_referent(
+    state: &GameState,
+    reflexive: &ResolvedAbility,
+    gate_ability: &ResolvedAbility,
+) -> Option<crate::types::identifiers::ObjectIncarnationRef> {
+    let AbilityCondition::ZoneChangedThisWay {
+        filter,
+        destination: Some(Zone::Battlefield),
+        arrival_controller: None,
+    } = reflexive.condition.as_ref()?.zone_changed_this_way_head()?
+    else {
+        return None;
+    };
+    let matching =
+        zone_changed_this_way_matching_ids(state, gate_ability, filter, &Some(Zone::Battlefield));
+    let [id] = matching.as_slice() else {
+        return None;
+    };
+    state
+        .objects
+        .get(id)
+        .filter(|obj| obj.zone == Zone::Battlefield)
+        .map(ObjectIncarnationRef::from_object)
+}
+
+/// CR 608.2h: Rebind anaphoric or demonstrative power/toughness references
+/// inside a reflexive damage amount to the pinned damage-dealer incarnation.
+fn pin_referent_quantity_scope(
+    expr: &mut QuantityExpr,
+    referent: crate::types::identifiers::ObjectIncarnationRef,
+) {
+    match expr {
+        QuantityExpr::Ref { qty } => match qty {
+            QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope, .. }
+                if matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative) =>
+            {
+                *scope = ObjectScope::SpecificObject { object: referent };
+            }
+            _ => {}
+        },
+        QuantityExpr::DivideRounded { inner, .. }
+        | QuantityExpr::Multiply { inner, .. }
+        | QuantityExpr::ClampMin { inner, .. }
+        | QuantityExpr::Offset { inner, .. }
+        | QuantityExpr::UpTo { max: inner }
+        | QuantityExpr::Power {
+            exponent: inner, ..
+        } => pin_referent_quantity_scope(inner, referent),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
+            for inner in exprs {
+                pin_referent_quantity_scope(inner, referent);
+            }
+        }
+        QuantityExpr::Difference { left, right } => {
+            pin_referent_quantity_scope(left, referent);
+            pin_referent_quantity_scope(right, referent);
+        }
+        QuantityExpr::Fixed { .. } => {}
+    }
+}
+
 fn try_materialize_reflexive_trigger_step(
     state: &mut GameState,
     reflexive: &ResolvedAbility,
@@ -6304,16 +6370,20 @@ fn try_materialize_reflexive_trigger_step(
     let missing_reason = state.last_parent_target_missing_reason;
     // CR 603.12 + CR 608.2c: count against the ability the creation gate read.
     let amount = reflexive_event_amount(state, reflexive, parent.unwrap_or(reflexive));
+    let damage_referent = parent
+        .filter(|parent| matches!(parent.effect, Effect::Attach { .. }))
+        .and_then(ResolvedAbility::attach_host_target)
+        .copied()
+        .or_else(|| {
+            reflexive_zone_change_damage_referent(state, reflexive, parent.unwrap_or(reflexive))
+        });
     let result = crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
             reflexive,
             parent,
             effect_context_object,
-            parent
-                .filter(|parent| matches!(parent.effect, Effect::Attach { .. }))
-                .and_then(ResolvedAbility::attach_host_target)
-                .copied(),
+            damage_referent,
             events,
             depth,
         )
@@ -6380,7 +6450,7 @@ fn try_materialize_reflexive_trigger_inner(
     reflexive: &ResolvedAbility,
     parent: Option<&ResolvedAbility>,
     effect_context_object: Option<&CostPaidObjectSnapshot>,
-    attach_host: Option<crate::types::identifiers::ObjectIncarnationRef>,
+    damage_referent: Option<crate::types::identifiers::ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<Option<ResolutionProgress>, EffectError> {
@@ -6446,28 +6516,26 @@ fn try_materialize_reflexive_trigger_inner(
         reflexive
     };
 
-    // CR 120.1 + CR 608.2h: source and power read the same host incarnation.
+    // CR 120.2b + CR 608.2h: damage source and its power/toughness query read
+    // the same pinned referent incarnation.
     let pinned_reflexive;
     let reflexive = if let Effect::DealDamage {
         damage_source: Some(crate::types::ability::DamageSource::Referent { object: None }),
         ..
     } = &reflexive.effect
     {
-        let Some(host) = attach_host else {
+        let Some(referent) = damage_referent else {
             return Ok(Some(ResolutionProgress::Complete));
         };
         let mut pinned = reflexive.clone();
         if let Effect::DealDamage {
             damage_source: Some(crate::types::ability::DamageSource::Referent { object }),
-            amount:
-                QuantityExpr::Ref {
-                    qty: QuantityRef::Power { scope, .. },
-                },
+            amount,
             ..
         } = &mut pinned.effect
         {
-            *object = Some(host);
-            *scope = ObjectScope::SpecificObject { object: host };
+            *object = Some(referent);
+            pin_referent_quantity_scope(amount, referent);
         }
         pinned_reflexive = pinned;
         &pinned_reflexive
@@ -25940,9 +26008,17 @@ fn previous_effect_excess_amount_from_events(
     (excess > 0).then_some(excess)
 }
 
+fn is_discard_effect(effect: &Effect) -> bool {
+    matches!(effect, Effect::Discard { .. } | Effect::DiscardCard { .. })
+}
+
+pub(crate) fn is_discard_effect_kind(kind: EffectKind) -> bool {
+    matches!(kind, EffectKind::Discard | EffectKind::DiscardCard)
+}
+
 /// CR 701.9a + CR 701.9c: membership comes from the discard report, while
 /// characteristics are defined only for a public or revealed departure.
-fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
+pub(crate) fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
     use crate::types::game_state::SettledDiscard;
 
     let mut continuous_reveals = None;
@@ -26145,7 +26221,7 @@ fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[Game
         }
     }
     state.settled_discards_this_way = Some(Box::new(
-        crate::types::game_state::SettledDiscardReceipt(results),
+        crate::types::game_state::SettledDiscardReceipt::new(results),
     ));
 }
 
@@ -26447,11 +26523,21 @@ pub(crate) fn publish_player_scope_clause_results(
     // `last_zone_changed_ids`.
     // CR 608.2c: see `clause_ledger_outcome` — observed moves publish, an empty
     // moving clause clears, a nonmoving clause preserves the earlier ledger.
-    state.last_zone_changed_ids =
-        match clause_ledger_outcome(&scoped_template.effect, scoped_events) {
-            ClauseLedgerOutcome::Publish(ids) => ids,
-            ClauseLedgerOutcome::Preserve => ledger_before_clause,
-        };
+    match clause_ledger_outcome(&scoped_template.effect, scoped_events) {
+        ClauseLedgerOutcome::Publish(ids) => {
+            state.last_zone_changed_ids = ids;
+            if is_discard_effect(&scoped_template.effect)
+                && scoped_template.context.discard_cause == DiscardCause::Effect
+            {
+                settle_discard_result(state, scoped_template.source_id, scoped_events);
+            } else {
+                state.supersede_discard_zone_change_ledger();
+            }
+        }
+        ClauseLedgerOutcome::Preserve => {
+            state.last_zone_changed_ids = ledger_before_clause;
+        }
+    }
     if next_sub_needs_tracked_set(outer) {
         publish_tracked_set_for_resolution(
             state,
@@ -27836,6 +27922,7 @@ fn perform_player_scope_sacrifices(
     });
     let events_after_sacrifice = events.len();
     state.last_zone_changed_ids = completion.zone_changed;
+    state.supersede_discard_zone_change_ledger();
 
     Ok(PlayerScopeSacrificePerformOutcome::Completed {
         events_before_sacrifice,
@@ -28942,8 +29029,10 @@ pub(crate) fn drain_pending_discard_batch(
     // marker pushed above guarantees `Some`.
     let mut window = std::mem::take(&mut batch.preceding_events);
     window.extend_from_slice(events);
-    if batch.effect_kind == EffectKind::DiscardCard && batch.cause == DiscardCause::Effect {
+    if is_discard_effect_kind(batch.effect_kind) && batch.cause == DiscardCause::Effect {
         settle_discard_result(state, batch.source_id, &window);
+    } else {
+        state.supersede_discard_zone_change_ledger();
     }
     install_previous_effect_counts_by_player(
         state,
@@ -34217,10 +34306,10 @@ fn resolve_chain_body(
     // discard accounting so controller-only "discard your hand, then draw that
     // many" chains (Tolarian Winds) stamp `last_effect_count`.
     let parent_events = &events[events_before..];
-    if progress == ResolutionProgress::Complete
-        && matches!(ability.effect, Effect::DiscardCard { .. })
-        && ability.context.discard_cause == DiscardCause::Effect
-    {
+    let settled_discard_here = progress == ResolutionProgress::Complete
+        && is_discard_effect(&ability.effect)
+        && ability.context.discard_cause == DiscardCause::Effect;
+    if settled_discard_here {
         settle_discard_result(state, ability.source_id, parent_events);
     }
     let counts_by_player = previous_effect_counts_by_player_from_events(
@@ -34312,6 +34401,9 @@ fn resolve_chain_body(
             && moved_object_step_keeps_ledger_for_this_way_head(ability))
     {
         state.last_zone_changed_ids = zone_changed_ids;
+        if !settled_discard_here {
+            state.supersede_discard_zone_change_ledger();
+        }
     }
     let linked_batch =
         linked_exile_batch_from_events(state, ability.source_id, &events[events_before..]);
@@ -38725,29 +38817,16 @@ fn evaluate_target_matches_filter(
     }
 }
 
-/// CR 608.2c: the number of objects the preceding instruction moved that match
-/// a "… this way" head (`AbilityCondition::ZoneChangedThisWay`). The single
-/// authority for "does this moved object match the head": the condition is met
-/// when the count is positive, and a reflexive created from that head reads the
-/// count as its "that many" (`reflexive_event_amount`).
-fn zone_changed_this_way_count(
+/// CR 608.2c: the objects in `state.last_zone_changed_ids` that match a
+/// "… this way" head (`AbilityCondition::ZoneChangedThisWay`). Shared between
+/// `zone_changed_this_way_count` and `reflexive_zone_change_damage_referent` so
+/// trigger creation and entering-permanent pinning read the same matching set.
+fn zone_changed_this_way_matching_ids(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
     destination: &Option<Zone>,
-    arrival_controller: &Option<ControllerRef>,
-) -> usize {
-    if let Some(controller) = arrival_controller {
-        if ability.context.pending_forwarded_zone_result.is_some() {
-            return 0;
-        }
-        // CR 110.2: use the event's controller at entry.
-        let expected = arrival_guard_controller(state, ability, controller);
-        return battlefield_arrivals(ability)
-            .iter()
-            .filter(|arrival| Some(arrival.controller) == expected)
-            .count();
-    }
+) -> Vec<ObjectId> {
     // CR 603.10a + CR 608.2i: a cause-bound head ("sacrificed / destroyed /
     // exiled / returned / countered this way", no destination) names the
     // object the action was performed on, so it also answers as it last
@@ -38775,7 +38854,8 @@ fn zone_changed_this_way_count(
     state
         .last_zone_changed_ids
         .iter()
-        .filter(|&&id| {
+        .copied()
+        .filter(|&id| {
             (crate::game::filter::matches_target_filter(state, id, filter, &ctx)
                 || (reads_departure
                     && state.objects.get(&id).is_some_and(|obj| {
@@ -38802,7 +38882,49 @@ fn zone_changed_this_way_count(
                     state.objects.get(&id).is_some_and(|obj| obj.zone == zone)
                 })
         })
-        .count()
+        .collect()
+}
+
+/// CR 608.2c: the number of objects the preceding instruction moved that match
+/// a "… this way" head (`AbilityCondition::ZoneChangedThisWay`). The single
+/// authority for "does this moved object match the head": the condition is met
+/// when the count is positive, and a reflexive created from that head reads the
+/// count as its "that many" (`reflexive_event_amount`).
+fn zone_changed_this_way_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    destination: &Option<Zone>,
+    arrival_controller: &Option<ControllerRef>,
+) -> usize {
+    if let Some(controller) = arrival_controller {
+        if ability.context.pending_forwarded_zone_result.is_some() {
+            return 0;
+        }
+        // CR 110.2: use the event's controller at entry.
+        let expected = arrival_guard_controller(state, ability, controller);
+        return battlefield_arrivals(ability)
+            .iter()
+            .filter(|arrival| Some(arrival.controller) == expected)
+            .count();
+    }
+    // CR 701.9a + CR 701.9c + CR 608.2c: When the current zone-change ledger
+    // belongs to a settled discard instruction, evaluate characteristics via
+    // the visibility-aware discard receipt so a hidden Library of Leng discard
+    // does not leak undefined characteristics into a filtered gate.
+    if destination.is_none() {
+        if let Some(receipt) = state
+            .settled_discards_this_way
+            .as_deref()
+            .filter(|receipt| {
+                receipt.ledger_binding == crate::types::game_state::DiscardLedgerBinding::Current
+            })
+        {
+            let ctx = crate::game::filter::FilterContext::from_ability(ability);
+            return crate::game::filter::count_settled_discards(state, receipt, filter, &ctx);
+        }
+    }
+    zone_changed_this_way_matching_ids(state, ability, filter, destination).len()
 }
 
 /// CR 603.12 + CR 608.2c + CR 608.2i: the count of a reflexive's zone-change
@@ -87879,5 +88001,291 @@ mod counter_removal_result_tests {
             crate::game::quantity::resolve_quantity_with_targets(&state, &amount, &reader),
             3
         );
+    }
+}
+
+#[cfg(test)]
+mod discard_ledger_binding_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{
+        AbilityCondition, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef, ThisWayCause,
+        TypeFilter, TypedFilter,
+    };
+    use crate::types::card_type::CoreType;
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::DiscardLedgerBinding;
+    use crate::types::identifiers::CardId;
+
+    fn add_hand_card(
+        state: &mut GameState,
+        owner: PlayerId,
+        name: &str,
+        core_type: CoreType,
+    ) -> ObjectId {
+        let card_id = CardId(state.next_object_id);
+        let id = create_object(state, card_id, owner, name.to_string(), Zone::Hand);
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(core_type);
+        id
+    }
+
+    fn nonland_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Non(Box::new(TypeFilter::Land))],
+            ..TypedFilter::default()
+        })
+    }
+
+    fn exile_battlefield_ability(
+        source: ObjectId,
+        controller: PlayerId,
+        target_id: ObjectId,
+    ) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile,
+                target: TargetFilter::Any,
+                owner_library: false,
+                library_shuffle: Default::default(),
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: Vec::new(),
+                conditional_enter_with_counters: Vec::new(),
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![TargetRef::Object(target_id)],
+            source,
+            controller,
+        )
+    }
+
+    #[test]
+    fn superseded_discard_receipt_blocks_stale_zone_change_gate_while_preserving_resolution_readers(
+    ) {
+        let mut state = GameState::new_two_player(1);
+        let p0 = PlayerId(0);
+        let source = ObjectId(100);
+        let discarded_nonland = add_hand_card(&mut state, p0, "Murder", CoreType::Instant);
+        let land_to_exile = add_hand_card(&mut state, p0, "Forest", CoreType::Land);
+        let nonland_to_exile = add_hand_card(&mut state, p0, "Shock", CoreType::Instant);
+
+        // Step 1: discard a nonland card publicly.
+        let discard = ResolvedAbility::new(
+            Effect::DiscardCard {
+                count: 1,
+                target: TargetFilter::Controller,
+            },
+            vec![TargetRef::Object(discarded_nonland)],
+            source,
+            p0,
+        );
+        // Temporarily keep only the nonland card in hand so DiscardCard resolves synchronously.
+        state.objects.get_mut(&land_to_exile).unwrap().zone = Zone::Battlefield;
+        state.players[0].hand.retain(|&id| id == discarded_nonland);
+        state.battlefield.push_back(land_to_exile);
+        state.objects.get_mut(&nonland_to_exile).unwrap().zone = Zone::Battlefield;
+        state.battlefield.push_back(nonland_to_exile);
+
+        let mut events = Vec::new();
+        resolve_ability_chain(&mut state, &discard, &mut events, 0).expect("discard resolves");
+        assert_eq!(
+            state.objects[&discarded_nonland].zone,
+            Zone::Graveyard,
+            "reach guard: nonland card was publicly discarded"
+        );
+        assert_eq!(
+            state
+                .settled_discards_this_way
+                .as_deref()
+                .map(|r| (r.len(), r.ledger_binding)),
+            Some((1, DiscardLedgerBinding::Current)),
+            "settled discard receipt must be Current immediately after DiscardCard"
+        );
+
+        let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, p0);
+        let nonland_gate = AbilityCondition::ZoneChangedThisWay {
+            filter: nonland_filter(),
+            destination: None,
+            arrival_controller: None,
+        };
+        let discarded_nonland_count = QuantityExpr::Ref {
+            qty: QuantityRef::FilteredTrackedSetSize {
+                filter: Box::new(nonland_filter()),
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            },
+        };
+        assert!(
+            evaluate_condition(&nonland_gate, &state, &reader),
+            "reach guard: ZoneChangedThisWay sees the Current nonland discard"
+        );
+
+        // Step 2: exile a land — overwrites `last_zone_changed_ids` and supersedes ledger binding.
+        let exile_land = exile_battlefield_ability(source, p0, land_to_exile);
+        resolve_ability_chain(&mut state, &exile_land, &mut events, 1).expect("exile land");
+        assert_eq!(state.objects[&land_to_exile].zone, Zone::Exile);
+        assert_eq!(
+            state
+                .settled_discards_this_way
+                .as_deref()
+                .map(|r| (r.len(), r.ledger_binding)),
+            Some((1, DiscardLedgerBinding::Superseded)),
+            "intervening exile must supersede ledger_binding without wiping the discard receipt"
+        );
+
+        // Step 3: ZoneChangedThisWay must ignore the Superseded receipt and read the exiled land (false),
+        // while resolution-scoped discard readers (Mog-class) still read the receipt!
+        assert!(
+            !evaluate_condition(&nonland_gate, &state, &reader),
+            "ZoneChangedThisWay must not read a Superseded discard receipt after exiling a land"
+        );
+        assert_eq!(
+            crate::game::quantity::resolve_quantity_with_targets(
+                &state,
+                &discarded_nonland_count,
+                &reader
+            ),
+            1,
+            "FilteredTrackedSetSize(Discarded) must remain resolution-scoped across intervening moves"
+        );
+        assert!(
+            crate::game::players::performed_action_this_way(
+                &state,
+                p0,
+                PlayerActionKind::Discard
+            ),
+            "performed_action_this_way(Discard) must remain resolution-scoped across intervening moves"
+        );
+
+        // Paired positive: exiling a nonland satisfies ZoneChangedThisWay via last_zone_changed_ids.
+        let exile_nonland = exile_battlefield_ability(source, p0, nonland_to_exile);
+        resolve_ability_chain(&mut state, &exile_nonland, &mut events, 1).expect("exile nonland");
+        assert!(
+            evaluate_condition(&nonland_gate, &state, &reader),
+            "paired positive: ZoneChangedThisWay matches the newly exiled nonland"
+        );
+
+        // Clear frame bookkeeping wipes `settled_discards_this_way` completely.
+        crate::game::engine::clear_frame_bookkeeping(&mut state);
+        assert_eq!(state.settled_discards_this_way, None);
+    }
+
+    #[test]
+    fn intervening_draw_before_this_way_head_preserves_current_discard_ledger_binding() {
+        let mut state = GameState::new_two_player(1);
+        let p0 = PlayerId(0);
+        let source = ObjectId(200);
+        let discarded_nonland = add_hand_card(&mut state, p0, "Murder", CoreType::Instant);
+        let library_card_id = CardId(state.next_object_id);
+        let library_card = create_object(
+            &mut state,
+            library_card_id,
+            p0,
+            "Plains".to_string(),
+            Zone::Library,
+        );
+        state
+            .objects
+            .get_mut(&library_card)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+
+        let nonland_gate = AbilityCondition::ZoneChangedThisWay {
+            filter: nonland_filter(),
+            destination: None,
+            arrival_controller: None,
+        };
+        let land_gate = AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Land],
+                ..TypedFilter::default()
+            }),
+            destination: None,
+            arrival_controller: None,
+        };
+        let mut skipped_land_follower = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 5 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            p0,
+        );
+        skipped_land_follower.condition = Some(land_gate);
+
+        let mut follower = ResolvedAbility::new(
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            p0,
+        );
+        follower.condition = Some(nonland_gate.clone());
+        follower.sub_ability = Some(Box::new(skipped_land_follower));
+
+        let mut draw = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            p0,
+        );
+        draw.sub_ability = Some(Box::new(follower));
+
+        let mut discard = ResolvedAbility::new(
+            Effect::DiscardCard {
+                count: 1,
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source,
+            p0,
+        );
+        discard.sub_ability = Some(Box::new(draw));
+
+        let life_before = state.players[0].life;
+        let mut events = Vec::new();
+        resolve_ability_chain(&mut state, &discard, &mut events, 0)
+            .expect("discard -> draw -> this_way head resolves");
+        assert_eq!(state.objects[&discarded_nonland].zone, Zone::Graveyard);
+        assert_eq!(
+            state.objects[&library_card].zone,
+            Zone::Hand,
+            "reach guard: intervening Draw actually drew the library card"
+        );
+        assert_eq!(
+            state.players[0].life,
+            life_before + 3,
+            "nonland ZoneChangedThisWay follower must fire (+3) and land follower must not misfire on the drawn Plains"
+        );
+        assert_eq!(
+            state
+                .settled_discards_this_way
+                .as_deref()
+                .map(|r| r.ledger_binding),
+            Some(DiscardLedgerBinding::Current),
+            "intervening Draw directly before a ZoneChangedThisWay head must keep Current binding"
+        );
+        let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, p0);
+        assert!(evaluate_condition(&nonland_gate, &state, &reader));
     }
 }

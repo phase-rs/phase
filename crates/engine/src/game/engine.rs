@@ -7392,6 +7392,7 @@ pub(crate) fn clear_frame_bookkeeping(s: &mut GameState) {
     s.last_created_token_ids.clear();
     s.last_revealed_ids.clear();
     s.last_zone_changed_ids.clear();
+    s.settled_discards_this_way = None;
     s.exile_rider_countered_ids.clear();
     // apply() resets these at the start of every player action, so a frame is compared as the
     // next player action starts from it.

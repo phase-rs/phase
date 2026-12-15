@@ -33268,10 +33268,39 @@ fn rebind_object_scope_amount(
     }
 }
 
+/// CR 120.2b + CR 608.2c: Recognize an anaphoric object subject on a damage
+/// clause ("it deals ...", "that creature deals ..."), distinct from a
+/// self-named source ("~ deals ...", "this creature deals ...").
+fn has_anaphoric_damage_subject(lower: &str) -> bool {
+    preceded(
+        opt(tag::<_, _, OracleError<'_>>("then ")),
+        preceded(
+            alt((
+                tag("it"),
+                preceded(
+                    tag("that "),
+                    alt((
+                        tag("creature"),
+                        tag("permanent"),
+                        tag("artifact"),
+                        tag("enchantment"),
+                        tag("planeswalker"),
+                        tag("card"),
+                    )),
+                ),
+            )),
+            tag(" deals "),
+        ),
+    )
+    .parse(lower)
+    .is_ok()
+}
+
 /// CR 603.6 + CR 608.2k + CR 208.1: Restore a reflexive zone-change trigger
 /// body's per-object anaphor ("it deals damage equal to its power") from the
 /// `ObjectScope::Source` the bare-pronoun subject-stamping pass produced back to
-/// `ObjectScope::Anaphoric`.
+/// `ObjectScope::Anaphoric`, and bind an anaphoric damage-dealer subject on a
+/// single-occurrence battlefield-entry reflexive to `DamageSource::Referent`.
 ///
 /// In "When a creature is put onto the battlefield this way, it deals damage
 /// equal to its power …" (Vivien's Invocation), the body's "it"/"its" is the
@@ -33283,17 +33312,58 @@ fn rebind_object_scope_amount(
 /// classifies a bare "it" with no `ctx.subject` as `SelfRef`, so the
 /// subject-injection pass (`inject_subject_target`) rebinds "its power" to
 /// `Power{Source}` — reading the spell, power 0. `Anaphoric` is the correct
-/// scope: the runtime resolves it through the trigger-event-source slot
-/// (`game/quantity.rs` `object_id_for_scope(EventSource)`) to the entering
-/// creature's current power (CR 208.1: power is a modifiable characteristic).
+/// scope: the runtime pins it (and `DamageSource::Referent`) to the entering
+/// permanent when materializing the reflexive trigger (CR 208.1: power is a
+/// modifiable characteristic; CR 120.2b: the spell or ability specifies which
+/// object deals the damage).
 ///
 /// Gated to a `ZoneChangedThisWay` condition so only the reflexive-trigger body
 /// pronoun is touched; a true self-reference ("~ deals damage equal to its
 /// power") never carries this condition and keeps its `Source` scope. Mirrors
 /// the one-sided-fight `Source → Anaphoric` coercion (`rebind_object_scope_amount`).
-fn restore_this_way_trigger_anaphor(effect: &mut Effect) {
+fn restore_this_way_trigger_anaphor(
+    effect: &mut Effect,
+    condition: &AbilityCondition,
+    head: Option<crate::parser::oracle_nom::condition::ThisWayHead>,
+    lower: &str,
+) {
     match effect {
-        Effect::DealDamage { amount, .. } | Effect::DamageEachPlayer { amount, .. } => {
+        Effect::DealDamage {
+            amount,
+            damage_source,
+            ..
+        } => {
+            rebind_object_scope_amount(
+                amount,
+                ObjectScope::Source,
+                ObjectScope::Anaphoric,
+                SourceRefRebind::AllObjectRefs,
+            );
+            // CR 120.2b + CR 603.12 + CR 608.2c: When a single-occurrence
+            // battlefield-entry reflexive trigger names the entering object as
+            // the damage dealer ("When a creature is put onto the battlefield
+            // this way, it deals damage ..."), bind `damage_source` to the
+            // reflexive referent rather than the resolving spell or ability.
+            let enters_battlefield_referent = condition.has_when_you_do_marker()
+                && head.is_some_and(|h| {
+                    h.occurrence == crate::parser::oracle_nom::condition::ThisWayOccurrence::Single
+                })
+                && matches!(
+                    condition.zone_changed_this_way_head(),
+                    Some(AbilityCondition::ZoneChangedThisWay {
+                        filter,
+                        destination: Some(Zone::Battlefield),
+                        ..
+                    }) if !matches!(filter, TargetFilter::SelfRef)
+                );
+            if enters_battlefield_referent
+                && damage_source.is_none()
+                && has_anaphoric_damage_subject(lower)
+            {
+                *damage_source = Some(DamageSource::Referent { object: None });
+            }
+        }
+        Effect::DamageEachPlayer { amount, .. } => {
             rebind_object_scope_amount(
                 amount,
                 ObjectScope::Source,
@@ -59806,7 +59876,7 @@ fn parse_effect_chain_ir_body(
                 None => AbilityCondition::HasObjectTarget,
             });
         }
-        let (clause, mut multi_target) = lift_untargeted_declared_slot_destroy(
+        let (clause, multi_target) = lift_untargeted_declared_slot_destroy(
             clause,
             multi_target,
             &text_no_qty.to_ascii_lowercase(),
@@ -61988,12 +62058,15 @@ fn parse_effect_chain_ir_body(
             // trigger-event-source slot. Gated to `ZoneChangedThisWay` so a true
             // self-reference clause is untouched. A "When … this way" head reaches
             // here as the reflexive creation gate carrying that zone change.
-            if condition
-                .as_ref()
-                .and_then(AbilityCondition::zone_changed_this_way_head)
-                .is_some()
-            {
-                restore_this_way_trigger_anaphor(&mut clause.effect);
+            if let Some(cond) = condition.as_ref() {
+                if cond.zone_changed_this_way_head().is_some() {
+                    restore_this_way_trigger_anaphor(
+                        &mut clause.effect,
+                        cond,
+                        zone_change_head,
+                        &text_lower,
+                    );
+                }
             }
             // CR 603.12 + CR 608.2c: a "When <zone change> this way" reflexive is
             // supported only when its gate reads the instruction that performed the
@@ -62008,36 +62081,6 @@ fn parse_effect_chain_ir_body(
             ) {
                 unimplemented_clause(&mut builder, gap, normalized_text, chunk.boundary_after);
                 continue 'chunks;
-            }
-
-            // CR 603.12 + CR 608.2c: a filtered discard reflexive counts only
-            // the discarded members named by its "this way" gate, not every
-            // card in a wider discard instruction (Seasoned Cryomancer).
-            let filtered_discard_count = condition
-                .as_ref()
-                .and_then(AbilityCondition::zone_changed_this_way_head)
-                .and_then(|gate| {
-                    let AbilityCondition::ZoneChangedThisWay { filter, .. } = gate else {
-                        return None;
-                    };
-                    (!matches!(filter, TargetFilter::Any)
-                        && zone_change_head.is_some_and(|head| {
-                            matches!(
-                                head.verb,
-                                crate::parser::oracle_nom::condition::ThisWayVerb::Discard
-                            )
-                        }))
-                    .then(|| QuantityRef::FilteredTrackedSetSize {
-                        filter: Box::new(filter.clone()),
-                        caused_by: Some(ThisWayCause::Discarded),
-                        destination: None,
-                    })
-                });
-            if let (Some(spec), Some(count)) = (multi_target.as_mut(), filtered_discard_count) {
-                spec.min.rebind_event_context_amount(&count);
-                if let Some(max) = spec.max.as_mut() {
-                    max.rebind_event_context_amount(&count);
-                }
             }
 
             // CR 614.1a + CR 614.6: LAST RESORT for an "instead" override whose

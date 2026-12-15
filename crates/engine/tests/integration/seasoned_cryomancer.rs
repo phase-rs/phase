@@ -3,11 +3,13 @@
 //! cards matching its head and taps up to that many target creatures; the
 //! later "each of them" rider puts a stun counter on each tapped target.
 
+use std::collections::HashSet;
+
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -15,9 +17,15 @@ use engine::types::zones::Zone;
 /// Seasoned Cryomancer, verbatim from MTGJSON.
 const ORACLE: &str = "When this creature enters, draw two cards, then discard two cards. When you discard one or more nonland cards this way, tap up to that many target creatures and put a stun counter on each of them.\n{3}{U}{U}, Exile this card from your graveyard: Draw two cards.";
 
+/// Library of Leng, verbatim from Scryfall.
+const LIBRARY_OF_LENG_ORACLE: &str = "You have no maximum hand size.\n\
+If an effect causes you to discard a card, discard it, but you may put it on top of your library instead of into your graveyard.";
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Drive {
     discard_prompts: usize,
+    replacement_prompts: usize,
+    reflexive_on_stack: usize,
     target_prompts: usize,
     target_slot_counts: Vec<usize>,
 }
@@ -31,11 +39,41 @@ fn resolve_cryomancer(
     targets: &[Option<ObjectId>],
     expected_target_slots: Option<usize>,
 ) -> Drive {
+    resolve_cryomancer_with_leng(
+        runner,
+        source,
+        discards,
+        &[],
+        targets,
+        expected_target_slots,
+    )
+}
+
+fn resolve_cryomancer_with_leng(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    discards: &[ObjectId],
+    leng_decisions: &[bool],
+    targets: &[Option<ObjectId>],
+    expected_target_slots: Option<usize>,
+) -> Drive {
     let mut cast = runner.cast(source).commit();
     let mut out = Drive::default();
     let mut saw_discard = false;
+    let mut seen_reflexives = HashSet::new();
 
     for _ in 0..64 {
+        if saw_discard {
+            for entry in &cast.state().stack {
+                if matches!(
+                    entry.kind,
+                    StackEntryKind::TriggeredAbility { source_id, .. } if source_id == source
+                ) && seen_reflexives.insert(entry.id)
+                {
+                    out.reflexive_on_stack += 1;
+                }
+            }
+        }
         if saw_discard
             && cast.state().stack.is_empty()
             && matches!(cast.state().waiting_for, WaitingFor::Priority { .. })
@@ -69,6 +107,21 @@ fn resolve_cryomancer(
                 .expect("choosing the two discarded cards must succeed");
                 saw_discard = true;
                 out.discard_prompts += 1;
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let apply_replacement = leng_decisions
+                    .get(out.replacement_prompts)
+                    .copied()
+                    .expect(
+                    "unexpected ReplacementChoice without a configured Library of Leng decision",
+                );
+                out.replacement_prompts += 1;
+                let index = candidates
+                    .iter()
+                    .position(|candidate| (candidate.description == "Decline") != apply_replacement)
+                    .expect("matching Library of Leng replacement choice candidate");
+                cast.act(GameAction::ChooseReplacement { index })
+                    .expect("answering Library of Leng replacement must succeed");
             }
             WaitingFor::TriggerTargetSelection {
                 player,
@@ -205,6 +258,7 @@ fn seasoned_cryomancer_taps_up_to_two_creatures_for_two_nonland_discards() {
         &[Some(own_target), Some(opponent_target)],
         Some(2),
     );
+    assert_eq!(drive.reflexive_on_stack, 1);
     assert_eq!(drive.target_slot_counts, vec![2]);
 
     let state = runner.state();
@@ -239,6 +293,7 @@ fn seasoned_cryomancer_counts_only_nonland_cards_discarded_this_way() {
         &[Some(own_target)],
         Some(1),
     );
+    assert_eq!(drive.reflexive_on_stack, 1);
     assert_eq!(drive.target_slot_counts, vec![1]);
 
     let state = runner.state();
@@ -272,6 +327,7 @@ fn seasoned_cryomancer_discarding_only_lands_creates_no_reflexive_trigger() {
 
     let discards = [land_one, land_two];
     let drive = resolve_cryomancer(&mut runner, source, &discards, &[], None);
+    assert_eq!(drive.reflexive_on_stack, 0);
     assert_eq!(drive.target_prompts, 0);
 
     let state = runner.state();
@@ -298,9 +354,69 @@ fn seasoned_cryomancer_may_target_fewer_than_that_many_creatures() {
         &[Some(own_target)],
         Some(2),
     );
+    assert_eq!(drive.reflexive_on_stack, 1);
     assert_eq!(drive.target_slot_counts, vec![2]);
 
     let state = runner.state();
+    assert!(state.objects[&own_target].tapped);
+    assert_eq!(stun_count(&runner, own_target), 1);
+    assert!(!state.objects[&opponent_target].tapped);
+    assert_eq!(stun_count(&runner, opponent_target), 0);
+    assert!(!state.objects[&untouched].tapped);
+    assert_eq!(stun_count(&runner, untouched), 0);
+}
+
+#[test]
+fn seasoned_cryomancer_two_hidden_library_of_leng_discards_create_no_reflexive_trigger() {
+    // CR 701.9c + CR 603.12: both discarded nonland cards are put on top of the
+    // hidden library via Library of Leng without being revealed, so their
+    // characteristics are undefined and the nonland reflexive must not trigger.
+    let (mut scenario, source, hand_cards, _kept_land, own_target, opponent_target, untouched) =
+        board(&["Nonland One", "Nonland Two"], true);
+    scenario.add_artifact_from_oracle(P0, "Library of Leng", LIBRARY_OF_LENG_ORACLE);
+    let mut runner = scenario.build();
+
+    let drive =
+        resolve_cryomancer_with_leng(&mut runner, source, &hand_cards, &[true, true], &[], None);
+    assert_eq!(drive.replacement_prompts, 2);
+    assert_eq!(drive.reflexive_on_stack, 0);
+    assert_eq!(drive.target_prompts, 0);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&hand_cards[0]].zone, Zone::Library);
+    assert_eq!(state.objects[&hand_cards[1]].zone, Zone::Library);
+    for creature in [own_target, opponent_target, untouched] {
+        assert!(!state.objects[&creature].tapped);
+        assert_eq!(stun_count(&runner, creature), 0);
+    }
+}
+
+#[test]
+fn seasoned_cryomancer_one_public_and_one_hidden_nonland_offers_one_target_slot() {
+    // CR 701.9c + Library of Leng 2004-10-04 ruling: Library of Leng decides per
+    // discarded card. Redirecting the first nonland to the hidden library and
+    // letting the second go publicly to the graveyard yields exactly 1 known
+    // nonland discard, so the reflexive offers 1 target slot (not 2).
+    let (mut scenario, source, hand_cards, _kept_land, own_target, opponent_target, untouched) =
+        board(&["Nonland Hidden", "Nonland Public"], true);
+    scenario.add_artifact_from_oracle(P0, "Library of Leng", LIBRARY_OF_LENG_ORACLE);
+    let mut runner = scenario.build();
+
+    let drive = resolve_cryomancer_with_leng(
+        &mut runner,
+        source,
+        &hand_cards,
+        &[true, false],
+        &[Some(own_target)],
+        Some(1),
+    );
+    assert_eq!(drive.replacement_prompts, 2);
+    assert_eq!(drive.reflexive_on_stack, 1);
+    assert_eq!(drive.target_slot_counts, vec![1]);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&hand_cards[0]].zone, Zone::Library);
+    assert_eq!(state.objects[&hand_cards[1]].zone, Zone::Graveyard);
     assert!(state.objects[&own_target].tapped);
     assert_eq!(stun_count(&runner, own_target), 1);
     assert!(!state.objects[&opponent_target].tapped);

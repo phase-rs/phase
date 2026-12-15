@@ -7605,6 +7605,31 @@ pub fn matches_target_filter_on_zone_change_record(
     )
 }
 
+/// CR 701.9a + CR 701.9c: Count settled discards matching `filter`.
+///
+/// An unconstrained card filter (`Any` or bare `TypedFilter::card()`) checks no
+/// characteristics, so every settled discard counts — including a card
+/// redirected to a hidden zone without being revealed (e.g. Library of Leng).
+/// Any characteristic-bearing filter skips hidden discards (`public_departure:
+/// None`) because CR 701.9c leaves their characteristics undefined.
+pub(crate) fn count_settled_discards(
+    state: &GameState,
+    results: &[crate::types::game_state::SettledDiscard],
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> usize {
+    if matches!(filter, TargetFilter::Any)
+        || *filter == TargetFilter::Typed(crate::types::ability::TypedFilter::card())
+    {
+        return results.len();
+    }
+    results
+        .iter()
+        .filter_map(|result| result.public_departure.as_deref())
+        .filter(|record| matches_target_filter_on_zone_change_record(state, record, filter, ctx))
+        .count()
+}
+
 /// Like [`matches_target_filter_on_zone_change_record`], but the player axis reads the record as
 /// a resident of `licensed`, the zone the caller's own text names (CR 603.10a for a graveyard,
 /// CR 400.1 as the format modifies it for a library).

@@ -71846,36 +71846,15 @@ fn seasoned_cryomancer_reflexive_counts_nonland_discards_and_keeps_its_target_se
             .any(|filter| matches!(filter, TypeFilter::Creature)),
         "tap must announce target creatures: {tap_target:?}"
     );
-    let Some(MultiTargetSpec {
-        min,
-        max:
-            Some(QuantityExpr::Ref {
-                qty:
-                    QuantityRef::FilteredTrackedSetSize {
-                        filter,
-                        caused_by,
-                        destination,
-                    },
+    assert_eq!(
+        reflexive.multi_target.as_ref(),
+        Some(&MultiTargetSpec {
+            min: QuantityExpr::Fixed { value: 0 },
+            max: Some(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
             }),
-    }) = reflexive.multi_target.as_ref()
-    else {
-        panic!(
-            "expected an up-to filtered tracked-set target count, got {:?}",
-            reflexive.multi_target
-        );
-    };
-    assert_eq!(*min, QuantityExpr::Fixed { value: 0 });
-    assert_eq!(*caused_by, Some(ThisWayCause::Discarded));
-    assert_eq!(*destination, None);
-    let TargetFilter::Typed(count_filter) = filter.as_ref() else {
-        panic!("expected the count filter to be typed, got {filter:?}");
-    };
-    assert!(
-        count_filter
-            .type_filters
-            .iter()
-            .any(|filter| matches!(filter, TypeFilter::Non(inner) if **inner == TypeFilter::Land)),
-        "the count must filter to nonland cards: {count_filter:?}"
+        }),
+        "expected an up-to EventContextAmount target count bound by the reflexive event count"
     );
 
     // CR 608.2c: "each of them" is the creatures this reflexive tapped.
