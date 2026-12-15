@@ -1394,6 +1394,16 @@ mod tests {
             ObjectId(100),
             PlayerId(0),
         );
+        // The first row is the printed whole-pile shape: Index, "Look at the
+        // top five cards of your library, then put them back in any order",
+        // which `dig_choice_mode.rs` also casts through the production path.
+        // The other rows are synthetic on purpose. No printed card pairs a
+        // whole-pile keep with a type filter, an "up to" keep or a total
+        // mana value budget, so each row adds exactly one of those to Index's
+        // shape to pin one guard in `dig_choice_mode`. A filtered or optional
+        // pile can leave a card unkept, and a budget can reject the full set,
+        // so none of them may skip the selection. Removing any one guard
+        // turns its row into `ReorderAllToLibraryTop` and fails it.
         for (filter_value, optional, budget, expected) in [
             (
                 TargetFilter::Any,

@@ -152,15 +152,15 @@ fn elemental_augury_reorders_the_opponents_library() {
 }
 
 #[test]
-fn impulse_prompts_for_one_card_to_keep() {
+fn strategic_planning_prompts_for_one_card_to_keep() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let impulse = scenario
+    let planning = scenario
         .add_spell_to_hand_from_oracle(
             P0,
-            "Impulse",
-            true,
-            "Look at the top four cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order.",
+            "Strategic Planning",
+            false,
+            "Look at the top three cards of your library. Put one of them into your hand and the rest into your graveyard.",
         )
         .with_mana_cost(blue_cost(1))
         .id();
@@ -168,7 +168,7 @@ fn impulse_prompts_for_one_card_to_keep() {
     let original = library(&mut runner, P0);
     fund_cast(&mut runner, 2);
 
-    runner.cast(impulse).resolve();
+    runner.cast(planning).resolve();
     let WaitingFor::DigChoice {
         cards,
         mode,
@@ -176,29 +176,24 @@ fn impulse_prompts_for_one_card_to_keep() {
         ..
     } = &runner.state().waiting_for
     else {
-        panic!("expected Impulse to offer a keep choice");
+        panic!("expected Strategic Planning to offer a keep choice");
     };
     assert_eq!(*mode, DigChoiceMode::Select);
     assert_eq!(*keep_count, 1);
-    assert_eq!(cards, &original[..4]);
+    assert_eq!(cards, &original[..3]);
     runner
         .act(GameAction::SelectCards {
-            cards: vec![original[2]],
+            cards: vec![original[1]],
         })
         .expect("the selected card should be kept");
-    assert_eq!(runner.state().objects[&original[2]].zone, Zone::Hand);
 
-    // CR 608.2c: the selection resolves the rest of the instruction too: the
-    // three other cards end up on the bottom and the controller gets priority.
-    let library = &runner.state().players[0].library;
-    let mut bottom: Vec<_> = library.iter().skip(library.len() - 3).copied().collect();
-    bottom.sort();
-    let mut rest = vec![original[0], original[1], original[3]];
-    rest.sort();
-    assert_eq!(bottom, rest);
-    assert!(runner.state().stack.is_empty());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    // CR 608.2c: the keep is the last choice the instruction leaves open, so
+    // the kept card is in hand, the other two are in the graveyard, and the
+    // controller has priority again.
+    let state = runner.state();
+    assert_eq!(state.objects[&original[1]].zone, Zone::Hand);
+    assert_eq!(state.objects[&original[0]].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&original[2]].zone, Zone::Graveyard);
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
