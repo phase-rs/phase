@@ -711,6 +711,142 @@ fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
     }
 }
 
+/// CR 614.6 + CR 603.10: answering the Ghoul's infect prompt must not let it
+/// observe damage before Dralnu's sacrifice, even when the next creature pauses.
+#[test]
+fn embermage_infect_triggers_nested_ghoul_only_when_dralnu_spares_it() {
+    use engine::types::ability::TargetRef;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::ReplacementChoiceKind;
+    use engine::types::mana::parse_mtgjson_mana_cost;
+
+    const EMBERMAGE: &str = "Radiance — {T}: This creature deals 1 damage to target creature and each other creature that shares a color with it.";
+    const STRIKE: &str = "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)";
+
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Wojek Embermage", 1, 2, EMBERMAGE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"))
+        .id();
+    let strike = scenario
+        .add_spell_to_hand_from_oracle(P0, "Tainted Strike", true, STRIKE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
+        .id();
+    let ghoul = scenario.add_real_card(P1, "Nested Ghoul", Zone::Battlefield, db);
+    let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let snake = scenario.add_real_card(P1, "Winding Constrictor", Zone::Battlefield, db);
+    let season = scenario.add_real_card(P1, "Doubling Season", Zone::Battlefield, db);
+    let land = scenario.add_basic_land(P1, ManaColor::Black);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
+    let mut setup = scenario.build();
+    setup.cast(strike).target_object(source).resolve();
+    let activation = setup.activate(source, 0).target_object(ghoul).resolve();
+    let options = sacrifice_options(&setup, P1, 1);
+    assert!(options.contains(&ghoul) && options.contains(&land));
+
+    for (selected, expected) in [(land, 1), (ghoul, 0)] {
+        let mut runner = GameRunner::from_state(setup.state().clone());
+        let mut events = runner
+            .act(GameAction::SelectCards {
+                cards: vec![selected],
+            })
+            .unwrap()
+            .events;
+        // CR 120.4c + CR 616.1: P1 orders both placements while the sacrifice waits.
+        for recipient in [ghoul, snake] {
+            let state = runner.state();
+            assert_eq!(state.objects[&selected].zone, Zone::Battlefield);
+            let WaitingFor::ReplacementChoice {
+                player: P1,
+                kind: ReplacementChoiceKind::Order,
+                candidates,
+                ..
+            } = &state.waiting_for
+            else {
+                panic!(
+                    "expected counter order for {recipient:?}, got {:?}",
+                    state.waiting_for
+                );
+            };
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates.iter().any(|c| c.source_id == snake));
+            let index = candidates
+                .iter()
+                .position(|c| c.source_id == season)
+                .expect("Doubling Season");
+            events.extend(
+                runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            );
+        }
+
+        // CR 120.3d + CR 614.16 + CR 616.1f: each point becomes 1 × 2 + 1 counters.
+        let mut damage = Vec::new();
+        let mut counters = Vec::new();
+        for event in activation.events().iter().chain(&events) {
+            match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    ..
+                } => {
+                    assert_eq!((*source_id, *amount), (source, 1));
+                    damage.push(target);
+                }
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type,
+                    count,
+                    actor,
+                    ..
+                } => {
+                    assert_eq!(
+                        (counter_type, *count, *actor),
+                        (&CounterType::Minus1Minus1, 3, P0)
+                    );
+                    counters.push(*object_id);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((damage.len(), counters.len()), (2, 2));
+        let state = runner.state();
+        // CR 704.5f + CR 117.5: the spared Ghoul dies before its trigger stacks.
+        for id in [ghoul, snake] {
+            assert!(damage.contains(&&TargetRef::Object(id)) && counters.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        }
+        assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.stack.len(), expected, "sacrificed {selected:?}");
+        // CR 603.3a + CR 614.16: P1's single Ghoul trigger creates two tokens.
+        if selected == land {
+            let trigger = state.stack.back().expect("Nested Ghoul's damage trigger");
+            assert!(matches!(
+                trigger.kind,
+                StackEntryKind::TriggeredAbility { .. }
+            ));
+            assert_eq!((trigger.source_id, trigger.controller), (ghoul, P1));
+            runner.resolve_top();
+        }
+        assert_sacrificed_together(&runner, &[selected]);
+        let tokens = runner
+            .state()
+            .objects
+            .values()
+            .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.controller == P1);
+        assert_eq!(tokens.count(), 2 * expected);
+    }
+}
+
 /// CR 608.2f + CR 614.6 + CR 615.5: both Dralnu substitutions happen together
 /// before Swans draws cards for Killer's controller.
 #[test]

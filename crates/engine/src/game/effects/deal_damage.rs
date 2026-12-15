@@ -3394,6 +3394,35 @@ fn stage_split_gains_before_result(
     }
 }
 
+fn parked_delivery_batches(
+    state: &mut GameState,
+    owner: DamageDeliveryOwnerId,
+) -> impl Iterator<Item = &mut ParkedDamageBatch> {
+    state
+        .resolution_stack
+        .ability_continuations_from_top_mut()
+        .map(|pending| pending.chain.as_mut())
+        .filter(move |chain| chain.context.damage_delivery_owner == Some(owner))
+        .filter_map(|chain| chain.context.parked_damage_batch.as_deref_mut())
+}
+
+/// CR 120.4c + CR 614.6 + CR 603.10: the answer and its damage remainder
+/// run before the batch resumes. Move each local delivery into the batch in
+/// order, even on the last answer (the sacrifice itself may still pause).
+pub(crate) fn return_damage_result_events(
+    state: &mut GameState,
+    owner: Option<DamageDeliveryOwnerId>,
+    events: &mut Vec<GameEvent>,
+    start: usize,
+) {
+    let Some(owner) = owner else { return };
+    if let Some(pending) =
+        parked_delivery_batches(state, owner).find_map(|batch| batch.pending_rider_choices.as_mut())
+    {
+        pending.deferred_events.extend(events.drain(start..));
+    }
+}
+
 /// CR 616.1: return a staged LifeGain answer to its own noncombat batch.
 /// `answered` is the surviving gain's amount and the source it names (CR 120.3f
 /// + CR 702.15b), or `None` when the answer left no gain.
@@ -3404,19 +3433,8 @@ pub(crate) fn return_split_lifelink_answer(
     answered: Option<(u32, DamageResultSource)>,
 ) -> bool {
     let Some(owner) = owner else { return false };
-    let matching = state
-        .resolution_stack
-        .ability_continuations_from_top_mut()
-        .map(|pending| pending.chain.as_mut())
-        .filter(|chain| chain.context.damage_delivery_owner == Some(owner))
-        .filter_map(|chain| {
-            chain
-                .context
-                .parked_damage_batch
-                .as_mut()?
-                .lifelink
-                .as_mut()
-        })
+    let matching = parked_delivery_batches(state, owner)
+        .filter_map(|batch| batch.lifelink.as_mut())
         .find(|results| results.awaiting == Some(player));
     let Some(results) = matching else {
         return false;
