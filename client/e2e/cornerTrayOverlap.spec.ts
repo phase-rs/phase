@@ -779,7 +779,9 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
     parseFloat(getComputedStyle(document.querySelector("[data-game-board-column]")!).getPropertyValue("--corner-hand-reserve")));
   await expect.poll(reserve).toBe(0);
   await page.keyboard.press("Escape");
-  expect((await checkRowFit()).railOverlaps).toEqual([]);
+  expect((await checkRowFit()).railOverlapsAll).toEqual([]);
+  expect(await translation()).toEqual([-46, -65]);
+  expect(await reserve()).toBe(0);
   await page.keyboard.press("Control+Shift+L");
   await dragRail(46, 65);
   await expect.poll(translation).toEqual([0, 0]);

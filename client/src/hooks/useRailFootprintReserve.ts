@@ -311,8 +311,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
       const portrait = dock?.hasAttribute("data-portrait-dock");
-      // A portrait gap may run all the way to the commander or a collapsed zone.
-      const surfaces = portrait ? `[data-rail-yield] :is(${CARD_SURFACES})` : "[data-rail-yield] [data-permanent-card]";
+      // A portrait gap may run all the way to the commander or a collapsed
+      // zone. Count protruding expand buttons and the creature launcher
+      // individually so the gap between them stays available.
+      const surfaces = portrait
+        ? `[data-rail-yield] :is(${CARD_SURFACES}, [data-board-surface] button, [data-creature-overview] button)`
+        : "[data-rail-yield] [data-permanent-card]";
       const cards = Array.from(area.querySelectorAll(surfaces), (card) => card.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
       const under = () => drawn().flatMap((part) => cards

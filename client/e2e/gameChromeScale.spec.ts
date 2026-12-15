@@ -2700,39 +2700,76 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   await expectRailInDock(page);
 });
 
-test("a portrait HUD drag starts from the spot that clears the creature", async ({ page }) => {
+test("a portrait HUD leaves a protruding pile button uncovered", async ({ page }) => {
   await page.setViewportSize({ width: 700, height: 740 });
   await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", display: "art_crop", logPanelLastChoice: "open" });
-  const plate = page.locator("[data-player-hud-anchor]");
-  const hud = plate.locator("[data-flex-zone=playerHud]");
-  await expect(hud).toBeVisible();
-  await page.keyboard.press("Control+Shift+L");
-  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  const hud = page.locator("[data-player-hud-anchor] [data-flex-zone=playerHud]");
   await hud.scrollIntoViewIfNeeded();
-  await expect.poll(() => plate.evaluate((el) =>
+  await expect.poll(() => hud.evaluate((el) =>
     Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
-  await hud.hover({ trial: true });
-  const from = (await hud.boundingBox())!;
-  const x = from.x + from.width / 2;
-  const y = from.y + from.height / 2;
-  const dx = from.x > 300 ? -80 : 80;
-  const moved = async () => Math.round((await hud.boundingBox())!.x - from.x);
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + dx / 8, y, { steps: 4 });
-  await expect.poll(moved).toBe(dx / 8);
-  await page.mouse.up();
-  await expect.poll(moved).toBe(0);
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + dx, y, { steps: 14 });
-  await expect.poll(moved).toBe(dx);
-  await page.mouse.up();
-  await expect.poll(moved).toBe(dx);
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeHidden();
-  await expect.poll(moved).toBe(dx);
+  // Model a collapsed group just beyond the HUD with its expand button
+  // protruding into the chosen gap. Only the button intersects the HUD.
+  await hud.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const group = document.createElement("div");
+    group.dataset.boardSurface = "";
+    const button = document.createElement("button");
+    button.dataset.testid = "pile-expand";
+    button.style.cssText = `position:fixed;left:${rect.right - 12}px;top:${rect.top + 5}px;width:32px;height:32px`;
+    group.append(button);
+    group.style.cssText = "position:absolute;width:0;height:0";
+    document.querySelector("[data-rail-yield]")!.append(group);
+  });
+  const button = page.getByTestId("pile-expand");
+  await expect.poll(async () => {
+    const a = (await hud.boundingBox())!;
+    const b = (await button.boundingBox())!;
+    return Math.min(a.x + a.width, b.x + b.width) <= Math.max(a.x, b.x) ||
+      Math.min(a.y + a.height, b.y + b.height) <= Math.max(a.y, b.y);
+  }).toBe(true);
 });
+
+for (const drop of ["custom", "unadjusted centre"] as const) {
+  test(`a portrait HUD drag starts from the spot that clears the creature and stays at its ${drop}`, async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 740 });
+    await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", display: "art_crop", logPanelLastChoice: "open" });
+    const plate = page.locator("[data-player-hud-anchor]");
+    const hud = plate.locator("[data-flex-zone=playerHud]");
+    await expect(hud).toBeVisible();
+    await page.keyboard.press("Control+Shift+L");
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    await hud.scrollIntoViewIfNeeded();
+    await expect.poll(() => plate.evaluate((el) =>
+      Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
+    await hud.hover({ trial: true });
+    const from = (await hud.boundingBox())!;
+    const x = from.x + from.width / 2;
+    const y = from.y + from.height / 2;
+    const shift = await plate.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift")));
+    const dx = drop === "custom" ? (from.x > 300 ? -80 : 80) : Math.round(shift);
+    const moved = async () => Math.round((await hud.boundingBox())!.x - from.x);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y, { steps: 4 });
+    await expect.poll(moved).toBe(10);
+    await page.mouse.up();
+    await expect.poll(moved).toBe(0);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 14 });
+    await expect.poll(moved).toBe(dx);
+    await page.mouse.up();
+    await expect.poll(moved).toBe(dx);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeHidden();
+    await expect.poll(moved).toBe(dx);
+    if (drop === "unadjusted centre") {
+      const saved = await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud);
+      expect(saved).toMatchObject({ dx: 0, dy: 0, manualHome: true });
+    }
+  });
+}
 
 test("a docked first-run hint yields to opponent rows and returns across orientation changes", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1300 });
