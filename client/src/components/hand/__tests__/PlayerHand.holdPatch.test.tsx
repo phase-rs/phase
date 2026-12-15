@@ -376,7 +376,19 @@ describe("handHoldPatchGeometry", () => {
     try {
       const point = { x: 238, y: 584 };
       const patch = handHoldPatchGeometry(layer, point, card)!;
-      expect(100 + Number(patch.left) + Number(patch.width)).toBeGreaterThan(point.x);
+      // Test the painted polygon, not just its bounding rectangle. Count
+      // intersections of a ray to the right with each non-horizontal edge.
+      const vertices = String(patch.clipPath).slice("polygon(".length, -1).split(", ").map((pair) => {
+        const [x, y] = pair.split(" ").map(Number.parseFloat);
+        return { x: 100 + Number(patch.left) + x, y: 300 + Number(patch.top) + y };
+      });
+      const inside = (x: number, y: number) => vertices.filter((a, i) => {
+        const b = vertices[(i + 1) % vertices.length];
+        if ((a.y > y) === (b.y > y)) return false;
+        return x < a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+      }).length % 2 === 1;
+      expect(inside(point.x, point.y)).toBe(true);
+      expect(inside(185, 680)).toBe(false);
     } finally {
       hit.mockRestore();
     }
