@@ -153,7 +153,8 @@ vi.mock("../../services/gamePersistence", () => ({
   clearFullTerminalCleanupStrict: clearFullTerminalCleanup,
   clearGameStrict,
   loadFullTerminalCleanupStrict: loadFullTerminalCleanup,
-  loadGameStrict: vi.fn(async () => null),
+  loadGameStrict: loadGame,
+  loadP2PHostSessionStrict: loadP2PHostSession,
 }));
 
 vi.mock("../../audio/AudioManager", () => ({
@@ -248,8 +249,8 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(),
-  loadGame,
-  loadP2PHostSession,
+  loadGame: (id: string) => loadGame(id).catch(() => null),
+  loadP2PHostSession: (id: string) => loadP2PHostSession(id).catch(() => null),
   nextGameSessionGeneration: vi.fn(),
   saveActiveGame: vi.fn(),
   useGameStore,
@@ -561,6 +562,23 @@ describe("GameProvider P2P host lifecycle", () => {
         mounted.unmount();
       }
     }
+  });
+
+  it.each(["metadata", "checkpoint"])("preserves a WASM host when a %s read fails", async (record) => {
+    const reader = record === "metadata" ? loadP2PHostSession : loadGame;
+    reader.mockRejectedValueOnce(new Error("storage unavailable"));
+    const event = vi.fn();
+    const mount = () => render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={event}><div /></GameProvider>);
+    const failed = mount();
+    await waitFor(() => expect(event).toHaveBeenCalledWith({ type: "error", message: "storage unavailable" }));
+    expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(hostRoom).not.toHaveBeenCalled();
+    failed.unmount();
+    mount();
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(clearGameStrict).not.toHaveBeenCalled();
   });
 
   it("reconnects a native host even when the browser checkpoint lock would be refused", async () => {
