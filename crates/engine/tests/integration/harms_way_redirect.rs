@@ -3697,6 +3697,116 @@ mod finite_allocation {
         assert_eq!(placements, [(protected, CounterType::Plus1Plus1, 3, P0)]);
     }
 
+    // CR 608.2f + CR 614.9 + CR 700.1. Both Nomads redirect simultaneous
+    // damage to Phytohydra. CR 614.6 + CR 614.16. Scales adds one counter
+    // to the single placement replacing both points, in either activation order.
+    #[test]
+    fn phytohydra_replaces_converging_staticaster_damage_once() {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Nomads en-Kor", Zone::Battlefield));
+        let hydra = card(&mut s, P1, "Phytohydra", Zone::Battlefield);
+        card(&mut s, P1, "Hardened Scales", Zone::Battlefield);
+        let mut initial = s.build();
+        activate(&mut initial, source, a);
+        for order in [[a, b], [b, a]] {
+            let mut r = reload_redirect(&initial);
+            for nomad in order {
+                pass_to_redirect_seat(&mut r, P1);
+                announce_activation(&mut r, nomad, hydra);
+                resolve_top(&mut r);
+                assert_eq!(r.state().stack.len(), 1);
+            }
+            r = reload_redirect(&r);
+            let events = resolve_top(&mut r);
+            settled(&r, &events, source, &[]);
+            prevention_done(&r, &events, source, &[]);
+            let placements: Vec<_> = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    GameEvent::CounterAdded {
+                        object_id,
+                        counter_type,
+                        count,
+                        actor,
+                        ..
+                    } => Some((object_id, counter_type, count, actor)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(placements, [(hydra, CounterType::Plus1Plus1, 3, P1)]);
+            assert_eq!(counters(&r, hydra), 3);
+            for id in [a, b, hydra] {
+                assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&r, id), 0);
+            }
+        }
+    }
+
+    // CR 614.9 + CR 700.1 + CR 615.10. Reflect Damage sends both points
+    // to P0 at once, so the lone Cleric can prevent one point just once.
+    #[test]
+    fn battletide_alchemist_offers_one_choice_for_reflected_staticaster_damage() {
+        for controllers in [[P1, P1], [P0, P1], [P1, P0]] {
+            let mut s = board(2);
+            let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+            let alchemist = card(&mut s, P0, "Battletide Alchemist", Zone::Battlefield);
+            let bears = controllers
+                .map(|controller| card(&mut s, controller, "Grizzly Bears", Zone::Battlefield));
+            let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
+            let mut r = s.build();
+            activate(&mut r, source, bears[0]);
+            pass_to_redirect_seat(&mut r, P1);
+            r.state_mut()
+                .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .unwrap();
+            let cast = r.cast(reflect).resolve();
+            assert!(matches!(cast.final_waiting_for(),
+                WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
+            ));
+            r.act(GameAction::ChooseDamageSource { source }).unwrap();
+            assert_eq!(r.state().objects[&reflect].zone, Zone::Graveyard);
+            let events = resolve_top(&mut r);
+            undelivered(&r, &events, bears, &[]);
+            bind(&mut r);
+            let WaitingFor::ReplacementChoice {
+                player: P0,
+                kind: ReplacementChoiceKind::OptionalBranch,
+                candidate_count: 2,
+                candidates,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!(
+                    "expected P0's Alchemist choice, got {:?}",
+                    r.state().waiting_for
+                );
+            };
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(candidates[0].source_id, alchemist);
+            assert_ne!(candidates[0].description, "Decline");
+            assert_eq!(candidates[1].description, "Decline");
+
+            // CR 616.1f + CR 120.3a. Either answer finishes the event immediately.
+            for (index, damage, life, prevented) in
+                [(0, 1, 19, Some((Player(P0), 1))), (1, 2, 18, None)]
+            {
+                let mut branch = reload_redirect(&r);
+                assert_eq!(branch.state().waiting_for, r.state().waiting_for);
+                let mut log = events.clone();
+                log.extend(answer_as(
+                    &mut branch,
+                    P0,
+                    GameAction::ChooseReplacement { index },
+                ));
+                settled(&branch, &log, source, &[(Player(P0), damage)]);
+                prevention_done(&branch, &log, source, prevented.as_slice());
+                assert_eq!((branch.life(P0), branch.life(P1)), (life, 20));
+                assert_eq!(bears.map(|id| damage_marked(&branch, id)), [0, 0]);
+            }
+        }
+    }
+
     // CR 700.1 + CR 616.1f + CR 615.5 + CR 614.16: after the redirect,
     // Vigor prevents one hit on B. Scales modifies one placement of three.
     #[test]

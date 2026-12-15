@@ -1,4 +1,5 @@
 use crate::game::effects::choose_damage_source;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{prevention_shield_is_refused, ReplacementDurationExpiry};
 use crate::types::ability::{
@@ -335,6 +336,28 @@ fn combine_simultaneous_counter_placement(rider: &mut ResolvedAbility) {
     }
 }
 
+/// CR 616.1 + CR 615.5: shields of equal size on one host can have different riders.
+/// CR 400.2 + CR 400.7: capture the face-up resolving spell's name at installation,
+/// before its storage id can refer to a different object or a hidden card.
+fn prevention_shield_description(state: &GameState, ability: &ResolvedAbility) -> String {
+    ability
+        .source_ref(state)
+        .filter(|source| {
+            state.resolving_stack_object == Some(*source)
+                && source.is_current(state)
+                && crate::game::stack::resolving_spell_is_still_on_the_stack(
+                    state,
+                    source.object_id,
+                )
+        })
+        .and_then(|source| state.objects.get(&source.object_id))
+        .filter(|spell| !spell.face_down && !spell.name.is_empty())
+        .map_or_else(
+            || "Prevent damage".to_string(),
+            |spell| format!("Prevent damage with {}", spell.name),
+        )
+}
+
 /// CR 615 + CR 611.2a: Prevent damage — creates a prevention shield.
 ///
 /// The shield is a `ReplacementDefinition` with `ShieldKind::Prevention` (or
@@ -482,12 +505,11 @@ pub fn resolve(
         None => amount,
     };
 
-    // Build the prevention shield replacement definition.
     // Note: valid_card is NOT set here — targeted shields scope via placement on the target
     // object, and global shields (pending_damage_replacements) must match any damage event.
     let mut shield = ReplacementDefinition::new(ReplacementEvent::DamageDone)
         .prevention_shield(amount)
-        .description("Prevent damage".to_string());
+        .description(prevention_shield_description(state, ability));
 
     // CR 615.1a + CR 615.3 + CR 614.1a: A one-shot "the next time [target
     // creature] would deal damage this turn, prevent that damage" shield (Awe
@@ -898,7 +920,6 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::game_object::ObjectIncarnationRefExt;
     use crate::game::{effects::deal_damage, zones::create_object};
     use crate::types::ability::{
         PreventionAmount, PtValue, QuantityExpr, QuantityRef, ShieldKind, TypedFilter,
@@ -936,6 +957,50 @@ mod tests {
             source,
             PlayerId(0),
         )
+    }
+
+    #[test]
+    fn shield_description_only_names_the_public_resolving_spell() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let spell = scenario.add_spell_to_hand_from_oracle(P0, "New Way Forward", true,
+            "The next time a source of your choice would deal damage to you this turn, prevent that damage. When damage is prevented this way, New Way Forward deals that much damage to that source's controller and you draw that many cards.").id();
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::DamageSourceChoice { player: P0, .. }
+        ));
+        let ability = state
+            .resolving_stack_entry
+            .as_ref()
+            .unwrap()
+            .ability()
+            .unwrap();
+        assert_eq!(
+            prevention_shield_description(state, ability),
+            "Prevent damage with New Way Forward"
+        );
+
+        // CR 400.2 + CR 400.7: neither a hidden face nor a later incarnation
+        // can supply the name, even with the same storage id and zone.
+        let mut hidden = state.clone();
+        hidden.objects.get_mut(&spell).unwrap().face_down = true;
+        assert_eq!(
+            prevention_shield_description(&hidden, ability),
+            "Prevent damage"
+        );
+        let mut later = state.clone();
+        later.objects.get_mut(&spell).unwrap().bump_incarnation();
+        assert_eq!(
+            prevention_shield_description(&later, ability),
+            "Prevent damage"
+        );
     }
 
     /// CR 113.7a + CR 611.2a (issue #8485): an UNTARGETED (source-scoped)

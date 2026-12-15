@@ -3132,7 +3132,9 @@ mod tests {
         use engine::types::ability::TargetRef::{Object, Player};
         use engine::types::counter::CounterType;
         use engine::types::events::GameEvent;
-        use engine::types::game_state::{CastPaymentMode, DistributionScope, PersistedGameState};
+        use engine::types::game_state::{
+            CastPaymentMode, DistributionScope, PersistedGameState, ReplacementChoiceKind,
+        };
         use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 
         fn white_spell(s: &mut GameScenario, name: &str, text: &str, generic: u32) -> ObjectId {
@@ -3178,10 +3180,24 @@ mod tests {
             }
         }
 
-        // CR 615.7 + CR 616.1: both shields cover the same hit on the
-        // same permanent. Only Test of Faith places a counter.
+        // CR 615.5 + CR 615.7 + CR 616.1: both shields cover the same hit on
+        // the same permanent. Only Test of Faith places a counter, even when
+        // the other shield also prevents the next three damage.
         #[test]
         fn prevention_choices_distinguish_shields_on_one_host() {
+            check_shield_pair(
+                "Shieldmate's Blessing",
+                "Prevent the next 3 damage that would be dealt to any target this turn.",
+                "next 3 damage",
+            );
+            check_shield_pair(
+                "Shielded Passage",
+                "Prevent all damage that would be dealt to target creature this turn.",
+                "all damage",
+            );
+        }
+
+        fn check_shield_pair(name: &str, text: &str, scope: &str) {
             let mut s = GameScenario::new();
             s.at_phase(Phase::PreCombatMain);
             let source = s.add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3,
@@ -3189,12 +3205,7 @@ mod tests {
             let bears = [(); 3].map(|_| s.add_creature(P1, "Grizzly Bears", 2, 2).id());
             let a = bears[0];
             let faith = white_spell(&mut s, "Test of Faith", "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature.", 1);
-            let passage = white_spell(
-                &mut s,
-                "Shielded Passage",
-                "Prevent all damage that would be dealt to target creature this turn.",
-                0,
-            );
+            let plain = white_spell(&mut s, name, text, 0);
             let redirect = way(&mut s);
             for _ in 0..4 {
                 s.add_basic_land(P1, ManaColor::White);
@@ -3210,32 +3221,115 @@ mod tests {
                 targets: vec![Object(a)],
             })
             .unwrap();
-            for spell in [faith, passage] {
-                r.act(GameAction::PassPriority).unwrap();
-                r.cast(spell).target_object(a).commit();
-                pass_pair(&mut r);
-            }
-            r.act(GameAction::PassPriority).unwrap();
-            r.cast(redirect).target_player(P0).resolve();
-            r.act(GameAction::ChooseDamageSource { source }).unwrap();
-            pass_pair(&mut r);
-            for (meaning, count) in [("next 3", 1), ("all damage", 0)] {
-                let mut branch = reload(&r);
-                let view = filter_state_for_viewer(branch.state(), P1);
-                let WaitingFor::ReplacementChoice { candidates, .. } = &view.waiting_for else {
-                    panic!("expected shields")
-                };
-                let (action, _) = options(&branch)
+            for order in [[faith, plain], [plain, faith]] {
+                let mut branch = GameRunner::from_state(r.state().clone());
+                for spell in order {
+                    branch.act(GameAction::PassPriority).unwrap();
+                    branch.cast(spell).target_object(a).commit();
+                    pass_pair(&mut branch);
+                }
+                branch.act(GameAction::PassPriority).unwrap();
+                branch.cast(redirect).target_player(P0).resolve();
+                branch
+                    .act(GameAction::ChooseDamageSource { source })
+                    .unwrap();
+                pass_pair(&mut branch);
+                assert_shield_choices(&branch, bears, name, Some(scope));
+
+                // CR 614.9 + CR 616.1f: redirect both other hits first. Only
+                // the two local shields now compete for the targeted Bear.
+                let mut local = reload(&branch);
+                let (way, _) = options(&local)
                     .into_iter()
-                    .find(|(_, label)| label.contains(meaning))
-                    .expect("shield identified in prompt");
+                    .find(|(_, label)| label.contains("redirect to Player 0"))
+                    .expect("Harm's Way in the joint prompt");
+                local.act(way).unwrap();
+                assert!(matches!(
+                    &local.state().waiting_for,
+                    WaitingFor::DistributeAmong {
+                        player: P1,
+                        total: 2,
+                        scope: DistributionScope::DamageReplacement {
+                            destination: Player(P0),
+                            ..
+                        },
+                        ..
+                    }
+                ));
+                let (split, _) = options(&local)
+                    .into_iter()
+                    .find(|(action, _)| {
+                        matches!(action,
+                            GameAction::DistributeAmong { distribution }
+                                if distribution.contains(&(Object(a), 0))
+                                    && distribution.contains(&(Object(bears[1]), 1))
+                                    && distribution.contains(&(Object(bears[2]), 1))
+                        )
+                    })
+                    .expect("one point from each other Bear");
+                local.act(split).unwrap();
+                assert_shield_choices(&local, bears, name, None);
+            }
+        }
+
+        fn assert_shield_choices(
+            r: &GameRunner,
+            bears: [ObjectId; 3],
+            plain: &str,
+            batch_scope: Option<&str>,
+        ) {
+            let a = bears[0];
+            for (name, scope, count) in [
+                ("Test of Faith", batch_scope.map(|_| "next 3 damage"), 1),
+                (plain, batch_scope, 0),
+            ] {
+                let mut branch = reload(r);
+                let view = filter_state_for_viewer(branch.state(), P1);
+                let WaitingFor::ReplacementChoice {
+                    player: P1,
+                    kind,
+                    candidates,
+                    ..
+                } = &view.waiting_for
+                else {
+                    panic!("expected P1's shields")
+                };
+                let expected = match scope {
+                    Some(_) => (ReplacementChoiceKind::DamageBatch, 3),
+                    None => (ReplacementChoiceKind::Order, 2),
+                };
+                assert_eq!((*kind, candidates.len()), expected);
+                let mut matching = options(&branch)
+                    .into_iter()
+                    .filter(|(_, label)| label.contains(name));
+                let (action, label) = matching.next().expect("shield identified by spell name");
+                assert!(matching.next().is_none(), "ambiguous option for {name}");
                 let GameAction::ChooseReplacement { index } = action else {
                     panic!("expected shield index")
                 };
-                assert!(candidates[index].description.contains(meaning));
+                let public: Vec<_> = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.description.contains(name))
+                    .map(|(index, _)| index)
+                    .collect();
+                assert_eq!(public, [index], "public and model options for {name}");
+                let shield = &candidates[index];
+                assert_eq!(shield.source_id, a);
+                assert_eq!(shield.source_name, "Grizzly Bears");
+                assert!(label.contains(&shield.description), "{label}");
+                assert!(label.contains("Grizzly Bears"), "{label}");
+                if let Some(scope) = scope {
+                    assert!(shield.description.contains(scope), "{shield:?}");
+                    assert!(label.contains("Izzet Staticaster"), "{label}");
+                    assert!(label.contains("1 incoming, max 1"), "{label}");
+                } else {
+                    assert!(shield.damage.is_none(), "expected a local order");
+                }
                 branch.act(action).unwrap();
                 assert_eq!(branch.life(P0), 18);
                 assert!(branch.state().stack.is_empty());
+                // CR 117.3b: the active player regains priority after resolution.
                 assert!(matches!(
                     branch.state().waiting_for,
                     WaitingFor::Priority { player: P0 }

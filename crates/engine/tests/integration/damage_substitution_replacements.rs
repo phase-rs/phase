@@ -107,9 +107,8 @@ const DAUNTING_DEFENDER: &str =
     "If a source would deal damage to a Cleric creature you control, prevent 1 of that damage.";
 const VIZIER_OF_REMEDIES: &str = "If one or more -1/-1 counters would be put on a creature you control, that many -1/-1 counters minus one are put on it instead.";
 
-/// The candidate description of a resolution-created prevention shield. Its `source_id` is the
-/// shielded object, so a shield on Phytohydra can't be named by `source_id`.
-const SHIELD: &str = "Prevent damage";
+const FAITH_SHIELD: &str = "Prevent damage with Test of Faith";
+const HANDS_SHIELD: &str = "Prevent damage with Mending Hands";
 
 fn depletion() -> CounterType {
     CounterType::Generic("depletion".to_string())
@@ -355,14 +354,25 @@ fn choose_not_source(runner: &mut GameRunner, events: &mut Vec<GameEvent>, sourc
     choose(runner, events, |candidate| candidate.source_id != source);
 }
 
+/// A shield on Phytohydra shares its host's source_id. Match the printed spell instead.
+fn is_shield(candidate: &ReplacementCandidateSummary) -> bool {
+    matches!(
+        candidate.description.as_str(),
+        FAITH_SHIELD
+            | HANDS_SHIELD
+            | "Prevent damage with Temper"
+            | "Prevent damage with New Way Forward"
+    )
+}
+
 #[track_caller]
 fn choose_shield(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
-    choose(runner, events, |candidate| candidate.description == SHIELD);
+    choose(runner, events, is_shield);
 }
 
 #[track_caller]
 fn choose_not_shield(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
-    choose(runner, events, |candidate| candidate.description != SHIELD);
+    choose(runner, events, |candidate| !is_shield(candidate));
 }
 
 /// The `(count, cards offered)` of the `EffectZoneChoice` that must be up.
@@ -2772,7 +2782,7 @@ fn an_earlier_rider_follows_a_soul_scar_substitution() {
         };
         assert_eq!(*player, P1);
         assert!(candidates.iter().any(|c| c.source_id == mage));
-        assert!(candidates.iter().any(|c| c.description == SHIELD));
+        assert!(candidates.iter().any(|c| c.description == FAITH_SHIELD));
         if faith_first {
             choose_shield(&mut runner, &mut events);
         } else {
@@ -4924,7 +4934,7 @@ fn szadeks_substitution_leaves_a_shared_shield_for_the_other_attacker() {
         };
         assert_eq!(*player, P1);
         assert!(candidates.iter().any(|c| c.source_id == szadek));
-        assert!(candidates.iter().any(|c| c.description == SHIELD));
+        assert!(candidates.iter().any(|c| c.description == HANDS_SHIELD));
         if szadek_first {
             choose_source(&mut runner, &mut events, szadek);
         } else {

@@ -845,7 +845,7 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
     // proves the shield came from the real Oracle-created card in this setup.
     let awe_index = candidates
         .iter()
-        .position(|candidate| candidate.description == "Prevent damage")
+        .position(|candidate| candidate.description == "Prevent damage with Awe Strike")
         .expect("Awe Strike's replacement must be offered");
     assert_ne!(gisela_index, awe_index);
     runner
@@ -864,7 +864,7 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
     };
     let next_awe_index = candidates
         .iter()
-        .position(|candidate| candidate.description == "Prevent damage")
+        .position(|candidate| candidate.description == "Prevent damage with Awe Strike")
         .expect("Awe Strike must remain eligible for the joined source run");
     assert!(candidates
         .iter()
@@ -2536,7 +2536,7 @@ fn staticaster_preserves_jade_monolith_redirect_across_replacement_choice() {
     };
     assert!(candidates
         .iter()
-        .any(|candidate| candidate.description == "Prevent damage"));
+        .any(|candidate| candidate.description == "Prevent damage with Shielded Passage"));
     let index = candidates
         .iter()
         .position(|candidate| {
