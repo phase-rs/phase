@@ -243,6 +243,28 @@ describe("PlayerHand slim hold patch", () => {
     useUiStore.getState().setMobileHandOpen(false);
   });
 
+  it("opens the drawer on a fresh mouse click after a cancelled tablet hold", () => {
+    vi.useFakeTimers();
+    const resize = (to: number) => act(() => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: to });
+      window.dispatchEvent(new Event("resize"));
+    });
+    resize(1100);
+    setFifteenCardHand();
+    const { container } = render(<PlayerHand />);
+    const card = () => container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[14]}"]`)!;
+    const mouse = { pointerType: "mouse", button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerDown(card(), mouse);
+    act(() => vi.advanceTimersByTime(1000));
+    resize(1000);
+    fireEvent.pointerCancel(card(), mouse);
+    fireEvent.pointerDown(card(), mouse);
+    fireEvent.pointerUp(card(), mouse);
+    fireEvent.click(card(), { detail: 1 });
+    expect(useUiStore.getState().mobileHandOpen).toBe(true);
+    useUiStore.getState().setMobileHandOpen(false);
+  });
+
   it("opens no hold from a press still waiting when the layout flips", () => {
     vi.useFakeTimers();
     const resize = (to: number) => act(() => {

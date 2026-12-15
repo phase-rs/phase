@@ -422,6 +422,19 @@ describe("useCardGesture", () => {
     expect(commitPlay).not.toHaveBeenCalled();
   });
 
+  it("retains the cancelled mouse guard across two separate touches", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "touch", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "touch", isPrimary: true }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 3, pointerType: "touch", isPrimary: true, button: 0 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+  });
+
   it("guards both cancelled presses when the finger lifts during a mouse pan", () => {
     const { result } = setup();
     act(() => {
