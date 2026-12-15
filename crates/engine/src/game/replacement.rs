@@ -20652,8 +20652,8 @@ pub(crate) fn replace_combat_damage_batch(
         // APNAP order of the player who actually owes each one. The next prompt
         // is the earliest-ranked chooser among every outstanding choice: a
         // parked leg's next choice (whoever now owns it after a redirect) and an
-        // unstarted leg's first choice. A parked leg wins a tie, which keeps a
-        // seat's own legs in assignment order.
+        // unstarted leg's first choice. A parked leg wins independent ties.
+        // CR 101.4c: orders competing for one shield must be offered together.
         let apnap = super::players::apnap_order(state);
         let rank = |player: PlayerId| apnap.iter().position(|seat| *seat == player);
         #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
@@ -21063,7 +21063,16 @@ fn combat_group_starts(
         ..Default::default()
     }));
     let chooser = match replace_combat_damage_batch(&mut probe, &mut Vec::new(), &mut pass, None) {
-        CombatDamageReplacementOutcome::Paused { waiting_for } => waiting_for.acting_player(),
+        CombatDamageReplacementOutcome::Paused { waiting_for } => {
+            if let WaitingFor::ReplacementChoice { player, kind, .. } = waiting_for.as_ref() {
+                if order.get(waiting_rank) == Some(player)
+                    && combat_order_shares_capacity(state, resolved, *player, *kind, &probe, &pass)
+                {
+                    return true;
+                }
+            }
+            waiting_for.acting_player()
+        }
         CombatDamageReplacementOutcome::Complete => {
             super::combat_damage::combat_damage_affected_seat(state, siblings[0].1)
         }
@@ -21071,6 +21080,48 @@ fn combat_group_starts(
     chooser
         .and_then(|player| order.iter().position(|seat| *seat == player))
         .is_some_and(|rank| rank < waiting_rank)
+}
+
+/// CR 101.4c + CR 615.7 + CR 616.1f: the same player may spend a shield
+/// on either dealer first. Compare the probe's actual order with the live
+/// parked candidates before either operation can exhaust that shield.
+fn combat_order_shares_capacity(
+    state: &GameState,
+    resolved: &[PendingCombatLegProgress],
+    player: PlayerId,
+    kind: ReplacementChoiceKind,
+    probe: &GameState,
+    pass: &CombatDamageReplacementPass,
+) -> bool {
+    let linked = |rid| {
+        replacement_spends_shared_capacity(state, rid)
+            && resolved.iter().any(|progress| {
+                matches!(progress, PendingCombatLegProgress::AwaitingChoice {
+                    chooser, parked: Some(choice),
+                } if *chooser == player && !choice.pending.is_optional
+                    && choice.pending.candidates.contains(&rid))
+            })
+    };
+    match kind {
+        ReplacementChoiceKind::Order => probe.pending_replacement.as_ref().is_some_and(|pending| {
+            matches!(
+                pending.proposed,
+                ProposedEvent::Damage {
+                    is_combat: true,
+                    ..
+                }
+            ) && pending.candidates.len() > 1
+                && pending.candidates.iter().copied().any(linked)
+        }),
+        ReplacementChoiceKind::DamageBatch => matches!(
+            pass.redirect.as_ref().and_then(|consult| consult.decision.as_ref()),
+            Some(DamageDecision::Order { options, .. })
+                if options.iter().any(|operation| linked(operation.rid))
+        ),
+        ReplacementChoiceKind::OptionalBranch | ReplacementChoiceKind::SearchFoundDestination => {
+            false
+        }
+    }
 }
 
 /// CR 616.2 + CR 616.1: the player who owes an unstarted combat-damage event's

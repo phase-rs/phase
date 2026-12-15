@@ -4713,6 +4713,15 @@ mod finite_allocation {
 
     // CR 508.2 + CR 509.2. Leave the post-block priority window open for shields.
     fn block(s: GameScenario, attacker: ObjectId, blocker: ObjectId) -> GameRunner {
+        block_first(s, [attacker], blocker)
+    }
+
+    // CR 509.1a. Leave every attacker after the first unblocked.
+    fn block_first<const N: usize>(
+        s: GameScenario,
+        attackers: [ObjectId; N],
+        blocker: ObjectId,
+    ) -> GameRunner {
         let mut r = s.build();
         r.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(r.state().active_player, P1);
@@ -4721,7 +4730,7 @@ mod finite_allocation {
             r.state().waiting_for,
             WaitingFor::DeclareAttackers { player: P1, .. }
         ));
-        r.declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        r.declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(P0))))
             .unwrap();
         assert!(matches!(
             r.state().waiting_for,
@@ -4734,7 +4743,7 @@ mod finite_allocation {
             r.state().waiting_for,
             WaitingFor::DeclareBlockers { player: P0, .. }
         ));
-        r.declare_blockers(&[(blocker, attacker)]).unwrap();
+        r.declare_blockers(&[(blocker, attackers[0])]).unwrap();
         assert!(matches!(
             r.state().waiting_for,
             WaitingFor::Priority { player: P1 }
@@ -4748,11 +4757,14 @@ mod finite_allocation {
         assert_eq!(r.state().phase, Phase::DeclareBlockers);
         protect_as(r, P0, way, destination.clone(), source);
         assert!(r.state().stack.is_empty());
+        assert_unspent_redirect(r.state(), destination, source);
+    }
+
+    fn assert_unspent_redirect(state: &GameState, destination: TargetRef, source: ObjectId) {
         let target = match destination {
             Player(id) => TargetFilter::SpecificPlayer { id },
             Object(id) => TargetFilter::SpecificObject { id },
         };
-        let state = r.state();
         assert!(state.pending_damage_replacements.iter().any(|def| {
             !def.is_consumed
                 && def.source_controller == Some(P0)
@@ -4901,7 +4913,7 @@ mod finite_allocation {
     fn combat_hits(
         events: &[GameEvent],
         expected: &[(ObjectId, TargetRef, u32)],
-        prevention: Option<(ObjectId, u32)>,
+        prevention: Option<(TargetRef, u32)>,
     ) {
         let mut hits = Vec::new();
         let mut totals = Vec::new();
@@ -4943,13 +4955,7 @@ mod finite_allocation {
         expected.retain(|(_, target, _)| matches!(target, Player(_)));
         totals.sort_unstable();
         assert_eq!(totals, expected);
-        assert_eq!(
-            prevented,
-            prevention
-                .into_iter()
-                .map(|(id, n)| (Object(id), n))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(prevented.as_slice(), prevention.as_slice());
     }
 
     // CR 510.3 + CR 120.3a + CR 120.3e + CR 704.5g.
@@ -5170,11 +5176,69 @@ mod finite_allocation {
                     (attacker, Player(P1), 2),
                     (bear, Object(attacker), 2),
                 ],
-                Some((bear, prevented)),
+                Some((Object(bear), prevented)),
             );
             assert!(budgets(live.state()).is_empty());
             combat_done(&live, attacker, bear, [life, 18], Some(0), 2);
         }
+    }
+
+    // CR 510.2 + CR 101.4c + CR 615.7. Each attacker would deal four to P0.
+    // P0 can prevent Angel's damage first, then split Dreadmaw's redirect.
+    #[test]
+    fn combat_shared_prevention_can_cover_the_second_attacker_before_trample_allocation() {
+        let (mut s, dreadmaw, bear, first) = trample_board(2, "Grizzly Bears");
+        let angel = card(&mut s, P1, "Serra Angel", Zone::Battlefield);
+        let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
+        let second = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        for _ in 0..2 {
+            s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        }
+        let mut r = block_first(s, [dreadmaw, angel], bear);
+        pass_to_redirect_seat(&mut r, P0);
+        r.cast(hands).target_player(P0).commit();
+        resolve_top(&mut r);
+        assert_eq!(r.state().objects[&hands].zone, Zone::Graveyard);
+        combat_shield(&mut r, first, Player(P1), dreadmaw);
+        combat_shield(&mut r, second, Player(P1), angel);
+
+        let bodies = [dreadmaw, angel, bear];
+        let mut events = assign(&mut r, dreadmaw, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        let prevent = |source| {
+            operation_for(r.state(), P0, |op| {
+                op.destination.is_none()
+                    && matches!(op.rows.as_slice(), [row]
+                        if row.source == Some(source) && row.recipient == Player(P0) && row.incoming == 4)
+            })
+        };
+        let index = prevent(angel);
+        assert_ne!(index, prevent(dreadmaw));
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index },
+        ));
+
+        // CR 616.1f + CR 614.7a + CR 614.9. Angel has no damage left to
+        // redirect. Only Dreadmaw's two hits participate in the split.
+        combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        let split = trample_split(&r, dreadmaw, bear, 4, Player(P1), 1);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (dreadmaw, Object(bear), 1),
+                (dreadmaw, Player(P0), 3),
+                (dreadmaw, Player(P1), 2),
+                (bear, Object(dreadmaw), 2),
+            ],
+            Some((Player(P0), 4)),
+        );
+        assert_eq!(budgets(r.state()), [2]);
+        assert_unspent_redirect(r.state(), Player(P1), angel);
+        combat_done(&r, dreadmaw, bear, [17, 18], Some(1), 2);
     }
 
     // CR 101.4d + CR 616.2. The new recipient gives active P1 an order
@@ -5238,7 +5302,7 @@ mod finite_allocation {
                 (attacker, Player(P1), 2),
                 (bear, Object(attacker), 2),
             ],
-            Some((spare, 2)),
+            Some((Object(spare), 2)),
         );
         assert_eq!(r.state().objects[&spare].zone, Zone::Battlefield);
         assert_eq!(damage_marked(&r, spare), 0);
@@ -5353,7 +5417,7 @@ mod finite_allocation {
                 (attacker, Player(P1), 2),
                 (bear, Object(attacker), 2),
             ],
-            Some((bear, 1)),
+            Some((Object(bear), 1)),
         );
         assert!(budgets(r.state()).is_empty());
         combat_done(&r, attacker, bear, [17, 18], Some(0), 2);
