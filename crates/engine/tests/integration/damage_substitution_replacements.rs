@@ -5317,11 +5317,17 @@ fn reversed_seat_fight() -> (GameRunner, Vec<GameEvent>, [ObjectId; 3]) {
 
 /// CR 701.14a + CR 615.5 + CR 101.4 + CR 616.1: both placements follow
 /// the fight. The affected creatures' controllers order their replacements
-/// in turn order even if the same player cast both shields.
+/// in turn order across finite shields and static prevention effects.
 #[test]
 fn fight_counter_choices_follow_apnap_independent_of_creature_and_shield_order() {
+    const VIGOR: &str = "Trample\nIf damage would be dealt to another creature you control, prevent that damage. Put a +1/+1 counter on that creature for each 1 damage prevented this way.\nWhen Vigor is put into a graveyard from anywhere, shuffle it into its owner's library.";
     for seats in [[P0, P1], [P1, P0]] {
-        for shield_order in [[0, 1], [1, 0]] {
+        for (shield_order, vigor) in [
+            ([0, 1], None),
+            ([1, 0], None),
+            ([0, 1], Some(P0)),
+            ([0, 1], Some(P1)),
+        ] {
             let mut scenario = scenario();
             let fighters =
                 seats.map(|player| scenario.add_creature(player, "Grizzly Bears", 2, 2).id());
@@ -5337,14 +5343,20 @@ fn fight_counter_choices_follow_apnap_independent_of_creature_and_shield_order()
                     .id()
             });
             let shields = shield_order.map(|index| {
-                (
+                if Some(seats[index]) == vigor {
+                    scenario
+                        .add_creature(seats[index], "Vigor", 6, 6)
+                        .from_oracle_text_with_keywords(&["Trample"], VIGOR);
+                    return None;
+                }
+                Some((
                     instant(&mut scenario, "Test of Faith", TEST_OF_FAITH),
                     fighters[index],
-                )
+                ))
             });
             let fight = instant(&mut scenario, "Pit Fight", PIT_FIGHT);
             let mut runner = scenario.build();
-            for (shield, fighter) in shields {
+            for (shield, fighter) in shields.into_iter().flatten() {
                 cast(&mut runner, shield, vec![object_target(fighter)]);
             }
             let mut events = cast(
@@ -5359,7 +5371,7 @@ fn fight_counter_choices_follow_apnap_independent_of_creature_and_shield_order()
                 };
                 assert_eq!(
                     *player, expected,
-                    "seats {seats:?}, shields {shield_order:?}"
+                    "seats {seats:?}, shields {shield_order:?}, Vigor {vigor:?}"
                 );
                 choose_source(&mut runner, &mut events, source);
             }

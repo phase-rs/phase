@@ -3778,31 +3778,60 @@ pub(crate) fn order_prevention_riders(
     }
     let rank = apnap_ranker(state);
     let mut groups: Vec<_> = prevention_tally.chunk_by(|a, b| a.key == b.key).collect();
-    // A prevention with no rider has no choice to order. Leave its
-    // publication in the same slot, including across nested batches.
+    // A prevention with no choice keeps its publication slot,
+    // including across nested batches.
     reorder_ranked_slots(&mut groups, |group| {
-        if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-            return None;
-        }
-        let rid = group[0].key.as_replacement_id();
-        let application = batch_prevention(state, rid, group)?;
-        let rider = application.rider?;
-        // A rider whose chooser the scan cannot name keeps its own
-        // controller's rank, as before the scan existed.
-        Some(
-            match crate::game::resolution_prompt::prevention_rider_choice_rank(
-                state,
-                rider,
-                application.rider_amount(group),
-                application.event_source(),
-                &rank,
-            ) {
-                usize::MAX => rank(rider.controller),
-                chooser_rank => chooser_rank,
-            },
-        )
+        prevention_group_rank(state, group, &rank)
     });
     groups.into_iter().flatten().cloned().collect()
+}
+
+fn prevention_group_rank(
+    state: &GameState,
+    group: &[PreventedDamageEntry],
+    rank: &impl Fn(PlayerId) -> usize,
+) -> Option<usize> {
+    if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
+        return None;
+    }
+    let rid = group[0].key.as_replacement_id();
+    let application = batch_prevention(state, rid, group)?;
+    let rider = application.rider?;
+    // CR 101.4 + CR 700.1: only competing choices change order. An
+    // automatic follow-up may start a new damage event and must not
+    // jump ahead of counter removal just because its controller is active.
+    let chooser = crate::game::resolution_prompt::prevention_rider_choice_rank(
+        state,
+        rider,
+        application.rider_amount(group),
+        application.event_source(),
+        rank,
+    );
+    (chooser != usize::MAX).then_some(chooser)
+}
+
+/// CR 101.4 + CR 616.1: an earlier chooser on an aggregate shield
+/// precedes the next per-event rider. Keep ties and unranked tails in
+/// their existing order and never split a shield across the pause.
+pub(crate) fn prevention_entries_before(
+    state: &GameState,
+    ordered: &[PreventedDamageEntry],
+    player: PlayerId,
+) -> usize {
+    let rank = apnap_ranker(state);
+    let cutoff = rank(player);
+    let mut end = 0;
+    let mut prefix = 0;
+    for group in ordered.chunk_by(|a, b| a.key == b.key) {
+        end += group.len();
+        if let Some(chooser) = prevention_group_rank(state, group, &rank) {
+            if chooser >= cutoff {
+                break;
+            }
+            prefix = end;
+        }
+    }
+    prefix
 }
 
 /// CR 615.13: convert a `HashMap`-backed prevention tally into the deterministically
@@ -3949,8 +3978,23 @@ fn batch_prevention<'a>(
     }
 
     let def = aggregate_prevention_definition(state, rid)?;
+    // CR 615.5: per-source reflections, AllBut and Next without a held
+    // continuation already dispatch per event, including in old saves.
+    // Their publication owns neither another choice nor another execution.
+    let rider = if matches!(
+        def.shield_kind,
+        ShieldKind::Prevention {
+            amount: crate::types::ability::PreventionAmount::Next(_)
+                | crate::types::ability::PreventionAmount::AllBut(_)
+        }
+    ) || replacement::shield_rider_reflects_per_event(state, rid)
+    {
+        None
+    } else {
+        state.replacement_rider(def)
+    };
     Some(BatchPrevention {
-        rider: state.replacement_rider(def),
+        rider,
         registered: Some(def),
     })
 }
@@ -4033,19 +4077,6 @@ pub(crate) fn fire_batch_prevention_riders(
         // several simultaneous portions is one trigger, not one per portion.
         push_prevented_events(group, rid.source, origin, events);
 
-        // CR 615.5: per-source reflections, AllBut and Next without a held
-        // continuation have already dispatched inline, including in old saves.
-        if application.registered.is_some_and(|def| {
-            matches!(
-                def.shield_kind,
-                ShieldKind::Prevention {
-                    amount: crate::types::ability::PreventionAmount::Next(_)
-                        | crate::types::ability::PreventionAmount::AllBut(_)
-                }
-            ) || replacement::shield_rider_reflects_per_event(state, rid)
-        }) {
-            continue;
-        }
         let Some(runtime) = application.rider.cloned() else {
             continue;
         };

@@ -3356,26 +3356,56 @@ fn run_damage_batch_phases(
         }
     }
     let mut held = std::collections::VecDeque::from(held);
-    let mut settled = false;
-    // CR 615.13: what the batch prevented, once its event is complete.
+    // CR 614.6 + CR 615.5: substitutions are part of the damage. Close the
+    // tally and settle losses before either kind of prevention follow-up.
     let mut prevention: Option<Vec<PreventedDamageEntry>> = None;
-    while let Some(rider) = held.pop_front() {
-        if rider.timing == RiderTiming::AfterEvent && !settled {
-            settled = true;
-            prevention = Some(take_batch_prevention_tally(state));
+    loop {
+        let next = held.front();
+        let after_event = next.is_none_or(|rider| rider.timing == RiderTiming::AfterEvent);
+        if after_event && prevention.is_none() {
+            let entries = take_batch_prevention_tally(state);
             if settle_event_losses(state, events) {
                 return Ok(DamageTail::Caller);
             }
+            prevention = Some(crate::game::combat_damage::order_prevention_riders(
+                state, entries,
+            ));
         }
-        let rider_paused = if is_unpreventable_counter_removal(&rider) {
-            matches!(
-                replacement::drain_held_unpreventable_damage_rider(state, rider, events),
-                replacement::DamageRiderDrain::Paused { .. }
-            )
+        // CR 101.4 + CR 616.1: compare the two queues before taking either
+        // rider. A pause must retain the other queue's front for the answer.
+        let entries = prevention.as_deref().unwrap_or_default();
+        let prefix = next.map_or(entries.len(), |rider| {
+            crate::game::combat_damage::prevention_entries_before(state, entries, rider.authority)
+        });
+        let rider_paused = if prefix > 0 {
+            use crate::game::combat_damage::{
+                fire_batch_prevention_riders, BatchRiderDrainOutcome,
+            };
+            let outcome =
+                fire_batch_prevention_riders(state, &entries[..prefix], schedule.origin, events);
+            let (published, paused) = match outcome {
+                BatchRiderDrainOutcome::Completed => (prefix, false),
+                BatchRiderDrainOutcome::Paused { published_entries } => (published_entries, true),
+            };
+            prevention
+                .as_mut()
+                .expect("a nonempty prevention prefix")
+                .drain(..published);
+            paused
+        } else if let Some(rider) = held.pop_front() {
+            if is_unpreventable_counter_removal(&rider) {
+                matches!(
+                    replacement::drain_held_unpreventable_damage_rider(state, rider, events),
+                    replacement::DamageRiderDrain::Paused { .. }
+                )
+            } else {
+                state
+                    .install_post_replacement_drain(rider.drain, ResidentDrainPolicy::KeepResident);
+                replacement::drain_damage_rider(state, events);
+                !matches!(state.waiting_for, WaitingFor::Priority { .. })
+            }
         } else {
-            state.install_post_replacement_drain(rider.drain, ResidentDrainPolicy::KeepResident);
-            replacement::drain_damage_rider(state, events);
-            !matches!(state.waiting_for, WaitingFor::Priority { .. })
+            break;
         };
         // CR 104.1: a rider that ended the game ends the batch.
         if state.game_end.is_some() {
@@ -3394,43 +3424,6 @@ fn run_damage_batch_phases(
                     held: held.into(),
                     outcomes,
                     prevention_tally,
-                    schedule,
-                    ..ParkedDamageBatch::default()
-                },
-                events,
-            );
-        }
-    }
-    let prevention = prevention.unwrap_or_else(|| take_batch_prevention_tally(state));
-    if !settled && settle_event_losses(state, events) {
-        return Ok(DamageTail::Caller);
-    }
-    // CR 615.13 + CR 615.5: the batch's prevention publishes once, after its damage: one
-    // `DamagePrevented` per (shield, recipient), and each shield's rider once, against what it
-    // prevented across the batch.
-    if !prevention.is_empty() {
-        let prevention = crate::game::combat_damage::order_prevention_riders(state, prevention);
-        let outcome = crate::game::combat_damage::fire_batch_prevention_riders(
-            state,
-            &prevention,
-            schedule.origin,
-            events,
-        );
-        // CR 104.1: a rider that ended the game ends the batch.
-        if state.game_end.is_some() {
-            return Ok(DamageTail::Caller);
-        }
-        // CR 608.2c: a rider left its prompt standing; the later shields wait beneath it.
-        if let crate::game::combat_damage::BatchRiderDrainOutcome::Paused { published_entries } =
-            outcome
-        {
-            let mut remainder = prevention;
-            remainder.drain(..published_entries.min(remainder.len()));
-            return park_delivery(
-                state,
-                &[],
-                ParkedDamageBatch {
-                    prevention_tally: remainder,
                     schedule,
                     ..ParkedDamageBatch::default()
                 },
