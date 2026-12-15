@@ -1478,6 +1478,12 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
         await expect(search).toBeFocused();
         await search.fill("Mountain");
         await expect(filters).toHaveText("Filters (1)");
+        const pane = filters.locator("..");
+        const clear = pane.getByRole("button", { name: "Clear filters", exact: true });
+        await clear.scrollIntoViewIfNeeded();
+        expect(await pane.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        await clear.tap();
+        await expect(search).toHaveValue("");
         await filters.tap();
         await log.getByRole("button", { name: "Close game log" }).tap({ timeout: 4_000 });
         await expect(log).toHaveCount(0);

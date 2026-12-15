@@ -371,7 +371,7 @@ export function ChoiceModal({
       initialFocusRef={firstOptionRef}
       returnFocusRef={returnFocusRef}
     >
-      <div className={styles.body}>
+      <div className={`${styles.body} ${peek && resolvedLayout === "columns" ? "[@media(min-width:640px)]:pointer-coarse:pr-9" : ""}`}>
         {preview && (
           <div className={styles.cardColumn}>
             {preview}
