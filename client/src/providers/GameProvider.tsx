@@ -2015,7 +2015,8 @@ export function GameProvider({
       let draftDeckRaw: string | null = null;
       let savedState;
       try {
-        savedState = verifiedSave ?? await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId));
+        const newAiGame = freshAiLaunch && mode === "ai" && !soloDraft && source !== "multiplayer";
+        savedState = verifiedSave ?? (newAiGame ? null : await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId)));
       } catch (error) {
         if (cancelled) return;
         reportLocalSetupError(error);
