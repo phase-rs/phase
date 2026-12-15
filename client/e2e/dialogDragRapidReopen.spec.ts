@@ -180,3 +180,44 @@ test("rapidly reopening pod status resets a horizontal drag", async ({ page }) =
   const freshX = await settledX(page, dialog);
   expect(Math.abs(reopenedX - freshX)).toBeLessThan(1);
 });
+
+// Matt's F2 (round 4): the drag-offset reset must not fire on a fresh mount,
+// or it races Motion's own `initial.y: 10` application and leaves the
+// entrance with nothing to animate (Motion skips a tween whose value is
+// already at its target), silently dropping the slide-in for every
+// DialogShell caller. Sample the dialog's vertical position on the very
+// first frame it exists, before the entrance tween has time to run, and
+// confirm it still shows real distance left to travel toward the settled Y.
+test("freshly opening pod status preserves the vertical entrance slide", async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 932 });
+  await openDraft(page);
+  await page.evaluate(() => {
+    const w = window as typeof window & { __firstDialogFrameY?: number | null };
+    w.__firstDialogFrameY = null;
+    function sample() {
+      const node = document.querySelector('[role="dialog"]');
+      if (node) {
+        w.__firstDialogFrameY = node.getBoundingClientRect().y;
+        return;
+      }
+      requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  });
+  const opener = page.getByRole("button", { name: POD_STATUS, exact: true });
+  const dialog = page.getByRole("dialog", { name: POD_STATUS, exact: true });
+  await opener.click();
+  await page.waitForFunction(() => {
+    const w = window as typeof window & { __firstDialogFrameY?: number | null };
+    return w.__firstDialogFrameY != null;
+  });
+  const firstFrameY = await page.evaluate(() => {
+    const w = window as typeof window & { __firstDialogFrameY?: number | null };
+    return w.__firstDialogFrameY!;
+  });
+  const settledY = (await dialog.boundingBox())!.y;
+  // initial.y: 10 translates the panel 10px further down the viewport than
+  // its settled position, so the first live frame's y should still read
+  // measurably higher; a skipped tween leaves no gap at all.
+  expect(firstFrameY - settledY).toBeGreaterThan(3);
+});
