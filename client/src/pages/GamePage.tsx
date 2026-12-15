@@ -1970,7 +1970,7 @@ function GamePageContent({
         {/* Reserve the painted fan, but keep its resting anchor independent of
             the splitter. On phones the bottom dock is the ribbon's clip edge. */}
         <div
-          className={`relative min-h-0 min-w-0 ${slimBar ? "pointer-events-none z-[31]" : "z-20"}`}
+          className={`relative min-h-0 min-w-0 ${slimBar ? "pointer-events-none z-[31]" : isMobile && cardCarried ? "z-[31]" : "z-20"}`}
           style={{ gridArea: "4 / 1 / 5 / -1", width: plan.hand.width }}
           data-flex-zone="player-row"
         >

@@ -2314,7 +2314,7 @@ select.select-dark option {
 }
 
 @media (pointer: coarse) {
-  [data-commander-cast-frame] {
+  [data-commander-slot], [data-commander-cast-frame] {
     min-width: 44px;
     min-height: 61.6px;
   }

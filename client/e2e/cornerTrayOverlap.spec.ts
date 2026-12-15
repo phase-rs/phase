@@ -921,16 +921,21 @@ test("a rail dragged to the left half is cleared there, and a card to its right 
   const card = (await forest.boundingBox())!;
   const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
   const drag = async (x: number, y: number) => {
-    const from = (await panel.boundingBox())!;
     await page.keyboard.press("Control+Shift+L");
-    await page.mouse.move(from.x + from.width / 2, from.y + 12);
+    await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+    const from = (await panel.boundingBox())!;
+    const widget = (await page.locator("[data-flex-zone='actionRail']").boundingBox())!;
+    const gripX = widget.x + widget.width - 4;
+    const gripY = widget.y + 6;
+    await page.mouse.move(gripX, gripY);
     await page.mouse.down();
-    await page.mouse.move(x, y - from.height / 2 + 12, { steps: 12 });
+    await page.mouse.move(gripX + x - from.x - from.width / 2, gripY + y - from.y - from.height / 2, { steps: 12 });
     await page.mouse.up();
     await page.keyboard.press("Control+Shift+L");
   };
   // First out of everyone's way, up the board: where the support card sits with nothing to clear.
   await drag(400, 200);
+  await expect.poll(async () => (await panel.boundingBox())!.y).toBeLessThan(250);
   await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   await page.waitForTimeout(1500);
   const supportAt = (await support.boundingBox())!;

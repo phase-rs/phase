@@ -7,6 +7,7 @@ import {
   applyCardKnockback,
   applyCardSlam,
   cancelCardSlams,
+  paintedSwing,
   CARD_KNOCKBACK_MS,
 } from "../CardSlamAnimation.tsx";
 
@@ -179,6 +180,8 @@ describe("applyCardSlam", () => {
     const surface = document.querySelector<HTMLElement>("[data-card-swing-surface]");
     expect(surface).not.toBeNull();
     expect(surface!.style.position).toBe("fixed");
+    expect(clip.contains(surface)).toBe(false);
+    expect(paintedSwing(el)).toBe(surface);
     // The copy must not answer for any surface it copies, at any depth.
     for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) {
       expect(surface!.hasAttribute(attribute)).toBe(false);
@@ -190,6 +193,7 @@ describe("applyCardSlam", () => {
 
     vi.advanceTimersByTime(band.flightMs + band.returnMs + FRAME_MS);
     expect(document.querySelector("[data-card-swing-surface]")).toBeNull();
+    expect(paintedSwing(el)).toBe(el);
     expect(el.style.visibility).toBe("");
   });
 

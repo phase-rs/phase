@@ -185,7 +185,7 @@ describe("game column reservations", () => {
     const plain = resolveGameLayout({ ...base, barHeight: 0 });
     const bar = resolveGameLayout(base);
     expect(bar.fanAnchor).toBe(plain.fanAnchor);
-    expect(bar.fanLift).toBe(60);
+    expect(bar.fanLift).toBe(60 + base.hand.cardHeight / 4);
     expect(bar.fanReach).toBe(plain.fanReach + bar.fanLift);
   });
 

@@ -151,7 +151,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         const cell = row.querySelector<HTMLElement>("[data-command-cell]");
-        cell?.style.removeProperty("translate");
+        cell?.style.removeProperty("right");
         const command = cell?.querySelector<HTMLElement>("[data-command-dock='player']");
         const boxes = Array.from(cards, painted);
         const underRail = (card: Footprint) => footprints.some((part) =>
@@ -179,7 +179,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
               (card.right + RAIL_GAP_PX <= left || card.left >= right + RAIL_GAP_PX)))) {
             // The compact launcher has its own chrome zoom. Move the cell
             // in the row's coordinate space, keeping its label attached.
-            cell.style.translate = `-${shift}px`;
+            cell.style.right = `${shift}px`;
             delete row.dataset.railPadded;
             delete row.dataset.railLeft;
             delete row.dataset.railCrowded;
@@ -283,7 +283,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         delete row.dataset.railPadded;
         delete row.dataset.railLeft;
         delete row.dataset.railCrowded;
-        row.querySelector<HTMLElement>("[data-command-cell]")?.style.removeProperty("translate");
+        row.querySelector<HTMLElement>("[data-command-cell]")?.style.removeProperty("right");
       }
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
       plate?.style.removeProperty("--rail-shift");

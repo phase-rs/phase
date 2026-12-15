@@ -84,6 +84,12 @@ interface SwingSurface {
  *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
  *  out of it instead of being cut off at its edge. */
 const SWING_CLIP_SELECTOR = "[data-card-swing-clip], [data-battlefield-clip]";
+const liftedSwings = new WeakMap<HTMLElement, HTMLElement>();
+
+/** Keep the copy out of object lookup, but let impact effects follow it. */
+export function paintedSwing(card: HTMLElement): HTMLElement {
+  return liftedSwings.get(card) ?? card;
+}
 
 /** The card's laid-out box, without its own transform (a tapped card is
  *  rotated, which would inflate the bounding box). */
@@ -126,7 +132,15 @@ function swingSurface(card: HTMLElement): SwingSurface {
   copy.style.transform = "none";
   copy.style.left = "0px";
   copy.style.top = "0px";
-  card.parentElement?.insertBefore(copy, card);
+  // The seat may be zoomed and sits below the slim bar. Use the unzoomed
+  // board grid so the flight and its destination share viewport pixels.
+  const host = card.closest("[data-board-grid]") ?? document.body;
+  const css = getComputedStyle(card);
+  for (const variable of ["--card-w", "--card-h", "--art-crop-w", "--art-crop-h", "--deco-scale", "--card-size-scale"]) {
+    copy.style.setProperty(variable, css.getPropertyValue(variable));
+  }
+  host.appendChild(copy);
+  liftedSwings.set(card, copy);
   const origin = copy.getBoundingClientRect();
   copy.style.left = `${rect.left - origin.left}px`;
   copy.style.top = `${rect.top - origin.top}px`;
@@ -137,6 +151,7 @@ function swingSurface(card: HTMLElement): SwingSurface {
   return {
     element: copy,
     release: () => {
+      liftedSwings.delete(card);
       copy.remove();
       card.style.visibility = visibility;
     },

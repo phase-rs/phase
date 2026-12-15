@@ -136,7 +136,10 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // here, matching main's separate `--player-bar-clearance`.
   const fanAnchor = Math.ceil(portrait ? Math.min(viewportHeight * 0.24, 190)
     : Math.min(viewportHeight * 0.18, 150 * scale));
-  const fanReach = bar + Math.max(hand.organizer ? fanAnchor + 10 : 0,
+  // Match the slim bar's resting reveal. Only the origin moves; the
+  // measured card cannot increase the height used to size itself.
+  const fanLift = bar ? bar + hand.cardHeight / 4 : 0;
+  const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
   // A short rail shares the bottom band. A tall one costs less board space
@@ -214,7 +217,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanLift: bar, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,
