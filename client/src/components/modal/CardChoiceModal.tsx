@@ -13,6 +13,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useSelectionPreview } from "../../hooks/useSelectionPreview.ts";
 import type {
   CounterType,
   ExileCostSourceZone,
@@ -2909,7 +2910,9 @@ function DiscardModal({
   const hasUnlessOption = data.unless_filter != null;
   const isUpTo = data.up_to === true;
   // Engine-supplied floor of an "up to" discard ("discard one or more"); 0 when absent.
+  // Display only: it words the subtitle, and the engine's preview decides readiness.
   const minCount = data.min_count ?? 0;
+  const selectInteractionId = useGameStore((s) => selectionInteractionId(s.viewerInteraction));
 
   // Keep-mode is offered only for fixed-count exact discards with room to keep
   // (covers DiscardToHandSize + exact DiscardChoice/ConniveDiscard; hidden for
@@ -2920,6 +2923,12 @@ function DiscardModal({
   const active = keepMode && keepEligible;
   const keepCap = data.cards.length - data.count;
   const cap = active ? keepCap : data.count;
+  // A ranged ("up to") discard is ready only when the engine's selection preview says the
+  // current selection is an answer it would accept; no answer yet means not ready.
+  const rangedConfirmable = useSelectionPreview(
+    isUpTo && !active ? selectInteractionId : null,
+    selected,
+  );
 
   const onToggleKeep = useCallback(() => {
     setKeepMode((m) => !m);
@@ -2939,13 +2948,13 @@ function DiscardModal({
 
   if (!objects) return null;
 
-  // CR 701.9b: "up to N" allows min_count..=count; exact requires precisely count.
+  // The engine's selection preview answers this (interaction.rs DiscardChoice projection); exact requires precisely count.
   // CR 608.2c: "discard N unless you discard a [type]" — accept 1 card OR count cards.
   // Keep-mode: keeping exactly keepCap leaves exactly `count` to discard.
   const isReady = active
     ? selected.size === keepCap
     : isUpTo
-      ? selected.size >= minCount && selected.size <= data.count
+      ? rangedConfirmable
       : selected.size === data.count || (hasUnlessOption && selected.size === 1);
 
   const subtitle = active
