@@ -32,8 +32,8 @@ use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, Effect, TargetFilter,
-    TriggerDefinition,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, ContinuousModification, Effect,
+    TargetFilter, TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -243,7 +243,8 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
         .copied()
         .collect();
     let mut choices: Vec<(ObjectId, Vec<LandOption>)> = Vec::new();
-    for id in land_ids {
+    let mut search_land_ids: Vec<ObjectId> = Vec::new();
+    for &id in &land_ids {
         let Some(object) = state.objects.get(&id) else {
             continue;
         };
@@ -300,6 +301,9 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                     id,
                 )
             };
+            if filter.is_some() && !search_land_ids.contains(&id) {
+                search_land_ids.push(id);
+            }
             let matched: Vec<ObjectId> = filter
                 .map(|filter| {
                     let ctx = FilterContext::from_source_with_controller(id, player);
@@ -440,7 +444,24 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 .collect();
             let mut viable_hand_sources = Vec::new();
             for (projected_id, _) in &plan.cards {
-                if !producing_ids.contains(projected_id) {
+                let is_fetched = plan
+                    .fetched_owners
+                    .iter()
+                    .any(|(fetched, _)| fetched == projected_id);
+                let produces = producing_ids.contains(projected_id);
+                // A Saga's first chapter trigger can grant the land its mana
+                // ability on entry (Urza's Saga), before a static activation
+                // query can see it. Only non-fetch hand lands are considered:
+                // a fetch land supplies mana solely through the land it finds.
+                let gains_mana_on_entry = !is_fetched
+                    && land_ids.contains(projected_id)
+                    && !search_land_ids.contains(projected_id)
+                    && lands
+                        .state()
+                        .objects
+                        .get(projected_id)
+                        .is_some_and(land_gains_mana_from_trigger);
+                if !produces && !gains_mana_on_entry {
                     continue;
                 }
                 let hand_source = plan
@@ -491,6 +512,40 @@ fn effect_reduces_board(effect: &Effect) -> bool {
 /// Wilds, Brokers Hideout). An activated fetch counts only when its activation
 /// cost is payable on the projected lands (CR 602.1); an entry-triggered fetch
 /// has no activation cost of its own.
+fn land_gains_mana_from_trigger(object: &GameObject) -> bool {
+    object
+        .trigger_definitions
+        .iter_all()
+        .filter_map(|entry| entry.definition.execute.as_deref())
+        .any(ability_chain_grants_mana_ability)
+}
+
+fn ability_chain_grants_mana_ability(ability: &AbilityDefinition) -> bool {
+    match &*ability.effect {
+        Effect::GenericEffect {
+            static_abilities, ..
+        } => static_abilities.iter().any(|definition| {
+            definition.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantAbility { definition }
+                        if engine::game::mana_abilities::is_mana_ability(definition)
+                )
+            })
+        }),
+        _ => {
+            ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(ability_chain_grants_mana_ability)
+                || ability
+                    .else_ability
+                    .as_deref()
+                    .is_some_and(ability_chain_grants_mana_ability)
+        }
+    }
+}
+
 fn land_has_activated_search(object: &GameObject) -> bool {
     let front = object.abilities.iter().any(|ability| {
         ability.kind == AbilityKind::Activated
@@ -580,7 +635,11 @@ fn subtype_color_letter(subtype: &str) -> Option<char> {
 
 fn ability_chain_search_filter(ability: &AbilityDefinition) -> Option<&TargetFilter> {
     match &*ability.effect {
-        Effect::SearchLibrary { filter, .. } => Some(filter),
+        Effect::SearchLibrary { filter, .. }
+            if crate::features::landfall::target_filter_references_land(filter) =>
+        {
+            Some(filter)
+        }
         _ => ability
             .sub_ability
             .as_deref()

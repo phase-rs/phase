@@ -21449,6 +21449,23 @@ mod tests {
             live_keeps(&farm_state),
             "Tinder Farm funds Lightning Bolt and Thraben Inspector from one activation"
         );
+
+        // F6: Urza's Saga's chapter I grants its mana ability as it enters, so
+        // it meets the land floor; its chapter III artifact search is not a
+        // land fetch and must not drop the Saga from the viable sources.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Ornithopter");
+        let saga_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Urza's Saga gains {{T}}: Add {{C}} from its first chapter and meets the floor"
+        );
     }
 
     /// F8: a Keep followed by the public London SelectCards prompt retains both
