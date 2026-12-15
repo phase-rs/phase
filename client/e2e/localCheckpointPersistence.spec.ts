@@ -185,6 +185,16 @@ async function releaseSave(other: Page) {
   });
 }
 
+async function standardCapture(page: Page) {
+  // Resume can still be syncing the earlier Full Control preference when
+  // the board appears. Wait for the requested change before reading it back.
+  await expect.poll(() => page.evaluate(() => {
+    const json = window.checkpointProbe.captures.at(-1);
+    return json && (JSON.parse(json).state.priority_passing_modes?.[0] ?? "Standard");
+  })).toBe("Standard");
+  return JSON.parse(await page.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+}
+
 test("another tab resumes the completed checkpoint and keeps its next save through reload", async ({ page }) => {
   const { key, other, completed } = await pauseBeforeTransaction(page);
   await releaseSave(other);
@@ -194,8 +204,7 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
 
   await other.evaluate((key) => { window.checkpointProbe.key = key; }, key);
   await other.keyboard.press("f");
-  await expect.poll(() => other.evaluate(() => window.checkpointProbe.captures.length)).toBeGreaterThan(0);
-  const next = JSON.parse(await other.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+  const next = await standardCapture(other);
   expect(next.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
   expect(next).not.toEqual(completed);
   await expect.poll(() => readSave(other, key)).toEqual(next);
@@ -225,8 +234,7 @@ test("a silent writer cannot block another tab or overwrite its later checkpoint
   expect(page.workers().some((worker) => worker.url().includes("gamePersistenceWorker"))).toBe(false);
   await other.evaluate((key) => { window.checkpointProbe.key = key; }, key);
   await other.keyboard.press("f");
-  await expect.poll(() => other.evaluate(() => window.checkpointProbe.captures.length)).toBeGreaterThan(0);
-  const later = JSON.parse(await other.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+  const later = await standardCapture(other);
   expect(later.state.waiting_for.type).toBe("ScryChoice");
   expect(later.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
   await expect.poll(() => readSave(other, key)).toEqual(later);
