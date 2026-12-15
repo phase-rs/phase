@@ -416,15 +416,16 @@ export function AttackTargetPicker({
     ? { x: "calc(100vw - 32px)" }
     : { x: 0 };
 
-  // The open peek tab's touch area reaches 32px into a card that fills the overlay (4px less for
-  // each 4px the gutter grows), so on a coarse pointer the rows keep 36px clear of that edge.
-  // Attack All's card (420px) hangs the tab less than 12px while the overlay's content box is under
-  // 428px; Distribute's rows are full width at every size, and so are its footer buttons, which the
-  // tab reaches down to on a short screen.
-  const sidePadding = mode === "all" ? "px-8 @max-[428px]:pointer-coarse:px-[max(2.25rem,44px_-_0.75rem)]" : "px-4 sm:px-6";
+  // Leave 4px between a target and Peek. With the full 12px overhang
+  // this takes the drawn width (at least 36px) minus 4px. Below 452px
+  // the 420px card may have less than 16px beside it, so account for
+  // the overlay's 0.75rem gutter instead. Distribute can fill its column.
+  const sidePadding = mode === "all"
+    ? "px-8 pointer-coarse:px-[max(32px,2.25rem_-_4px)] @max-[452px]:pointer-coarse:px-[max(2.25rem,48px_-_0.75rem)]"
+    : "px-4 sm:px-6";
   const rowPadding = mode === "all"
     ? sidePadding
-    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,44px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,44px_-_0.75rem)]`;
+    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,48px_-_0.75rem)]`;
 
   return createPortal(
     <>
