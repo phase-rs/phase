@@ -18,16 +18,41 @@ export function pressIdentity(control: Element) {
 
 export type PressIdentity = ReturnType<typeof pressIdentity>;
 
+// A fresh projection replaces both objects even for Show AI Hand. The digest
+// identifies prompt content, while the window and slot IDs distinguish
+// successive decisions with identical content (including priority window 0).
+function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
+  const state = game.gameState;
+  const derived = state?.derived;
+  if (!derived?.waiting_for_identity || state.waiting_for !== game.waitingFor) return null;
+  const viewer = game.viewerInteraction;
+  const ids = viewer?.interactionIds?.length ? viewer.interactionIds
+    : viewer?.opportunities.map((opportunity) => opportunity.interactionId) ?? [];
+  const windowId = derived.priority_window_identity;
+  // A viewer without an answerable slot may only have the transition count.
+  const revision = !ids.length && windowId === undefined ? derived.state_revision : undefined;
+  if (!ids.length && windowId === undefined && revision === undefined) return null;
+  return JSON.stringify([
+    derived.waiting_for_identity, windowId, ids, revision,
+    viewer?.canSubmit, viewer?.authorizedSubmitters,
+  ]);
+}
+
 /** A still picture snapshots authority at paint; a direct press snapshots it at pointerdown. */
 export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
   const seatId = seat.dataset.playSurface;
-  const { gameSessionGeneration, rewindCount, viewerInteraction, waitingFor } = useGameStore.getState();
+  const initial = useGameStore.getState();
+  const { gameSessionGeneration, rewindCount, viewerInteraction, waitingFor } = initial;
+  const decision = decisionIdentity(initial);
   const { activePlayerId, isSpectator } = useMultiplayerStore.getState();
   return (origin: PressIdentity | undefined, target: Element | null) => {
     const game = useGameStore.getState();
     const viewer = useMultiplayerStore.getState();
     if (game.gameSessionGeneration !== gameSessionGeneration || game.rewindCount !== rewindCount
-      || game.waitingFor !== waitingFor || game.viewerInteraction !== viewerInteraction || game.pendingUndoId !== null
+      || game.pendingUndoId !== null
+      || (decision === null
+        ? game.waitingFor !== waitingFor || game.viewerInteraction !== viewerInteraction
+        : decisionIdentity(game) !== decision)
       || viewer.activePlayerId !== activePlayerId || viewer.isSpectator !== isSpectator
       || content.parentElement !== seat || seat.dataset.playSurface !== seatId || !target || !seat.contains(target)) return false;
     const control = target.closest(PRESS_TARGET);
@@ -58,8 +83,21 @@ interface LivePress {
   capture: Element | null;
 }
 
+// A cancelled press must still reject a late compatibility click without
+// holding the unmounted seat or its controls alive.
+const destinations = new WeakMap<Element, symbol>();
+function destinationOf(control: Element) {
+  let key = destinations.get(control);
+  if (!key) {
+    key = Symbol();
+    destinations.set(control, key);
+  }
+  return key;
+}
+
 interface Activation {
   id: number;
+  destination: symbol;
   seatId: string | undefined;
   live: LivePress | null;
   released: boolean;
@@ -111,12 +149,16 @@ function onNativeEnd(event: MouseEvent) {
   if (compatible && event.detail === 0) return;
   const surface = target?.closest<HTMLElement>("[data-play-surface]");
   if (compatible && !surface) return;
-  // Cancellation drops live DOM references. Preserve the seat identity so
-  // a stale click is still rejected without blocking another seat.
-  const press = compatible
-    ? uniqueRelease([...active.values()].filter(({ live, seatId }) =>
-      live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface))
-    : active.get((event as PointerEvent).pointerId ?? 0);
+  const compatibilityRelease = () => {
+    const control = target?.closest(PRESS_TARGET);
+    const key = control && destinations.get(control);
+    const pending = [...active.values()].filter(({ released, live, seatId }) =>
+      released && (live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface));
+    if (!pending.length) return undefined;
+    // An unmatched release cannot authorize a replacement control.
+    return uniqueRelease(pending.filter((candidate) => candidate.destination === key)) ?? null;
+  };
+  const press = compatible ? compatibilityRelease() : active.get((event as PointerEvent).pointerId ?? 0);
   if (press === undefined) return;
   if (press === null) {
     event.preventDefault();
@@ -194,7 +236,7 @@ export function trackSeatActivations(content: HTMLElement) {
     if (clicks.get(control)?.paired) clicks.delete(control);
     watchWindow();
     active.set(id, {
-      id, seatId: seat.dataset.playSurface, released: false,
+      id, seatId: seat.dataset.playSurface, destination: destinationOf(control), released: false,
       live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null },
     });
   };

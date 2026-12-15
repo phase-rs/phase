@@ -44,6 +44,21 @@ describe("seatActivation compatibility-click scoping", () => {
     expect(results).toEqual([true, false]);
   });
 
+  it("keeps a cancelled release scoped to its own control within the same seat", () => {
+    const { content, control } = makeSeat("a");
+    const other = content.appendChild(document.createElement("button"));
+    const tracker = trackSeatActivations(content);
+    disposers.push(tracker.dispose);
+    control.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 14, bubbles: true }));
+    tracker.cancel(14);
+    control.dispatchEvent(new PointerEvent("pointerup", { pointerId: 14, bubbles: true }));
+    for (const type of ["pointerdown", "pointerup"]) {
+      other.dispatchEvent(new PointerEvent(type, { pointerId: 15, bubbles: true }));
+    }
+    const click = () => new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    expect([other.dispatchEvent(click()), control.dispatchEvent(click())]).toEqual([true, false]);
+  });
+
   it("matches simultaneous pending releases within the clicked seat", () => {
     const seats = [makeSeat("seat-a"), makeSeat("seat-b")];
     seats.forEach(({ content, control }, index) => {

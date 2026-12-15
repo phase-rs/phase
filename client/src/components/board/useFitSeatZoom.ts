@@ -195,8 +195,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // start a distinct press with the same pointer ID in another seat.
     let replaying: MouseEvent | null = null;
     let cancelling = false;
+    const origins = new WeakMap<Element, PressIdentity>();
+    const pictureOrigin = (event: Event) => {
+      for (let node = event.target as Element | null; node && node !== cover; node = node.parentElement) {
+        const origin = origins.get(node);
+        if (origin) return origin;
+      }
+    };
     const gestureOf = (event: Event) => {
-      if (event.type === "click" && !("pointerId" in event)) return uniqueRelease(current.values()) ?? undefined;
+      if (event.type === "click" && !("pointerId" in event)) {
+        const origin = pictureOrigin(event);
+        return uniqueRelease([...current.values()].filter((gesture) => gesture.origin === origin)) ?? undefined;
+      }
       if (event.type === "contextmenu" && !("pointerId" in event) && current.size === 1) return current.values().next().value;
       return current.get((event as PointerEvent).pointerId ?? 0);
     };
@@ -253,7 +263,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
       const stillCurrent = seatAuthority(content, seat);
-      const origins = new WeakMap<Element, PressIdentity>();
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
@@ -336,12 +345,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             end(before);
             if (!before.released) cancelPress(before);
           }
-          let origin: Gesture["origin"];
-          for (let node = event.target as Element | null; node && node !== held; node = node.parentElement) {
-            origin = origins.get(node);
-            if (origin) break;
-          }
-          const gesture: Gesture = { id, origin, pressed: null, released: false };
+          const gesture: Gesture = { id, origin: pictureOrigin(event), pressed: null, released: false };
           current.set(id, gesture);
           gestures.add(gesture);
           if (!settled && !arming) {
