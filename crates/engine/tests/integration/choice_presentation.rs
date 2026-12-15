@@ -721,6 +721,50 @@ fn targeted_draw_names_the_recipient_without_offering_to_remember() {
 }
 
 #[test]
+fn minamo_offers_the_draw_to_the_nonactive_caster() {
+    let mut s =
+        GameScenario::new_with_format(engine::types::format::FormatConfig::planechase(), 2, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let minamo = card(&mut s, P0, "Minamo", Zone::Command);
+    let fog = card(&mut s, P1, "Fog", Zone::Hand);
+    let forest = card(&mut s, P1, "Forest", Zone::Library);
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+    );
+    let mut r = build(s);
+    // CR 311.5: The active player normally controls the face-up plane.
+    r.state_mut().planar_controller = Some(P0);
+    assert_eq!(
+        engine::game::planechase::active_plane(r.state()),
+        Some(minamo)
+    );
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(r.state().active_player, P0);
+    r.cast(fog).commit();
+    r.advance_until_stack_empty();
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(
+        choice(&r, P1)["question"],
+        json!({"type":"DrawCards","player":{"type":"You"},"count":1})
+    );
+    // CR 121.1: The top card moves to the caster's hand while Fog is still on the stack.
+    let before = r.state().players[1].hand.len();
+    decide(&mut r, true);
+    assert_eq!(r.state().players[1].hand.len(), before + 1);
+    assert!(r.state().players[1].hand.contains(&forest));
+    assert_eq!(r.state().stack.len(), 1);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
 fn selvala_uses_generic_remembered_answers_for_the_entering_creatures_controller() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
