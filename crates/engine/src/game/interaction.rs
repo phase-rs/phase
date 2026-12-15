@@ -1735,7 +1735,8 @@ struct LoopShortcutProjection {
     /// CR 732.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
     /// `None` on a responder's copy, whose outcome rides `ShortcutReply` instead.
     outcome: Option<InteractionShortcutOutcome>,
-    /// CR 732.2a: the objects one repetition names; empty on a responder's copy.
+    /// CR 732.2a: the objects one repetition names, which only the authoritative offer carries;
+    /// empty on a responder's copy.
     period_objects: crate::analysis::resource::PeriodObjects,
 }
 
@@ -4778,7 +4779,7 @@ fn loop_shortcut_projection(
         suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
-        period_objects: certificate.period_objects.clone(),
+        period_objects: Default::default(),
     })
 }
 
@@ -9751,7 +9752,7 @@ fn opportunity_for_slot(
             )
         }
         HumanResponseModel::LoopShortcut => {
-            let projection = match loop_shortcut_projection(&filtered_state.waiting_for) {
+            let mut projection = match loop_shortcut_projection(&filtered_state.waiting_for) {
                 Ok(projection) => projection,
                 Err(reason) => {
                     return (
@@ -9769,6 +9770,10 @@ fn opportunity_for_slot(
                     );
                 }
             };
+            // CR 732.2a: the viewer's state carries no statement, so it is read from the offer.
+            if let WaitingFor::LoopShortcut { certificate, .. } = &authoritative_state.waiting_for {
+                projection.period_objects = certificate.period_objects.clone();
+            }
             let candidates =
                 loop_shortcut_choices(&slot.interaction_id, &projection, filtered_state);
             let points = loop_shortcut_points(&slot.interaction_id, &projection);

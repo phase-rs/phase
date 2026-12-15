@@ -667,6 +667,19 @@ fn an_offer_whose_statement_is_too_large_keeps_its_count_window() {
         }
     );
     assert_eq!(period, None);
+    let wire = |state: &GameState| serde_json::to_string(state).expect("a state serializes");
+    assert!(wire(state).contains("period_objects"));
+    for viewer in [
+        filter_state_for_viewer(state, P0),
+        filter_state_for_viewer(state, P1),
+        engine::game::visibility::filter_state_for_unseated_viewer(state),
+    ] {
+        assert!(matches!(
+            viewer.waiting_for,
+            WaitingFor::LoopShortcut { .. }
+        ));
+        assert!(!wire(&viewer).contains("period_objects"));
+    }
 
     submit_interaction(
         state,

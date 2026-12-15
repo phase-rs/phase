@@ -4565,20 +4565,15 @@ fn four_seat_state() -> GameState {
 }
 
 /// CR 732.2a: a signature no producer bounded the count with still states every repetition, so
-/// the offer's preview and the responder's declared element both extrapolate it; one stating a
-/// single repetition extrapolates nothing.
+/// the offer's preview extrapolates it; one stating a single repetition extrapolates nothing.
 #[test]
-fn an_unbounded_signature_extrapolates_on_both_sides() {
+fn an_unbounded_signature_extrapolates_the_offer_preview() {
     use engine::analysis::resource::SignatureScope;
     let rescoped = |mut state: GameState, scope: SignatureScope| {
-        let (WaitingFor::LoopShortcut {
+        let WaitingFor::LoopShortcut {
             certificate: engine::analysis::loop_check::LoopCertificate { per_cycle, .. },
             ..
-        }
-        | WaitingFor::RespondToShortcut {
-            proposal: engine::analysis::loop_check::ShortcutProposal { per_cycle, .. },
-            ..
-        }) = &mut state.waiting_for
+        } = &mut state.waiting_for
         else {
             panic!("no shortcut window: {:?}", state.waiting_for)
         };
@@ -4608,31 +4603,64 @@ fn an_unbounded_signature_extrapolates_on_both_sides() {
         !one.is_empty() && one.iter().all(|element| element.entries.is_empty()),
         "{one:?}"
     );
+}
 
-    let slot = preview_slot(ChoicePoint::AnnouncedTarget, 0);
-    let declared = |scope| {
-        respond_reply_of(&rescoped(
-            respond_window(
-                IterationCount::Fixed(6),
-                Some(respond_period(
-                    &[(R_DRAINED, -12)],
-                    vec![(slot.clone(), 12)],
-                )),
-                vec![piecewise_pin(
-                    slot.clone(),
-                    &[0, 2],
-                    &seat_subjects(&[R_DRAINED, R_FIRST]),
-                )],
-            ),
-            scope,
-        ))
-        .declared
-        .expect("the declaration is published")
-        .entries
+/// CR 732.2a: a live unbounded offer's signature charges no announced slot, so the responder's
+/// declared element states the proposer's partition and no magnitude, while the offer it came
+/// from states one. Smaug the Impenetrable: "Whenever Smaug is dealt noncombat damage, create
+/// that many Treasure tokens." Mayhem Devil: "Whenever a player sacrifices a permanent, this
+/// creature deals 1 damage to any target."
+#[test]
+fn a_live_unbounded_declaration_reaches_its_responder_as_a_partition_alone() {
+    use crate::loop_period_remade_token_source::{activate, make_treasures, settle, Answers};
+    use engine::analysis::resource::SignatureScope;
+    let db = load_db().expect("the Smaug and Mayhem Devil fixtures");
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let smaug = scenario.add_real_card(P0, "Smaug the Impenetrable", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mayhem Devil", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    make_treasures(&mut state, P0, 1);
+    state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+    let treasure = *(state.battlefield.iter())
+        .find(|id| state.objects[id].name == "Treasure")
+        .expect("P0's Treasure");
+    activate(&mut state, treasure, 0);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
     };
-    let every = declared(SignatureScope::EveryRepetition);
-    assert!(!every.is_empty());
-    assert_eq!(declared(SignatureScope::Unbounded), every);
+    settle(&mut state, &answers);
+
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("the Treasure loop is offered: {:?}", state.waiting_for);
+    };
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the offer's signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert!(signature.period.victim_slot.is_empty());
+
+    let draft = crate::period_confirm_rows::Draft::at(&state, 2, &[]);
+    assert!(
+        (draft.published.iter()).any(|element| !element.entries.is_empty()),
+        "reach: the offer states magnitudes: {:?}",
+        draft.published
+    );
+    let (responder, declared, _) = draft.take();
+    assert_eq!(responder, R_RESPONDER);
+    let declared = declared.expect("the declaration is published");
+    assert_eq!(draft.ids.len(), 1);
+    assert_eq!(
+        (declared.allocation.iter())
+            .map(|part| part.amount)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(declared.entries, Vec::new());
 }
 
 /// One CR 732.2b accept-or-shorten window on `state`, carrying the proposer's declaration.

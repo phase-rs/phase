@@ -3112,7 +3112,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.waiting_for = WaitingFor::LoopShortcut {
             proposer,
             predicted_winner,
-            certificate: certificate.clone(),
+            // CR 732.2a: the repetition's statement reaches a viewer only through its bounded
+            // interaction field.
+            certificate: crate::analysis::loop_check::LoopCertificate {
+                period_objects: Default::default(),
+                ..certificate.clone()
+            },
             declaration,
             counted_take,
             period: Default::default(),

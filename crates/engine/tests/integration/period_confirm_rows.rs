@@ -17676,7 +17676,8 @@ impl Draft {
                     preview.clone(),
                     period.clone(),
                 )),
-                _ => None,
+                InteractionOpportunityResponse::Schema { .. }
+                | InteractionOpportunityResponse::ExactChoices { .. } => None,
             })
             .expect("reach: the offer publishes a shortcut schema");
         let allocated = points
@@ -17778,7 +17779,8 @@ impl Draft {
                             spec: InteractionResponseSpec::ShortcutReply { declared, .. },
                             ..
                         } => Some(declared.clone()),
-                        _ => None,
+                        InteractionOpportunityResponse::Schema { .. }
+                        | InteractionOpportunityResponse::ExactChoices { .. } => None,
                     })
                     .expect("reach: the responder is shown the proposal");
                 reply = Some((player, declared));
