@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::game::casting;
 use crate::game::combat::AttackTarget;
 use crate::game::deck_loading::DeckEntry;
+use crate::game::effects::deal_damage::DivisionDamage;
 use crate::game::effects::prepare;
 use crate::game::keywords;
 use crate::game::mana_sources;
@@ -3756,7 +3757,7 @@ pub fn candidate_actions_broad_with_probe(
             *total,
             targets,
             *player,
-            crate::game::effects::deal_damage::division_source_has_deathtouch(state, scope),
+            &DivisionDamage::pending(state, scope),
         )
         .into_iter()
         .map(|distribution| {
@@ -7249,34 +7250,17 @@ pub fn balanced_pile_partition(state: &GameState, eligible: &[ObjectId]) -> Vec<
         .collect()
 }
 
-/// CR 704.5g: how much more damage the creature `target` names needs before it
-/// is destroyed, given it already has one point of the divided pool. `None` for
-/// a player, a planeswalker, a non-creature, or a body already at or past
-/// lethal — none of those can absorb a lethal top-up.
-///
-/// The lethal requirement itself comes from `combat_damage::lethal_damage_needed`
-/// — the documented single authority for "how much does this body absorb",
-/// which already subtracts damage already marked.
-fn lethal_top_up(state: &GameState, target: &TargetRef) -> Option<u32> {
+fn division_creature_id(state: &GameState, target: &TargetRef) -> Option<ObjectId> {
     let TargetRef::Object(id) = target else {
         return None;
     };
-    let object = state.objects.get(id)?;
-    if !object.card_types.core_types.contains(&CoreType::Creature) {
-        return None;
-    }
-    // CR 702.2b: an announce-time division's source lives on the pending cast or
-    // trigger, not on the prompt, so its deathtouch is not read here (documented
-    // non-goal; the resolution-time arm reads it through
-    // `deal_damage::division_source_has_deathtouch`).
-    let announce_time_source_has_deathtouch = false;
-    let needed = crate::game::combat_damage::lethal_damage_needed(
-        state,
-        *id,
-        announce_time_source_has_deathtouch,
-    );
-    // Subtract the one point every target already holds under CR 601.2d.
-    Some(needed.saturating_sub(1))
+    state
+        .objects
+        .get(id)?
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature)
+        .then_some(*id)
 }
 
 /// CR 608.2d + CR 704.5g: legal alternatives for an untargeted resolution-time
@@ -7286,9 +7270,7 @@ fn lethal_top_up(state: &GameState, target: &TargetRef) -> Option<u32> {
 /// required — and would over-assign when there are more candidates than points.
 ///
 /// `chooser` is the player dividing (whose opponents' bodies are worth
-/// destroying) and `source_has_deathtouch` is the dividing source's deathtouch
-/// (`deal_damage::division_source_has_deathtouch`): with it, one point is lethal
-/// to any creature (CR 702.2b + CR 704.5h).
+/// destroying). The bound dealer supplies the damage result for each share.
 ///
 /// Emits a bounded family of legal alternatives, deduplicated:
 /// (a) a lethal-greedy subset over every candidate ([`lethal_greedy_division`]);
@@ -7306,23 +7288,21 @@ fn resolution_division_distributions(
     total: u32,
     candidates: &[TargetRef],
     chooser: PlayerId,
-    source_has_deathtouch: bool,
+    damage: &DivisionDamage,
 ) -> Vec<Vec<(TargetRef, u32)>> {
     if candidates.is_empty() || total == 0 {
         return Vec::new();
     }
-    let need = |target: &TargetRef| -> Option<u32> {
-        let TargetRef::Object(id) = target else {
-            return None;
-        };
-        let object = state.objects.get(id)?;
-        object
-            .card_types
-            .core_types
-            .contains(&CoreType::Creature)
-            .then(|| {
-                crate::game::combat_damage::lethal_damage_needed(state, *id, source_has_deathtouch)
-            })
+    let thresholds: HashMap<_, _> = candidates
+        .iter()
+        .filter_map(|target| {
+            let id = division_creature_id(state, target)?;
+            Some((id, damage.lethal_share(state, target, total)))
+        })
+        .collect();
+    let need = |target: &TargetRef| match target {
+        TargetRef::Object(id) => thresholds.get(id).copied().flatten(),
+        TargetRef::Player(_) => None,
     };
     let mut distributions = vec![lethal_greedy_division(total, candidates, &need)];
     let mut offer = |distribution: Vec<(TargetRef, u32)>| {
@@ -7348,9 +7328,7 @@ fn resolution_division_distributions(
 
     // (c) CR 704.5g: a division that destroys nothing, for a chooser dividing
     // among bodies it would rather keep.
-    if let Some(survivable) =
-        survivable_fill_division(state, total, candidates, source_has_deathtouch)
-    {
+    if let Some(survivable) = survivable_fill_division(state, total, candidates, &need) {
         offer(survivable);
     }
 
@@ -7421,42 +7399,20 @@ fn lethal_greedy_division(
         .collect()
 }
 
-/// CR 704.5g + CR 702.12b: a division of `total` that destroys no creature
-/// recipient, or `None` when the candidates cannot absorb the whole pool.
-///
-/// Each candidate's capacity is the most it can take and survive: zero for a
-/// non-creature (not fillable) and under deathtouch (CR 702.2b: any damage is
-/// lethal), `total` for an indestructible creature (CR 702.12b: lethal damage
-/// does not destroy it), otherwise one less than its lethal need (zero for a
-/// body already at or past lethal). Candidates are filled in descending
-/// capacity (stable: ties keep `candidates` order), each given
-/// `min(capacity, remaining)`; returned in `candidates` order with zero shares
-/// omitted.
+/// CR 704.5f + CR 704.5g + CR 704.5h: fill creatures in descending
+/// order of capacity, up to one point short of each lethal share. A creature
+/// with no lethal share can take the entire pool.
 fn survivable_fill_division(
     state: &GameState,
     total: u32,
     candidates: &[TargetRef],
-    source_has_deathtouch: bool,
+    need: &impl Fn(&TargetRef) -> Option<u32>,
 ) -> Option<Vec<(TargetRef, u32)>> {
     let capacity = |target: &TargetRef| -> u32 {
-        let TargetRef::Object(id) = target else {
-            return 0;
-        };
-        let Some(object) = state.objects.get(id) else {
-            return 0;
-        };
-        if !object.card_types.core_types.contains(&CoreType::Creature) {
+        if division_creature_id(state, target).is_none() {
             return 0;
         }
-        if keywords::object_has_effective_keyword_kind(
-            state,
-            *id,
-            crate::types::keywords::KeywordKind::Indestructible,
-        ) {
-            return total;
-        }
-        crate::game::combat_damage::lethal_damage_needed(state, *id, source_has_deathtouch)
-            .saturating_sub(1)
+        need(target).map_or(total, |needed| needed.saturating_sub(1))
     };
     let mut order: Vec<(usize, u32)> = candidates
         .iter()
@@ -7514,6 +7470,14 @@ fn lethal_first_distribution(
     }
     let mut shares = vec![1u32; targets.len()];
     let mut remainder = total - count;
+    let damage = match &state.waiting_for {
+        WaitingFor::DistributeAmong {
+            unit: crate::types::game_state::DistributionUnit::Damage,
+            scope,
+            ..
+        } => Some(DivisionDamage::pending(state, scope)),
+        _ => None,
+    };
 
     let mana_value = |target: &TargetRef| -> u32 {
         match target {
@@ -7532,10 +7496,22 @@ fn lethal_first_distribution(
         if remainder == 0 {
             break;
         }
-        let Some(top_up) = lethal_top_up(state, &targets[index]) else {
+        let target = &targets[index];
+        let Some(id) = division_creature_id(state, target) else {
             continue;
         };
-        let assigned = top_up.min(remainder);
+        let needed = match &damage {
+            Some(damage) => {
+                let Some(needed) = damage.lethal_share(state, target, remainder + 1) else {
+                    continue;
+                };
+                needed
+            }
+            // Preserve the existing alternative for non-damage allocations.
+            None => crate::game::combat_damage::lethal_damage_needed(state, id, false),
+        };
+        // CR 601.2d: every target already holds a point.
+        let assigned = needed.saturating_sub(1).min(remainder);
         shares[index] += assigned;
         remainder -= assigned;
     }
@@ -7543,7 +7519,7 @@ fn lethal_first_distribution(
         let index = by_value
             .iter()
             .copied()
-            .find(|&index| lethal_top_up(state, &targets[index]).is_some())
+            .find(|&index| division_creature_id(state, &targets[index]).is_some())
             .unwrap_or(targets.len() - 1);
         shares[index] += remainder;
     }
@@ -8047,12 +8023,15 @@ mod tests {
         chooser: PlayerId,
         source_has_deathtouch: bool,
     ) -> Vec<Vec<(TargetRef, u32)>> {
+        let mut source =
+            crate::game::effects::deal_damage::DamageContext::fallback(ObjectId(0), chooser);
+        source.has_deathtouch = source_has_deathtouch;
         let divisions = resolution_division_distributions(
             state,
             total,
             candidates,
             chooser,
-            source_has_deathtouch,
+            &DivisionDamage(Some(source)),
         );
         assert!(!divisions.is_empty(), "reach guard: divisions are offered");
         for (index, division) in divisions.iter().enumerate() {

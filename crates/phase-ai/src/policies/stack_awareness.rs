@@ -518,27 +518,18 @@ pub(crate) fn nodes_acting_on(
         .collect()
 }
 
-/// CR 120.3: what a `DealDamage` node with a fixed amount does to `object`, on
+/// CR 120.3: what a `DealDamage` node with a known amount does to `object`, on
 /// the scale [`outcome_is_lethal`] judges. `None` for any other node.
 ///
 /// CR 702.16e + CR 120.3d + CR 702.2b: use the bound dealer for protection
 /// prevention, the damage result, and deathtouch. Recipient-wide statics can
 /// still change the damage result when the dealer is unknown.
-/// A fixed damage node's result, when it can be evaluated on the current board.
 pub(crate) fn node_damage(
     state: &GameState,
     reach: &NodeReach<'_>,
     object: &GameObject,
 ) -> Option<DamageOutcome> {
-    let node = reach.node;
-    let Effect::DealDamage {
-        amount: QuantityExpr::Fixed { value },
-        ..
-    } = &node.effect
-    else {
-        return None;
-    };
-    let amount = u32::try_from(*value).unwrap_or(0);
+    let amount = reach.damage_to(&TargetRef::Object(object.id))?;
     if protection_prevents_stack_damage(state, reach.damage_source, object) {
         return Some(DamageOutcome::default());
     }
@@ -2095,7 +2086,7 @@ mod tests {
                     })
                     .expect("self-damage reaches the Myr before protection");
                 assert_eq!(hit.damage_source, Some(myr));
-                hit.node.clone()
+                (hit.node.clone(), hit.damage_shares)
             });
             if protected {
                 if matches!(
@@ -2145,12 +2136,12 @@ mod tests {
                     "fresh reach must exclude prevented self-damage"
                 );
                 // Fresh reach filters prevented hits before node_damage can check the dealer.
+                let (node, damage_shares) = unprotected_damage_node.expect("captured damage node");
                 let probe = NodeReach {
-                    node: unprotected_damage_node
-                        .as_ref()
-                        .expect("captured damage node"),
+                    node: &node,
                     acted_on: vec![TargetRef::Object(myr)],
                     damage_source: Some(myr),
+                    damage_shares,
                 };
                 let target = &state.objects[&myr];
                 let outcome = node_damage(state, &probe, target).expect("fixed self-damage");

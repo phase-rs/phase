@@ -32,6 +32,20 @@ pub struct NodeReach<'a> {
     pub acted_on: Vec<TargetRef>,
     /// The dealer identified by the bound damage instruction, if known.
     pub damage_source: Option<ObjectId>,
+    /// Amounts bound by the performed damage instruction.
+    pub damage_shares: Vec<(TargetRef, u32)>,
+}
+
+impl NodeReach<'_> {
+    /// CR 601.2d: known damage before replacement and prevention, if any.
+    pub fn damage_to(&self, target: &TargetRef) -> Option<u32> {
+        if !self.acted_on.contains(target) {
+            return None;
+        }
+        self.damage_shares
+            .iter()
+            .find_map(|(recipient, amount)| (recipient == target).then_some(*amount))
+    }
 }
 
 /// CR 608.2c: each node of `entry`'s chain (the node, then its `sub_ability`
@@ -281,6 +295,7 @@ impl Walk<'_> {
         reaches.push(NodeReach {
             node,
             damage_source: if swapped { None } else { damage_source },
+            damage_shares: super::deal_damage::pending_damage_shares(&performed, &own),
             acted_on: own,
         });
         for (edge, child) in node.child_links() {
@@ -304,6 +319,10 @@ impl Walk<'_> {
                 // nodes below it are not answered.
                 reaches.push(NodeReach {
                     node: child,
+                    damage_shares: super::deal_damage::pending_damage_shares(
+                        &performed,
+                        &instead_answer,
+                    ),
                     acted_on: instead_answer.clone(),
                     damage_source,
                 });
@@ -320,6 +339,7 @@ impl Walk<'_> {
                     node: child,
                     acted_on: Vec::new(),
                     damage_source: None,
+                    damage_shares: Vec::new(),
                 });
                 push_unanswered_below(child, reaches);
                 continue;
@@ -435,6 +455,7 @@ fn push_unanswered_below<'a>(node: &'a ResolvedAbility, reaches: &mut Vec<NodeRe
             node: child,
             acted_on: Vec::new(),
             damage_source: None,
+            damage_shares: Vec::new(),
         });
         push_unanswered_below(child, reaches);
     }

@@ -10,6 +10,7 @@ use crate::game::effects::counters;
 use crate::game::effects::player_counter;
 use crate::game::effects::{append_to_pending_continuation, mark_pending_continuation_parent};
 use crate::game::filter;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::keywords;
 use crate::game::quantity::{
     resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
@@ -5781,16 +5782,49 @@ fn collect_deal_damage_portions(
     recipients: Vec<TargetRef>,
     amount: u32,
 ) -> Vec<DamagePortion> {
-    match &ability.distribution {
-        Some(distribution) => distribution
-            .iter()
-            .map(|(target, amount)| (ctx.clone(), target.clone(), *amount))
-            .collect(),
-        None => recipients
-            .into_iter()
-            .map(|target| (ctx.clone(), target, amount))
-            .collect(),
+    damage_shares(ability, &recipients, Some(amount))
+        .map(|(target, share)| (ctx.clone(), target, share))
+        .collect()
+}
+
+/// CR 601.2d + CR 608.2d: a committed division supplies both the recipients
+/// and their shares, even when the undivided amount is unknown to a forecast.
+fn damage_shares<'a>(
+    ability: &'a ResolvedAbility,
+    recipients: &'a [TargetRef],
+    uniform: Option<u32>,
+) -> impl Iterator<Item = (TargetRef, u32)> + 'a {
+    let uniform = uniform.filter(|_| ability.distribution.is_none());
+    ability
+        .distribution
+        .iter()
+        .flatten()
+        .cloned()
+        .chain(uniform.into_iter().flat_map(|amount| {
+            recipients
+                .iter()
+                .cloned()
+                .map(move |target| (target, amount))
+        }))
+}
+
+/// CR 601.2d: retain the prepared node's amounts before the resolution board
+/// is dropped. Undivided nonconstant quantities remain unknown.
+pub(super) fn pending_damage_shares(
+    ability: &ResolvedAbility,
+    recipients: &[TargetRef],
+) -> Vec<(TargetRef, u32)> {
+    let Effect::DealDamage { amount, .. } = &ability.effect else {
+        return Vec::new();
+    };
+    if recipients.is_empty() {
+        return Vec::new();
     }
+    let uniform = match amount {
+        QuantityExpr::Fixed { value } => Some((*value).max(0) as u32),
+        _ => None,
+    };
+    damage_shares(ability, recipients, uniform).collect()
 }
 
 /// CR 120.3 + CR 120.4b: Resume applying a damage event that already completed
@@ -6130,44 +6164,153 @@ fn single_damage_source(
     }
 }
 
-/// CR 608.2d + CR 702.2b + CR 704.5h: does the source dealing a paused
-/// resolution-time division have deathtouch? With deathtouch, any nonzero share
-/// destroys a creature recipient, so the question decides which divisions are
-/// lethal.
-///
-/// The answer binds the source exactly as the resume path does: it asks
-/// [`single_damage_source`] about the same stored node that
-/// [`resume_resolution_division`] resolves, so the prompt-time fact cannot
-/// diverge from the damage actually dealt (a node whose subject is gone deals
-/// no damage and has no deathtouch; a fallback source carries none). Keywords
-/// are read live (CR 702.2d: deathtouch functions from any zone); no player acts
-/// between the prompt and its answer, so the source cannot change in between.
-///
-/// `AnnouncedTargets` answers `false`: the announce-time source lives on the
-/// pending cast or trigger, not on the prompt.
-pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
-    match scope {
-        DistributionScope::ResolutionCandidates { pending_effect } => {
-            let Effect::DealDamage { damage_source, .. } = &pending_effect.effect else {
-                return false;
+/// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
+/// division. Bind once per prompt, using the same live or last-known source
+/// characteristics as resolution (CR 608.2h).
+pub struct DivisionDamage(pub(crate) Option<DamageContext>);
+
+impl DivisionDamage {
+    pub fn pending(state: &GameState, scope: &DistributionScope) -> Self {
+        let ability = match scope {
+            DistributionScope::AnnouncedTargets => state
+                .pending_cast
+                .as_ref()
+                .map(|cast| cast.ability.as_ref())
+                .or_else(|| {
+                    state
+                        .pending_trigger
+                        .as_ref()
+                        .map(|trigger| trigger.ability.as_ref())
+                }),
+            DistributionScope::ResolutionCandidates { pending_effect } => {
+                Some(pending_effect.as_ref())
+            }
+        };
+        Self(ability.and_then(|ability| {
+            let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+                return None;
             };
-            match damage_source {
-                // CR 120.1: a multi-source node never pauses for a division (it
-                // resolves through `resolve_each_target_power_damage`); a
-                // deserialized prompt carrying one has no single source.
-                Some(DamageSource::EachTarget) => false,
+            // Multi-source damage never pauses for a division.
+            if matches!(damage_source, Some(DamageSource::EachTarget)) {
+                return None;
+            }
+            single_damage_source(state, ability, *damage_source)
+        }))
+    }
+
+    /// CR 120.3d + CR 120.3e + CR 120.4c: forecast a positive share of damage
+    /// dealt to a creature, accounting for replacements of the resulting counters.
+    pub fn kills(&self, state: &GameState, target: &TargetRef, share: u32) -> bool {
+        let TargetRef::Object(id) = target else {
+            return false;
+        };
+        let Some(object) = state.objects.get(id) else {
+            return false;
+        };
+        if share == 0
+            || !object.card_types.core_types.contains(&CoreType::Creature)
+            || object.toughness.unwrap_or(0) <= 0
+        {
+            return false;
+        }
+
+        let deathtouch = self.0.as_ref().is_some_and(|source| source.has_deathtouch);
+        let destroyed = |marked| {
+            crate::game::lethal_damage::is_destroyed_by_lethal_damage(
+                state,
+                object,
+                marked,
+                deathtouch,
+                &[],
+            )
+        };
+        // CR 702.2b + CR 704.5h: damage was dealt even if its counters cannot land.
+        if deathtouch && destroyed(object.damage_marked) {
+            return true;
+        }
+        let as_counters = self.0.as_ref().map_or_else(
+            || stack_damage_would_result_in_counters(state, None, target),
+            |source| damage_results_in_counters(state, source, target),
+        );
+        if !as_counters {
+            return destroyed(object.damage_marked.saturating_add(share));
+        }
+
+        let actor = self.0.as_ref().map(|source| source.controller);
+        let cause = CounterCause::ResolvingEffect;
+        let count = if damage_counter_placement_can_change(state, actor, *id, share, cause) {
+            use counters::CounterAdditionPreview;
+            let Some(actor) = actor else { return false };
+            match counters::preview_counter_addition(
+                state,
+                actor,
+                ObjectIncarnationRef::from_object(object),
+                CounterType::Minus1Minus1,
+                share,
+                cause,
+            ) {
                 Some(
-                    DamageSource::Target
-                    | DamageSource::TriggeringSource
-                    | DamageSource::EventTarget
-                    | DamageSource::Referent { .. },
+                    CounterAdditionPreview::Applied { count }
+                    | CounterAdditionPreview::Transformed { count },
+                ) => count,
+                Some(
+                    CounterAdditionPreview::Prevented
+                    | CounterAdditionPreview::ChoiceRequired { .. }
+                    | CounterAdditionPreview::Unsupported,
                 )
-                | None => single_damage_source(state, pending_effect, *damage_source)
-                    .is_some_and(|ctx| ctx.has_deathtouch),
+                | None => return false,
+            }
+        } else {
+            share
+        };
+
+        // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
+        // CR 704.5g: existing marked damage can become lethal as either
+        // characteristic drops by the number of counters actually placed.
+        count >= object.toughness.unwrap_or(0) as u32
+            || (count > 0
+                && object.damage_marked > 0
+                && destroyed(object.damage_marked.saturating_add(count)))
+    }
+
+    /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
+    /// as for pricing the offered shares.
+    pub(crate) fn lethal_share(
+        &self,
+        state: &GameState,
+        target: &TargetRef,
+        budget: u32,
+    ) -> Option<u32> {
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let object = state.objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature) {
+            return None;
+        }
+        // The supported counter-count transformations are monotone. Search
+        // the affordable range without walking a potentially large X pool.
+        if !self.kills(state, target, budget) {
+            return None;
+        }
+        let (mut low, mut high) = (1, budget);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.kills(state, target, mid) {
+                high = mid;
+            } else {
+                low = mid + 1;
             }
         }
-        DistributionScope::AnnouncedTargets => false,
+        Some(low)
     }
+}
+
+/// CR 702.2b: read the same dealer as the division's damage forecast.
+pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
+    DivisionDamage::pending(state, scope)
+        .0
+        .is_some_and(|source| source.has_deathtouch)
 }
 
 /// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
@@ -14263,6 +14406,107 @@ mod tests {
             0,
             "no damage before the choice"
         );
+    }
+
+    /// CR 608.2d + CR 120.4c + CR 702.2b: the target creature deals the
+    /// return damage. Solemnity blocks the counters, but not deathtouch.
+    #[test]
+    fn division_lethal_share_under_solemnity_tracks_the_actual_dealer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        for deathtouch in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let master = scenario.add_creature_from_oracle(
+                P0, "Master of the Wild Hunt", 3, 3,
+                "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+            ).id();
+            let wolves = [(); 2].map(|()| {
+                scenario
+                    .add_creature(P0, "Watchwolf", 3, 3)
+                    .with_subtypes(vec!["Wolf"])
+                    .id()
+            });
+            let dealer = if deathtouch {
+                scenario.add_creature(P1, "Pestilent Spirit", 3, 2)
+                    .from_oracle_text_with_keywords(&["Menace", "Deathtouch"],
+                        "Menace, deathtouch\nInstant and sorcery spells you control have deathtouch. (Any amount of damage they deal to a creature is enough to destroy it.)")
+                    .id()
+            } else {
+                scenario.add_creature(P1, "Kalonian Tusker", 3, 3).id()
+            };
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+            scenario.add_enchantment_from_oracle(
+                P1, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: master,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .expect("activate Master");
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(dealer)),
+                })
+                .expect("choose the return damage source");
+            runner.resolve_top();
+            let state = runner.state();
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 3,
+                unit: DistributionUnit::Damage,
+                targets,
+                scope: scope @ DistributionScope::ResolutionCandidates { .. },
+            } = &state.waiting_for
+            else {
+                panic!("expected the dealer's controller to divide three damage")
+            };
+            assert_eq!(targets.len(), 2);
+            let damage = DivisionDamage::pending(state, scope);
+            for wolf in wolves {
+                let target = TargetRef::Object(wolf);
+                assert!(targets.contains(&target));
+                assert_eq!(
+                    damage.lethal_share(state, &target, 3),
+                    deathtouch.then_some(1)
+                );
+            }
+            let spread = vec![(targets[0].clone(), 1), (targets[1].clone(), 2)];
+            let offers_spread = crate::ai_support::build_decision_context(state).candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::DistributeAmong { distribution } if distribution.len() == 2)
+            });
+            assert_eq!(
+                offers_spread, deathtouch,
+                "only deathtouch makes a lethal spread"
+            );
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: spread,
+                })
+                .expect("divide the damage");
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            for wolf in wolves {
+                assert_eq!(
+                    state.objects[&wolf].zone,
+                    if deathtouch {
+                        Zone::Graveyard
+                    } else {
+                        Zone::Battlefield
+                    }
+                );
+            }
+        }
     }
 
     /// CR 608.2d + CR 702.2b + CR 704.5h: `division_source_has_deathtouch` reads

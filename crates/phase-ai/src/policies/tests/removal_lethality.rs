@@ -318,10 +318,13 @@ fn with_pending_and_source<R>(
 #[test]
 fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
     use engine::game::scenario::GameScenario;
+    use engine::types::counter::CounterType;
     use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
     use engine::types::phase::Phase;
 
-    for divided in [false, true] {
+    // CR 601.2d + CR 120.3d + CR 704.5f: with Torment alone, Tajic's
+    // announced share becomes -1/-1 counters. One leaves him alive and two kill him.
+    for (divided, tajic_share, player_share) in [(false, 2, 0), (true, 1, 2), (true, 2, 1)] {
         let (name, oracle, cost, mana) = if divided {
             ("Arc Lightning", "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3)
         } else {
@@ -393,7 +396,7 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
             };
             let target_obj = &state.objects[&target];
             assert!(target_obj.has_keyword(&Keyword::Indestructible));
-            let lethal = torment && !solemnity;
+            let lethal = torment && !solemnity && tajic_share == 2;
             let bonus = lethality_bonus(&ctx, target, target_obj);
             if divided {
                 if solemnity {
@@ -414,16 +417,20 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
                     .expect("choose Arc Lightning's two targets");
                 assert!(matches!(
                     runner.state().waiting_for,
-                    WaitingFor::DistributeAmong { .. }
+                    WaitingFor::DistributeAmong {
+                        player: AI,
+                        total: 3,
+                        ..
+                    }
                 ));
                 runner
                     .act(GameAction::DistributeAmong {
                         distribution: vec![
-                            (TargetRef::Object(target), 2),
-                            (TargetRef::Player(OPP), 1),
+                            (TargetRef::Object(target), tajic_share),
+                            (TargetRef::Player(OPP), player_share),
                         ],
                     })
-                    .expect("allocate two to Tajic and one to its controller");
+                    .expect("commit Arc Lightning's division");
             } else {
                 let outcome = pending_damage_to_object(&ctx, target);
                 if solemnity {
@@ -443,10 +450,14 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
             assert_eq!(
                 super::super::stack_awareness::will_target_die_from_stack(runner.state(), target),
                 lethal,
-                "{name}, Torment: {torment}, Solemnity: {solemnity}"
+                "{name}, Tajic share: {tajic_share}, Torment: {torment}, Solemnity: {solemnity}"
             );
             runner.resolve_top();
             assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
             assert_eq!(
                 runner.state().objects[&target].zone,
                 if lethal {
@@ -455,10 +466,21 @@ fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
                     Zone::Battlefield
                 }
             );
-            assert_eq!(
-                runner.state().players[1].life,
-                if divided { 19 } else { 20 }
-            );
+            if !lethal {
+                assert_eq!(
+                    runner.state().objects[&target]
+                        .counters
+                        .get(&CounterType::Minus1Minus1)
+                        .copied()
+                        .unwrap_or(0),
+                    if torment && !solemnity {
+                        tajic_share
+                    } else {
+                        0
+                    }
+                );
+            }
+            assert_eq!(runner.state().players[1].life, 20 - player_share as i32);
         }
     }
 }
