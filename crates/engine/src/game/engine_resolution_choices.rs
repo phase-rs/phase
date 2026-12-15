@@ -8501,6 +8501,7 @@ pub(super) fn handle_resolution_choice(
                             state, player, &chosen,
                         ));
                     entry.selected = Some(chosen);
+                    effects::deal_damage::reconcile_damage_rider_choices(state, &mut pending);
                     if let Some(prompt) = effects::deal_damage::damage_rider_prompt(&pending) {
                         park_damage_rider_prompt(state, pending, prompt);
                         return Ok(ResolutionChoiceOutcome::WaitingFor(

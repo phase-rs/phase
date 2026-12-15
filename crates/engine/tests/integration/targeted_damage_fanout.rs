@@ -1,9 +1,9 @@
 //! Runtime coverage for fixed-amount targeted fan-out damage.
 //!
-//! CR 115.1a + CR 115.10a: only the first creature is a declared target;
-//! "each other" is a resolution-time population. CR 608.2f + CR 120.3: the
-//! chosen creature and the matching population are two portions of one damage
-//! instruction, dealt simultaneously.
+//! CR 115.1a + CR 115.1c + CR 115.10a: spells and activated abilities here
+//! target only the first creature. "Each other" is determined at resolution.
+//! CR 608.2f + CR 120.3: the chosen creature and the matching population
+//! are two portions of one damage instruction, dealt simultaneously.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -27,6 +27,8 @@ const IZZET_STATICASTER_ORACLE: &str =
     "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.";
 const HOMING_LIGHTNING_ORACLE: &str =
     "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.";
+const KILLER_ORACLE: &str =
+    "Killer deals 3 damage to target creature and each other creature that shares a creature type with it.";
 const DRALNU_ORACLE: &str =
     "If damage would be dealt to Dralnu, sacrifice that many permanents instead.\n{T}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost. (You may cast that card from your graveyard for its flashback cost. Then exile it.)";
 const AWE_STRIKE_ORACLE: &str =
@@ -108,6 +110,29 @@ fn killer_damages_target_and_only_creatures_sharing_a_type() {
     assert_eq!(outcome.damage_marked(same_name), 0);
     assert_eq!(outcome.damage_marked(same_type), 3);
     assert_eq!(outcome.damage_marked(unrelated), 0);
+}
+
+#[test]
+fn oracle_text_killer_damages_shared_types_but_not_an_unrelated_namesake() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let (target, same_name, same_type, unrelated) = target_board(&mut scenario);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Killer", false, KILLER_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = vec!["Bear".into(), "Elf".into()];
+    let outcome = runner.cast(spell).target_object(target).resolve();
+
+    assert_eq!(outcome.damage_marked(target), 3);
+    assert_eq!(outcome.damage_marked(same_type), 3);
+    assert_eq!(outcome.damage_marked(same_name), 0);
+    assert_eq!(outcome.damage_marked(unrelated), 0);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
 }
 
 #[test]
@@ -401,6 +426,209 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
         "Staticaster's damage did not settle after the replacement choices: {:?}",
         runner.state().waiting_for
     );
+}
+
+/// CR 616.1 + CR 615.5: each controller orders doubling and prevention in APNAP
+/// order. Applying Furnace first adds one draw for Staticaster's controller.
+#[test]
+fn staticaster_orders_furnace_and_swans_apnap() {
+    let db = shared_card_db().expect("printed card fixture");
+    for doubles in 0..=2 {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Island"; 4]);
+        let source = scenario.add_real_card(P0, "Izzet Staticaster", Zone::Battlefield, db);
+        let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+        let [target, other] = [P1, P0].map(|player| {
+            scenario.add_real_card(player, "Swans of Bryn Argoll", Zone::Battlefield, db)
+        });
+        let mut runner = scenario.build();
+        runner.activate(source, 0).target_object(target).resolve();
+
+        for (i, (chooser, swans)) in [(P0, other), (P1, target)].into_iter().enumerate() {
+            let WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } = &runner.state().waiting_for
+            else {
+                panic!(
+                    "expected {chooser:?}'s replacement choice, got {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            assert_eq!(*player, chooser);
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates.iter().any(|c| c.source_id == swans));
+            assert!(candidates.iter().any(|c| c.source_id == furnace));
+            let first = if i < doubles { furnace } else { swans };
+            let index = candidates
+                .iter()
+                .position(|c| c.source_id == first)
+                .unwrap();
+            runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        }
+        let state = runner.state();
+        assert_eq!(state.players[0].hand.len(), 2 + doubles);
+        assert_eq!(state.objects[&target].damage_marked, 0);
+        assert_eq!(state.objects[&other].damage_marked, 0);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+}
+
+fn sacrifice_options(runner: &GameRunner, chooser: PlayerId, amount: usize) -> &[ObjectId] {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        up_to: false,
+        effect_kind: EffectKind::Sacrifice,
+        zone: Zone::Battlefield,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected {chooser:?}'s sacrifice choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, *count), (chooser, amount));
+    cards
+}
+
+/// CR 101.4 + CR 701.21a: every chosen permanent leaves with all the others.
+fn assert_sacrificed_together(runner: &GameRunner, selected: &[ObjectId]) {
+    let state = runner.state();
+    for id in selected {
+        assert_eq!(state.objects[id].zone, Zone::Graveyard);
+        let record = state
+            .zone_changes_this_turn
+            .iter()
+            .find(|row| row.object_id == *id && row.from_zone == Some(Zone::Battlefield))
+            .expect("sacrificed permanent left the battlefield");
+        assert_eq!(record.co_departed.len(), selected.len() - 1);
+        assert!(selected
+            .iter()
+            .all(|other| other == id || record.co_departed.contains(other)));
+    }
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+/// CR 608.2f + CR 614.6 + CR 615.5: both Dralnu substitutions happen together
+/// before Swans draws cards for Killer's controller.
+#[test]
+fn killer_collects_both_dralnu_sacrifices_before_swans_draws() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Mountain"; 3]);
+    let target = scenario.add_creature_from_oracle(
+        P1, "Aven Wind Mage", 2, 2,
+        "Flying\nWhenever you cast an instant or sorcery spell, this creature gets +1/+1 until end of turn.",
+    ).with_subtypes(vec!["Bird", "Wizard"]).id();
+    let swans = scenario.add_real_card(P1, "Swans of Bryn Argoll", Zone::Battlefield, db);
+    let lands = [P0, P1].map(|player| {
+        scenario.add_real_card(player, "Dralnu, Lich Lord", Zone::Battlefield, db);
+        [(); 3].map(|()| scenario.add_basic_land(player, ManaColor::Red))
+    });
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Killer", false, KILLER_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Bird", "Wizard", "Spirit", "Zombie"]
+        .map(String::from)
+        .into();
+    runner.cast(spell).target_object(target).resolve();
+
+    let options = sacrifice_options(&runner, P0, 3);
+    assert!(lands[0].iter().all(|id| options.contains(id)));
+    runner
+        .act(GameAction::SelectCards {
+            cards: lands[0].to_vec(),
+        })
+        .unwrap();
+    let options = sacrifice_options(&runner, P1, 3);
+    assert!(lands[1].iter().all(|id| options.contains(id)));
+    assert!(lands[0]
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Battlefield));
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: lands[1].to_vec(),
+        })
+        .unwrap();
+
+    assert_sacrificed_together(&runner, lands.as_flattened());
+    let first_draw = result
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardDrawn { player_id: P0, .. }))
+        .expect("Swans draws after the sacrifices");
+    assert_eq!(
+        result.events[..first_draw]
+            .iter()
+            .filter(|event| matches!(event, GameEvent::PermanentSacrificed { .. }))
+            .count(),
+        6
+    );
+    assert_eq!(runner.state().players[0].hand.len(), 3);
+    assert_eq!(runner.state().objects[&swans].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&swans].damage_marked, 0);
+    assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
+}
+
+/// CR 704.5j + CR 608.2d + CR 701.21a: Mirror Gallery lets P1 keep two
+/// Dralnus. Each permanent can satisfy only one of their sacrifice choices.
+#[test]
+fn homing_lightning_reserves_distinct_sacrifices_for_one_players_dralnus() {
+    let db = shared_card_db().expect("printed card fixture");
+    for land_count in [6, 8] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Mirror Gallery", Zone::Battlefield, db);
+        let dralnus = [(); 2]
+            .map(|()| scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db));
+        let mut pool: Vec<_> = (0..land_count)
+            .map(|_| scenario.add_basic_land(P1, ManaColor::Blue))
+            .collect();
+        pool.extend(dralnus);
+        let spell = scenario.add_real_card(P0, "Homing Lightning", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(4));
+        let mut runner = scenario.build();
+        runner.cast(spell).target_object(dralnus[0]).resolve();
+
+        for reserved in [0, 4] {
+            // The second choice can be automatic when only four permanents remain.
+            let remaining = &pool[reserved..];
+            if remaining.len() == 4
+                && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            let options = sacrifice_options(&runner, P1, 4);
+            assert_eq!(options.len(), remaining.len());
+            assert!(remaining.iter().all(|id| options.contains(id)));
+            if reserved == 4 {
+                assert!(
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: pool[..4].to_vec()
+                        })
+                        .is_err(),
+                    "P1 cannot reuse the first four lands"
+                );
+            }
+            runner
+                .act(GameAction::SelectCards {
+                    cards: remaining[..4].to_vec(),
+                })
+                .unwrap();
+        }
+        assert_sacrificed_together(&runner, &pool[..8]);
+        for id in &pool[8..] {
+            assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
+        }
+    }
 }
 
 /// CR 101.4 + CR 608.2f + CR 614.6: Homing Lightning's two same-name

@@ -2927,7 +2927,7 @@ fn run_damage_batch_phases(
     // several Dralnu population-sacrifice actions outstanding.  Prepare the
     // complete APNAP walk while every permanent remains on the battlefield;
     // the existing collector is called only after its last answer.
-    if let Some(pending) = prepare_pending_damage_rider_choices(state, held.make_contiguous()) {
+    if let Some(pending) = prepare_pending_damage_rider_choices(state, &mut held) {
         if let Some(prompt) = damage_rider_prompt(&pending) {
             state.set_waiting_for(prompt);
             let outcomes = take_event_outcomes(state);
@@ -2936,6 +2936,7 @@ fn run_damage_batch_phases(
                 state,
                 &[],
                 ParkedDamageBatch {
+                    held: held.into(),
                     outcomes,
                     prevention_tally,
                     schedule,
@@ -2968,6 +2969,7 @@ fn run_damage_batch_phases(
                     state,
                     &[],
                     ParkedDamageBatch {
+                        held: held.into(),
                         outcomes,
                         prevention_tally,
                         schedule,
@@ -2976,9 +2978,7 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            super::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {
-                held.clear();
-            }
+            super::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {}
         }
     }
     let mut settled = false;
@@ -3646,30 +3646,33 @@ fn damage_rider_template(
     Some((definition, rider.drain.event_amount?))
 }
 
-/// CR 101.4 + CR 701.21a: only the eligible population is live.
+/// CR 614.6 + CR 101.4 + CR 701.21a: resolve the original quantity under
+/// the replacement's captured amount. Only the eligible population is live.
 fn damage_rider_sacrifice_step(
     state: &GameState,
     rider: &HeldBatchRider,
+    reserved: &HashSet<ObjectId>,
 ) -> Option<super::PlayerScopeSacrificeStep> {
     let (definition, amount) = damage_rider_template(rider)?;
     let controller = rider.drain.controller.unwrap_or(rider.authority);
-    let mut ability = build_resolved_from_def_with_targets(
+    let ability = build_resolved_from_def_with_targets(
         definition,
         rider.drain.source?,
         controller,
         Vec::new(),
     );
-    let Effect::Sacrifice { count, .. } = &mut ability.effect else {
-        return None;
-    };
-    *count = SacrificeSelection::Count(QuantityExpr::Fixed {
-        value: crate::game::arithmetic::u32_to_i32_saturating(amount),
-    });
-    Some(super::player_scope_sacrifice_step(
-        state,
-        &ability,
-        controller,
-        rider.authority,
+    let amount = crate::game::arithmetic::u32_to_i32_saturating(amount);
+    Some(crate::game::quantity::with_replacement_action_scope(
+        Some(amount),
+        || {
+            super::player_scope_sacrifice_step(
+                state,
+                &ability,
+                controller,
+                rider.authority,
+                reserved,
+            )
+        },
     ))
 }
 
@@ -3679,53 +3682,61 @@ fn damage_rider_sacrifice_step(
 /// only delivery authority.
 fn prepare_pending_damage_rider_choices(
     state: &GameState,
-    held: &[HeldBatchRider],
+    held: &mut std::collections::VecDeque<HeldBatchRider>,
 ) -> Option<Box<PendingDamageRiderChoices>> {
     let owner = current_damage_delivery_owner()?;
-    let entries = held
-        .iter()
-        .enumerate()
-        .map(|(slot, rider)| {
-            let source = rider.drain.source?;
-            let host_incarnation = rider
-                .host_incarnation
-                .or_else(|| state.objects.get(&source).map(|object| object.incarnation))?;
-            let (player, cards, count, min_count, up_to, selected) =
-                match damage_rider_sacrifice_step(state, rider)? {
-                    super::PlayerScopeSacrificeStep::Noop => return None,
-                    super::PlayerScopeSacrificeStep::Auto { player, cards } => {
-                        let count = cards.len();
-                        (player, cards.clone(), count, count, false, Some(cards))
-                    }
-                    super::PlayerScopeSacrificeStep::Prompt(prompt) => (
-                        prompt.player,
-                        prompt.cards,
-                        prompt.count,
-                        prompt.min_count,
-                        prompt.up_to,
-                        None,
-                    ),
-                };
-            Some(PendingDamageRiderChoice {
-                source,
-                owner,
-                host: ObjectIncarnationRef::of(source, host_incarnation),
-                frame: state
-                    .active_post_replacement_drains()
-                    .and_then(|drains| drains.frame_id()),
-                rider_slot: slot as u32,
-                ordinal: slot as u32,
-                timing: rider.timing,
-                player,
-                cards,
-                count,
-                min_count,
-                up_to,
-                rider: rider.clone(),
-                selected,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let mut entries = Vec::new();
+    let mut reserved = HashSet::new();
+    // CR 615.5: leave other work in order, including the after-event suffix
+    // that must survive both a choice and a pause during sacrifice delivery.
+    for (slot, rider) in std::mem::take(held).into_iter().enumerate() {
+        let Some(step) = damage_rider_sacrifice_step(state, &rider, &reserved) else {
+            held.push_back(rider);
+            continue;
+        };
+        let source = rider.drain.source.expect("a sacrifice step has a source");
+        let Some(host_incarnation) = rider
+            .host_incarnation
+            .or_else(|| state.objects.get(&source).map(|object| object.incarnation))
+        else {
+            held.push_back(rider);
+            continue;
+        };
+        let (player, cards, count, min_count, up_to, selected) = match step {
+            super::PlayerScopeSacrificeStep::Noop => continue,
+            super::PlayerScopeSacrificeStep::Auto { player, cards } => {
+                reserved.extend(cards.iter().copied());
+                let count = cards.len();
+                (player, cards.clone(), count, count, false, Some(cards))
+            }
+            super::PlayerScopeSacrificeStep::Prompt(prompt) => (
+                prompt.player,
+                prompt.cards,
+                prompt.count,
+                prompt.min_count,
+                prompt.up_to,
+                None,
+            ),
+        };
+        entries.push(PendingDamageRiderChoice {
+            source,
+            owner,
+            host: ObjectIncarnationRef::of(source, host_incarnation),
+            frame: state
+                .active_post_replacement_drains()
+                .and_then(|drains| drains.frame_id()),
+            rider_slot: slot as u32,
+            ordinal: slot as u32,
+            timing: rider.timing,
+            player,
+            cards,
+            count,
+            min_count,
+            up_to,
+            rider,
+            selected,
+        });
+    }
     (!entries.is_empty()).then_some(Box::new(PendingDamageRiderChoices {
         entries,
         prior_choices: Default::default(),
@@ -3807,19 +3818,22 @@ pub(in crate::game) fn reconcile_damage_rider_choices(
     state: &GameState,
     pending: &mut PendingDamageRiderChoices,
 ) {
+    let mut reserved = HashSet::new();
     pending.entries.retain_mut(|entry| {
         if !crate::game::players::is_alive(state, entry.player) {
             return false;
         }
         if let Some(cards) = &mut entry.selected {
             super::retain_controlled_sacrifices(state, entry.player, cards);
+            cards.retain(|card| reserved.insert(*card));
             return !cards.is_empty();
         }
-        match damage_rider_sacrifice_step(state, &entry.rider)
+        match damage_rider_sacrifice_step(state, &entry.rider, &reserved)
             .expect("the validated held rider carries its sacrifice template")
         {
             super::PlayerScopeSacrificeStep::Noop => return false,
             super::PlayerScopeSacrificeStep::Auto { cards, .. } => {
+                reserved.extend(cards.iter().copied());
                 entry.selected = Some(cards);
             }
             super::PlayerScopeSacrificeStep::Prompt(prompt) => {
@@ -5433,18 +5447,21 @@ pub(super) fn prepare_joined_damage_run(
     let source_incarnation = source.source_incarnation?;
     let mut first_portions = collect_joined_damage_portions(state, ability, source.clone())?;
     first_portions.append(&mut portions);
-    let recipient_replacement_action = first_portions.iter().any(|(ctx, target, amount)| {
-        let DamageGateOutcome::Proposed(event) =
-            pre_replacement_damage_gate(state, ctx, target, *amount, false)
-        else {
-            return false;
-        };
-        replacement::damage_event_may_have_replacement_action(state, &event)
-    });
+    let proposals =
+        first_portions.iter().filter_map(
+            |(ctx, target, amount)| match pre_replacement_damage_gate(
+                state, ctx, target, *amount, false,
+            ) {
+                DamageGateOutcome::Proposed(event) => Some(event),
+                DamageGateOutcome::Gated => None,
+            },
+        );
+    // CR 120.3f + CR 702.15b + CR 608.2f: lifelink gains life for the
+    // source's simultaneous damage across all recipients.
     if !source.has_lifelink
         && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
         && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
-        && !recipient_replacement_action
+        && !replacement::damage_replacements_need_joined_run(state, proposals)
     {
         return None;
     }

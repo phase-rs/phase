@@ -4523,10 +4523,8 @@ pub(crate) fn with_damage_batch<T>(
     })
 }
 
-/// CR 608.2f + CR 700.1: run `body` under guards a batch already read. The applications
-/// don't travel: consumed_replacement_applies_in_combat_batch reads them only for combat.
-/// Filed: Awe Strike on Thrashing Wumpus (CR 615.8) covers only the first portion
-/// (Command Zone #173).
+/// CR 608.2f + CR 700.1: run `body` under guards a batch already read.
+/// CR 615.8: joined noncombat applications travel separately with the source run.
 fn with_settled_damage_guards<T>(
     state: &mut GameState,
     settled_guards: Vec<SettledDamageGuard>,
@@ -4735,8 +4733,9 @@ fn replaced_event_amount(
     }
 }
 
-/// CR 510.2 + CR 700.1 + CR 615.8: A consumed one-shot may still cover another
-/// portion of the same damage source's current simultaneous combat instance.
+/// CR 615.8 + CR 700.1: a source-scoped one-shot covers the same instance of
+/// simultaneous combat damage (CR 510.2) or the same source incarnation's
+/// joined noncombat damage instruction (CR 608.2f).
 fn consumed_replacement_applies_in_combat_batch(
     state: &GameState,
     event: &ProposedEvent,
@@ -11882,32 +11881,29 @@ pub fn find_applicable_replacements(
     find_applicable_replacements_on_entry_board(state, event, registry, None)
 }
 
-/// CR 614.6 + CR 608.2f: a replacement definition with a material damage
-/// modification or a joined sacrifice action can require the simultaneous
-/// damage scheduler to admit the whole instruction before one portion pauses.
-/// Ordinary prevention riders stay on their established per-clause path.
-pub(crate) fn damage_event_may_have_replacement_action(
+/// CR 101.4 + CR 616.1: different players' replacement choices compete for
+/// APNAP order across portions. CR 614.6 + CR 608.2f: even one chooser's
+/// sacrifice substitutions need the simultaneous collector.
+pub(crate) fn damage_replacements_need_joined_run(
     state: &GameState,
-    event: &ProposedEvent,
+    events: impl Iterator<Item = ProposedEvent>,
 ) -> bool {
-    let candidates = find_applicable_replacements(state, event, replacement_registry());
-    // CR 616.1e-f: a material ordering choice is itself observable replacement
-    // work. This matters for joined damage whose individual portions have no
-    // post-replacement action but whose competing damage modifiers still need
-    // the affected player to choose an order.
-    (candidates.len() >= 2
-        && candidates
+    let mut first_chooser = None;
+    for event in events {
+        let candidates = find_applicable_replacements(state, &event, replacement_registry());
+        if candidates
             .iter()
-            .filter(|rid| {
-                stored_replacement_definition(state, **rid)
-                    .is_some_and(|definition| definition.damage_modification.is_some())
-            })
-            .count()
-            >= 2
-        && replacement_ordering_is_material(state, &candidates, event))
-        || candidates
-            .into_iter()
-            .any(|rid| damage_event_has_joined_sacrifice_action(state, rid))
+            .any(|&rid| damage_event_has_joined_sacrifice_action(state, rid))
+        {
+            return true;
+        }
+        if let Some(player) = proposed_replacement_chooser(state, &event, candidates) {
+            if *first_chooser.get_or_insert(player) != player {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn find_applicable_replacements_on_entry_board(
@@ -12778,6 +12774,24 @@ impl ReplacementPromptCauses {
     }
 }
 
+/// CR 616.1: only the current tier can offer an optional effect or a material order.
+fn proposed_replacement_chooser(
+    state: &GameState,
+    event: &ProposedEvent,
+    candidates: Vec<ReplacementId>,
+) -> Option<PlayerId> {
+    let choosable = choosable_replacement_candidates(state, event, candidates);
+    match choosable.as_slice() {
+        [candidate] if replacement_is_optional(state, *candidate) => {
+            replacement_choice_player(state, event, *candidate)
+        }
+        [_, _, ..] if replacement_ordering_is_material(state, &choosable, event) => {
+            replacement_order_choice_player(state, event)
+        }
+        _ => None,
+    }
+}
+
 /// CR 101.4 + CR 616.1f: a replacement prompt gates the choices its answer
 /// may create. Visit that chooser before projecting any follow-up events.
 pub(crate) fn visit_proposed_event_choosers(
@@ -12791,17 +12805,7 @@ pub(crate) fn visit_proposed_event_choosers(
     {
         return false;
     }
-    let choosable = choosable_replacement_candidates(state, event, candidates.clone());
-    let chooser = match choosable.as_slice() {
-        [candidate] if replacement_is_optional(state, *candidate) => {
-            replacement_choice_player(state, event, *candidate)
-        }
-        [_, _, ..] if replacement_ordering_is_material(state, &choosable, event) => {
-            replacement_order_choice_player(state, event)
-        }
-        _ => None,
-    };
-    if let Some(player) = chooser {
+    if let Some(player) = proposed_replacement_chooser(state, event, candidates.clone()) {
         visit(player);
         return true;
     }
