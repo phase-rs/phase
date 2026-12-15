@@ -22,7 +22,7 @@ import {
 } from "../../viewmodel/logSearch.ts";
 import { LogEntry } from "./LogEntry.tsx";
 import { copyText } from "../../services/copyText";
-import { PEEK_LOG_PANEL, PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
+import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
 const VIEWS: LogView[] = ["timeline", "details", "diagnostics"];
@@ -258,7 +258,9 @@ export function GameLogPanel() {
           // GAME_Z.handReturn). Stacked under the board it stays above, or resting fan cards
           // would cover its header.
           style={cardCarried ? ({ "--log-carry-z": GAME_Z.handReturn - 1 } as CSSProperties) : undefined}
-          className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${PEEK_LOG_PANEL}${cardCarried ? " lg:z-[var(--log-carry-z)]" : ""}`}
+          // In the half-height log, keep the header and view targets at 44px
+          // and the event text within its 20px line even at a large root font.
+          className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${cardCarried ? "lg:z-[var(--log-carry-z)]" : ""}`}
         >
           <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))]">
             <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
