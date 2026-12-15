@@ -37,7 +37,7 @@ const SIZES: Record<MenuButtonSize, string> = {
   // Chrome cluster (FullscreenButton/VolumeControl/AccountControl peers):
   // a true 36×36 square — `min-h-9 h-9 min-w-9` together prevent any caller's
   // `h-*` override from being defeated by an upstream `min-h-*` baseline.
-  chrome: "min-h-9 h-9 min-w-9 px-1.5 py-0 rounded-[8px] text-sm",
+  chrome: "phone-hit touch-phone:relative min-h-9 h-9 min-w-9 px-1.5 py-0 rounded-[8px] text-sm",
   sm: "min-h-11 px-4 py-2 rounded-[9px] text-sm",
   md: "min-h-11 px-6 py-3 rounded-[10px] text-base",
   lg: "min-h-11 px-10 py-4 rounded-[12px] text-lg",

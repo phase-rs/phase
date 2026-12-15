@@ -12,7 +12,9 @@ import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
 import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
-import { ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
+import { useIsCompactHeight } from "../../../hooks/useIsCompactHeight.ts";
+import { useMediaQuery } from "../../../hooks/useMediaQuery.ts";
+import { ChoiceHeaderConfirm, ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
 import { PlacementOrderStrip } from "../reorder/PlacementOrderStrip";
 import { ReorderCardItem } from "../reorder/ReorderCardItem";
 import { ReorderableCardStrip } from "../reorder/ReorderableCardStrip";
@@ -56,9 +58,13 @@ export function ReorderableTopChoice({
   keepTone: "emerald" | "blue";
   exactKeepCount?: number;
 }) {
+  const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
+  const compactHeight = useIsCompactHeight(375);
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const isCompactHeight = compactHeight && coarsePointer;
   const { order, setOrder, move, canMove } = useReorderList(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
@@ -123,12 +129,20 @@ export function ReorderableTopChoice({
   const keepBadge = keepTone === "emerald" ? "bg-emerald-500/90" : "bg-blue-500/90";
   const keepOrder = order.filter((id) => !restSet.has(id));
 
+  // On a touch screen under 375px tall the footer pushes the cards and their move buttons off
+  // screen: one header line carries the instruction and the confirm, as the
+  // other card choices do on a short screen. From 375px they fit as they are.
+  const overlayChrome = isCompactHeight
+    ? {
+        title: t("choiceOverlay.titleWithInstruction", { title, instruction: subtitle }),
+        headerActions: <ChoiceHeaderConfirm onClick={handleConfirm} />,
+      }
+    : { title, subtitle, footer: <ConfirmButton onClick={handleConfirm} /> };
+
   return (
     <ChoiceOverlay
-      title={title}
-      subtitle={subtitle}
+      {...overlayChrome}
       maxWidthClassName={overlayWidthClassName}
-      footer={<ConfirmButton onClick={handleConfirm} />}
     >
       <div ref={scrollRef} className="flex min-h-0 flex-1 overflow-x-auto">
         <Reorder.Group

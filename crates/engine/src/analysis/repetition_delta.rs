@@ -4067,6 +4067,7 @@ impl AdvanceOperands for TriggerSourceContext {
             kickers_paid: _,
             additional_cost_payment_count: _,
             additional_cost_payments: _,
+            gift_recipient: _,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
