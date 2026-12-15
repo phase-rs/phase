@@ -1326,7 +1326,7 @@ for (const side of [0, 44]) {
 }
 
 // A narrow screen draws the square restore tab, and the open log takes its bottom half.
-for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }, { width: 320, height: 700, rootFont: 32 }]) {
+for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }, { width: 320, height: 700, rootFont: 32 }, { width: 320, height: 700, rootFont: 40 }]) {
   for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats, ${rootFont}px font`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
@@ -1347,6 +1347,7 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
       // Neither the view buttons nor the entry count lies under the tab's touch area.
       for (const part of [...await row.getByRole("button").all(), row.locator("span").last()]) {
         const at = (await part.boundingBox())!;
+        expect(await part.evaluate((el) => el.scrollWidth <= el.clientWidth), `${await part.textContent()} fits without clipping`).toBe(true);
         expect(at.x + at.width <= tab.area.left || at.y >= tab.drawn.bottom + 4 || at.y + at.height <= tab.drawn.top - 4,
           `${await part.textContent()} is clear of the tab`).toBe(true);
       }
