@@ -3797,6 +3797,7 @@ fn markerless_rest(rest: TerminalRest, core_type: CoreType, zone: Zone) -> (Game
                 event_source: None,
                 event_target: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),

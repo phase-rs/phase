@@ -4738,6 +4738,7 @@ impl AdvanceOperands for ReplacementDefinition {
             damage_target_filter: _,
             target_recipient_incarnation: _,
             combat_scope: _,
+            prevention_application_scope: _,
             draw_scope: _,
             die_ignore_rule: _,
             planeswalk_scope: _,

@@ -9022,24 +9022,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// line-scoped.
     #[test]
     fn replacement_instead_swallow_carries_the_event_antecedent() {
-        // Lava Burst (ME2). Dropping `condition_names_an_event` would put a `Some` on the
-        // majority of `Replacement_Instead` warnings that carry no "would" at all.
-        let parsed = parse_named(
-            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
-             creature, that damage can't be prevented or dealt instead to another permanent \
-             or player.",
-            "Lava Burst",
-            &["Sorcery"],
-        );
-        assert_eq!(
-            only_swallow(&parsed, "Replacement_Instead").gap(),
-            Some(&ClauseGap::Replacement {
-                antecedent: "lava burst would deal damage to a creature".to_string()
-            }),
-            "full warning: {:?}",
-            only_swallow(&parsed, "Replacement_Instead")
-        );
-
         // Flitwing, Lyev Detective (MBC) — the line-scoping case. Its audit unit spans a
         // bare keyword line and the clause line. Dropping the per-LINE scoping makes the
         // antecedent carry "flying\n"; dropping `parse_leading_conditional_prefix` makes
@@ -9059,6 +9041,27 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             }),
             "full warning: {warning:?}"
         );
+    }
+
+    #[test]
+    fn qualified_prevention_and_redirection_clause_is_an_explicit_gap() {
+        let parsed = parse_named(
+            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
+             creature, that damage can't be prevented or dealt instead to another permanent \
+             or player.",
+            "Lava Burst",
+            &["Sorcery"],
+        );
+        let root = &parsed.abilities[0];
+        assert!(matches!(root.effect.as_ref(), Effect::DealDamage { .. }));
+        let rider = root
+            .sub_ability
+            .as_deref()
+            .expect("qualified damage clause");
+        assert!(matches!(
+            rider.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "unparsed_replacement"
+        ));
     }
 
     /// CR 614.1a: a quoted grant whose ability is a replacement ("It gains \"If this

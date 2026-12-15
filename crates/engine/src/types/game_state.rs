@@ -5014,6 +5014,9 @@ pub struct ReplacementActionScope {
     /// replacement applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, before its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -30134,8 +30137,9 @@ pub struct PendingLifelinkGain {
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
-/// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
-/// same data takes once the batch is parked or drained.
+/// one simultaneous batch. CR 122.1c + CR 615.12: a shield-counter entry can
+/// carry zero to record a removal owed for unpreventable damage.
+/// `PreventedDamageEntry` is the serialized `Vec` form once the batch is parked or drained.
 pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30146,9 +30150,15 @@ pub struct PreventedDamage {
 
 impl PreventedDamage {
     pub(crate) fn merge(&mut self, other: Self) {
-        self.amount += other.amount;
-        if self.damage_source != other.damage_source {
-            self.damage_source = None;
+        // CR 615.12 + CR 615.13: a removal-only application contributes no
+        // prevented damage, so it cannot change the source of prevented damage.
+        if self.amount == 0 {
+            *self = other;
+        } else if other.amount != 0 {
+            self.amount += other.amount;
+            if self.damage_source != other.damage_source {
+                self.damage_source = None;
+            }
         }
     }
 }
@@ -30317,9 +30327,13 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
-    /// CR 615.12: selected counter removals that still follow this batch's damage.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
+    /// CR 615.5 + CR 615.12: prevention riders that follow this batch's unpreventable damage.
+    #[serde(
+        rename = "unpreventable_counter_riders",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unpreventable_damage_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -34550,6 +34564,14 @@ pub struct HeldBatchRider {
     /// incarnation of the host named by `drain.source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
+    /// CR 700.1 + CR 615.5: coalesce by this shield key and the recipient
+    /// carried by the drain. Source-led applications also retain the source.
+    #[serde(
+        default,
+        rename = "recipient_prevention",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prevention_application: Option<AppliedReplacementKey>,
 }
 
 /// R3-F1: pre-first-declaration snapshot for tax-decline reopen. When a
@@ -41104,12 +41126,15 @@ pub struct PostReplacementDrain {
     /// prevented, latched when it applied (`replacement::replaced_event_amount`): a damage or
     /// life substitution's replaced amount ("that many"), or the damage a prevention actually
     /// prevented, zero included ("for each 1 damage prevented this way"). Dispatch binds it as
-    /// the action's own amount (`quantity::with_replacement_action_scope`), ahead of the die
+    /// the action's own amount (`quantity::with_captured_replacement_action`), ahead of the die
     /// result and the enclosing trigger's amounts; work the action leaves behind a prompt
     /// carries it (`PendingContinuation::replacement_action`). `None` when the replacement owns
     /// no amount.
     #[serde(default)]
     pub event_amount: Option<u32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, which may prevent zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<u32>,
 
     /// CR 109.5: the player "you" names inside this continuation — the
     /// controller of the object whose ability is doing the replacing.
@@ -41272,6 +41297,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
@@ -41289,6 +41315,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
@@ -42353,8 +42380,10 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
-    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    /// CR 615.5 + CR 615.12: combat holds these prevention riders until damage is dealt.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 510.2 + CR 615.5: more than one portion may reach a recipient in this combat batch.
+    pub(crate) combat_may_coalesce_prevention_riders: bool,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.
     pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
@@ -61464,7 +61493,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,

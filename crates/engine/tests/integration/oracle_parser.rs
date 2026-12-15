@@ -344,7 +344,7 @@ fn snapshot_bonesplitter() {
 #[test]
 fn snapshot_questing_beast() {
     let result = parse(
-        "Vigilance, deathtouch, haste\nQuesting Beast can't be blocked by creatures with power 2 or less.\nCombat damage that would be dealt by creatures you control can't be prevented.\nWhenever Questing Beast deals combat damage to a planeswalker, it deals that much damage to target planeswalker that player controls.",
+        "Vigilance, deathtouch, haste\nQuesting Beast can't be blocked by creatures with power 2 or less.\nCombat damage that would be dealt by creatures you control can't be prevented.\nWhenever Questing Beast deals combat damage to an opponent, it deals that much damage to target planeswalker that player controls.",
         "Questing Beast",
         &[Keyword::Vigilance, Keyword::Deathtouch, Keyword::Haste],
         &["Creature"],

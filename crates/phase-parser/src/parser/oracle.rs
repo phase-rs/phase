@@ -2533,6 +2533,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
@@ -9965,6 +9966,28 @@ fn parse_normalized_oracle_ir(
 
             if is_instead || is_cross_line_dig_alt || is_instead_replacement_line(&effect_line) {
                 if binds_override {
+                    // CR 601.2c + CR 614.15: The alternate damage uses the
+                    // original recipient. Until the compound recipient and its
+                    // prevention rider can be lowered together, keep the whole
+                    // alternative as a gap to avoid adding an announcement slot.
+                    if scan_at_word_boundaries(&parse_line.to_lowercase(), |input| {
+                        (
+                            tag("damage to "),
+                            tag("that permanent or player"),
+                            tag(" and "),
+                            alt((tag("the damage "), tag("that damage "))),
+                            alt((tag("can't be prevented"), tag("cannot be prevented"))),
+                        )
+                            .parse(input)
+                    })
+                    .is_some()
+                    {
+                        apply_instead_override_residual_floor(
+                            &mut ability_ir,
+                            &description,
+                            ResidualConditionPolicy::Preserve,
+                        );
+                    }
                     let base = emitter
                         .last_ability_id()
                         .expect("a bound override has a preceding ability");
