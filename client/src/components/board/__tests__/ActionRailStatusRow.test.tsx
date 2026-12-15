@@ -45,6 +45,27 @@ describe("ActionRailStatusRow", () => {
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
   });
 
+  it("leaves the Undo column clear when it extends beyond the plate", () => {
+    const hud = document.createElement("div");
+    hud.dataset.flexZone = "playerHud";
+    const plate = document.createElement("div");
+    const undo = document.createElement("div");
+    undo.dataset.playerHudSideControls = "";
+    undo.dataset.placement = "side";
+    plate.append(undo);
+    hud.append(plate);
+    plate.getBoundingClientRect = () => new DOMRect(200, 100, 120, 40);
+    undo.getBoundingClientRect = () => new DOMRect(324, 100, 40, 40);
+    const view = render(<div data-flex-zone="actionRail"><ActionRailStatusRow /></div>);
+    const row = screen.getByTestId("action-rail-status-row");
+    const rail = row.closest<HTMLElement>("[data-flex-zone='actionRail']")!;
+    Object.defineProperty(rail, "offsetWidth", { value: 200 });
+    rail.getBoundingClientRect = () => new DOMRect(300, 100, 200, 100);
+    row.getBoundingClientRect = () => new DOMRect(300, 100, 200, 24);
+    view.rerender(<div data-flex-zone="actionRail"><ActionRailStatusRow playerHud={plate} /></div>);
+    expect(row.style.maxWidth).toBe("min(100%, 130px)");
+  });
+
   it("shows compact chips on a short landscape screen and wraps them upward", () => {
     render(<ActionRailStatusRow />);
     expect(screen.getByTestId("action-rail-status-row")).toHaveClass("flex-wrap-reverse", "justify-end");

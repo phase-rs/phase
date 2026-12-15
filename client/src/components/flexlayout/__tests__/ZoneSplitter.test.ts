@@ -202,6 +202,19 @@ describe("saved grid boundary", () => {
     ]).toEqual(test.sibling);
   });
 
+  it("keeps following one drag when the portrait stack changes the available height", () => {
+    const props = { ...seam, side: "bottom" as const, size: 150 };
+    const view = render(createElement(ZoneSplitter, props));
+    const grip = screen.getByRole("separator");
+    Object.defineProperty(grip, "setPointerCapture", { value: vi.fn() });
+    fireEvent.pointerDown(grip, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 450 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(200);
+    view.rerender(createElement(ZoneSplitter, { ...props, size: 200, bandHeight: 1050 }));
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 425 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.bottom.pxCap).toBe(225);
+  });
+
   it("leaves saved intent alone at an unreachable floor and clamps a shrinking drag to the live minimum", () => {
     const props = { ...seam, side: "bottom" as const, size: 420, limits: { ...seam.limits, min: 420 } };
     const view = render(createElement(ZoneSplitter, props));

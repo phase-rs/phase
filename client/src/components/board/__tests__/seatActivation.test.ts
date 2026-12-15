@@ -19,6 +19,19 @@ afterEach(() => {
 });
 
 describe("seatActivation compatibility-click scoping", () => {
+  it("matches simultaneous pending releases within the clicked seat", () => {
+    const seats = [makeSeat("seat-a"), makeSeat("seat-b")];
+    seats.forEach(({ content, control }, index) => {
+      disposers.push(trackSeatActivations(content).dispose);
+      for (const type of ["pointerdown", "pointerup"]) {
+        control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: index + 1, pointerType: "touch" }));
+      }
+    });
+    for (const { control } of seats.reverse()) {
+      expect(control.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }))).toBe(true);
+    }
+  });
+
   // Sol review finding 3: a touch release stays "pending" (its compatibility
   // click, which carries no pointerId, may still arrive) for up to a second.
   // A keyboard Enter/Space activation elsewhere fires a plain `click` with no
