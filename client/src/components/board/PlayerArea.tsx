@@ -537,6 +537,10 @@ export function PlayerArea({
         creatures: Math.max(railCapacity, inlineGroupCapacity(laneWidth, lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX)),
       };
       setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
+      // The editor adds fixed-width labels and moving reorder handles to
+      // scrollWidth. Shrinking cards cannot make those fit. Measure again
+      // when editing ends and only the actual row remains.
+      if (flexEditMode) return;
       const nextFit = nextMiddleRowFit(middle.clientWidth, middle.scrollWidth, middleRowFitRef.current);
       if (Math.abs(nextFit - middleRowFitRef.current) > 0.002) {
         middleRowFitRef.current = nextFit;

@@ -861,8 +861,11 @@ test("a rail dragged to the left half is cleared there, and a card to its right 
   const to = (await panel.boundingBox())!;
   expect(to.x + to.width).toBeLessThan(1366 / 2);
   await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
-  const after = (await support.boundingBox())!;
-  expect([Math.round(after.x), Math.round(after.y), Math.round(after.width)]).toEqual([Math.round(supportAt.x), Math.round(supportAt.y), Math.round(supportAt.width)]);
+  // Clearance can precede the end of the card's layout animation.
+  await expect.poll(async () => {
+    const after = (await support.boundingBox())!;
+    return [Math.round(after.x), Math.round(after.y), Math.round(after.width)];
+  }).toEqual([Math.round(supportAt.x), Math.round(supportAt.y), Math.round(supportAt.width)]);
 });
 
 test("a pile's expand badge is cleared when the rail covers only the badge", async ({ page }) => {
