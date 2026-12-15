@@ -14,12 +14,13 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import type Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 
+import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
-import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
+import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type WaitingFor, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../generated/interaction";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
@@ -13374,9 +13375,13 @@ describe("P2P takeback transport", () => {
       if (typeof secondCommand?.command_id !== "number") throw new Error("Missing second loopback command id");
       const secondEvents: GameEvent[] = [{ type: "PriorityPassed", data: { player_id: 0 } }];
       const logEntries = [debugLogEntry("second pass")];
+      const nextState: GameState = {
+        ...remoteState("second pass"),
+        waiting_for: digChoiceFixture as WaitingFor,
+      };
       for (const socket of [host, first, second]) {
         socket.frame("StateUpdate", {
-          state_revision: 3, state: remoteState("second pass"), events: secondEvents,
+          state_revision: 3, state: nextState, events: secondEvents,
           log_entries: logEntries, full_key: t.fullKey,
         }, socket === second ? secondCommand.command_id : undefined);
       }
@@ -13409,7 +13414,7 @@ describe("P2P takeback transport", () => {
         .filter((frame) => frame.type === "state_update" || frame.type === "state_withheld")).toEqual([]);
       expect(resolved).toHaveBeenCalledOnce();
       expect(rejected).not.toHaveBeenCalled();
-      expect(await guest.getState()).toEqual(remoteState("second pass"));
+      expect(await guest.getState()).toEqual(nextState);
     } finally {
       guest.dispose();
       hostAdapter?.dispose();

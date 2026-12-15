@@ -656,14 +656,6 @@ export function DieKeepModal({ data }: { data: DieKeepChoice["data"] }) {
 }
 
 export function DigModal({ data }: { data: DigChoice["data"] }) {
-  // The engine's selection bounds decide whether every card is kept. Only a
-  // plain count qualifies: a constrained selection can report equal bounds
-  // and still reject some full sets.
-  const countSelection = useGameStore((s) => s.viewerInteraction?.opportunities.find(
-    ({ response }) => response.type === "schema"
-      && response.data.spec.type === "select"
-      && response.data.spec.data.constraint.type === "count",
-  )?.progress);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -674,8 +666,6 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 
   const placesOnTop = data.kept_destination === "Library";
-  const showsReorderTitle = placesOnTop && data.rest_destination === "Library"
-    && data.keep_count === data.cards.length;
 
   const toggleSelect = useCallback(
     (id: ObjectId) => {
@@ -696,12 +686,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 
   if (!objects) return null;
 
-  if (
-    placesOnTop &&
-    data.rest_destination === "Library" &&
-    countSelection?.minimum === data.cards.length &&
-    countSelection.maximum === data.cards.length
-  ) {
+  if (data.mode === "ReorderAllToLibraryTop") {
     return <DigTopOrderModal data={data} />;
   }
 
@@ -732,18 +717,15 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
       })
       : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
     : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
-  const confirmLabel = t(
-    showsReorderTitle ? "cardChoice.buttons.confirmOrder" : "cardChoice.buttons.confirmCount",
-    { selected: selected.length, count: data.keep_count },
-  );
+  const confirmLabel = t("cardChoice.buttons.confirmCount", {
+    selected: selected.length,
+    count: data.keep_count,
+  });
 
   return (
     <ChoiceOverlay
-      title={t(showsReorderTitle ? "cardChoice.dig.titleReorder" : "cardChoice.dig.title")}
-      subtitle={showsReorderTitle ? t("choiceOverlay.titleWithInstruction", {
-        title: t("cardChoice.dig.subtitleReorder"),
-        instruction: subtitle,
-      }) : subtitle}
+      title={t("cardChoice.dig.title")}
+      subtitle={subtitle}
       footer={
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }

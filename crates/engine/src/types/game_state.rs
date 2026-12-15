@@ -26485,6 +26485,16 @@ pub struct LibraryTopSet {
     pub cards: Vec<ObjectId>,
 }
 
+/// The decision presented by a DigChoice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigChoiceMode {
+    /// CR 608.2c: Select cards to keep under the effect's instructions.
+    #[default]
+    Select,
+    /// CR 401.4: Arrange the entire pile on top of the library.
+    ReorderAllToLibraryTop,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -27122,6 +27132,8 @@ pub enum WaitingFor {
     },
     /// CR 701.20e: Waiting for the player to choose which looked-at cards to keep.
     DigChoice {
+        #[serde(default)]
+        mode: DigChoiceMode,
         /// Player who looks at the cards and makes any selection.
         player: PlayerId,
         /// Player whose library the cards came from.
@@ -75819,6 +75831,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             keep_on_top: 1,
         }));
         variants.push(Box::new(WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             cards: vec![ObjectId(1)],

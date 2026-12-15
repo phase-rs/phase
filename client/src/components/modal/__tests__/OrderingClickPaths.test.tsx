@@ -556,6 +556,7 @@ describe("library ordering click paths", () => {
 });
 
 const fullDigData = {
+  mode: "ReorderAllToLibraryTop",
   player: 0,
   cards: ids,
   selectable_cards: ids,
@@ -640,7 +641,7 @@ describe("new card placement strips", () => {
   });
 
   it("starts dig with every card placed and submits the same permutation by each control", () => {
-    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(ids.length, ids.length));
+    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(2, 3));
     const submit = (order: number[]) => {
       const button = screen.getByRole("button", { name: "Confirm Order (3/3)" });
       expect(button).toBeEnabled();
@@ -662,15 +663,13 @@ describe("new card placement strips", () => {
     { up_to: true },
     { selectable_cards: [10, 11] },
     { constraint: { type: "TotalManaValue", comparator: "LE", value: 10 } as const },
-  ])("retains dig's reorder cues and selection rules for %j", (overrides) => {
-    const maximum = overrides.selectable_cards?.length ?? ids.length;
+  ])("keeps numbered placement and selection rules for %j", (overrides) => {
     mount(
-      { type: "DigChoice", data: { ...fullDigData, ...overrides } },
+      { type: "DigChoice", data: { ...fullDigData, ...overrides, mode: "Select" } },
       cards,
-      digProjection(overrides.up_to ? 0 : maximum, maximum, overrides.constraint != null),
+      digProjection(ids.length, ids.length),
     );
-    expect(screen.getByRole("heading", { name: "Reorder Cards" })).toBeInTheDocument();
-    expect(screen.getByText(/top-to-bottom order/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Reorder Cards" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
 
     const [first, second, third] = screen.getAllByRole("button");
@@ -683,7 +682,7 @@ describe("new card placement strips", () => {
     proposeOrder("constraint" in overrides ? [11, 10, 12] : [11, 10]);
     expect(within(first).getByText("2")).toBeInTheDocument();
     expect(within(second).getByText("1")).toBeInTheDocument();
-    const confirm = screen.getByRole("button", { name: /confirm order/i });
+    const confirm = screen.getByRole("button", { name: /confirm/i });
     if ("selectable_cards" in overrides) {
       expect(confirm).toBeDisabled();
       return;
@@ -696,21 +695,21 @@ describe("new card placement strips", () => {
     });
   });
 
-  it.each([
-    ["a lower projected minimum", digProjection(2, 3)],
-    ["no projection", null],
-  ])("keeps Dig on the click path with %s", (_description, projection) => {
-    mount({ type: "DigChoice", data: fullDigData }, cards, projection);
+  it("requires a selection when the mode is Select even with full-pile bounds", () => {
+    mount(
+      { type: "DigChoice", data: { ...fullDigData, mode: "Select" } },
+      cards,
+      digProjection(ids.length, ids.length),
+    );
     expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
-    const confirm = screen.getByRole("button", { name: /confirm order/i });
-    expect(confirm).toBeDisabled();
+    expect(screen.getByRole("button", { name: /confirm/i })).toBeDisabled();
     const [first] = screen.getAllByRole("button");
     fireEvent.click(first);
     expect(within(first).getByText("1")).toBeInTheDocument();
   });
 
   it("reorders selected Dig cards on top when the rest go elsewhere", () => {
-    mount({ type: "DigChoice", data: { ...fullDigData, keep_count: 2, rest_destination: "Graveyard" } });
+    mount({ type: "DigChoice", data: { ...fullDigData, mode: "Select", keep_count: 2, rest_destination: "Graveyard" } });
     const [first, second] = screen.getAllByRole("button");
     fireEvent.click(second);
     fireEvent.click(first);
@@ -726,7 +725,7 @@ describe("new card placement strips", () => {
   });
 
   it("allows a drag from a card grip only", async () => {
-    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(ids.length, ids.length));
+    mount({ type: "DigChoice", data: fullDigData }, cards, null);
     const row = screen.getByRole("group", { name: "Lightning Bolt" });
     expect(row.style.touchAction).toBe("auto");
     await pointerPress(row, "touch");

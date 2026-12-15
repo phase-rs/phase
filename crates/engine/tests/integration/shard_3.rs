@@ -71,6 +71,7 @@ mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
 mod dies_journal_threshold;
 mod dig_announced_target_preservation;
+mod dig_choice_mode;
 mod dig_impossible_keep_count;
 mod dig_keep_total_mana_value_budget;
 mod dig_private_prompt_redaction;

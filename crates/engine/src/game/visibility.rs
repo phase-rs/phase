@@ -3120,6 +3120,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     }
 
     if let WaitingFor::DigChoice {
+        mode,
         player,
         library_owner,
         ref cards,
@@ -3155,6 +3156,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 .all(|id| revealed_to_every_seat(state, &state.revealed_cards, *id));
             if pile_public {
                 filtered.waiting_for = WaitingFor::DigChoice {
+                    mode,
                     player,
                     library_owner,
                     cards: cards.iter().map(|_| ObjectId(0)).collect(),
@@ -3204,6 +3206,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // the carried count existed shows the public pile size: its
                 // `keep_count` can encode how many hidden cards match.
                 filtered.waiting_for = WaitingFor::DigChoice {
+                    mode,
                     player,
                     library_owner,
                     cards: cards.iter().map(|_| ObjectId(0)).collect(),
@@ -12014,6 +12017,62 @@ mod tests {
                 );
             }
             other => panic!("expected SearchChoice, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn redacted_dig_choice_preserves_mode_for_private_and_public_piles() {
+        use crate::types::game_state::DigChoiceMode;
+
+        let mut state = GameState::new_two_player(42);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Ordered card".to_string(),
+            Zone::Library,
+        );
+        state.waiting_for = WaitingFor::DigChoice {
+            mode: DigChoiceMode::ReorderAllToLibraryTop,
+            player: PlayerId(0),
+            library_owner: PlayerId(0),
+            cards: vec![card],
+            keep_count: 1,
+            public_keep_count: Some(1),
+            up_to: false,
+            selectable_cards: vec![card],
+            kept_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Library),
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            source_id: None,
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
+            constraint: None,
+        };
+        for revealed in [false, true] {
+            if revealed {
+                state.revealed_cards.insert(card);
+            }
+            for (viewer, expected_card) in [(PlayerId(0), card), (PlayerId(1), ObjectId(0))] {
+                let filtered = filter_state_for_viewer(&state, viewer);
+                let WaitingFor::DigChoice {
+                    mode,
+                    cards,
+                    selectable_cards,
+                    ..
+                } = filtered.waiting_for
+                else {
+                    panic!("expected DigChoice");
+                };
+                assert_eq!(mode, DigChoiceMode::ReorderAllToLibraryTop);
+                assert_eq!(cards, vec![expected_card]);
+                assert_eq!(selectable_cards, cards);
+            }
         }
     }
 

@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import type { LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
+import type { GameObject, LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
@@ -42,8 +42,17 @@ const database = Object.fromEntries(scryCards.map((card) => [card.name.toLowerCa
 async function loadChoice(
   page: Page, promptState = state, title = "Scry", cardSize: "medium" | "large" = "medium",
 ) {
+  await loadSave(page, state, database, cardSize);
+  await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
+  await restoreChoice(page, promptState, title);
+}
+
+// Open the shipped app on a saved game, served the given card database.
+async function loadSave(
+  page: Page, save: object, cardDatabase: object, cardSize: "medium" | "large" = "medium",
+) {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript((size) => {
@@ -58,12 +67,10 @@ async function loadChoice(
   }, cardSize);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  // Bootstrap a saved game first; the requested prompt is imported below
+  // Bootstrap a saved game first; loadChoice imports its requested prompt
   // through DebugPanel's production restore-and-save path.
-  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("textbox").fill(JSON.stringify(save));
   await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
-  await restoreChoice(page, promptState, title);
 }
 
 async function restoreChoice(page: Page, promptState = state, title = "Scry", expectedRows = cards) {
@@ -151,7 +158,7 @@ type SavedView = {
   game_number?: number;
   stack: { source_id: number }[];
   players: { id: number; library: number[]; graveyard: number[] }[];
-  objects: Record<string, { zone: string }>;
+  objects: Record<string, { zone: string; tapped?: boolean }>;
   waiting_for: { type: string };
 };
 type SavedRecord = SavedView | { state: SavedView };
@@ -571,59 +578,95 @@ async function dragGrip(page: Page, from: Locator, to: Locator, axis: "x" | "y")
   }
 }
 
-test("a trigger grip reorders stack placement and an endpoint move retains keyboard focus", async ({ page }) => {
-  const sources = cards.slice(0, 2).map((card) => ({ ...card, zone: "Battlefield" as const }));
-  const triggers = sources.map((card, index) => ({
-    source_id: card.id, source_name: card.name,
-    description: index === 0 ? "Gain 1 life" : "Draw a card",
-  }));
-  const triggerState = {
+// Cards as the generated card database exports them, from the committed
+// engine test fixture (scripts/gen-test-fixture.py extracts card-data.json).
+type CardExport = { name: string; card_type: object; mana_cost: object; scryfall_oracle_id: string };
+const cardExport = (key: string) => JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!).card as CardExport;
+
+test("two printed enter triggers: a grip drag reorders their stack placement and an endpoint move retains keyboard focus", async ({ page }) => {
+  // Soul Warden: "Whenever another creature enters, you gain 1 life."
+  // Elvish Visionary ({1}{G}): "When this creature enters, draw a card."
+  // Player 0 controls Soul Warden and two Forests and casts Elvish Visionary.
+  // When it resolves, both abilities trigger at once, and their controller
+  // puts them on the stack in any order they choose (CR 603.3b).
+  const exports = ["soul warden", "elvish visionary", "forest", "plains"].map(cardExport);
+  const [warden, visionary, forest, plains] = exports;
+  // Only each card's identity is saved. On restore the engine applies every
+  // printed characteristic and ability from the database served below, so
+  // neither trigger is written into this test.
+  const printed = (card: CardExport, id: number, zone: "Battlefield" | "Hand" | "Library") =>
+    gameObjectFactory.ownedBy(0).withId(id).params({
+      name: card.name, zone, timestamp: id, entered_battlefield_turn: zone === "Battlefield" ? 0 : null,
+      card_types: card.card_type as GameObject["card_types"], mana_cost: card.mana_cost as GameObject["mana_cost"],
+      printed_ref: { oracle_id: card.scryfall_oracle_id, face_name: card.name },
+    }).build();
+  const objects = [
+    printed(warden, 20, "Battlefield"), printed(forest, 21, "Battlefield"), printed(forest, 22, "Battlefield"),
+    printed(visionary, 30, "Hand"), printed(plains, 40, "Library"), printed(plains, 41, "Library"),
+  ];
+  const board = {
     ...state,
-    ...gameStateFactory.withPlayers(0, 1).withObjects(...sources)
-      .waitingFor({ type: "OrderTriggers", data: { player: 0, triggers } }).build(),
-    // Restore immediately after both abilities triggered. WASM owns the
-    // pending group and puts the abilities on the stack after Confirm.
-    pending_trigger_order: {
-      groups: [{
-        controller: 0,
-        ordered: false,
-        triggers: triggers.map(({ source_id, description }, index) => ({
-          placement_process: "UnderWay",
-          firing: "Ordinary",
-          pending: {
-            source_id, controller: 0, timestamp: index, description,
-            ability: {
-              source_id, controller: 0, targets: [],
-              effect: index === 0 ? { type: "GainLife" } : {
-                type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" },
-              },
-            },
-          },
-        })),
-      }],
-    },
+    ...gameStateFactory.withPlayers({ id: 0, hand: [30], library: [40, 41] }, 1)
+      .withObjects(...objects).priority(0).build(),
   };
-  await loadChoice(page);
-  await restoreChoice(page, triggerState, "Order Your Triggered Abilities", []);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadSave(page, board, Object.fromEntries(exports.map((card) => [card.name.toLowerCase(), card])));
+  const hand = page.locator('[data-hand-card][data-object-id="30"]');
+  await expect(hand).toBeVisible();
+  // Hold priority after the cast (CR 117.3c) and again once the creature has
+  // resolved and its triggers are on the stack (CR 117.3b + CR 117.5), so the
+  // autosave can be read before anything resolves.
   await page.keyboard.press("f");
-  const first = page.getByRole("listitem").filter({ hasText: "Gain 1 life" });
-  const second = page.getByRole("listitem").filter({ hasText: "Draw a card" });
-  const down = first.getByRole("button", { name: "Move Island at position 1 later" });
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
+  // A desktop double click casts the hand card. {1}{G} has one payment from
+  // two Forests, so the engine taps both.
+  await hand.dblclick();
+  await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+  await expect.poll(async () => {
+    const { objects: saved, stack } = await readSavedState(page);
+    return { stack: stack.map((entry) => entry.source_id), forests: [saved["21"].tapped, saved["22"].tapped] };
+  }).toEqual({ stack: [30], forests: [true, true] });
+  // Pass priority; the AI opponent passes and Elvish Visionary resolves.
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Order Your Triggered Abilities" });
+  await expect(dialog).toBeVisible();
+  const first = dialog.getByRole("listitem").filter({ hasText: "Soul Warden" });
+  const second = dialog.getByRole("listitem").filter({ hasText: "Elvish Visionary" });
+  await expect(dialog.getByRole("listitem")).toHaveCount(2);
+  await expect(first).toContainText("you gain 1 life");
+  await expect(second).toContainText("draw a card");
+  // The engine's order: confirming it unchanged would put Soul Warden's
+  // trigger on the stack first, under Elvish Visionary's.
+  const down = first.getByRole("button", { name: "Move Soul Warden at position 1 later", exact: true });
+  await expect(second.getByRole("button", {
+    name: "Move Elvish Visionary at position 2 earlier", exact: true,
+  })).toBeEnabled();
   await tabTo(page, down);
   await page.keyboard.press("ArrowDown");
-  await expect(first.getByRole("button", { name: "Move Island at position 2 later" })).toBeDisabled();
+  await expect(first.getByRole("button", { name: "Move Soul Warden at position 2 later", exact: true })).toBeDisabled();
   await expect(first).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(down).toBeEnabled();
   await expect(first).toBeFocused();
 
-  const island = first.getByRole("img", { name: "Drag Island at position 1 to reorder" });
-  const mountain = second.getByRole("img", { name: "Drag Mountain at position 2 to reorder" });
-  await dragGrip(page, mountain, island, "y");
-  await expect(second.getByRole("button", { name: "Move Mountain at position 1 earlier" })).toBeDisabled();
-  await page.getByRole("button", { name: "Confirm Order" }).click();
+  await dragGrip(
+    page,
+    second.getByRole("img", { name: "Drag Elvish Visionary at position 2 to reorder", exact: true }),
+    first.getByRole("img", { name: "Drag Soul Warden at position 1 to reorder", exact: true }),
+    "y",
+  );
+  await expect(second.getByRole("button", {
+    name: "Move Elvish Visionary at position 1 earlier", exact: true,
+  })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Confirm Order", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  // The stack lists its bottom first: Elvish Visionary's draw now goes on
+  // first and resolves last, under Soul Warden's life gain.
   await expect.poll(async () => (await readSavedState(page)).stack.map((entry) => entry.source_id))
-    .toEqual([11, 10]);
+    .toEqual([30, 20]);
 });
 
 test("a mulligan grip moves the selected cards in the order saved at the library bottom", async ({ page }) => {
@@ -687,7 +730,7 @@ test.describe("grip-only placement on touch screens", () => {
           // engine writes `selectable_cards` on every DigChoice it parks).
           // Omitting it restores an empty list: a filter that matched nothing.
           data: {
-            player: 0, cards: digIds, keep_count: digIds.length, selectable_cards: digIds,
+            mode: "ReorderAllToLibraryTop", player: 0, cards: digIds, keep_count: digIds.length, selectable_cards: digIds,
             kept_destination: "Library", rest_destination: "Library",
           },
         }).build(),

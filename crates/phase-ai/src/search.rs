@@ -18829,6 +18829,7 @@ mod tests {
             );
         }
         state.waiting_for = WaitingFor::DigChoice {
+            mode: engine::types::game_state::DigChoiceMode::Select,
             player: ai,
             library_owner: ai,
             cards: pool.clone(),
@@ -19104,6 +19105,7 @@ mod tests {
         push("DigChoice", &|state| {
             let pool = hand_pool(state, PlayerId(0), 3);
             WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: pool.clone(),

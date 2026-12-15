@@ -682,6 +682,7 @@ fn resolve_choose_any_number(
     // cleared automatically when each card changes zone during the choice's
     // resolution (CR 400.7, `zones::move_*` clears `revealed_cards`).
     state.waiting_for = WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
         player: ability.controller,
         library_owner: revealing_player,
         cards: revealed,
