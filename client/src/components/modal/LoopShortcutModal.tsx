@@ -648,7 +648,7 @@ function DeclareShortcutOffer({
   const convokeTappable = schema.convoke_tappable_count;
 
   const footer = (
-    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end pointer-coarse:[@media(max-height:215px)]:pr-1">
+    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
       <button
         onClick={handleConfirm}
         disabled={confirmDisabled}
@@ -910,7 +910,7 @@ function RespondToShortcut({
     mayRows.length > 0;
 
   const footer = (
-    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end pointer-coarse:[@media(max-height:215px)]:pr-1">
+    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
       <button
         onClick={handleAccept}
         className="min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400"

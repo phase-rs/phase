@@ -178,7 +178,12 @@ export function GameLogPanel() {
 
   const jumpToLatest = useCallback(() => {
     const element = scrollRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+      // Reveal the list as well as its last event on a short screen.
+      const body = element.parentElement;
+      if (body) body.scrollTop = body.scrollHeight;
+    }
     nearBottomRef.current = true;
     setUnreadCount(0);
   }, []);
@@ -268,7 +273,19 @@ export function GameLogPanel() {
             {VIEWS.map((candidate) => (
               <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
             ))}
-            <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
+            {unreadCount > 0 ? (
+              <button
+                type="button"
+                onClick={jumpToLatest}
+                aria-label={t("log.jumpToLatest", { count: unreadCount })}
+                title={t("log.jumpToLatest", { count: unreadCount })}
+                className="ml-auto min-h-11 min-w-11 shrink-0 rounded bg-cyan-700 px-1 text-[11px] font-medium tabular-nums text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200"
+              >
+                ↓ {unreadCount > 99 ? "99+" : unreadCount}
+              </button>
+            ) : (
+              <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
+            )}
           </div>
           {/* Keep the view buttons fixed. If the form and a readable log row
               cannot fit together, scroll between them below the view buttons. */}
@@ -331,8 +348,6 @@ export function GameLogPanel() {
                 </div>
               ))}
             </div>
-            {/* Keep the unread action in the scrollable area so it cannot squeeze results to zero. */}
-            {unreadCount > 0 && <button type="button" onClick={jumpToLatest} className="m-2 min-h-11 shrink-0 rounded bg-cyan-700 px-3 text-xs font-medium text-white shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200">{t("log.jumpToLatest", { count: unreadCount })}</button>}
           </div>
           <p className="sr-only" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
         </aside>
