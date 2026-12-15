@@ -218,6 +218,7 @@ import { withChallengeDeck } from "../data/challengeDeckRegistry.ts";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
+import { exitAfterConcede } from "../hooks/useConcedeHandler.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
@@ -3975,7 +3976,7 @@ export function GameOverScreen({
             ) : (
               <>
                 <button
-                  onClick={() => navigate("/")}
+                  onClick={() => exitAfterConcede(gameId, () => navigate("/"))}
                   className={gameButtonClass({
                     tone: isVictory ? "amber" : "slate",
                     size: "lg",
@@ -3985,7 +3986,7 @@ export function GameOverScreen({
                   {t("gamePage.actions.returnToMenu")}
                 </button>
                 <button
-                  onClick={handleRematch}
+                  onClick={() => exitAfterConcede(gameId, handleRematch)}
                   className={gameButtonClass({
                     tone: isVictory ? "emerald" : "neutral",
                     size: "lg",

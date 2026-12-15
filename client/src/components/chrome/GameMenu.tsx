@@ -17,7 +17,7 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore.ts"
 import { useUiStore } from "../../stores/uiStore.ts";
 import { displayedBuildHash } from "../../services/buildInfo.ts";
 import { useCardDataMeta } from "../../hooks/useCardDataMeta.ts";
-import { useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
+import { exitAfterConcede, useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
 import type { ResolvedMultiplayerBoardLayout } from "../../stores/preferencesStore.ts";
 
 /**
@@ -397,7 +397,7 @@ export function GameMenu({
                     .endCommanderSession()
                     .finally(() => navigate("/draft-pod"));
                 } else {
-                  navigate("/");
+                  exitAfterConcede(gameId, () => navigate("/"));
                 }
               }}
             />

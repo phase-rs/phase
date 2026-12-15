@@ -543,13 +543,42 @@ async function authoritativePersistenceState(
   return (await captureTrustedCheckpoint(adapter)) ?? fallbackState;
 }
 
+// A failed local concession must survive Back and reload. Keep the intent
+// separate from the active pointer, which another game can replace.
+const failedDiscards = new Set<string>();
+const discardKey = (gameId: string) => "phase-conceded:" + gameId;
+
+export function rememberFailedDiscard(gameId: string): void {
+  try {
+    localStorage.setItem(discardKey(gameId), "1");
+  } catch {
+    failedDiscards.add(gameId);
+  }
+}
+
+export function needsDiscard(gameId: string): boolean {
+  if (failedDiscards.has(gameId)) return true;
+  try {
+    return localStorage.getItem(discardKey(gameId)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+async function finishDiscard(gameId: string): Promise<null> {
+  await clearGameStrict(gameId);
+  return null;
+}
+
 export async function loadGame(gameId: string): Promise<PersistedGameState | null> {
+  if (needsDiscard(gameId)) return finishDiscard(gameId);
   // A refused lock must stop resume, not send it down the fresh-game path.
   return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId).catch(() => null));
 }
 
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
 export async function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
+  if (needsDiscard(gameId)) return finishDiscard(gameId);
   return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId));
 }
 
@@ -578,6 +607,8 @@ export async function clearGameStrict(gameId: string): Promise<void> {
   await withGameWriteLock(gameId, () => delMany([
     GAME_CHECKPOINTS_PREFIX + gameId, P2P_HOST_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId,
   ], getGameStore()), { mode: "exclusive", retryRefusal: true });
+  failedDiscards.delete(gameId);
+  try { localStorage.removeItem(discardKey(gameId)); } catch { /* storage denied */ }
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
   if (ownsActiveGame(gameId, pointer)) clearActiveGame();
@@ -844,6 +875,10 @@ export async function loadCheckpoints(gameId: string): Promise<PersistedGameStat
   const read = () => withCheckpointLock(gameId, "shared", () =>
     get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
   try {
+    if (needsDiscard(gameId)) {
+      await finishDiscard(gameId);
+      return [];
+    }
     const checkpoints = await read().catch(read);
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch (cause) {

@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useNavigate } from "react-router";
 
 import { clearPromptOverlayState } from "../game/sessionCleanup";
-import { clearGameStrict } from "../services/gamePersistence";
+import { clearGameStrict, needsDiscard, rememberFailedDiscard } from "../services/gamePersistence";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import i18n from "../i18n";
 import { clearGame, useGameStore } from "../stores/gameStore";
@@ -93,6 +93,25 @@ function releaseCommanderPodState(): void {
   useMultiplayerDraftStore.setState({ commanderLaunch: null, commanderSeat: null });
 }
 
+const leaving = new Set<string>();
+
+function discardFailed(gameId: string, error: unknown): void {
+  console.error("[useConcedeHandler] could not discard the saved game:", error);
+  rememberFailedDiscard(gameId);
+  useAppNotificationStore.getState().showNotification({
+    title: i18n.t("game:gameProvider.toasts.concedeDiscardFailed"), description: "",
+  });
+}
+
+/** Result and board-review exits must finish a failed discard without conceding twice. */
+export function exitAfterConcede(gameId: string | null, exit: () => void): void {
+  if (gameId && leaving.has(gameId)) return;
+  if (!gameId || !needsDiscard(gameId)) return exit();
+  leaving.add(gameId);
+  void clearGameStrict(gameId).then(exit, (error) => discardFailed(gameId, error))
+    .finally(() => leaving.delete(gameId));
+}
+
 export function useConcedeHandler({
   gameId,
   isOnlineMode: _isOnlineMode,
@@ -131,6 +150,8 @@ export function useConcedeHandler({
     // before the local persistence layer drops the game ID. Without the
     // await, the WasmAdapter singleton retains the conceded game and the
     // user can resume it by navigating back.
+    if (leaving.has(gameId)) return;
+    leaving.add(gameId);
     void useGameStore
       .getState()
       .dispatch({ type: "Concede", data: { player_id: getPlayerId() } })
@@ -144,13 +165,11 @@ export function useConcedeHandler({
         try {
           await clearGameStrict(gameId);
         } catch (error) {
-          console.error("[useConcedeHandler] could not discard the saved game:", error);
-          useAppNotificationStore.getState().showNotification({
-            title: i18n.t("game:gameProvider.toasts.localSaveFailed"), description: "",
-          });
+          discardFailed(gameId, error);
           return;
         }
         navigate("/");
-      });
+      })
+      .finally(() => leaving.delete(gameId));
   }, [gameId, isDraft, isDraftPodMatch, navigate]);
 }
