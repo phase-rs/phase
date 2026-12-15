@@ -92,13 +92,6 @@ function affectsSeat(content: HTMLElement, next: Preferences, prev: Preferences)
   if (next.commandZoneDisplay !== prev.commandZoneDisplay && content.querySelector("[data-command-dock]")) return true;
   const a = next.flexLayout;
   const b = prev.flexLayout;
-  // A compact split seat fits the remaining middle-row space. Refit on
-  // a committed rail change, never on padding produced by a zoom trial.
-  if (content.hasAttribute("data-fit-middle-row") && (
-    a.widgets.actionRail?.dx !== b.widgets.actionRail?.dx ||
-    a.widgets.actionRail?.dy !== b.widgets.actionRail?.dy ||
-    a.scales?.actionRail !== b.scales?.actionRail
-  )) return true;
   const order = a.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
   const before = b.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
   const tracksChanged = (a.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO) !== (b.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO)
@@ -512,6 +505,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           continue;
         }
         const now = (record.target as Element).getAttribute(record.attributeName!);
+        if (record.attributeName === "data-fit-rail") {
+          if (record.oldValue !== null && now !== record.oldValue) kind = "relax";
+          continue;
+        }
         const regrouped = record.attributeName === "data-expanded-groups" && now !== record.oldValue;
         const fanClosed = record.attributeName === "data-fan-reserve" && Number(now ?? 0) < Number(record.oldValue ?? 0);
         if (regrouped || fanClosed) kind = "relax";
@@ -521,7 +518,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     });
     changed.observe(content, {
       childList: true, subtree: true, attributeOldValue: true,
-      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups"],
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-fit-rail"],
     });
 
     let pane = "";

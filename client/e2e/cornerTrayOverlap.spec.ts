@@ -1116,11 +1116,6 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
   test("1024x768, 6 seats, log open: every Middle Row fits its own column", async ({ page }) => {
     await loadBoard(page, 6, "art_crop");
     await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-    const faces = () => page.locator("[data-split-seats] [data-debug-label='Middle Row'] [data-permanent-card]")
-      .evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().width)));
-    await settledGeometry(page);
-    const original = await faces();
-    expect(original).toHaveLength(10);
     await openLog(page);
     await settledGeometry(page);
     const overflowing = await page.evaluate(() =>
@@ -1128,11 +1123,31 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
         .map((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }))
         .filter((m) => m.scrollWidth > m.clientWidth + 1)); // +1px rounding tolerance
     expect(overflowing, "Middle Row(s) whose content is wider than their own column").toEqual([]);
-    expect(Math.min(...await faces())).toBeGreaterThanOrEqual(44);
-    await page.getByRole("region", { name: "Game log panel", exact: true }).getByRole("button", { name: /close/i }).click();
-    await settledGeometry(page);
-    expect(await faces()).toEqual(original);
+    const widths = await opponentFaceWidths(page);
+    expect(widths).toHaveLength(10);
+    expect(Math.min(...widths)).toBeGreaterThanOrEqual(44);
   });
+});
+
+const opponentFaceWidths = (page: Page) => page.locator("[data-split-seats] [data-debug-label='Middle Row'] [data-permanent-card]")
+  .evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().width)));
+
+test("middle row fit: closing the log restores the same ten opponent cards", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 6, "art_crop");
+  await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible();
+  await settledGeometry(page);
+  const original = await opponentFaceWidths(page);
+  expect(original).toHaveLength(10);
+  await openLog(page);
+  await settledGeometry(page);
+  const narrowed = await opponentFaceWidths(page);
+  expect(narrowed).toHaveLength(10);
+  expect(Math.min(...narrowed)).toBeGreaterThanOrEqual(44);
+  expect(narrowed.some((width, i) => width < original[i])).toBe(true);
+  await page.getByRole("region", { name: "Game log panel", exact: true }).getByRole("button", { name: /close/i }).click();
+  await settledGeometry(page);
+  expect(await opponentFaceWidths(page)).toEqual(original);
 });
 
 // A shrink-to-fit mechanism driven by a ResizeObserver can oscillate: shrink,
@@ -1201,4 +1216,3 @@ test.describe("middle row fit: unchanged where the row already fits", () => {
     });
   }
 });
-

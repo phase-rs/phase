@@ -111,6 +111,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // A part can change width inside a column that keeps its own (the status line's words).
       for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
+      // The compact viewer fits around the rail. Publish the controls'
+      // screen rects, never the zoom-dependent padding of the seat itself.
+      if (area.hasAttribute("data-fit-middle-row")) {
+        const key = footprints.flatMap(Object.values).map(Math.round).join();
+        if (area.dataset.fitRail !== key) area.dataset.fitRail = key;
+      }
       for (const row of rows()) {
         resized.observe(row);
         // The editor's alignment buttons sit at the edge of a cell even when
@@ -255,6 +261,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       arrived.disconnect();
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
+      delete area.dataset.fitRail;
       for (const row of rows()) {
         row.style.paddingRight = "";
         row.style.paddingLeft = "";

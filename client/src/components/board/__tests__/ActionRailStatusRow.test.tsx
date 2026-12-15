@@ -45,7 +45,11 @@ describe("ActionRailStatusRow", () => {
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
   });
 
-  it.each([500, 350])("leaves the Undo column clear with the rail ending at %i", (right) => {
+  it.each([
+    { right: 500, wrapIntoUndo: false },
+    { right: 350, wrapIntoUndo: false },
+    { right: 500, wrapIntoUndo: true },
+  ])("clears Undo with the rail ending at $right and wrapIntoUndo=$wrapIntoUndo", ({ right, wrapIntoUndo }) => {
     const hud = document.createElement("div");
     hud.dataset.flexZone = "playerHud";
     const plate = document.createElement("div");
@@ -55,15 +59,20 @@ describe("ActionRailStatusRow", () => {
     plate.append(undo);
     hud.append(plate);
     plate.getBoundingClientRect = () => new DOMRect(200, 100, 120, 40);
-    undo.getBoundingClientRect = () => new DOMRect(324, 100, 40, 40);
+    undo.getBoundingClientRect = () => new DOMRect(324, wrapIntoUndo ? 60 : 100, 40, 40);
     const view = render(<div data-flex-zone="actionRail"><ActionRailStatusRow /></div>);
     const row = screen.getByTestId("action-rail-status-row");
     const rail = row.closest<HTMLElement>("[data-flex-zone='actionRail']")!;
     Object.defineProperty(rail, "offsetWidth", { value: 200 });
     rail.getBoundingClientRect = () => new DOMRect(300, 100, 200, 100);
-    row.getBoundingClientRect = () => new DOMRect(right - 200, 100, 200, 24);
+    row.getBoundingClientRect = () => wrapIntoUndo && row.style.maxWidth
+      ? new DOMRect(326, 76, 174, 48)
+      : new DOMRect(right - 200, 100, 200, 24);
     view.rerender(<div data-flex-zone="actionRail"><ActionRailStatusRow playerHud={plate} /></div>);
-    if (right === 500) expect(row.style.maxWidth).toBe("min(100%, 130px)");
+    if (wrapIntoUndo) {
+      expect(row.style.maxWidth).toBe("");
+      expect(row.style.bottom).toBe("70px");
+    } else if (right === 500) expect(row.style.maxWidth).toBe("min(100%, 130px)");
     else expect(row.style.bottom).toBe("30px");
   });
 
