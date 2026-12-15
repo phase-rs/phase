@@ -7424,7 +7424,8 @@ fn shield_prevention_amount(amount: PreventionAmount, incoming: u64) -> u64 {
 }
 
 /// CR 700.1 + CR 616.1f + CR 615.5: each static amount change and each
-/// per-event prevention follow-up sees one hit per source and recipient.
+/// amount-dependent per-event prevention follow-up sees one hit per
+/// source and recipient.
 fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
     def.event == ReplacementEvent::DamageDone
         && !def.is_consumed
