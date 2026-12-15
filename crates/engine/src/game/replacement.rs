@@ -7365,23 +7365,15 @@ fn shield_prevention_amount(amount: PreventionAmount, incoming: u64) -> u64 {
     }
 }
 
-/// CR 700.1 + CR 615.10: non-distributive static amounts are measured
-/// once per source and recipient. Multiplication stays on the local path.
+/// CR 700.1 + CR 616.1f: each static amount change is one ordering
+/// choice per source and recipient, including a double or triple.
 fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
     def.event == ReplacementEvent::DamageDone
         && !def.is_consumed
         && matches!(def.mode, ReplacementMode::Mandatory)
         && !replacement_definition_spends_shared_capacity(def)
         && match (&def.damage_modification, def.shield_kind) {
-            (Some(modification), _) => match modification {
-                DamageModification::Double | DamageModification::Triple => false,
-                DamageModification::Plus { .. }
-                | DamageModification::Minus { .. }
-                | DamageModification::PreventionMinus { .. }
-                | DamageModification::SetTo { .. }
-                | DamageModification::SetToSourcePower
-                | DamageModification::LifeFloor { .. } => true,
-            },
+            (Some(_), _) => true,
             (
                 None,
                 ShieldKind::Prevention {
@@ -7393,6 +7385,19 @@ fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
             ),
             _ => false,
         }
+}
+
+fn damage_multiplier(def: &ReplacementDefinition) -> Option<&DamageModification> {
+    def.damage_modification
+        .as_ref()
+        .filter(|modification| damage_commute_class(modification) == CommuteClass::Multiplicative)
+}
+
+/// CR 700.1 + CR 616.2: an unconditional multiplier distributes over
+/// portions. By itself it need not start a consult for a whole redirect.
+fn requires_joint_damage_total(def: &ReplacementDefinition) -> bool {
+    joint_damage_definition(def)
+        && (damage_multiplier(def).is_none() || conditional_damage_amount(def))
 }
 
 /// CR 615.12: unpreventable damage still undergoes ordinary arithmetic.
@@ -8386,18 +8391,28 @@ pub(crate) fn commit_group_prevention(
         )
         .ok_or_else(invalid_damage_operation)?
     };
-    // CR 700.1 + CR 614.5: distribute only the delta, in stable occurrence
-    // order. Even an unchanged portion has used this replacement.
+    // CR 700.1 + CR 614.5: scale each eligible portion in place so it
+    // keeps its own history. Other changes distribute only the group delta
+    // in stable occurrence order. Every member uses the replacement once.
+    let multiplier = chosen.definition.as_deref().and_then(damage_multiplier);
     let mut remove = incoming.saturating_sub(outgoing);
     let mut add = outgoing.saturating_sub(incoming);
     let mut staged = Vec::with_capacity(offer.members.len());
     let mut ids = Vec::with_capacity(offer.members.len());
     for member in &offer.members {
         let amount = u64::from(member.leg.amount);
-        let removed = remove.min(amount);
-        let added = add.min(u64::from(u32::MAX) - amount);
-        remove -= removed;
-        add -= added;
+        let new_amount = if let Some(modification) = multiplier {
+            let scaled =
+                modified_damage_amount(state, rid, &anchor.target, amount, modification.clone())
+                    .ok_or_else(invalid_damage_operation)?;
+            u32::try_from(scaled).unwrap_or(u32::MAX)
+        } else {
+            let removed = remove.min(amount);
+            let added = add.min(u64::from(u32::MAX) - amount);
+            remove -= removed;
+            add -= added;
+            (amount - removed + added) as u32
+        };
         let key = AppliedReplacementKey::for_event(&damage_proposal(member.leg), rid);
         if member.leg.applied.contains(&key) {
             return Err(invalid_damage_operation());
@@ -8405,7 +8420,7 @@ pub(crate) fn commit_group_prevention(
         staged.push((
             member.index,
             key,
-            (amount - removed + added) as u32,
+            new_amount,
             member
                 .leg
                 .depth
@@ -8760,7 +8775,7 @@ pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
     has_damage_definition(state, is_shared_redirect)
         || (has_damage_definition(state, |def| {
             !def.is_consumed && whole_redirect(def).is_some()
-        }) && has_damage_definition(state, joint_damage_definition))
+        }) && has_damage_definition(state, requires_joint_damage_total))
 }
 
 /// CR 106.7 + CR 614.1a: could any replacement in the game apply to a mana

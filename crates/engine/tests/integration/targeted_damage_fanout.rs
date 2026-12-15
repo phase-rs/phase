@@ -664,6 +664,104 @@ mod reflect_damage {
         let events = reflect(&mut runner, spell, pyroclasm);
         finish_and_assert(runner, events, pyroclasm, bears, 17, 0);
     }
+
+    // CR 700.1 + CR 614.5 + CR 616.1f. After Reflect Damage, each
+    // replacement applies once to all four points: 4 → 8 → 3 or 4 → 3 → 6.
+    #[test]
+    fn furnace_and_divine_presence_order_once_for_redirected_pyroclasm() {
+        let (mut scenario, spell, bears) = board();
+        let db = shared_card_db().unwrap();
+        let presence = scenario.add_real_card(P0, "Divine Presence", Zone::Battlefield, db);
+        let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+        let pyroclasm = scenario.add_real_card(P0, "Pyroclasm", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(2));
+        let mut runner = scenario.build();
+        runner.cast(pyroclasm).commit();
+        let mut events = reflect(&mut runner, spell, pyroclasm);
+
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidate_count: 3,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P1 to order Reflect Damage against doubling either Bear's hit");
+        };
+        let index = candidates
+            .iter()
+            .position(|candidate| {
+                candidate
+                    .damage
+                    .as_ref()
+                    .is_some_and(|op| op.destination == Some(Player(P0)) && op.rows.len() == 2)
+            })
+            .expect("redirect both Pyroclasm hits before doubling");
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .unwrap()
+                .events,
+        );
+
+        assert_eq!(runner.life(P0), 20);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected exactly two whole-damage options for P0, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        for (first, damage, life) in [(furnace, 3, 17), (presence, 6, 14)] {
+            let index = candidates
+                .iter()
+                .position(|c| c.source_id == first)
+                .unwrap();
+            let rows = &candidates[index].damage.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), 2);
+            for bear in bears {
+                let row = rows.iter().find(|row| row.origin == Object(bear)).unwrap();
+                assert_eq!(row.source, Some(pyroclasm));
+                assert_eq!(row.recipient, Player(P0));
+                assert_eq!(row.incoming, 2);
+            }
+
+            let mut branch = GameRunner::from_state(runner.state().clone());
+            let mut branch_events = events.clone();
+            branch_events.extend(
+                branch
+                    .act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            );
+            assert_eq!(
+                branch.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+            let dealt: Vec<_> = branch_events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target,
+                        amount,
+                        ..
+                    } => Some((*source_id, target, *amount)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dealt, [(pyroclasm, &Player(P0), damage)]);
+            finish_and_assert(branch, branch_events, pyroclasm, bears, life, 0);
+        }
+    }
 }
 
 #[test]
