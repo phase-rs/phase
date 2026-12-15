@@ -181,7 +181,9 @@ export const PEEK_RESTORE_TAB = [
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,
   // Important, to outrank the stack tab's rule above.
-  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]!`,
+  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px)),50dvh_-_44px)]!`,
+  // At less than the menu's 3rem plus a 44px target, sit beside it.
+  "[@container_restore-board_(max-height:calc(3rem_+_44px))]:[@media(max-height:499px)]:left-[calc(3rem_+_2px_+_env(safe-area-inset-left,0px))]!",
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,

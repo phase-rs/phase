@@ -247,10 +247,16 @@ export function DialogHost({ children }: { children: ReactNode }) {
         {children}
       </motion.div>
       {showPeekTab ? (
-        <PeekRestoreTab
-          direction={isNarrow ? "bottom" : "right"}
-          onClick={() => setPeeked(false)}
-        />
+        // The portal is outside the board column. Supply the space above
+        // the stacked log so the side tab can yield to the menu at any zoom.
+        <div className={logOpen && !isNarrow
+          ? `pointer-events-none fixed inset-x-0 top-0 ${GAME_Z_LAYER.floatingOverlay} [container:restore-board/size] h-[calc(50dvh_-_env(safe-area-inset-top,0px)_-_var(--game-top-overlay-offset,0px))] lg:contents`
+          : "contents"}>
+          <PeekRestoreTab
+            direction={isNarrow ? "bottom" : "right"}
+            onClick={() => setPeeked(false)}
+          />
+        </div>
       ) : null}
     </DialogPeekCtx.Provider>
   );
@@ -269,7 +275,7 @@ export function PeekRestoreTab({
   // (especially with non-zero safe-area insets).
   const positionClass =
     direction === "right"
-      ? `right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
+      ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
       : `left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
