@@ -1,4 +1,4 @@
-import { del, get, keys, promisifyRequest, set, setMany, update } from "idb-keyval";
+import { del, delMany, get, keys, promisifyRequest, set, setMany, update } from "idb-keyval";
 
 import type {
   EngineAdapter,
@@ -573,12 +573,11 @@ export async function clearGame(gameId: string): Promise<void> {
 /** Remove every game-scoped record before reusing a game ID for a fresh start. */
 export async function clearGameStrict(gameId: string): Promise<void> {
   const pointer = activeGamePointerToken();
-  await withGameWriteLock(gameId, async () => {
-    const store = getGameStore();
-    await del(GAME_CHECKPOINTS_PREFIX + gameId, store);
-    await del(P2P_HOST_KEY_PREFIX + gameId, store);
-    await del(GAME_KEY_PREFIX + gameId, store);
-  }, { retryRefusal: true });
+  // The active pointer changes only after the snapshot, its history and the
+  // host binding commit together. The terminal cleanup obligation is separate.
+  await withGameWriteLock(gameId, () => delMany([
+    GAME_CHECKPOINTS_PREFIX + gameId, P2P_HOST_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId,
+  ], getGameStore()), { mode: "exclusive", retryRefusal: true });
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
   if (ownsActiveGame(gameId, pointer)) clearActiveGame();
