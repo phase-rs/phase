@@ -24,10 +24,10 @@ export type PressIdentity = ReturnType<typeof pressIdentity>;
 function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   const state = game.gameState;
   const derived = state?.derived;
-  if (!derived?.waiting_for_identity || state.waiting_for !== game.waitingFor) return null;
+  if (!derived?.waiting_for_identity || state?.waiting_for !== game.waitingFor) return null;
   const viewer = game.viewerInteraction;
   const ids = viewer?.interactionIds?.length ? viewer.interactionIds
-    : viewer?.opportunities.map((opportunity) => opportunity.interactionId) ?? [];
+    : viewer?.opportunities?.map((opportunity) => opportunity.interactionId) ?? [];
   const windowId = derived.priority_window_identity;
   // A viewer without an answerable slot may only have the transition count.
   const revision = !ids.length && windowId === undefined ? derived.state_revision : undefined;

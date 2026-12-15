@@ -5,6 +5,15 @@ import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { visibleRect } from "../utils/visibleRect.ts";
 
+// These widgets can cross a stationary stack without resizing the board.
+const MOVABLE_CHROME = '[data-flex-zone="playerHud"], [data-flex-zone="opponentHud"], [data-flex-zone="actionRail"]';
+
+function overlapsPanel(element: Element, panel: DOMRect) {
+  const b = visibleRect(element);
+  return b.width > 0 && b.height > 0 && b.left < panel.right && b.right > panel.left
+    && b.top < panel.bottom && b.bottom > panel.top;
+}
+
 /** The frame is sized only by its parent. The three observed children have
  * intrinsic block sizes; never observe the tracks that consume those sizes. */
 export function useGameLayout(split: boolean, mobile: boolean, compact: boolean) {
@@ -94,6 +103,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       // setup. Compare against the original floating panel, including on
       // the first delivery, never the newly docked panel or a later size.
       const fanBlocked = element.matches("[data-hand-lift]");
+      const mover = element.closest(MOVABLE_CHROME);
       const release = () => {
         if (!frame.contains(element)) {
           setStackBlocker(null);
@@ -105,6 +115,12 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       release();
       const removed = new MutationObserver(release);
       removed.observe(frame, { childList: true, subtree: true });
+      // Docking can itself reposition a widget. Only a fresh movement
+      // of its wrapper should release a previously reserved column.
+      const movement = new MutationObserver(() => {
+        if (!overlapsPanel(element, panel)) setStackBlocker(null);
+      });
+      if (mover) movement.observe(mover, { attributes: true, attributeFilter: ["style"] });
       const scrolled = (event: Event) => {
         if (!(event.target instanceof Element) || !event.target.contains(element)) return;
         const visible = visibleRect(element);
@@ -117,6 +133,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       fanResize?.observe(element);
       return () => {
         removed.disconnect();
+        movement.disconnect();
         fanResize?.disconnect();
         board.removeEventListener("scroll", scrolled, true);
       };
@@ -131,8 +148,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         "[data-permanent-card], [data-command-dock], [data-zone-summary], [data-hand-lift], " +
         "[data-player-hud], [data-player-bar-layout], [data-action-button-panel], [data-testid=turn-status-line]",
       )) {
-        const b = visibleRect(card);
-        if (b.width && b.height && b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top) {
+        if (overlapsPanel(card, p)) {
           setStackBlocker({ element: card, panel: p });
           break;
         }
@@ -157,6 +173,11 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     if (fan) resize?.observe(fan);
     const updates = new MutationObserver(schedule);
     updates.observe(board, { childList: true, subtree: true });
+    // The desktop player bar is outside the battlefield. Motion writes
+    // its translation on the widget, without a resize or child mutation.
+    for (const mover of frame.querySelectorAll(MOVABLE_CHROME)) {
+      updates.observe(mover, { attributes: true, attributeFilter: ["style"] });
+    }
     board.addEventListener("scroll", schedule, true);
     return () => {
       resize?.disconnect();
