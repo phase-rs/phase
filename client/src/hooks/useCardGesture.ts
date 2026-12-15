@@ -130,6 +130,7 @@ export interface CardGestureBindings<T extends HTMLElement = HTMLElement> {
 interface CardGesture {
   /** The owner of this gesture's auto-pass hold and any refusal suppression. */
   readonly owner: string;
+  readonly press: CardPress | null;
   /** The primary pointer that started the gesture; a second one cancels it. */
   readonly pointerId: number | null;
   submitting: boolean;
@@ -399,9 +400,17 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const cancelGesture = useCallback((suppressClick = true) => {
     const press = pressRef.current;
     const gesture = gestureRef.current;
-    const lifted = liveRef.current && gesture !== null && isCardGestureActive(stateRef.current.phase);
+    // Motion may still owe a released press its end callback. Cancelling
+    // a newer press before lift must leave that pending play alone.
+    const pendingEnd = press?.down && liveRef.current && gesture?.press !== press;
+    const lifted = !pendingEnd && liveRef.current && gesture !== null && isCardGestureActive(stateRef.current.phase);
     if (!lifted && (!press?.down || press.cancelled)) return;
     if (press) press.cancelled = true;
+    if (pendingEnd) {
+      dragControls.cancel();
+      if (suppressClick) clickGuardRef.current = press.pointerId;
+      return;
+    }
     liveRef.current = false;
     clickGuardRef.current = suppressClick ? press?.pointerId ?? gesture?.pointerId ?? true : null;
     dragControls.cancel();
@@ -414,16 +423,25 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     }
   }, [dragControls, returnToRest]);
 
+  const cancelForeignPan = useCallback((event: PointerEvent) => {
+    // Motion follows every primary pointer. A finger may already be down
+    // elsewhere when a mouse starts a drag, so intercept it before Motion.
+    const press = pressRef.current;
+    if (press?.down && event.isPrimary && press.pointerId !== event.pointerId) cancelGesture();
+  }, [cancelGesture]);
+
   const onPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (!optionsRef.current.draggable || optionsRef.current.disabled
-      || !event.isPrimary || event.button !== 0 || pressRef.current?.down) return;
+      || !event.isPrimary || event.button !== 0) return;
+    if (pressRef.current?.down && !pressRef.current.cancelled) return;
+    window.addEventListener("pointermove", cancelForeignPan, true);
     const previous = gestureRef.current;
     const pausedReturn = previous?.returnAnimation == null ? null : previous;
     if (pausedReturn) stopReturn(pausedReturn);
     pressRef.current = {
       pointerId: event.pointerId, pointerType: event.pointerType, pausedReturn, down: true, cancelled: false,
     };
-  }, []);
+  }, [cancelForeignPan]);
 
   const settlePlay = useCallback(async (gesture: CardGesture) => {
     gesture.submitting = true;
@@ -464,6 +482,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       const supersededLift = liveRef.current;
       const gesture: CardGesture = {
         owner: newCardGestureHoldOwner(),
+        press: pressRef.current,
         pointerId: pointerIdOf(event),
         submitting: false,
         returnAnimation: null,
@@ -653,17 +672,11 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
       if (primary) clickGuardRef.current = null;
     };
-    // A finger can already be resting on another card when a mouse drag
-    // begins. Motion listens to all primary pointers on window. Cancel its
-    // pan in capture before a different pointer can move or submit the card.
-    const cancelForeignPan = (event: PointerEvent) => {
-      const press = pressRef.current;
-      if (press?.down && event.isPrimary && press.pointerId !== event.pointerId) cancelGesture();
-    };
     const onPointerEnd = (event: PointerEvent) => {
       cancelForeignPan(event);
       const press = pressRef.current;
       if (!press?.down || press.pointerId !== event.pointerId) return;
+      window.removeEventListener("pointermove", cancelForeignPan, true);
       if (isGestureCancelEvent(event)) cancelGesture(false);
       press.down = false;
       if (!press.cancelled && !liveRef.current && press.pausedReturn) {
@@ -672,7 +685,6 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("pointermove", cancelForeignPan, true);
     window.addEventListener("pointerup", onPointerEnd, true);
     window.addEventListener("pointercancel", onPointerEnd, true);
     return () => {
@@ -681,7 +693,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       window.removeEventListener("pointerup", onPointerEnd, true);
       window.removeEventListener("pointercancel", onPointerEnd, true);
     };
-  }, [cancelGesture, returnToRest]);
+  }, [cancelForeignPan, cancelGesture, returnToRest]);
 
   // The reducer refuses `cancel` once a release has submitted, so a submission's
   // own prompt change never steals its outcome.
