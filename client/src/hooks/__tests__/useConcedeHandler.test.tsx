@@ -12,6 +12,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useExitAfterConcede, useConcedeHandler } from "../useConcedeHandler";
+import * as gameStore from "../../stores/gameStore";
 import { markConceded } from "../../services/gamePersistence";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
@@ -19,7 +20,7 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 // ---- Mocks -----------------------------------------------------------------
 
 const dispatchMock = vi.fn();
-let gameMode: "ai" | "p2p-join" | "native-ai" = "ai";
+let gameMode: gameStore.GameMode | null = "ai";
 const strictDiscard = vi.fn((...args: unknown[]) => clearGameMock(...args));
 const clearGameMock = vi.fn().mockResolvedValue(undefined);
 const clearPromptOverlayStateMock = vi.fn();
@@ -147,6 +148,23 @@ describe("useConcedeHandler", () => {
     const clearOrder = clearGameMock.mock.invocationCallOrder[0];
     expect(dispatchOrder).toBeLessThan(overlayOrder);
     expect(overlayOrder).toBeLessThan(clearOrder);
+  });
+
+  it("uses the authority predicate even when the mode name stays the same", async () => {
+    gameMode = "local";
+    const authority = vi.spyOn(gameStore, "isAuthorityRemote");
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "authority", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(strictDiscard).toHaveBeenCalledExactlyOnceWith("authority");
+
+    // Simulate moving the authority off-client without changing the mode.
+    authority.mockReturnValue(true);
+    await act(async () => { result.current(); });
+    expect(strictDiscard).toHaveBeenCalledOnce();
+    expect(clearGameMock).toHaveBeenCalledTimes(2);
+    expect(navigateMock).toHaveBeenCalledTimes(2);
   });
 
   it("does not report an exit when cleanup remains unavailable", async () => {
