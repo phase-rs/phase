@@ -1396,6 +1396,48 @@ for (const side of [0, 44]) {
   });
 }
 
+test.describe("log filter space", () => {
+  test.use({ hasTouch: true });
+  test("collapsed Filters is visible on a short screen", async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    await load(page, { ...abradeModes, open: async (p) => {
+      await expect(p.getByTestId("player-area-0")).toBeVisible();
+    } });
+    const log = await openLog(page);
+    const filters = log.getByRole("button", { name: /^Filters/ });
+    await expect(filters).toBeInViewport({ ratio: 1 });
+    await filters.tap();
+    await expect(filters).toHaveAttribute("aria-expanded", "true");
+  });
+
+  test("a matching play stays visible below expanded Filters while peeked", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const state = JSON.parse(abradeModes.save);
+    state.objects[312] = { ...state.objects[310], id: 312, card_id: 312, zone: "Hand" };
+    state.players[0].hand.push(312);
+    const panics = await load(page, { ...abradeModes, save: JSON.stringify(state), open: async (p) => {
+      const land = p.locator('[data-hand-card][data-object-id="312"]');
+      await expect(land).toBeVisible();
+      await land.dispatchEvent("dblclick");
+      await expect(land).toHaveCount(0);
+      await abradeModes.open(p);
+    } });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    const filters = log.getByRole("button", { name: /^Filters/ });
+    const entry = log.locator('[data-segment="CardName"]').filter({ hasText: "Mountain" }).first();
+    await expect(entry).toBeVisible();
+    await filters.tap();
+    await log.locator("#game-log-search").fill("Mountain");
+    await expect(filters).toHaveText("Filters (1)");
+    await expect(filters).toHaveAttribute("aria-expanded", "true");
+    await expect(entry).toBeInViewport({ ratio: 0.9 });
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+    expect(panics).toEqual([]);
+  });
+});
+
 test.describe("square Restore beside translated log buttons", () => {
   test.use({ viewport: { width: 320, height: 700 }, hasTouch: true });
   test("Portuguese view labels fit beside a 44px cutout", async ({ page }) => {
