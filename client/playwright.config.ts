@@ -14,7 +14,8 @@ export default defineConfig({
   outputDir: "./test-results",
   forbidOnly: Boolean(process.env.CI),
   // One retry on CI turns a timing flake into a reported "flaky" test rather than
-  // a red run; traces are kept for the failed attempt.
+  // a red run. The failed attempt's trace is kept in test-results, but CI uploads
+  // that folder only when the shard still fails.
   retries: process.env.CI ? 1 : 0,
   workers: 1,
   // The wasm-dev engines (opt-level 2, but no LTO or wasm-opt) are large; a slow
