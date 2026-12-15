@@ -425,7 +425,7 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       const triggers = [
         rail.getByRole("button", { name: /^Begin Combat/ }),
         rail.getByRole("button", { name: "Pass turn", exact: true }),
-        rail.getByTestId("turn-status-line"),
+        rail.getByTestId("turn-status-line").filter({ visible: true }),
         rail.getByRole("button", { name: /^View full hand/ }),
         ...(touch ? [rail.getByTestId("bar-mode-chip"), rail.getByTestId("bar-manual")] : []),
       ];
@@ -434,6 +434,7 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       const checkGate = async (gated: boolean) => {
         for (const trigger of triggers) {
           await expect(trigger).toBeVisible();
+          if (!gated) await expect(trigger).toBeEnabled();
           if (gated) await expect(trigger).toHaveCSS("pointer-events", "none");
           else await expect(trigger).not.toHaveCSS("pointer-events", "none");
         }
