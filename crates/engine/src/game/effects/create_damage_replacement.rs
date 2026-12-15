@@ -363,28 +363,28 @@ pub fn resolve(
                 | DamageRedirectTarget::SourceObject
                 | DamageRedirectTarget::AttachedToSource => (recipient, None),
             };
-            // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source choice
-            // alongside its live qualifier. A missing choice cannot create an
-            // unrestricted finite shield.
             if redirect_lifetime.is_one_opportunity()
                 && matches!(redirect_amount, Some(PreventionAmount::Next(1..)))
-                && matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. }))
             {
-                let Some(source) = state
-                    .last_chosen_damage_source
-                    .as_ref()
-                    .and_then(|choice| state.objects.get(&choice.source_id))
-                else {
-                    events.push(GameEvent::EffectResolved {
-                        kind: EffectKind::CreateDamageReplacement,
-                        source_id: ability.source_id,
-                        subject: None,
-                    });
-                    return Ok(());
-                };
-                shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
-                // CR 608.2b + CR 614.9: the declared destination passed role
-                // legality above. A later return cannot receive this damage.
+                // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
+                // choice alongside its qualifier when the shield requires one.
+                if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {
+                    let Some(source) = state
+                        .last_chosen_damage_source
+                        .as_ref()
+                        .and_then(|choice| state.objects.get(&choice.source_id))
+                    else {
+                        events.push(GameEvent::EffectResolved {
+                            kind: EffectKind::CreateDamageReplacement,
+                            source_id: ability.source_id,
+                            subject: None,
+                        });
+                        return Ok(());
+                    };
+                    shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
+                }
+                // CR 608.2b + CR 614.9 + CR 400.7: even without a source
+                // choice, a returning permanent is a new destination.
                 if let Some(TargetFilter::SpecificObject { id }) = &redirect_target {
                     shield.redirect_destination =
                         state.objects.get(id).map(ObjectIncarnationRef::from_object);

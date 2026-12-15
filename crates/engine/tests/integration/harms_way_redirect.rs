@@ -5144,6 +5144,46 @@ mod finite_allocation {
         assert!(budgets(r.state()).is_empty());
     }
 
+    // CR 400.7 + CR 614.9 + CR 704.5g: a finite redirect with no source
+    // choice still refers to the original destination after a zone change.
+    #[test]
+    fn staticaster_cannot_redirect_to_a_returned_creature() {
+        for blink in [false, true] {
+            let mut s = board(2);
+            let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+            let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Nomads en-Kor", Zone::Battlefield));
+            let bear = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+            let escape = card(&mut s, P1, "Cloudshift", Zone::Hand);
+            let mut r = s.build();
+            pass_to_redirect_seat(&mut r, P1);
+            announce_activation(&mut r, b, bear);
+            resolve_top(&mut r);
+            let pin = r.state().objects[&bear].incarnation;
+            if blink {
+                pass_to_redirect_seat(&mut r, P1);
+                r.cast(escape).target_object(bear).commit();
+                resolve_top(&mut r);
+                assert_ne!(r.state().objects[&bear].incarnation, pin);
+            }
+            assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
+            let mut r = reload_redirect(&r);
+            activate(&mut r, source, a);
+            let events = resolve_top(&mut r);
+            let second = if blink { b } else { bear };
+            settled(&r, &events, source, &[(Object(a), 1), (Object(second), 1)]);
+            assert_eq!(r.state().objects[&a].zone, Zone::Graveyard);
+            assert_eq!(
+                r.state().objects[&b].zone,
+                if blink {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            assert_eq!(damage_marked(&r, bear), if blink { 0 } else { 1 });
+        }
+    }
+
     // CR 400.7 + CR 614.9 + CR 702.26b. Returning with the same object ID
     // is no more a legal destination than being phased out.
     #[test]
