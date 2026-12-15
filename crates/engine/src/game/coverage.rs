@@ -8540,6 +8540,17 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
     }
 }
 
+/// Coverage-tooling detail (not a game rule): an unrecognized face keyword
+/// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
+/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// so it stays out of the executable spell chain. It counts as an unimplemented
+/// part so precon playability cannot read such a card as supported.
+///
+/// Parity: `unimplemented_mechanics` (the in-game warning) and the face
+/// support check flag exactly `Keyword::Unknown`, so this predicate flags the
+/// same set. Using `!keyword_supported` for every keyword would be stricter
+/// than the in-game warning and would also flip other cards (unsupported
+/// CumulativeUpkeep/Morph/Protection costs), which is a separate decision.
 pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
     ability_definitions_have_unimplemented_parts(&face.abilities)
         || face
@@ -8555,6 +8566,10 @@ pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
             .static_abilities
             .iter()
             .any(static_has_unimplemented_parts)
+        || face
+            .keywords
+            .iter()
+            .any(|kw| matches!(kw, Keyword::Unknown(_)))
 }
 
 fn static_has_unimplemented_parts(def: &StaticDefinition) -> bool {

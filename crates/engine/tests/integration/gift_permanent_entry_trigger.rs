@@ -663,6 +663,19 @@ fn has_gap(face: &CardFace) -> bool {
         .any(|a| a.effect.unimplemented_description().is_some())
 }
 
+/// The precon exporter's verdict: `is_card_playable` over an export round trip,
+/// as `compute_coverage` consults it.
+fn is_playable(face: &CardFace) -> bool {
+    let mut export = serde_json::Map::new();
+    export.insert(
+        face.name.to_lowercase(),
+        serde_json::to_value(face).expect("the face serializes"),
+    );
+    let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+        .expect("the export round-trips");
+    engine::database::is_card_playable(&db, &face.name)
+}
+
 /// CR 702.174a/b: the gift's effect is defined by the printed [something];
 /// MTGJSON's bare "Gift" carries none. A face gets a gift only from a printed
 /// line the parser types; an untyped line ("Gift an Octopus", CR 702.174i;
@@ -707,9 +720,18 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
             engine::game::coverage::card_face_gaps(&face)
         );
         assert!(
-            !has_gap(&face) && !engine::game::coverage::card_face_has_unimplemented_parts(&face),
+            !has_gap(&face),
             "{name}: the gap is the keyword, not a spell instruction: {:?}",
             face.abilities
+        );
+        assert!(
+            engine::game::coverage::card_face_has_unimplemented_parts(&face),
+            "{name}: the untyped Gift keyword is an unimplemented part: {:?}",
+            face.keywords
+        );
+        assert!(
+            !is_playable(&face),
+            "{name}: precon playability excludes it"
         );
     }
 
@@ -755,6 +777,20 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
         ability_deliveries(&sword).is_empty(),
         "Equip is not wrapped"
     );
+
+    // Control: a typed Gift keyword is not an unrecognized one, so these
+    // cards stay playable.
+    for (name, face) in [
+        ("Kitnap", &kitnap),
+        ("Scrapshooter", &scrapshooter),
+        ("Starforged Sword", &sword),
+    ] {
+        assert!(
+            !engine::game::coverage::card_face_has_unimplemented_parts(face),
+            "{name}: a typed Gift is not an unimplemented part"
+        );
+        assert!(is_playable(face), "{name}: stays playable");
+    }
 
     // CR 702.174j: an instant's gift wraps its first spell ability.
     let perch = face(
