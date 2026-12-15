@@ -238,6 +238,9 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   // Touch and mouse may each have a cancelled click in flight.
   const clickGuards = useRef(new Set<number | true>());
   const lastRelease = useRef<number | null>(null);
+  // Each device can have one primary press. Replacing the active pan
+  // does not mean the previous device has physically released its button.
+  const pressedPointers = useRef(new Map<string, number>());
   // The browser can still emit dblclick after a blocked click.
   const blockedClickInSequenceRef = useRef(false);
   const movedRef = useRef(false);
@@ -439,6 +442,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     if (!optionsRef.current.draggable || optionsRef.current.disabled
       || !event.isPrimary || event.button !== 0) return;
     if (pressRef.current?.down && !pressRef.current.cancelled) return;
+    pressedPointers.current.set(event.pointerType, event.pointerId);
     window.addEventListener("pointermove", cancelForeignPan, true);
     const previous = gestureRef.current;
     const pausedReturn = previous?.returnAnimation == null ? null : previous;
@@ -678,13 +682,21 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         return;
       }
       if (primary) {
-        clickGuards.current.clear();
+        pressedPointers.current.delete(event.pointerType);
+        for (const id of clickGuards.current) {
+          if (id === true || !Array.from(pressedPointers.current.values()).includes(id)) {
+            clickGuards.current.delete(id);
+          }
+        }
         lastRelease.current = null;
       }
     };
     const onPointerEnd = (event: PointerEvent) => {
       // Compatibility clicks may carry no pointer id. They follow pointerup.
       lastRelease.current = event.pointerId;
+      if (pressedPointers.current.get(event.pointerType) === event.pointerId) {
+        pressedPointers.current.delete(event.pointerType);
+      }
       cancelForeignPan(event);
       const press = pressRef.current;
       if (!press?.down || press.pointerId !== event.pointerId) return;

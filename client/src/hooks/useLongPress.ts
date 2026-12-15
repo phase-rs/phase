@@ -161,6 +161,7 @@ export function useLongPress(
       onContextMenu,
     },
     firedRef,
+    firedPointer,
     // A mouse click beside a held finger belongs to the mouse. Keep the
     // guard for the finger even after its pointer capture has ended.
     consumeClick(event: React.MouseEvent, released: number | null = null) {

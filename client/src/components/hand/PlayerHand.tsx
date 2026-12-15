@@ -1176,7 +1176,7 @@ const HandCard = memo(function HandCard({
   // today's sticky preview untouched.
   const phonePress = useRef<number | null>(null);
   const phoneRelease = useRef<number | null>(null);
-  const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
+  const { handlers: longPressHandlers, firedRef: longPressFired, firedPointer, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       // A deliberate request: it waits out a refusal instead of being dropped.
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
@@ -1203,7 +1203,7 @@ const HandCard = memo(function HandCard({
     phoneRelease.current = event.pointerId;
     if (event.pointerId !== phonePress.current) return;
     phonePress.current = null;
-    if (event.pointerType !== "mouse") longPressFired.current = false;
+    if (event.pointerId === firedPointer.current) longPressFired.current = false;
   };
   // The open chooser's ring replaces the playable glow and selection ring: all
   // three are cyan, and the ring is the one that says "this card is asking".
