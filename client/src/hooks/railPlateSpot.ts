@@ -49,7 +49,7 @@ function gap(parts: Box[], obstacles: Box[], areaLeft: number, areaRight?: numbe
 /**
  * Every spot is tried against the battlefield and the hand together: where the parts are, a gap at
  * that height, then the same two at each higher level where a part gets above a card, the smallest
- * lift first, never higher than the lift that clears the whole hand. Only where nothing is clear of
+ * lift first, bounded by the seat in portrait or the hand with a side rail. Only where nothing is clear of
  * both does the battlefield alone decide (the plate then lies on the hand, as it does without the
  * rail's room). Null when no spot is clear of the battlefield either.
  */
@@ -62,9 +62,9 @@ export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLef
   if (level) return level;
   const top = Math.min(...parts.map((part) => part.top));
   const bottom = Math.max(...parts.map((part) => part.bottom));
-  // The plate stays in its own band: it need never rise past the top of the hand, nor off the screen.
+  // In portrait the board can run out of height even with the hand already below the plate.
   const room = top - Math.max(0, portrait?.top ?? 0);
-  const highest = portrait && !hand.length ? room : Math.min(room, bottom - Math.min(...hand.map((box) => box.top)));
+  const highest = portrait ? room : Math.min(room, bottom - Math.min(...hand.map((box) => box.top)));
   // What overlaps changes only as a part's bottom passes something's top, so these are all the levels.
   const lifts = [...new Set(parts.flatMap((part) => everything.map((box) => part.bottom - box.top)))]
     .filter((up) => up > 0 && up <= highest)

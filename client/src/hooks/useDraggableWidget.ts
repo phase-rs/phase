@@ -283,22 +283,20 @@ export function useDraggableWidget(
     const anchor = sample ? measureAnchor() : null;
     let dx = Math.round(sample && anchor ? sample.screenX - anchor.x : x.get());
     let dy = Math.round(sample && anchor ? sample.screenY - anchor.y : y.get());
-    // Store the painted HUD position relative to its unadjusted home. The
-    // automatic clearance belongs to the anchor only while it is undragged.
+    // The guide is drawn at the automatically cleared home. Decide snap
+    // there before converting a custom drop to the unadjusted anchor.
     const widget = ref.current;
     const plate = widget?.closest<HTMLElement>("[data-player-hud-anchor]");
-    if (widget && plate && widget.dataset.flexZone === "playerHud") {
+    if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
+      dx = 0;
+      dy = 0;
+    } else if (widget && plate && widget.dataset.flexZone === "playerHud") {
       const held = widget.getBoundingClientRect();
       resetPlateAdjustment(plate);
       const home = widget.getBoundingClientRect();
       const zoom = widget.currentCSSZoom || 1;
       dx += Math.round((held.left - home.left) / zoom);
       dy += Math.round((held.top - home.top) / zoom);
-    }
-    // Magnetic snap is a candidate offset, not an exemption from current bounds.
-    if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
-      dx = 0;
-      dy = 0;
     }
     // Framer starts a release animation even with momentum disabled. Do not
     // let it restore the pre-fit position after this drop takes ownership.

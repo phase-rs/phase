@@ -310,7 +310,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
-      const cards = Array.from(area.querySelectorAll("[data-rail-yield] [data-permanent-card]"), (card) => card.getBoundingClientRect());
+      const portrait = dock?.hasAttribute("data-portrait-dock");
+      // A portrait gap may run all the way to the commander or a collapsed zone.
+      const surfaces = portrait ? `[data-rail-yield] :is(${CARD_SURFACES})` : "[data-rail-yield] [data-permanent-card]";
+      const cards = Array.from(area.querySelectorAll(surfaces), (card) => card.getBoundingClientRect())
+        .filter((rect) => rect.width && rect.height);
       const under = () => drawn().flatMap((part) => cards
         .filter((card) => card.left < part.right && card.right > part.left && card.top < part.bottom && card.bottom > part.top)
         .map((card) => card.bottom - part.top));
@@ -325,7 +329,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
       // The portrait dock takes height instead of width. A short board
       // above an open log can still put the plate over a creature.
-      const portrait = dock?.hasAttribute("data-portrait-dock");
       if (shift === 0 && !portrait) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.

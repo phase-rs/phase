@@ -468,6 +468,14 @@ export function PlayerArea({
   const supportProbe = useRef<HTMLSpanElement>(null);
   const creatureLane = useRef<HTMLDivElement>(null);
   const [capacity, setCapacity] = useState({ lands: Infinity, support: Infinity, creatures: Infinity });
+  // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
+  // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
+  // permanent leaving and another arriving.
+  const seatIds = gameState?.battlefield.filter((id) => gameState.objects[id]?.controller === playerId)
+    .map((id) => {
+      const { card_types, attached_to } = gameState.objects[id];
+      return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
+    }).join(",") ?? "";
   const hasSeat = Boolean(gameState) && mode !== "compact";
   const middleFraction = isCompactHeight ? 0.4 : 0.5;
   useLayoutEffect(() => {
@@ -548,20 +556,12 @@ export function PlayerArea({
         measure();
       });
     });
-    for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
+    for (const node of [area, middle, command, lane, lands, support, support.parentElement!]) observer.observe(node);
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone, isCompactHeight]);
-  // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
-  // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
-  // permanent leaving and another arriving.
-  const seatIds = gameState?.battlefield.filter((id) => gameState.objects[id]?.controller === playerId)
-    .map((id) => {
-      const { card_types, attached_to } = gameState.objects[id];
-      return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
-    }).join(",") ?? "";
+  }, [hasSeat, seatIds, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone, isCompactHeight]);
   // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
   // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
   // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
