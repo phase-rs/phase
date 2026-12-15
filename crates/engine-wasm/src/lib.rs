@@ -16265,8 +16265,7 @@ mod contest_restore_tests {
         for phase in ["Preparing", "Active"] {
             let json = contest_at_restore_limit(phase);
             let error = resume_multiplayer_host_state_inner(&json)
-                .err()
-                .expect("settlement spent the reserve");
+                .expect_err("settlement spent the reserve");
             assert!(
                 error.contains("resolved-rules journal is exhausted"),
                 "{error}"
