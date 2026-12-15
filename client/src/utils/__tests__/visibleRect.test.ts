@@ -10,6 +10,19 @@ function stubRect(el: Element, r: DOMRect) {
 }
 
 describe("visibleRect", () => {
+  it("clips rows again at the outer frame above the game log", () => {
+    const frame = document.createElement("div");
+    frame.dataset.boardScrollport = "";
+    const rows = frame.appendChild(document.createElement("div"));
+    rows.dataset.seatRowsScroller = "";
+    const card = rows.appendChild(document.createElement("div"));
+    stubRect(frame, rect(0, 160));
+    stubRect(rows, rect(130, 240));
+    stubRect(card, rect(150, 200));
+    expect(visibleRect(card)).toMatchObject({ top: 150, height: 10 });
+    stubRect(card, rect(180, 220));
+    expect(visibleRect(card)).toMatchObject({ top: 160, height: 0 });
+  });
   it("clamps a scrolled local permanent to its own viewport", () => {
     const rows = document.createElement("div");
     rows.dataset.seatRowsScroller = "";

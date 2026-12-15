@@ -86,6 +86,14 @@ describe("game column reservations", () => {
     expect(intersects(plan.stack, plan.battlefield)).toBe(false);
   });
 
+  it("keeps an expanded stack wide enough beside a half-scale landscape rail", () => {
+    const p = resolveGameLayout({ ...inputs(480, 320), railScale: 0.5, stackWidth: 200 });
+    expect(p.stack.width).toBeGreaterThanOrEqual(200);
+    expect(p.battlefield.width).toBeGreaterThanOrEqual(320);
+    expect(intersects(p.stack, p.rail)).toBe(false);
+    expect(intersects(p.stack, p.battlefield)).toBe(false);
+  });
+
   it("keeps the field reachable when simultaneous reservations exceed the viewport", () => {
     // A portrait viewport shortened by an open log and edit toolbar.
     const plan = resolveGameLayout({ ...inputs(375, 812), height: 240, stackWidth: 200, heldReach: 160 });
