@@ -60,9 +60,9 @@ export function peekSlide(narrow: boolean, logOpen: boolean) {
     : { x: logOpen ? "100vw" : "calc(100vw - 32px)", y: 0 };
 }
 
-/** The narrow screen's square restore tab: 4px past the drawn box on every side. */
+/** Extend 4px past the border, or farther to keep a 44px target at small roots. */
 export const PEEK_SQUARE_TOUCH_AREA =
-  "pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']";
+  "pointer-coarse:before:absolute pointer-coarse:before:inset-[min(-5px,calc((100%_-_44px)/2))] pointer-coarse:before:content-['']";
 /** Below `lg` the open game log takes the bottom half of the screen, and on a narrow one the board above
  * it has no free spot: cards and chips fill it and the player strip crosses its top. There the square
  * tab stands on the log itself, at the right end of its view row, past the view buttons. The row's
@@ -131,7 +131,9 @@ export const PEEK_OPTION_CLEARANCE =
   "[@media(min-width:640px)]:pointer-coarse:pr-[calc(2.25rem_+_max(-8px,calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
 
 export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
-  centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,
+  // Mulligan's symmetric overlay has no horizontal safe-area padding. Its
+  // usable gutter is half the spare viewport width minus the right inset.
+  centred: `right-[max(-12px,calc((100%_-_100vw)/2_+_env(safe-area-inset-right,0px)))] pointer-coarse:right-[max(-12px,calc((100%_-_100vw)/2_+_env(safe-area-inset-right,0px)_+_4px))] ${HIT_BOTH_SIDES}`,
   // `100%` is the card's width and `100vw` the screen, so the calc is exactly
   // the negative of the gutter inside the safe right edge. Both insets
   // reduce the usable width. Only the coarse form's `+ 4px` hands the outer touch band its screen
