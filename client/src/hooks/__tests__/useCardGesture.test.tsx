@@ -406,6 +406,33 @@ describe("useCardGesture", () => {
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
 
+  it("keeps a released play when a foreign pointer cancels the next press", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), offset);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointermove", { pointerId: 3, isPrimary: true }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 1), offset);
+    });
+    expect(commitPlay).toHaveBeenCalledOnce();
+  });
+
+  it("owns a mouse pan after cancelling a finger press on the same card", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 2), offset);
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 2), offset);
+    });
+    expect(commitPlay).toHaveBeenCalledOnce();
+  });
+
   it("cancels a live drag on the second pointerdown itself, which Framer never forwards", async () => {
     const { result, commitPlay } = setup();
     act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
