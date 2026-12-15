@@ -81,11 +81,11 @@ function handState(seats: number, localHand: readonly string[], opponentGraveyar
   };
 }
 
-async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false) {
+async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false, smallFan = false) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((smallFan) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
@@ -93,9 +93,10 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         animationSpeedMultiplier: 1,
+        ...(smallFan && { cardSize: "small", logPanelLastChoice: "closed" }),
       },
     }));
-  });
+  }, smallFan);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
@@ -792,8 +793,9 @@ test.describe("desktop fan hit areas", () => {
     expect(face).toBe(String(shown[6]));
   });
 
-  test("the middle hold patch leaves the tilted neighbour's exposed strip reachable", async ({ page }) => {
-    await page.setViewportSize({ width: 1366, height: 1024 });
+  for (const [width, height] of [[1366, 1024], [1920, 1080]]) {
+    test(`the middle hold patch leaves the tilted neighbour's exposed strip reachable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await loadHand(page, 2, Array<string>(9).fill("counterspell"));
     const shown = await shownHand(page);
     const middle = page.locator(`[data-hand-card][data-object-id="${shown[4]}"]`);
@@ -822,6 +824,36 @@ test.describe("desktop fan hit areas", () => {
       document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id")
     ), exposed);
     expect(hits).toEqual(exposed.map(() => String(shown[5])));
+  });
+
+  }
+
+  test("the eighth card retains its exposed tilted tip without taking the ninth strip", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await loadHand(page, 2, Array<string>(9).fill("counterspell"), false, true);
+    const shown = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${shown[7]}"]`);
+    const layer = card.locator("..");
+    await restingBox(page, shown[7]);
+    const points = await card.evaluate((slot, next) => {
+      const box = slot.getBoundingClientRect();
+      const bar = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect();
+      const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]");
+      // Find a painted point outside the face once it straightens and grows by 8%.
+      for (let x = Math.floor(box.right + box.width * 0.1); x > box.right + box.width * 0.04; x--) {
+        if (owner(x, bar.top - 8)?.getAttribute("data-object-id") !== next) continue;
+        for (let y = Math.floor(box.top); y < bar.top - 30; y++) {
+          if (owner(x, y) === slot && owner(x, y + 1) === slot) return { x, y, below: bar.top - 8 };
+        }
+      }
+      return null;
+    }, String(shown[8]));
+    expect(points).not.toBeNull();
+    await page.mouse.move(points!.x, points!.y);
+    await expect(layer).toHaveAttribute("data-hand-peek", "active");
+    await restingBox(page, shown[7]);
+    expect(await layer.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), points!)).toBe(true);
+    expect(await page.evaluate((p) => document.elementFromPoint(p.x, p.below)?.closest("[data-hand-card]")?.getAttribute("data-object-id"), points!)).toBe(String(shown[8]));
   });
 
   test("a straightened card holds its original strip and leaves the adjacent strip clickable", async ({ page }) => {
