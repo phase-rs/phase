@@ -11,12 +11,17 @@ const cards = ["Island", "Mountain", "Forest"].map((name, index) =>
     card_id: index + 1, card_types: { supertypes: ["Basic"], subtypes: [name] },
   }).build());
 const library = cards.map((card) => card.id);
+// Standard mode can otherwise pass an empty main phase before the test has
+// observed its save. A legal land play keeps priority with the human.
+const land = gameObjectFactory.land().inHand().ownedBy(0).named("Plains").withId(13).params({
+  card_id: 4, card_types: { supertypes: ["Basic"], subtypes: ["Plains"] },
+}).build();
 const state = {
   ...fixture.data.state,
-  ...gameStateFactory.withPlayers({ id: 0, library }, 1).withObjects(...cards)
+  ...gameStateFactory.withPlayers({ id: 0, library, hand: [land.id] }, 1).withObjects(...cards, land)
     .waitingFor({ type: "ScryChoice", data: { player: 0, cards: library } }).build(),
 };
-const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
+const database = Object.fromEntries([...cards, land].map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
@@ -207,6 +212,9 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   const next = await standardCapture(other);
   expect(next.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
   expect(next).not.toEqual(completed);
+  expect(next.state.turn_number).toBe(completed.state.turn_number);
+  expect(next.state.active_player).toBe(0);
+  expect(next.state.waiting_for).toEqual(completed.state.waiting_for);
   await expect.poll(() => readSave(other, key)).toEqual(next);
   await other.reload();
   await expect(other.getByTestId("player-area-0")).toBeVisible();
