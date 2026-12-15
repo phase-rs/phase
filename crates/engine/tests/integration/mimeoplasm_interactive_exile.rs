@@ -8,15 +8,18 @@
 //! with PayCost, bypassing the need for the full Mimeoplasm replacement
 //! pipeline to be functional.
 
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones;
 use engine::types::ability::{EffectKind, ReplacementMode};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::zones::EtbTapState;
 use engine::types::zones::Zone;
 use engine::types::Phase;
+
+use crate::support::shared_card_db;
 
 #[test]
 fn mimeoplasm_replacement_parsed_from_oracle() {
@@ -320,15 +323,12 @@ fn mimeoplasm_exiles_from_opponent_graveyard() {
         .add_creature_to_graveyard(P0, "Serra Angel", 4, 4)
         .id();
 
-    // Add Mimeoplasm to P0's hand
-    let mimeoplasm_id = scenario
-        .add_creature_to_hand_from_oracle(
-            P0,
-            "Mimeoplasm Test",
-            5, 5,
-            "As ~ enters, you may exile two creature cards from graveyards. If you do, ~ enters as a copy of one of them, except it has +1/+1 counters equal to the other's power.",
-        )
-        .id();
+    let mimeoplasm_id = scenario.add_real_card(
+        P0,
+        "The Mimeoplasm",
+        Zone::Hand,
+        shared_card_db().expect("integration card fixture"),
+    );
 
     // Add mana to cast it
     scenario.add_basic_land(P0, engine::types::mana::ManaColor::Blue);
@@ -350,6 +350,18 @@ fn mimeoplasm_exiles_from_opponent_graveyard() {
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("Accept replacement should succeed");
+
+    // Saving a payment that explicitly uses both graveyards must preserve
+    // both piles as eligible when the game is loaded.
+    let saved = PersistedGameState::capture(runner.state().clone());
+    let saved: PersistedGameState =
+        serde_json::from_slice(&serde_json::to_vec(&saved).expect("save the pending payment"))
+            .expect("decode the pending payment");
+    let mut runner = GameRunner::from_state(
+        saved
+            .into_game_state()
+            .expect("restore the pending payment"),
+    );
 
     // Verify that both cards (from both graveyards) are eligible for exile
     match &runner.state().waiting_for {

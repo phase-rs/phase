@@ -24,6 +24,22 @@ use crate::types::zones::Zone;
 use super::ability_utils::{self, DepartureTargetAnswers, RebuiltDepartureTargetSelection};
 use super::players;
 
+/// CR 800.4a + CR 608.2c: whether a retired transaction's continuation runs
+/// after the leave sweep. A staged payment resumes its failure tail only for
+/// a surviving ability controller; a retired block split always runs its void
+/// path so the survivors re-declare from the swept base.
+fn abandoned_payment_continuation_runs(
+    state: &GameState,
+    transaction: &crate::types::game_state::ResolutionPaymentTransaction,
+) -> bool {
+    match &transaction.root {
+        crate::types::game_state::PaymentTransactionRoot::Resolution(root) => {
+            players::is_alive(state, root.controller)
+        }
+        crate::types::game_state::PaymentTransactionRoot::BlockSplit(_) => true,
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum FanoutPromptOwner {
     Cast(ObjectId, Option<usize>),
@@ -1762,6 +1778,22 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 118.3 + CR 608.2d: losing objects or changing control
+        // can change which costs the surviving payer can pay. An open optional
+        // choice still allows declining even if no payment remains.
+        if let WaitingFor::ResolutionOptionalPaymentChoice {
+            player, source_id, ..
+        } = state.waiting_for
+        {
+            if let Some(costs) = state.live_optional_payment_options(player, source_id) {
+                state.set_waiting_for(WaitingFor::ResolutionOptionalPaymentChoice {
+                    player,
+                    source_id,
+                    costs,
+                });
+            }
+        }
+
         // CR 104.3a + CR 121.2c + CR 121.2d + CR 805.6a: if a departing player
         // abandoned an interactive draw-step substitute (such as Abundance's
         // land/nonland or bottom-order prompt after accepting its replacement),
@@ -1888,8 +1920,10 @@ pub(crate) fn eliminate_players(
         // continuation. The transaction descriptor was retired before the
         // leave sweep; resume only its failure tail after all topology cleanup
         // so unconditional siblings see the final living-player set.
+        // A retired block split always runs its void path instead: the
+        // survivors re-declare from the swept base however the opener left.
         if let Some(transaction) = abandoned_payment.as_ref() {
-            if players::is_alive(state, transaction.root.controller) {
+            if abandoned_payment_continuation_runs(state, transaction) {
                 if let Err(error) = super::payment_transaction::resolve_abandoned_continuation(
                     state,
                     transaction,
@@ -1925,7 +1959,7 @@ pub(crate) fn eliminate_players(
                 || super::engine::resolution_instructions_are_done(state)
                 || (state.resolving_stack_entry.is_none() && state.resolution_stack.is_empty())
                 || abandoned_payment.as_ref().is_some_and(|transaction| {
-                    players::is_alive(state, transaction.root.controller)
+                    abandoned_payment_continuation_runs(state, transaction)
                 }));
         // A canceled member can instead leave its original owner parked with an
         // unpaused tail. A member still paused after its menu cleared stays held.
