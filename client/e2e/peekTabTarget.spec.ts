@@ -1410,7 +1410,8 @@ test.describe("log filter space", () => {
     await expect(filters).toHaveAttribute("aria-expanded", "true");
   });
 
-  test("a matching play stays visible below expanded Filters while peeked", async ({ page }) => {
+  for (const [width, height, view] of [[375, 812, "Timeline"], [568, 320, "Timeline"], [320, 700, "Diagnostics"]] as const)
+  test(`a matching play is readable below expanded Filters at ${width}x${height} in ${view}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const state = JSON.parse(abradeModes.save);
     state.objects[312] = { ...state.objects[310], id: 312, card_id: 312, zone: "Hand" };
@@ -1422,17 +1423,20 @@ test.describe("log filter space", () => {
       await expect(land).toHaveCount(0);
       await abradeModes.open(p);
     } });
-    await page.setViewportSize({ width: 375, height: 812 });
+    await page.setViewportSize({ width, height });
+    if (view === "Diagnostics") await page.addStyleTag({ content: "html { font-size: 40px }" });
     await page.getByLabel(PEEK).tap();
     const log = await openLog(page);
+    await log.getByRole("button", { name: view, exact: true }).tap();
     const filters = log.getByRole("button", { name: /^Filters/ });
-    const entry = log.locator('[data-segment="CardName"]').filter({ hasText: "Mountain" }).first();
+    const entry = log.locator('[data-category]').filter({ hasText: /plays Mountain/ }).first();
     await expect(entry).toBeVisible();
     await filters.tap();
     await log.locator("#game-log-search").fill("Mountain");
     await expect(filters).toHaveText("Filters (1)");
     await expect(filters).toHaveAttribute("aria-expanded", "true");
-    await expect(entry).toBeInViewport({ ratio: 0.9 });
+    if (width !== 375) await entry.scrollIntoViewIfNeeded({ timeout: 4_000 });
+    await expect(entry).toBeInViewport({ ratio: 0.9, timeout: 3_000 });
     await expect(page.getByLabel(RESTORE)).toBeVisible();
     expect(panics).toEqual([]);
   });
