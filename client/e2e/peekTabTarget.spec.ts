@@ -232,6 +232,8 @@ type Probe = {
   exactReach: number;
   /** How far the `::before` box reaches past the tab's border box on each side. */
   ext: { left: number; right: number };
+  /** The span of the centre column that lands on the tab (drawn box plus the invisible area). */
+  tall: number;
   /** Pixel columns between the reach's ends, on its centre row, that do not land on the tab. */
   gaps: number[];
   /** Which of the pixel columns from 12px left of the tab to 12px right of it land on the tab. */
@@ -267,9 +269,14 @@ async function probe(page: Page, label: string): Promise<Probe> {
     let columns = "";
     for (let x = Math.floor(rect.left) - 12; x < Math.ceil(rect.right) + 12; x += 1) columns += x < 0 || x >= innerWidth ? "." : isTab(x + 0.5, cy) ? "#" : "-";
     const added: Array<[number, number]> = [];
-    for (let y = Math.ceil(rect.top) + 1; y < rect.bottom - 1; y += 6) {
+    const cx = rect.left + rect.width / 2;
+    let top = Infinity, bottom = -Infinity;
+    for (let y = Math.floor(rect.top) - 24; y <= Math.ceil(rect.bottom) + 24; y += 1) {
+      if (y < 0 || y >= innerHeight) continue;
+      if (isTab(cx, y + 0.5)) { top = Math.min(top, y); bottom = Math.max(bottom, y + 1); }
       for (let x = Math.floor(left); x < Math.ceil(right); x += 1) {
-        if ((x + 0.5 < rect.left || x + 0.5 > rect.right) && x >= 0 && x < innerWidth && isTab(x + 0.5, y + 0.5)) added.push([x + 0.5, y + 0.5]);
+        const outside = x + 0.5 < rect.left || x + 0.5 > rect.right || y + 0.5 < rect.top || y + 0.5 > rect.bottom;
+        if (outside && x >= 0 && x < innerWidth && isTab(x + 0.5, y + 0.5)) added.push([x + 0.5, y + 0.5]);
       }
     }
     const control = "button, a[href], input, select, textarea, summary, [role=button], [role=checkbox], [role=radio], [data-object-id]";
@@ -293,6 +300,7 @@ async function probe(page: Page, label: string): Promise<Probe> {
       reach: { left, right, w: right - left },
       pseudo: getComputedStyle(tab, "::before").content,
       ext,
+      tall: bottom - top,
       area: { left: rect.left - ext.left, right: rect.right + ext.right },
       exactReach: (() => {
         const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
@@ -485,8 +493,8 @@ test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
 // has opted in, so the menu is the engine's own.
 const touchAndGo = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/t.jsonl", import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith('{"key":"touch and go",'))!) as { card: { card_type: object; triggers: unknown[] } };
-const gotcha = (() => {
-  const state = JSON.parse(named4.save) as { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
+const withGesture = (scene: Scene): Scene => {
+  const state = JSON.parse(scene.save) as { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
   const card = gameObjectFactory.sorcery().ownedBy(0).named("Touch and Go").withId(900).build();
   state.objects[900] = {
     ...card, zone: "Graveyard", base_name: "Touch and Go",
@@ -495,12 +503,13 @@ const gotcha = (() => {
   };
   state.players[0]!.graveyard = [900];
   return {
-    ...named4,
+    ...scene,
     database: { ...basicCards, "touch and go": touchAndGo.card },
     save: JSON.stringify(state),
     preferences: { unCardActionsEnabled: true },
-  } satisfies Scene;
-})();
+  };
+};
+const gotcha = withGesture(named4);
 const launcherOf = (page: Page) => page.getByRole("button", { name: "Open Un-actions menu", exact: true });
 
 for (const { width, height, rootFont, log } of [
@@ -902,10 +911,14 @@ async function beneath(page: Page) {
     const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
     const px = (value: string) => parseFloat(value) || 0;
     const right = rect.right - px(own.borderRightWidth) - px(area.right);
+    const drawnOnly = area.content === "none";
+    const left = drawnOnly ? rect.left : rect.left + px(own.borderLeftWidth) + px(area.left);
+    const top = drawnOnly ? rect.top : rect.top + px(own.borderTopWidth) + px(area.top);
+    const bottom = drawnOnly ? rect.bottom : rect.bottom - px(own.borderBottomWidth) - px(area.bottom);
     const controls = new Set<string>();
     (tab as HTMLElement).style.pointerEvents = "none";
-    for (let y = rect.top + 1; y < rect.bottom; y += 3) {
-      for (let x = rect.left + 0.5; x < right; x += 3) {
+    for (let y = top + 0.5; y < bottom; y += 3) {
+      for (let x = left + 0.5; x < right; x += 3) {
         const under = document.elementFromPoint(x, y)?.closest("button, a[href], input, select, textarea, summary, [role=button], [role=checkbox], [role=radio], [data-object-id]");
         if (under && !under.closest("[data-permanent-card]") && !under.querySelector("[data-permanent-card]")) {
           controls.add(under.getAttribute("aria-label") ?? under.textContent?.trim().slice(0, 24) ?? under.tagName);
@@ -1268,4 +1281,111 @@ for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820
       });
     }
   });
+}
+
+async function openLog(page: Page) {
+  await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  await expect(log).toBeVisible();
+  await page.waitForTimeout(700);
+  return log;
+}
+
+// With the log open the board is the top half of a short screen, and a grouped pile's count sits in
+// its outer column.
+for (const side of [0, 44]) {
+  test.describe(`coarse 812x375 land pile under a moved-aside dialog, game log open, side inset ${side}`, () => {
+    test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+    test("a touch on the pile's count expands it, and the dialog stays moved aside", async ({ page, context }) => {
+      const panics = await load(page, abradeModes);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: side ? 21 : 0 } });
+      await page.getByLabel(PEEK).tap();
+      await openLog(page);
+      const tab = await probe(page, RESTORE);
+      expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+      expect(tab.reach.w, "touches reach that width").toBeGreaterThanOrEqual(43);
+      expect(tab.tall, "and that height").toBeGreaterThanOrEqual(43);
+      expect(tab.stolen, "its added area covers no control").toEqual([]);
+      expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
+      const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
+      await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
+      await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
+      await expect(page.getByLabel(RESTORE), "and the dialog stays moved aside").toHaveCount(1);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
+// A narrow screen draws the square restore tab, and the open log takes its bottom half.
+for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }]) {
+  test.describe(`coarse ${width}x${height} square restore tab over the game log`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true });
+
+    test("the tab stands clear of the log's controls, and a touch on Timeline selects it", async ({ page }) => {
+      const panics = await load(page, aura);
+      await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
+      await page.getByLabel(PEEK).tap();
+      const log = await openLog(page);
+      const tab = await probe(page, RESTORE);
+      const top = (await log.boundingBox())!.y;
+      expect(tab.drawn.bottom + 4, "its whole touch area ends above the log").toBeLessThanOrEqual(top + 0.5);
+      expect(tab.reach.w, "the restore tab keeps 44px of width").toBeGreaterThanOrEqual(43);
+      expect(tab.tall, "and of height").toBeGreaterThanOrEqual(43);
+      expect(tab.stolen, "its added area covers no control").toEqual([]);
+      expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
+      await log.getByRole("button", { name: "Details", exact: true }).tap();
+      const timeline = log.getByRole("button", { name: "Timeline", exact: true });
+      await expect(timeline).toHaveAttribute("aria-pressed", "false");
+      const box = (await timeline.boundingBox())!;
+      // Its upper part, where the tab's added area used to reach.
+      await page.touchscreen.tap(box.x + 12, box.y + 18);
+      await expect(timeline, "the touch selects Timeline").toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByLabel(RESTORE), "and the dialog stays moved aside").toHaveCount(1);
+      await page.getByLabel(RESTORE).tap();
+      await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
+// The menu is wider than what a shifted button would leave it on a narrow screen.
+for (const { width, height, rootFont } of [{ width: 320, height: 700, rootFont: 20 }, { width: 320, height: 640, rootFont: 16 }]) {
+  for (const scene of [withGesture(attack), withGesture(aura)]) {
+    test.describe(`coarse ${width}x${height} Un-actions menu over a moved-aside ${scene.key} dialog`, () => {
+      test.use({ viewport: { width, height }, hasTouch: true });
+
+      test("the whole menu stays on screen, and both controls take touches", async ({ page }) => {
+        await load(page, scene);
+        await expect(launcherOf(page), "the engine offers the gesture").toBeVisible();
+        await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
+        await page.getByLabel(PEEK).tap();
+        const restore = page.getByLabel(RESTORE);
+        await expect(restore).toBeVisible();
+        await page.waitForTimeout(700);
+        const button = (await launcherOf(page).boundingBox())!;
+        const tab = await probe(page, RESTORE);
+        expect(button.x >= tab.area.right || button.x + button.width <= tab.area.left, "the button stands clear of the tab").toBe(true);
+        await page.touchscreen.tap(button.x + 14, button.y + 6);
+        const menu = page.getByRole("menu");
+        await expect(menu).toBeVisible();
+        await page.waitForTimeout(500);
+        const box = (await menu.boundingBox())!;
+        expect(box.x, "the menu starts on screen").toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, "and ends on screen").toBeLessThanOrEqual(width);
+        for (const item of await page.getByRole("menuitem").all()) {
+          expect(await item.evaluate((node) => {
+            const r = node.getBoundingClientRect();
+            return [r.left + 3, r.right - 3].every((x) => node.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+          }), `${await item.textContent()} takes its own touch at both ends`).toBe(true);
+        }
+        await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
+        await expect(restore).toBeVisible();
+        await restore.tap();
+        await expect(restore).toHaveCount(0);
+      });
+    });
+  }
 }
