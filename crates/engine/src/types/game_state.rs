@@ -22245,16 +22245,28 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
     // CR 601.2c + CR 603.7b: Recover unfired `CreateDelayedTrigger` payloads
     // carried by in-flight `PendingCast` carriers (e.g., Arcbond paused at
     // `WaitingFor::TargetSelection` or `WaitingFor::ManaPayment`).
+    let recover_pending = |pending: &mut PendingCast| {
+        recover_unfired_resolved_chain(
+            &mut pending.ability,
+            pending.object_id,
+            &lookup_expected_effect,
+        )
+    };
     for owner in PendingCastOwner::ALL {
-        state
-            .edit_pending_cast_at(owner, |pending| {
-                recover_unfired_resolved_chain(
-                    &mut pending.ability,
-                    pending.object_id,
-                    &lookup_expected_effect,
-                )
-            })
-            .transpose()?;
+        if owner == PendingCastOwner::Prompt {
+            if state.waiting_for.pending_cast_ref().is_none() {
+                continue;
+            }
+            // Only an inline cast publishes a prompt. Validate the copy before
+            // admitting its journal write.
+            let mut next = state.waiting_for.clone();
+            if let Some(pending) = next.pending_cast_mut() {
+                recover_pending(pending)?;
+                state.set_decoded_journaled_prompt(next)?;
+            }
+        } else if let Some(pending) = state.pending_cast_at_mut(owner) {
+            recover_pending(pending)?;
+        }
     }
     Ok(())
 }
