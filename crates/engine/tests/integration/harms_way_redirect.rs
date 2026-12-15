@@ -4719,6 +4719,76 @@ mod finite_allocation {
         }
     }
 
+    #[test]
+    fn daughter_of_autumn_receives_the_protected_angels_point_before_harms_way() {
+        let mut s = board(2);
+        let [protected, other] = angels(&mut s);
+        let daughter = s
+            .add_creature_from_oracle(
+                P1,
+                "Daughter of Autumn",
+                2,
+                4,
+                "{W}: The next 1 damage that would be dealt to target white creature this turn is dealt to Daughter of Autumn instead.",
+            )
+            .id();
+        let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        r.cast(lightning).target_object(other).commit();
+        pass_to_redirect_seat(&mut r, P1);
+        announce_activation(&mut r, daughter, protected);
+        resolve_top(&mut r);
+        protect(&mut r, way, Player(P0), lightning);
+        let creatures = [protected, other, daughter];
+        paused(&mut r, lightning, &creatures, &[2]);
+
+        // CR 616.1 + CR 614.9. P1 can move one point to Daughter first or
+        // apply Harm's Way to the simultaneous damage to both Angels.
+        let viewer = filter_state_for_viewer(r.state(), P1);
+        let first = redirect(&viewer, Object(daughter));
+        portions(
+            operation_rows(&viewer, first),
+            lightning,
+            &[(protected, protected, 4, 1)],
+        );
+        portions(
+            operation_rows(&viewer, redirect(&viewer, Player(P0))),
+            lightning,
+            &[(protected, protected, 4, 2), (other, other, 4, 2)],
+        );
+        order(&mut r, first);
+        r = reload_redirect(&r);
+
+        // CR 616.1f. Leave Daughter's point intact and redirect two from the other Angel.
+        portions(
+            rows(r.state(), Player(P0)),
+            lightning,
+            &[
+                (protected, protected, 3, 2),
+                (other, other, 4, 2),
+                (protected, daughter, 1, 1),
+            ],
+        );
+        let events = allocate(&mut r, Player(P0), |row| {
+            2 * u32::from(row.recipient == Object(other))
+        });
+        settled(
+            &r,
+            &events,
+            lightning,
+            &[
+                (Object(protected), 3),
+                (Object(other), 2),
+                (Object(daughter), 1),
+                (Player(P0), 2),
+            ],
+        );
+        // CR 120.3e + CR 120.3a. Each final recipient takes its own share.
+        assert_eq!(creatures.map(|id| damage_marked(&r, id)), [3, 2, 1]);
+        assert_eq!(r.life(P0), 18);
+    }
+
     // CR 602.2b + CR 614.9. Resolve each Nomads activation above Staticaster,
     // then name Staticaster as the source for the shared shield.
     fn nomads_batch(

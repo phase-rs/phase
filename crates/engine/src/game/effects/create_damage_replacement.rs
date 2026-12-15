@@ -312,7 +312,7 @@ pub fn resolve(
             // Destiny, Jade Monolith, Goblin Psychopath, and the CR 611.2a
             // duration-bound class — Heroic Sacrifice, Gideon's Sacrifice).
             // Materialize relative and declared destinations independently:
-            // Controller must not borrow the original-recipient target slot.
+            // Neither "you" nor a self-reference borrows the protected target's slot.
             let (runtime_recipient, redirect_target) = match recipient {
                 // CR 109.5 + CR 113.8: "you" belongs to the creating ability's
                 // controller, not its source's or storage host's later controller.
@@ -323,6 +323,26 @@ pub fn resolve(
                         id: ability.controller,
                     }),
                 ),
+                // CR 201.5 + CR 113.7: a self-reference names the creating
+                // ability's source. Only a shield hosted on that same object
+                // can use the host-relative SourceObject at damage time.
+                DamageRedirectTarget::SourceObject if redirect_lifetime.is_one_opportunity() => {
+                    let source = ability.effect_source_ref(state);
+                    let hosted_on_source = recipient_target
+                        .as_ref()
+                        .is_none_or(|host| *host == TargetRef::Object(ability.source_id));
+                    if hosted_on_source && source.is_some_and(|pin| pin.is_current(state)) {
+                        (recipient, None)
+                    } else {
+                        // CR 400.7 + CR 614.9: retain even a stale incarnation.
+                        // Looking up the id again could redirect to a returned permanent.
+                        shield.redirect_destination = source;
+                        (
+                            DamageRedirectTarget::ChosenTarget,
+                            source.map(|pin| TargetFilter::SpecificObject { id: pin.object_id }),
+                        )
+                    }
+                }
                 DamageRedirectTarget::ChosenTarget => {
                     // The redirect target is the LAST declared object slot — the
                     // original-recipient slot (Jade Monolith) is declared first when
@@ -381,9 +401,13 @@ pub fn resolve(
                     };
                     shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
                 }
-                // CR 608.2b + CR 614.9 + CR 400.7: even without a source
-                // choice, a returning permanent is a new destination.
-                if let Some(TargetFilter::SpecificObject { id }) = &redirect_target {
+                // CR 608.2b + CR 400.7: only a chosen destination takes its pin
+                // from the live target. A self-reference already has its source pin.
+                if let (
+                    DamageRedirectTarget::ChosenTarget,
+                    Some(TargetFilter::SpecificObject { id }),
+                ) = (recipient, &redirect_target)
+                {
                     shield.redirect_destination =
                         state.objects.get(id).map(ObjectIncarnationRef::from_object);
                 }
@@ -529,13 +553,10 @@ fn chosen_target_object(ability: &ResolvedAbility, skip: usize) -> Option<Object
 }
 
 /// CR 614.9: Resolve a redirection recipient to a concrete `TargetRef` against
-/// the live game state, at damage-apply time. `Controller` → the replacement
-/// source's controller; `SourceObject` → the source object itself;
-/// `ChosenTarget` → `chosen` (a declared destination or implicit player), captured at resolution
-/// time into the shield's `redirect_target` field (the shield host does not
-/// retain the creating ability's targets, so the applier reads them back from
-/// there);
-/// `AttachedToSource` → the permanent the source is attached to.
+/// the live game state at damage time. `Controller`, `SourceObject` and
+/// `AttachedToSource` are relative to the replacement host. `ChosenTarget`
+/// reads the shield's captured destination, including the creating ability's
+/// controller or a source distinct from the host.
 ///
 /// Used by `replacement::damage_done_applier` to rewrite the damage event's
 /// recipient. Returns `None` when no concrete recipient can be resolved.
@@ -1475,6 +1496,66 @@ mod tests {
             !state.objects.get(&source).unwrap().replacement_definitions[0].is_consumed,
             "a shield that replaced no damage is not used up"
         );
+    }
+
+    /// CR 201.5 + CR 400.7 + CR 614.9: two activations with a blink between
+    /// resolutions both name the original source, even on another creature's shield.
+    #[test]
+    fn recipient_hosted_redirect_keeps_source_incarnation_across_resolution() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_creature(&mut state, PlayerId(0), "Daughter of Autumn");
+        let protected = create_creature(&mut state, PlayerId(0), "Protected");
+        state.objects.get_mut(&protected).unwrap().color =
+            vec![crate::types::mana::ManaColor::White];
+        let attacker = create_creature(&mut state, PlayerId(1), "Attacker");
+        let original = ObjectIncarnationRef::from_object(&state.objects[&source]);
+        let parsed = crate::parser::parse_oracle_text(
+            "{W}: The next 1 damage that would be dealt to target white creature this turn is dealt to Daughter of Autumn instead.",
+            "Daughter of Autumn",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let mut ability = crate::game::ability_utils::build_resolved_from_def_with_targets(
+            &parsed.abilities[0],
+            source,
+            PlayerId(0),
+            vec![TargetRef::Object(protected)],
+        );
+        ability.set_source_incarnation_recursive(Some(original.incarnation));
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        state.objects.get_mut(&source).unwrap().bump_incarnation();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        let shields = &state.objects[&protected].replacement_definitions;
+        assert_eq!(shields.len(), 2);
+        for shield in shields.as_slice() {
+            assert!(matches!(
+                shield.shield_kind,
+                ShieldKind::Redirection {
+                    recipient: DamageRedirectTarget::ChosenTarget,
+                    ..
+                }
+            ));
+            assert_eq!(
+                shield.redirect_target,
+                Some(TargetFilter::SpecificObject { id: source })
+            );
+            assert_eq!(shield.redirect_destination, Some(original));
+        }
+        let ctx = deal_damage::DamageContext::from_source(&state, attacker).unwrap();
+        deal_damage::apply_damage_to_target(
+            &mut state,
+            &ctx,
+            TargetRef::Object(protected),
+            2,
+            false,
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(state.objects[&protected].damage_marked, 2);
+        assert_eq!(state.objects[&source].damage_marked, 0);
     }
 
     /// CR 614.9 + CR 609.7b: an illegal destination leaves both the
