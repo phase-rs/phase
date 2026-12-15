@@ -3617,6 +3617,58 @@ mod finite_allocation {
         prevention_done(&r, &events, source, &[(Player(P0), 1)]);
     }
 
+    // CR 608.2f + CR 614.9 + CR 615.13. Test of Faith prevents Staticaster's
+    // original and redirected points together. CR 615.5 + CR 614.16. Hardened
+    // Scales adds one to the single placement of two counters.
+    #[test]
+    fn test_of_faith_places_counters_once_for_converging_staticaster_damage() {
+        let mut s = board(2);
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2],
+        );
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let protected = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let target = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+        let faith = card(&mut s, P0, "Test of Faith", Zone::Hand);
+        card(&mut s, P0, "Hardened Scales", Zone::Battlefield);
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        passage(&mut r, P0, faith, protected);
+        activate(&mut r, source, target);
+        protect(&mut r, way, Object(protected), source);
+
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[]);
+        assert_eq!(budgets(r.state()), [1]);
+        for bear in [protected, target] {
+            assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(&r, bear), 0);
+        }
+        let mut prevented = Vec::new();
+        let mut placements = Vec::new();
+        for event in events {
+            match event {
+                GameEvent::DamagePrevented {
+                    source_id,
+                    target,
+                    amount,
+                } => prevented.push((source_id, target, amount)),
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type,
+                    count,
+                    actor,
+                    ..
+                } => placements.push((object_id, counter_type, count, actor)),
+                _ => {}
+            }
+        }
+        assert_eq!(prevented, [(source, Object(protected), 2)]);
+        assert_eq!(counters(&r, protected), 3);
+        assert_eq!(placements, [(protected, CounterType::Plus1Plus1, 3, P0)]);
+    }
+
     // CR 608.2f + CR 614.9 + CR 616.1f. P1 redirects A's and C's points
     // before Torbran applies. Under CR 700.1 + CR 614.5, Staticaster now deals
     // three to B in one event, so Torbran adds two only once.

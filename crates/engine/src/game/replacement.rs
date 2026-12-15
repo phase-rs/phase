@@ -3420,19 +3420,22 @@ pub(crate) fn accumulate_batch_prevention(
     true
 }
 
-/// CR 510.2 + CR 615.5 + CR 615.7: a later redirect can bring a second
-/// dealer to this recipient. Even a forced opening hit belongs to the
-/// consult's drain. Use the same eligibility before stashing and debiting.
+/// CR 608.2f + CR 615.5 + CR 615.13: a later redirect can add damage to
+/// the same shield even when no allocation choice is needed. Hold the
+/// rider from the first debit. Combat keeps its existing consult boundary.
 fn consulted_prevention_rider(
     state: &GameState,
     event: &ProposedEvent,
     rid: ReplacementId,
 ) -> Option<ReplacementContinuationId> {
-    if !collecting_damage(state) {
+    let ProposedEvent::Damage { is_combat, .. } = event else {
+        return None;
+    };
+    if state.combat_prevention_tally.is_none() || (*is_combat && !collecting_damage(state)) {
         return None;
     }
     let handle = stored_replacement_definition(state, rid)?.runtime_execute?;
-    combat_prevention_capacity(state, event, rid).map(|_| handle)
+    batch_prevention_capacity(state, event, rid).map(|_| handle)
 }
 
 /// CR 615.5 + CR 615.7: the aggregate drain owns the amount stamp.
@@ -7435,9 +7438,7 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
         })
 }
 
-/// CR 510.2 + CR 615.7 + CR 615.12: only positive, preventable combat
-/// damage can spend a share. Optional branches, templates and per-dealer
-/// follow-ups retain their ordinary per-event application.
+/// CR 510.2 + CR 615.7: only combat damage enters this prevention allocation pass.
 fn combat_prevention_capacity(
     state: &GameState,
     event: &ProposedEvent,
@@ -7447,10 +7448,23 @@ fn combat_prevention_capacity(
         event,
         ProposedEvent::Damage {
             is_combat: true,
-            amount: 1..,
             ..
         }
     ) {
+        return None;
+    }
+    batch_prevention_capacity(state, event, rid)
+}
+
+/// CR 615.7 + CR 615.12: only positive, preventable damage can spend a
+/// share. Optional branches, templates and per-dealer follow-ups retain
+/// their ordinary per-event application.
+fn batch_prevention_capacity(
+    state: &GameState,
+    event: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<u32> {
+    if !matches!(event, ProposedEvent::Damage { amount: 1.., .. }) {
         return None;
     }
     let def = stored_replacement_definition(state, rid)?;
@@ -16238,7 +16252,7 @@ fn apply_replacement_with(
                 // marker; Inkshield/New Way Forward carry neither and keep batching.
                 // CR 615.8 + CR 615.5: One-shot runtime riders (Awe Strike) also
                 // use the total across the chosen source's simultaneous portions.
-                // CR 615.5: a consulted Next shield belongs to the drain
+                // CR 615.5: a batched Next shield belongs to the drain
                 // from the first positive debit, even with one dealer.
                 let batched_combat_shield = state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
