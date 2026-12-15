@@ -32,7 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
-import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, inlineGroupCapacity, MINI_CARD_H, ROW_GAP_PX } from "./boardSizing.ts";
+import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, inlineGroupCapacity, MINI_CARD_H, railLineCapacity, ROW_GAP_PX } from "./boardSizing.ts";
 import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
@@ -517,16 +517,24 @@ export function PlayerArea({
         // summary with a selector would be taller than the single card.
         // A focused opponent's paint row fits wrapped faces down to its
         // readable floor. Budgeting unzoomed faces hides cards before the
-        // fitter ever gets to measure them. The viewer has no row fitter.
+        // fitter ever gets to measure them. The viewer's seat also fits:
+        // its measured cell width already reflects seat zoom, but the
+        // parent area's height is always in screen pixels.
         const zoom = mode === "focused" && !splitOverview ? MIN_WRAPPED_ROW_ZOOM : 1;
-        return Math.max(1, inlineGroupCapacity(width / zoom, area.clientHeight * middleFraction / zoom,
+        const heightZoom = fitSeat && mode === "full" ? MIN_WRAPPED_ROW_ZOOM : zoom;
+        return Math.max(1, inlineGroupCapacity(width / zoom, area.clientHeight * middleFraction / heightZoom,
           probe.offsetWidth, probe.offsetHeight, ROW_GAP_PX));
       };
       const aspect = battlefieldCardDisplay === "art_crop" ? ART_CROP_AR : FULL_CARD_AR;
+      const laneWidth = contentWidth(lane);
+      // Let BattlefieldRow measure the touch-spaced line before falling back
+      // to a scrolling overview. It also accounts for melds and open piles.
+      const railCapacity = lane.hasAttribute("data-rail-padded") && lane.clientHeight >= MINI_CARD_H
+        ? railLineCapacity(laneWidth, aspect) : 0;
       const next = {
         lands: zoneCapacity(lands, landSupportRatio),
         support: zoneCapacity(support, 1 - landSupportRatio),
-        creatures: inlineGroupCapacity(contentWidth(lane), lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX),
+        creatures: Math.max(railCapacity, inlineGroupCapacity(laneWidth, lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX)),
       };
       setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
       const nextFit = nextMiddleRowFit(middle.clientWidth, middle.scrollWidth, middleRowFitRef.current);
@@ -540,7 +548,7 @@ export function PlayerArea({
     const observer = new ResizeObserver(measure);
     for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
     return () => observer.disconnect();
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
+  }, [hasSeat, flexEditMode, mode, fitSeat, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.

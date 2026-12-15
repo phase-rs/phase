@@ -6,6 +6,13 @@ export const ART_CROP_AR = 4 / 3;
 export const FULL_CARD_AR = 5 / 7;
 export const ROW_GAP_PX = 8;
 export const CREATURE_ROW_GAP_PX = 12;
+/** Beside the rail a smaller face still owns a full touch target. */
+export const RAIL_CARD_H = 24;
+export const TOUCH_PX = 44;
+
+export function railLineCapacity(width: number, aspect: number): number {
+  return Math.max(0, 1 + Math.floor((width - RAIL_CARD_H * aspect) / TOUCH_PX));
+}
 
 export function inlineGroupCapacity(
   width: number,

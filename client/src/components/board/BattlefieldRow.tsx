@@ -10,7 +10,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
-import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, MINI_CARD_H, ROW_GAP_PX } from "./boardSizing.ts";
+import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, MINI_CARD_H, RAIL_CARD_H, railLineCapacity, ROW_GAP_PX, TOUCH_PX } from "./boardSizing.ts";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
@@ -63,10 +63,6 @@ const ROW_JUSTIFY: Record<string, string> = {
   other: "[justify-content:safe_flex-end]",
 };
 
-/** Floor for creatures on one line in a row narrowed beside the action rail: none may scroll out of sight. */
-const RAIL_CARD_H = 24;
-/** The narrowest a touch target may be: cards under it take taps across this much (index.css). */
-const TOUCH_PX = 44;
 /** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
 const TIGHT_GAP_PX = 2;
 /** The gap an expanded pile keeps between its own cards (`gap-1`). */
@@ -427,7 +423,7 @@ export function BattlefieldRow({
         // them (never past the split pane's mini-card height).
         // Beside the rail they go below that only while a line of them leaves each its own touch target; past that the row
         // keeps the floor and scrolls.
-        const railLine = containerSize.besideRail && pileGaps === 0 && (n - 1) * TOUCH_PX + RAIL_CARD_H * activeAr <= cw;
+        const railLine = containerSize.besideRail && pileGaps === 0 && n <= railLineCapacity(cw, activeAr);
         const wrapFloor = Math.min(MIN_CARD_H, railLine ? RAIL_CARD_H : MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;

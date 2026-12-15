@@ -394,15 +394,9 @@ for (const [width, height, display = "full_card"] of [
         const ownArea = page.getByTestId("player-area-0");
         await expect(ownArea.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
         const support = ownArea.locator("[data-flex-zone='support-col']");
-        // Only the 4K split fixture starts with less than one line of support
-        // height (292px for a 299px face). Its drawer must own both IDs.
-        if (width === 3840 && seats === 4) {
-          await expect(support.getByRole("button", { name: "Open support drawer (2 permanents)" }))
-            .toHaveAttribute("data-grouped-ids", "3 4");
-          await expect(support.locator("[data-permanent-card]")).toHaveCount(0);
-        } else {
-          await expect(support.locator("[data-permanent-card]")).toHaveCount(2);
-        }
+        // The full-height split has room for both support cards, including at 4K.
+        await expect(support.locator("[data-permanent-card]")).toHaveCount(2);
+        for (const id of [3, 4]) await expect(support.locator(`[data-permanent-card="${id}"]`)).toBeVisible();
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
         // The combat steps live on the slim player bar (or the touch sheet below
@@ -814,9 +808,7 @@ test.describe("action rail tooltips", () => {
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
-  // The command cell stays at the right edge independently of the divider.
-  // Isolate the two columns whose cards move with it.
-  await loadBoard(page, 2, "art_crop", { oneRow: true, supportLeft: true });
+  await loadBoard(page, 2, "art_crop", { supportLeft: true });
   await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
   const splitter = page.locator("[data-flex-splitter='lands-support']");
   const drag = async (x: number) => {
