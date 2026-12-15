@@ -186,7 +186,7 @@ function dockedLogWidth(source: HTMLElement): number {
 
 /** A side safe-area inset in pixels, read as a number so one coordinate can
  *  place the held card and animate it. */
-function sideInset(side: "left" | "right"): number {
+function sideInset(side: "left" | "right" | "bottom"): number {
   return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--safe-${side}`)) || 0;
 }
 
@@ -943,8 +943,10 @@ function CardPreviewInner({
   const touchHoldX = touchHoldCard && handOrigin
     ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
     : 0;
+  const holdInset = touchHoldCard ? sideInset("bottom") : 0;
+  const previewBottom = viewportHeight - holdInset;
   const touchHoldY = touchHoldCard && handOrigin
-    ? handOrigin.bottom - viewportHeight
+    ? handOrigin.bottom - previewBottom
     : 0;
   const touchHoldScale = touchHoldCard && handOrigin
     ? Math.min(1, Math.max(0.1, handOrigin.width / previewWidth))
@@ -966,9 +968,7 @@ function CardPreviewInner({
   const style: React.CSSProperties = touchHoldCard
     ? {
         left: touchHoldRestLeft,
-        // Flush with the screen's edge, like the hand zoom, so the grow and
-        // return offsets are exact.
-        bottom: 0,
+        bottom: holdInset,
       }
     : handPreview
     ? {
@@ -1313,7 +1313,7 @@ function CardPreviewInner({
               ? Math.min(1, Math.max(0.1, destination.width / previewWidth))
               : movePreview ? 0.985 : 1,
             x: destination ? destination.centerX - (restLeft + previewWidth / 2) : 0,
-            y: destination ? destination.bottom - viewportHeight : movePreview ? 3 : 0,
+            y: destination ? destination.bottom - previewBottom : movePreview ? 3 : 0,
             transition: {
               duration: (
                 shouldReduceMotion ? 0.08 : handPreview || touchHoldCard ? 0.18 : 0.15

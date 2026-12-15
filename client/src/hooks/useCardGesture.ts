@@ -696,11 +696,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
     };
     const onPointerEnd = (event: PointerEvent) => {
-      // Compatibility clicks may carry no pointer id. They follow pointerup.
-      if (isGestureCancelEvent(event)) clickGuards.current.delete(event.pointerId);
-      else lastRelease.current = event.pointerId;
-      if (pressedPointers.current.get(event.pointerType) === event.pointerId) {
-        pressedPointers.current.delete(event.pointerType);
+      // Only a press begun on this card can identify its compatibility
+      // click. A release elsewhere must not overwrite a cancelled touch.
+      for (const [type, id] of pressedPointers.current) {
+        if (id !== event.pointerId) continue;
+        pressedPointers.current.delete(type);
+        if (isGestureCancelEvent(event)) clickGuards.current.delete(id);
+        else lastRelease.current = id;
+        break;
       }
       cancelForeignPan(event);
       const press = pressRef.current;

@@ -647,6 +647,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
   const handleMouseEnter = useCallback((id: number) => {
+    // A resting pointer may lift a neighbour, but the finger still owns
+    // the preview. Deliberate inspections go through inspectObjectSticky.
+    if (useUiStore.getState().touchHoldObjectId != null) return;
     inspectObject(id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
   const handleMouseLeave = useCallback((id: number) => {
