@@ -893,27 +893,26 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
-  // Drag the HUD toward the rail until about 105px is left beside it: room for
-  // the phase chip or the pair on a line, but not both.
-  const box = (await hud.boundingBox())!;
-  // Keep the HUD inside its clipped battlefield. Bring the free rail toward
-  // it too, instead of measuring a HUD translated outside its paint area.
+  // Place Undo beside the chips with about 105px left, above the action
+  // panel. The field now extends behind the panel, so its right edge
+  // cannot serve as the target for this drag.
   await page.keyboard.press("Control+Shift+L");
-  const field = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-  const dx = field.x + field.width - 8 - (box.x + box.width);
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  const box = (await hud.boundingBox())!;
+  const side = (await undo.boundingBox())!;
   const rail = (await page.locator("[data-action-button-panel]").boundingBox())!;
-  const shift = await rowRight() - (box.x + box.width + dx + 105);
-  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(rail.x + rail.width / 2 - shift, rail.y + rail.height / 2, { steps: 12 });
-  await page.mouse.up();
+  const dx = await rowRight() - 105 - (side.x + side.width);
+  const dy = rail.y - 8 - (box.y + box.height);
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y, { steps: 12 });
+  await page.mouse.move(x + dx, y + dy, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
-  await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
+  await expect.poll(async () => {
+    const at = (await undo.boundingBox())!;
+    return Math.abs(await rowRight() - at.x - at.width - 105);
+  }).toBeLessThan(12);
   const controls = [
     row.getByRole("button", { name: /phase/i }).first(),
     row.getByTestId("bar-mode-chip"),
