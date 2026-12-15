@@ -52,7 +52,8 @@ function selectedChoiceIds(
  * interaction `interactionId`, read from the engine's interaction preview. `true` only for a
  * current answer the engine marked confirmable; every other state (no interaction id, an
  * unmapped selected object, a request in flight, a transport without preview, a rejection, a
- * failure, an answer for an earlier selection or board) is `false`, so a confirm control fed by
+ * failure, an answer for an earlier selection, prompt, board or takeback vote, including during the
+ * render before the effect that clears it) is `false`, so a confirm control fed by
  * it is never enabled on the client's own judgement. Pass `null` to switch the hook off.
  */
 export function useSelectionPreview(
@@ -61,24 +62,30 @@ export function useSelectionPreview(
 ): boolean {
   const interaction = useGameStore((s) => s.viewerInteraction);
   const epoch = useGameStore((s) => s.engineCommitEpoch);
-  const [answer, setAnswer] = useState<InteractionPreview | null>(null);
+  const takebackSettled = useGameStore((s) => s.takebackSettledCount);
+  // The answer is stored WITH the request key that produced it, so a render whose key has moved
+  // on never reads it (the effect that clears it runs only after that render has committed).
+  const [stored, setStored] = useState<{ key: string; preview: InteractionPreview } | null>(null);
   const latest = useRef<PreviewRequestId | null>(null);
   const minted = useRef(0);
 
   const choiceIds = selectedChoiceIds(interaction, interactionId, selected);
   // Prompt identity + board identity + selection identity, as primitives. The commit epoch is
   // part of it because the seam answers `null` for a request an engine commit overtook; a
-  // later commit must ask again rather than leave that empty answer standing.
+  // later commit must ask again rather than leave that empty answer standing. The settled
+  // takeback count is part of it because the server refuses a preview while a takeback vote is
+  // open and publishes no board when the vote closes without a rewind; the same selection must
+  // be asked again once the vote has ended.
   const requestKey =
     interactionId !== null && choiceIds !== null
-      ? [interactionId, String(epoch), choiceIds.join(",")].join("|")
+      ? [interactionId, String(epoch), String(takebackSettled), choiceIds.join(",")].join("|")
       : null;
 
   useEffect(() => {
     // Load-bearing rather than cosmetic: the resolve guard below compares against the ANSWER's
     // echoed id, which a null answer does not carry, so this leading clear is the only thing that
     // drops a previous answer when no answer comes back.
-    setAnswer(null);
+    setStored(null);
     if (requestKey === null || interactionId === null || choiceIds === null) return;
     minted.current += 1;
     const requestId = `${interactionId}.p${minted.current}` as PreviewRequestId;
@@ -90,10 +97,12 @@ export function useSelectionPreview(
     };
     void previewInteractionResponse(request)
       .then((preview) => {
-        if (latest.current === preview?.requestId) setAnswer(preview);
+        if (preview !== null && latest.current === preview.requestId) {
+          setStored({ key: requestKey, preview });
+        }
       })
       .catch(() => {
-        if (latest.current === requestId) setAnswer(null);
+        if (latest.current === requestId) setStored(null);
       });
     return () => {
       // A resolve after the key moved on (or after unmount) answers a request nobody asks now.
@@ -105,6 +114,9 @@ export function useSelectionPreview(
   }, [requestKey]);
 
   return (
-    answer !== null && answer.status.type === "confirmable" && answer.progress.confirmable
+    stored !== null
+    && stored.key === requestKey
+    && stored.preview.status.type === "confirmable"
+    && stored.preview.progress.confirmable
   );
 }

@@ -765,6 +765,32 @@ describe("GamePage — takeback rewind signal", () => {
       expect(countRewinds()).toBe(rewinds);
     }
   });
+
+  // A refused interaction preview is asked again only when this count moves, so every way a vote
+  // can end must move it, whether or not it rewound anything.
+  it.each(["approved", "declined", "cancelled", "withdrawn"] as const)(
+    "counts a %s takeback as settled on either transport",
+    (resolution) => {
+      for (const mode of ["host", "p2p-host"] as const) {
+        cleanup();
+        renderGamePage(`/game/test-game-123?mode=${mode}`);
+        mockSetGameState.mockClear();
+        const event: TakebackEvent = { type: "takebackResolved", resolution, resolvedBy: 1 };
+
+        act(() => {
+          if (mode === "host") capturedOnWsEvent?.(event);
+          else capturedOnP2PEvent?.(event);
+        });
+
+        const settled = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+          if (typeof update !== "function") return count;
+          return (update({ rewindCount: 0, takebackSettledCount: count }) as { takebackSettledCount?: number })
+            .takebackSettledCount ?? count;
+        }, 0);
+        expect(settled).toBe(1);
+      }
+    },
+  );
 });
 
 describe("GamePage — P2P pause resume control", () => {

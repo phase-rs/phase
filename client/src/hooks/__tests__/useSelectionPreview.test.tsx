@@ -99,11 +99,34 @@ async function settle() {
 
 type Props = { interactionId: InteractionId | null; selected: ReadonlySet<ObjectId> };
 
+/** Every value the hook returned, one per render, so a test can read the FIRST render after a
+ * change (before the effect that reacts to it has run) instead of only the settled value. */
 function renderPreview(initial: Props) {
-  return renderHook(
-    ({ interactionId, selected }: Props) => useSelectionPreview(interactionId, selected),
+  const renders: boolean[] = [];
+  const view = renderHook(
+    ({ interactionId, selected }: Props) => {
+      const confirmable = useSelectionPreview(interactionId, selected);
+      renders.push(confirmable);
+      return confirmable;
+    },
     { initialProps: initial },
   );
+  return { ...view, renders };
+}
+
+/** Make Faun-style confirmable: ask for `initial`, answer confirmable, and return the index in
+ * `renders` the next change will start at. */
+async function reachConfirmable(
+  pending: Array<{ request: InteractionPreviewRequest; answer: (p: InteractionPreview | null) => void }>,
+  renders: boolean[],
+  result: { current: boolean },
+) {
+  await settle();
+  await act(async () => {
+    pending[0].answer(engineAnswer(pending[0].request, true));
+  });
+  expect(result.current).toBe(true);
+  return renders.length;
 }
 
 const A = "i-a" as InteractionId;
@@ -113,7 +136,7 @@ describe("useSelectionPreview", () => {
   beforeEach(() => {
     previewMock.mockReset();
     previewMock.mockResolvedValue(null);
-    useGameStore.setState({ viewerInteraction: selectInteraction([A, B], [1, 2, 3]), engineCommitEpoch: 0 });
+    useGameStore.setState({ viewerInteraction: selectInteraction([A, B], [1, 2, 3]), engineCommitEpoch: 0, takebackSettledCount: 0 });
   });
   afterEach(() => {
     cleanup();
@@ -193,20 +216,65 @@ describe("useSelectionPreview", () => {
     expect(result.current).toBe(false);
   });
 
-  it("drops a confirmable answer when the prompt changes", async () => {
+  it("is disabled on the first render after the prompt changes", async () => {
     const pending = deferredSeam();
-    const { result, rerender } = renderPreview({ interactionId: A, selected: new Set([1]) });
-    await settle();
-    await act(async () => {
-      pending[0].answer(engineAnswer(pending[0].request, true));
-    });
-    expect(result.current).toBe(true);
+    const { result, rerender, renders } = renderPreview({ interactionId: A, selected: new Set([1]) });
+    const from = await reachConfirmable(pending, renders, result);
 
     rerender({ interactionId: B, selected: new Set([1]) });
+    expect(renders[from]).toBe(false);
     await settle();
     expect(pending).toHaveLength(2);
     expect(pending[1].request.interactionId).toBe(B);
     expect(result.current).toBe(false);
+  });
+
+  it("is disabled on the first render after the selection changes", async () => {
+    const pending = deferredSeam();
+    const { result, rerender, renders } = renderPreview({ interactionId: A, selected: new Set([1]) });
+    const from = await reachConfirmable(pending, renders, result);
+
+    rerender({ interactionId: A, selected: new Set() });
+    expect(renders[from]).toBe(false);
+    await settle();
+    expect(result.current).toBe(false);
+  });
+
+  it("is disabled on the first render after the board epoch moves", async () => {
+    const pending = deferredSeam();
+    const { result, renders } = renderPreview({ interactionId: A, selected: new Set([1]) });
+    const from = await reachConfirmable(pending, renders, result);
+
+    act(() => {
+      useGameStore.setState({ engineCommitEpoch: 1 });
+    });
+    expect(renders[from]).toBe(false);
+    await settle();
+    expect(result.current).toBe(false);
+  });
+
+  it("asks the same selection again once a takeback vote has ended", async () => {
+    // The server refuses a preview while a takeback vote is open; the adapter rejects it.
+    previewMock.mockRejectedValueOnce(new Error("takeback vote pending"));
+    const { result, renders } = renderPreview({ interactionId: A, selected: new Set([1]) });
+    await settle();
+    expect(previewMock).toHaveBeenCalledTimes(1);
+    expect(result.current).toBe(false);
+    const pending = deferredSeam();
+    const from = renders.length;
+
+    // The vote is cancelled: no board update and no new card click, only the settled-vote signal.
+    act(() => {
+      useGameStore.setState((s) => ({ takebackSettledCount: s.takebackSettledCount + 1 }));
+    });
+    expect(renders[from]).toBe(false);
+    await settle();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].request.response).toEqual({ type: "select", data: { choiceIds: [choiceFor(1)] } });
+    await act(async () => {
+      pending[0].answer(engineAnswer(pending[0].request, true));
+    });
+    expect(result.current).toBe(true);
   });
 
   it("asks again after an engine commit voided the previous answer", async () => {
