@@ -230,6 +230,16 @@ describe("PlayerHand slim hold patch", () => {
 
     resize(1000);
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    const phoneCard = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[14]}"]`)!;
+    const finger = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1 };
+    fireEvent.pointerUp(phoneCard, finger);
+    fireEvent.click(phoneCard, { detail: 1 });
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
+    fireEvent.pointerDown(phoneCard, finger);
+    fireEvent.pointerUp(phoneCard, finger);
+    fireEvent.click(phoneCard, { detail: 1 });
+    expect(useUiStore.getState().mobileHandOpen).toBe(true);
+    useUiStore.getState().setMobileHandOpen(false);
   });
 
   it("opens no hold from a press still waiting when the layout flips", () => {
