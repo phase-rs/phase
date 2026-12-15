@@ -963,9 +963,8 @@ test("a height-capped command row keeps horizontal clearance when a lift would c
     (el as HTMLElement).style.height = "100%";
   });
   await expect.poll(() => row.evaluate(el => el.hasAttribute("data-rail-padded"))).toBe(true);
-  await commander.scrollIntoViewIfNeeded();
-  await expect(commander).toBeInViewport({ ratio: 0.99 });
   expect((await settledGeometry(page)).railOverlaps).toEqual([]);
+  await expect(commander).toBeInViewport({ ratio: 0.99 });
 });
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {

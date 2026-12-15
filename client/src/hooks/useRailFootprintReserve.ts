@@ -210,6 +210,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         };
         const boxes = measureCards();
         const visible = (card: Footprint) => card.left < card.right && card.top < card.bottom;
+        const visibleHeight = (card: Footprint) => visible(card) ? card.bottom - card.top : 0;
         const crosses = (card: Footprint, part: Footprint) => visible(card) &&
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top;
         const underRail = (card: Footprint) => footprints.some(part => crosses(card, part));
@@ -229,8 +230,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
             // layout, including the organizer gap. A clipped card must not
             // disappear from the collision test just because the row shrank.
             area.style.setProperty("--local-hand-gap", `${needed}px`);
-            const clear = measureCards().every((card, i) => !underRail(card) &&
-              card.bottom - card.top >= boxes[i].bottom - boxes[i].top - 0.5);
+            const clear = measureCards().every((card, i) =>
+              !underRail(card) && visibleHeight(card) >= visibleHeight(boxes[i]) - 0.5);
             if (clear) {
               lifted = true;
               delete row.dataset.railPadded;
