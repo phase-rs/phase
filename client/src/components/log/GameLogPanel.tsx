@@ -21,6 +21,7 @@ import {
 } from "../../viewmodel/logSearch.ts";
 import { LogEntry } from "./LogEntry.tsx";
 import { copyText } from "../../services/copyText";
+import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
 const VIEWS: LogView[] = ["timeline", "details", "diagnostics"];
@@ -255,7 +256,7 @@ export function GameLogPanel() {
             </div>
           </div>
 
-          <div role="group" className="flex gap-1 border-b border-gray-800 px-3 py-1.5" aria-label={t("log.viewLabel")}>
+          <div role="group" className={`flex gap-1 border-b border-gray-800 px-3 py-1.5 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
             {VIEWS.map((candidate) => (
               <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
             ))}

@@ -1326,7 +1326,7 @@ for (const side of [0, 44]) {
 }
 
 // A narrow screen draws the square restore tab, and the open log takes its bottom half.
-for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }]) {
+for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }, { width: 320, height: 700, rootFont: 32 }]) {
   for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
@@ -1339,15 +1339,23 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
       const views = (await log.getByRole("group").first().boundingBox())!;
       expect(tab.drawn.top - 4, "its whole touch area is on the log's view row").toBeGreaterThanOrEqual(views.y);
       expect(tab.drawn.bottom + 4, "from top to bottom").toBeLessThanOrEqual(views.y + views.height + 0.5);
-      const last = (await log.getByRole("button", { name: "Diagnostics", exact: true }).boundingBox())!;
-      expect(tab.area.left, "past the view buttons").toBeGreaterThanOrEqual(last.x + last.width);
+      for (const view of ["Diagnostics", "Details"]) {
+        await log.getByRole("button", { name: view, exact: true }).tap();
+        await expect(log.getByRole("button", { name: view, exact: true })).toHaveAttribute("aria-pressed", "true");
+      }
+      const row = log.getByRole("group").first();
+      // Neither the view buttons nor the entry count lies under the tab's touch area, wrapped or not.
+      for (const part of [...await row.getByRole("button").all(), row.locator("span").last()]) {
+        const at = (await part.boundingBox())!;
+        expect(at.x + at.width <= tab.area.left || at.y >= tab.drawn.bottom + 4 || at.y + at.height <= tab.drawn.top - 4,
+          `${await part.textContent()} is clear of the tab`).toBe(true);
+      }
       expect(tab.reach.w, "the restore tab keeps 44px of width").toBeGreaterThanOrEqual(43);
       expect(tab.tall, "and of height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       const under = await beneath(page);
       expect(under.controls, "no control lies under it").toEqual([]);
       for (const card of under.overlapped) expect(card.point, `card ${card.id} keeps somewhere to take a touch`).not.toBeNull();
-      await log.getByRole("button", { name: "Details", exact: true }).tap();
       const timeline = log.getByRole("button", { name: "Timeline", exact: true });
       await expect(timeline).toHaveAttribute("aria-pressed", "false");
       const box = (await timeline.boundingBox())!;
