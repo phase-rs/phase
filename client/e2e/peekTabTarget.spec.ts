@@ -676,12 +676,18 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       // The engine starts and restores the save before the board shows.
       await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
       const held = page.locator('[data-hand-card][data-object-id="301"]');
-      const mode = page.getByRole("dialog").getByRole("button").filter({ hasText: card.modal ? modeStart(card.modal.mode_descriptions[0]!) : /kick it/i });
+      const mode = card.modal
+        ? page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(card.modal.mode_descriptions[0]!) })
+        : page.getByRole("button", { name: "Choose: You", exact: true });
       // A play the board receives before it settles is dropped, so play again until the prompt is up.
       await expect(async () => {
         if (!await mode.isVisible()) await held.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
         await expect(mode).toBeVisible({ timeout: 3_000 });
       }).toPass({ timeout: 30_000 });
+      if (!card.modal) {
+        await mode.click();
+        await expect(page.getByRole("button", { name: /kick it/i })).toBeVisible();
+      }
       await page.setViewportSize(size);
     },
   } satisfies Scene;
@@ -719,7 +725,7 @@ test.describe("coarse Peek beside three attachments", () => {
       await p.getByRole("button", { name: "3 enchantments on this player", exact: true }).click();
       await expect(p.getByRole("dialog", { name: "You", exact: true })).toBeVisible();
     } });
-    const cards = page.getByRole("dialog").getByRole("img", { name: "Curse of Opulence", exact: true });
+    const cards = page.getByRole("dialog").getByRole("button", { name: /^Curse of Opulence/ });
     await expect(cards).toHaveCount(3);
     const box = (await cards.last().boundingBox())!;
     const peek = await probe(page, PEEK);
