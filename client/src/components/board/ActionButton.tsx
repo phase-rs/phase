@@ -57,6 +57,11 @@ function declarationKey(state: ReturnType<typeof useGameStore.getState>): string
     : null;
 }
 
+function isLiveDeclaration(key: string | null) {
+  const game = useGameStore.getState();
+  return key !== null && game.pendingUndoId === null && key === declarationKey(game) && getCanActForWaitingState();
+}
+
 // The declaration owns the selection, not a particular mount of the rail.
 // Observe the prompt edge even if the rail is absent between two mounts.
 const unsubscribeCombat = useGameStore.subscribe((state, previous) => {
@@ -168,13 +173,14 @@ export function ActionButton() {
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
 
   // Skip-confirm state for No Attacks / No Blocks
-  const [skipArmed, setSkipArmed] = useState<"attackers" | "blockers" | null>(null);
+  const [skipKey, setSkipKey] = useState<string | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Attack target picker visibility (multiplayer)
   const [pickerKey, setPickerKey] = useState<string | null>(null);
   const declaration = useGameStore(declarationKey);
   const decision = mode === "combat-attackers" ? declaration : offer?.key ?? null;
+  const skipArmed = decision !== null && skipKey === decision;
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
@@ -186,12 +192,12 @@ export function ActionButton() {
   // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
   // decision, so the first tap must not carry over to it).
   useEffect(() => {
-    setSkipArmed(null);
+    setSkipKey(null);
     setPickerKey(null);
-    if (skipTimerRef.current) {
-      clearTimeout(skipTimerRef.current);
+    return () => {
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
-    }
+    };
   }, [mode, decision]);
 
   // Local authorization can change without a new engine prompt. Only the
@@ -242,13 +248,14 @@ export function ActionButton() {
   // -- Handlers --
 
   function handleSkipConfirm(skipType: "attackers" | "blockers") {
-    if (skipArmed === skipType) {
+    if (!isLiveDeclaration(decision)) return;
+    if (skipArmed) {
       // Second tap: dispatch
       if (skipTimerRef.current) {
         clearTimeout(skipTimerRef.current);
         skipTimerRef.current = null;
       }
-      setSkipArmed(null);
+      setSkipKey(null);
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
@@ -256,15 +263,16 @@ export function ActionButton() {
       }
     } else {
       // First tap: arm
-      setSkipArmed(skipType);
+      setSkipKey(decision);
       skipTimerRef.current = setTimeout(() => {
-        setSkipArmed(null);
+        setSkipKey(null);
         skipTimerRef.current = null;
       }, 1200);
     }
   }
 
   function handleConfirmAttackers() {
+    if (!isLiveDeclaration(decision)) return;
     if (isMultiTarget) {
       setPickerKey(decision);
       return;
@@ -290,7 +298,7 @@ export function ActionButton() {
 
   function handleTargetPickerConfirm(attacks: [ObjectId, AttackTarget][]) {
     setPickerKey(null);
-    if (!attacks.length || !pickerKey || pickerKey !== declarationKey(useGameStore.getState()) || !getCanActForWaitingState()) return;
+    if (!attacks.length || !isLiveDeclaration(pickerKey)) return;
     dispatchAction({ type: "DeclareAttackers", data: { attacks } });
   }
 
@@ -502,7 +510,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("attackers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed === "attackers"
+                {skipArmed
                   ? t("actionButton.attackWithNoneConfirm")
                   : t("actionButton.attackWithNone")}
               </button>
@@ -556,7 +564,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("blockers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed === "blockers"
+                {skipArmed
                   ? t("actionButton.blockWithNoneConfirm")
                   : t("actionButton.blockWithNone")}
               </button>
