@@ -174,6 +174,13 @@ describe("game column reservations", () => {
       const center = (width - log + piles - 360) / 2;
       expect((p.hand.width + p.fanLeft - p.fanRight) / 2).toBeCloseTo(center);
       expect((p.hand.width + p.barLeft - p.barRight) / 2).toBeCloseTo(center - 4);
+      const smaller = resolveGameLayout({
+        ...inputs(width, height), viewportWidth: width, width: width - log, scale, barHeight: 54 * scale,
+        railScale: 0.939,
+      });
+      expect(smaller.rail.width).toBeLessThan(p.rail.width);
+      expect((smaller.hand.width + smaller.fanLeft - smaller.fanRight) / 2).toBeCloseTo(center);
+      expect((smaller.hand.width + smaller.barLeft - smaller.barRight) / 2).toBeCloseTo(center - 4);
     }
   });
 
