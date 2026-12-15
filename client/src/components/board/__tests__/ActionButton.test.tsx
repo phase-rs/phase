@@ -734,6 +734,31 @@ describe("ActionButton", () => {
     expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
+  it.each(["eligibility", "interaction id"])("drops a selected attacker when %s changes with the rail absent", (change) => {
+    const prompt = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(prompt), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: prompt, viewerInteraction: viewAt("s.1.1"),
+    });
+    const rail = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    rail.unmount();
+    const copy = attackerPrompt();
+    useGameStore.setState({ waitingFor: copy, viewerInteraction: viewAt("s.1.1") });
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+    if (change === "interaction id") {
+      useGameStore.setState({ viewerInteraction: viewAt("s.1.2") });
+    } else {
+      useGameStore.setState({ waitingFor: {
+        type: "DeclareAttackers",
+        data: { player: 0, valid_attacker_ids: [], valid_attack_targets_by_attacker: {} },
+      } });
+    }
+    expect(useUiStore.getState().selectedAttackers).toEqual([]);
+    render(<ActionButton />);
+    expect(screen.queryByRole("button", { name: "Confirm Attackers (1)" })).not.toBeInTheDocument();
+  });
+
   // The engine's own identity for a blocker decision is its interaction id, bound
   // in the same snapshot as the prompt (the server rotates it on an approved
   // takeback). Two byte-equal prompts with different ids are different decisions.
