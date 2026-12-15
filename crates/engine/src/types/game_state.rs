@@ -1387,6 +1387,12 @@ pub struct TriggerSourceContext {
     pub additional_cost_payment_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
+    /// CR 702.174a + CR 400.7d + CR 113.7a: the opponent chosen for the gift
+    /// as the spell was cast, latched with the other cast-payment stamps so a
+    /// permanent's gift trigger still gives the gift after its source leaves.
+    /// The live field is cleared at the battlefield-exit boundary (CR 400.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_recipient: Option<PlayerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
     /// CR 201.5a: the granter stamped on the trigger definition this context was handed with.
@@ -1470,6 +1476,7 @@ impl PartialEq for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope,
@@ -1518,6 +1525,7 @@ impl PartialEq for TriggerSourceContext {
             && kickers_paid == &other.kickers_paid
             && additional_cost_payment_count == &other.additional_cost_payment_count
             && additional_cost_payments == &other.additional_cost_payments
+            && gift_recipient == &other.gift_recipient
             && cast_cost_paid_object == &other.cast_cost_paid_object
             && granting_object == &other.granting_object
             && (crate::types::mana::rendering_strict()
@@ -1573,6 +1581,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
@@ -1649,8 +1658,11 @@ impl std::fmt::Debug for TriggerSourceContext {
                 "additional_cost_payment_count",
                 additional_cost_payment_count,
             )
-            .field("additional_cost_payments", additional_cost_payments)
-            .field("cast_cost_paid_object", cast_cost_paid_object);
+            .field("additional_cost_payments", additional_cost_payments);
+        if gift_recipient.is_some() {
+            debug.field("gift_recipient", gift_recipient);
+        }
+        debug.field("cast_cost_paid_object", cast_cost_paid_object);
         if granting_object.is_some() {
             debug.field("granting_object", granting_object);
         }
@@ -1814,11 +1826,20 @@ pub struct NamedChoiceSource {
     pub prompt: PromptSourceBinding,
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<TriggerSourceContext>,
+    // Keep the private snapshot off the inline WaitingFor / GameState budget.
+    pub context: Option<Box<TriggerSourceContext>>,
     /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
     /// activation, when this prompt chooses the player who receives the mana.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
+}
+
+/// CR 800.4g: only the chooser changes. The seat whose answer the
+/// instruction records is carried by the prompt's `persist_player`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstitutedQualityChoice {
+    pub choice_type: ChoiceType,
+    pub options: Vec<String>,
 }
 
 impl NamedChoiceSource {
@@ -1829,7 +1850,7 @@ impl NamedChoiceSource {
         Self {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
-            context: Some(context),
+            context: Some(Box::new(context)),
             pending_mana_ability: None,
         }
     }
@@ -5002,6 +5023,9 @@ pub struct ReplacementActionScope {
     /// replacement applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, before its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -18405,6 +18429,9 @@ impl ManaRecipientChoiceResume {
         let player = self.pending.player;
         source.pending_mana_ability = Some(Box::new(self.pending));
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             player,
             choice_type: ChoiceType::player(),
@@ -26976,6 +27003,12 @@ pub struct LibraryTopSet {
     pub cards: Vec<ObjectId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NamedChoicePurpose {
+    /// CR 805.6: choose which teammate's outstanding decision comes next.
+    PerPlayerChoiceOrder,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -28338,6 +28371,15 @@ pub enum WaitingFor {
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<NamedChoicePurpose>,
+        /// CR 101.4b: public answers from earlier seats in this instruction.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_quality_choices: Vec<(PlayerId, String)>,
+        /// CR 800.4g: the original quality options parked while the resolving
+        /// spell's controller designates another player to make the choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        substituted_quality: Option<SubstitutedQualityChoice>,
         choice_type: ChoiceType,
         options: Vec<String>,
         /// Exact source authority when this choice needs one. Source-less
@@ -28349,9 +28391,9 @@ pub enum WaitingFor {
         /// PER-PLAYER persistent anchor label — the answer binds
         /// `ChosenAttribute::Label` onto `state.players[persist_player]`
         /// (`chosen_attributes`) instead of onto `source_id`'s object. Set during
-        /// a `player_scope: All` fan-out of a persisting `Effect::Choose` to the
-        /// fanned per-player value (`ability.scoped_player`). `None` preserves the
-        /// object-scoped binding used by Khans Sieges and every other named choice.
+        /// a `player_scope: All` fan-out to the fanned per-player value.
+        /// CR 101.4b: For public color and creature-type choices this seat
+        /// receives the resolution-local answer in addition to source binding.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         persist_player: Option<PlayerId>,
         /// CR 107.1a/b: the free-entry contract for `choice_type`, when its
@@ -30122,8 +30164,9 @@ pub struct PendingLifelinkGain {
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
-/// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
-/// same data takes once the batch is parked or drained.
+/// one simultaneous batch. CR 122.1c + CR 615.12: a shield-counter entry can
+/// carry zero to record a removal owed for unpreventable damage.
+/// `PreventedDamageEntry` is the serialized `Vec` form once the batch is parked or drained.
 pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30134,9 +30177,15 @@ pub struct PreventedDamage {
 
 impl PreventedDamage {
     pub(crate) fn merge(&mut self, other: Self) {
-        self.amount += other.amount;
-        if self.damage_source != other.damage_source {
-            self.damage_source = None;
+        // CR 615.12 + CR 615.13: a removal-only application contributes no
+        // prevented damage, so it cannot change the source of prevented damage.
+        if self.amount == 0 {
+            *self = other;
+        } else if other.amount != 0 {
+            self.amount += other.amount;
+            if self.damage_source != other.damage_source {
+                self.damage_source = None;
+            }
         }
     }
 }
@@ -30305,9 +30354,13 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
-    /// CR 615.12: selected counter removals that still follow this batch's damage.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
+    /// CR 615.5 + CR 615.12: prevention riders that follow this batch's unpreventable damage.
+    #[serde(
+        rename = "unpreventable_counter_riders",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unpreventable_damage_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -34538,6 +34591,14 @@ pub struct HeldBatchRider {
     /// incarnation of the host named by `drain.source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
+    /// CR 700.1 + CR 615.5: coalesce by this shield key and the recipient
+    /// carried by the drain. Source-led applications also retain the source.
+    #[serde(
+        default,
+        rename = "recipient_prevention",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prevention_application: Option<AppliedReplacementKey>,
 }
 
 /// R3-F1: pre-first-declaration snapshot for tax-decline reopen. When a
@@ -41092,12 +41153,15 @@ pub struct PostReplacementDrain {
     /// prevented, latched when it applied (`replacement::replaced_event_amount`): a damage or
     /// life substitution's replaced amount ("that many"), or the damage a prevention actually
     /// prevented, zero included ("for each 1 damage prevented this way"). Dispatch binds it as
-    /// the action's own amount (`quantity::with_replacement_action_scope`), ahead of the die
+    /// the action's own amount (`quantity::with_captured_replacement_action`), ahead of the die
     /// result and the enclosing trigger's amounts; work the action leaves behind a prompt
     /// carries it (`PendingContinuation::replacement_action`). `None` when the replacement owns
     /// no amount.
     #[serde(default)]
     pub event_amount: Option<u32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, which may prevent zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<u32>,
 
     /// CR 109.5: the player "you" names inside this continuation — the
     /// controller of the object whose ability is doing the replacing.
@@ -41260,6 +41324,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
@@ -41277,6 +41342,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
@@ -42341,8 +42407,10 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
-    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    /// CR 615.5 + CR 615.12: combat holds these prevention riders until damage is dealt.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 510.2 + CR 615.5: more than one portion may reach a recipient in this combat batch.
+    pub(crate) combat_may_coalesce_prevention_riders: bool,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.
     pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
@@ -51078,6 +51146,7 @@ impl GameState {
                 kickers_paid: _,
                 additional_cost_payment_count: _,
                 additional_cost_payments: _,
+                gift_recipient: _,
                 cast_cost_paid_object,
                 granting_object,
                 subject_scope: _,
@@ -61451,7 +61520,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,

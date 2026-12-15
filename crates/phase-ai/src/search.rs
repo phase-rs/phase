@@ -730,6 +730,9 @@ fn random_card_predicate_guess(
     use rand::seq::IndexedRandom;
 
     let WaitingFor::NamedChoice {
+        substituted_quality: _,
+        purpose: _,
+        prior_quality_choices: _,
         decision_subject_id: _,
         free_entry: _,
         player,
@@ -6075,6 +6078,64 @@ mod tests {
     use crate::policies::{DecisionKind, PolicyReason, TacticalPolicy};
     use crate::session::SessionCache;
     use crate::test_support::{context_with_plans, default_deck_plan, ramp_deck_plan};
+
+    #[test]
+    fn noncaster_ai_answers_its_own_table_creature_type_choice() {
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut face = fixture.get_face_by_name("Harsh Mercy").unwrap().clone();
+        face.abilities = engine::parser::oracle::parse_oracle_text(
+            face.oracle_text.as_deref().unwrap(),
+            &face.name,
+            &[],
+            &["Sorcery".into()],
+            &[],
+        )
+        .abilities;
+        let spell_db =
+            CardDatabase::from_json_str(&serde_json::json!({ "harsh mercy": face }).to_string())
+                .unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..3)
+                .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let spell = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, &spell_db);
+        let goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Battlefield, &fixture);
+        let elf = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, &fixture);
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Goblin".into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::NamedChoice {
+            player: P1, prior_quality_choices, ..
+        } if prior_quality_choices == &[(P0, String::from("Goblin"))])
+        );
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(326);
+        let action =
+            choose_action(runner.state(), P1, &config, &mut rng).expect("AI seat must act");
+        assert_eq!(
+            action,
+            GameAction::ChooseOption {
+                choice: "Elf".into()
+            }
+        );
+        runner.act(action).unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&goblin].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&elf].zone, Zone::Battlefield);
+    }
 
     const PACT_OF_NEGATION_ORACLE: &str =
         "Counter target spell.\nAt the beginning of your next upkeep, pay {3}{U}{U}. If you don't, you lose the game.";
@@ -15138,6 +15199,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15239,6 +15303,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15278,6 +15345,9 @@ mod tests {
         );
         state.all_card_names = vec!["Forest".to_string(), "Island".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -15299,6 +15369,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = vec!["Forest".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: P0,
@@ -15333,6 +15406,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = Vec::new().into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -19404,6 +19480,9 @@ mod tests {
             Zone::Battlefield,
         );
         guess.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),

@@ -145,13 +145,14 @@ export function slimHandCardTransition(
   active: boolean,
   visited: boolean,
   reduceMotion: boolean | null,
+  speed = 1,
 ): { duration: number; ease?: "easeOut"; layout: { duration: number; delay: number } } {
   if (reduceMotion) return { duration: 0, layout: { duration: 0, delay: 0 } };
-  if (!visited && !active) return { duration: 0.25, layout: { duration: 0.15, delay: 0 } };
+  if (!visited && !active) return { duration: 0.25 * speed, layout: { duration: 0.15 * speed, delay: 0 } };
   return {
-    duration: active ? SLIM_HAND_LIFT_S : SLIM_HAND_SETTLE_S,
+    duration: (active ? SLIM_HAND_LIFT_S : SLIM_HAND_SETTLE_S) * speed,
     ease: "easeOut",
-    layout: { duration: 0.15, delay: 0 },
+    layout: { duration: 0.15 * speed, delay: 0 },
   };
 }
 

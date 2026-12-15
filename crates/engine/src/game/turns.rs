@@ -4135,6 +4135,9 @@ pub(super) fn team_order_prompt(
     choices: impl Iterator<Item = PlayerId>,
 ) -> WaitingFor {
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         player: super::topology::normalize_shared_turn_recipient(state, member),
         choice_type: crate::types::ability::ChoiceType::player(),
         options: choices.map(|seat| seat.0.to_string()).collect(),
@@ -4639,6 +4642,7 @@ fn hand_size_effect(mode: &StaticMode) -> Option<HandSizeEffect<'_>> {
             HandSizeModification::AdjustedBy(n) => HandSizeEffect::Adjustment(*n),
         }),
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack

@@ -90,9 +90,6 @@ const CompanionFanCard = memo(function CompanionFanCard({
   const hovered = slimBar && hover.resting;
   const upright = slimBar && (hovered || dragging);
   const liftedY = Math.min(0, restingY) - arcOffset - 36;
-  const cardTransition = slimBar
-    ? slimHandCardTransition(upright, hover.visited.current, reduceMotion)
-    : { duration: 0.25, layout: { duration: 0.15, delay: 0 } };
   const radiusClass = slimBar ? "hand-fan-radius" : "rounded-lg";
 
   // Both the click and the flick dispatch the GLOBAL `CompanionToHand`; one
@@ -108,6 +105,9 @@ const CompanionFanCard = memo(function CompanionFanCard({
   const carry = useCardCarry(
     restTilt, 0, slimBar && hover.visited.current ? slimHandCardTransition(restTilt === 0, true, false).duration : undefined,
   );
+  const cardTransition = slimBar
+    ? slimHandCardTransition(upright, hover.visited.current, reduceMotion, carry.speed)
+    : { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } };
   const gesture = useCardGesture<HTMLDivElement>({
     source: "companion",
     carry,
@@ -147,6 +147,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
+      data-carry-slot={carry.enabled || undefined}
       layout={carry.enabled}
       initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
       animate={{ opacity: 1, y: fanRaise + (hovered ? liftedY : restingY + arcOffset), rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
