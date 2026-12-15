@@ -11,13 +11,30 @@ interface Sample {
   time: number;
 }
 
+/** A tilted card leaves a corner of its slot bare at the foot. This is how deep,
+ *  as a share of the slot's width: the drop of a 12 degree tilt's bottom corner. */
+const FOOT_CORNER = 0.12;
+
+function inFootCorner(card: Element, x: number, y: number) {
+  const box = card.getBoundingClientRect();
+  return x >= box.left && x <= box.right && y <= box.bottom && y >= box.bottom - box.width * FOOT_CORNER;
+}
+
+/** The card keeping its hover over its bare corner, so no other card takes it. */
+let cornerHolder: Element | null = null;
+
 /** Hover for elements the pointer has to cross to reach something else.
  *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or
  *  stops on the element, and stays true until it leaves. A pointer passing
  *  through, or dragging with a button held, never sets it. `pointing` says a
  *  mouse or pen is over the element, `visited` that one ever was; touch is left
- *  to its own gestures. */
-export function useRestingHover(onRest: (element: Element) => void) {
+ *  to its own gestures.
+ *
+ *  With `onRelease`, a rested element also stays `resting` while the pointer
+ *  sits in the foot corner its tilt leaves bare. Nothing is drawn there, so a
+ *  press reaches whatever shows; `holding` says the leave is deferred, and
+ *  `onRelease` runs when the pointer goes. */
+export function useRestingHover(onRest: (element: Element) => void, onRelease?: () => void) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
   const pointing = useRef(false);
@@ -25,11 +42,16 @@ export function useRestingHover(onRest: (element: Element) => void) {
   const last = useRef<Sample | null>(null);
   const element = useRef<Element | null>(null);
   const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const holding = useRef(false);
+  const unhold = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    window.clearTimeout(timer.current);
+    unhold.current?.();
+  }, []);
 
   const settle = () => {
     window.clearTimeout(timer.current);
-    if (restingRef.current) return;
+    if (restingRef.current || (cornerHolder && cornerHolder !== element.current)) return;
     restingRef.current = true;
     setResting(true);
     if (element.current) onRest(element.current);
@@ -38,6 +60,7 @@ export function useRestingHover(onRest: (element: Element) => void) {
   const track = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
     element.current = event.currentTarget;
+    unhold.current?.();
     pointing.current = true;
     visited.current = true;
     if (restingRef.current) return;
@@ -56,18 +79,47 @@ export function useRestingHover(onRest: (element: Element) => void) {
   // A press is a grab or a click, not a rest: drop the pending one.
   const press = () => window.clearTimeout(timer.current);
 
-  const leave = () => {
-    window.clearTimeout(timer.current);
+  const reset = () => {
     pointing.current = false;
     last.current = null;
     restingRef.current = false;
     setResting(false);
   };
 
+  const hold = (card: Element) => {
+    const move = (event: PointerEvent) => {
+      const onCard = event.target instanceof Node && card.contains(event.target);
+      if (onCard || inFootCorner(card, event.clientX, event.clientY)) return;
+      unhold.current?.();
+      reset();
+      onRelease?.();
+    };
+    window.addEventListener("pointermove", move);
+    cornerHolder = card;
+    holding.current = true;
+    unhold.current = () => {
+      window.removeEventListener("pointermove", move);
+      if (cornerHolder === card) cornerHolder = null;
+      holding.current = false;
+      unhold.current = null;
+    };
+  };
+
+  const leave = (event?: ReactPointerEvent) => {
+    window.clearTimeout(timer.current);
+    const card = element.current;
+    if (event && onRelease && restingRef.current && card && inFootCorner(card, event.clientX, event.clientY)) {
+      hold(card);
+      return;
+    }
+    reset();
+  };
+
   return {
     resting,
     pointing,
     visited,
+    holding,
     handlers: { onPointerEnter: track, onPointerMove: track, onPointerDown: press, onPointerLeave: leave },
   };
 }

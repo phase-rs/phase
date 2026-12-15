@@ -943,8 +943,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   );
 }
 
-/** How far a hover skirt reaches up under its face: the drop of a 12 degree tilt's bottom corner. */
-const HOVER_SKIRT_TUCK = "var(--hand-card-w) * 0.12";
 
 interface HandCardProps {
   objectId: number;
@@ -1121,7 +1119,7 @@ const HandCard = memo(function HandCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  });
+  }, slimBar ? () => onMouseLeave(objectId) : undefined);
   const lifted = slimBar && hover.resting;
 
   // One gesture, owned here: the release decision comes from the pointer, the
@@ -1232,7 +1230,7 @@ const HandCard = memo(function HandCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={isMobile ? undefined : () => onMouseLeave(objectId)}
+      onMouseLeave={isMobile ? undefined : () => { if (!hover.holding.current) onMouseLeave(objectId); }}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
       className={`relative leading-[0] select-none ${
@@ -1258,12 +1256,12 @@ const HandCard = memo(function HandCard({
         },
         onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerLeave(event);
-          hover.handlers.onPointerLeave();
+          hover.handlers.onPointerLeave(event);
         },
       })}
     >
       {lifted && skirt > 0 && (
-        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0" style={{ top: `calc(100% - ${HOVER_SKIRT_TUCK})`, height: `calc(${skirt}px + ${HOVER_SKIRT_TUCK})` }} />
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
       )}
       <CardCarrySurface carry={carry}>
       <motion.div
@@ -1411,7 +1409,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  });
+  }, slimBar ? () => onMouseLeave(objectId) : undefined);
   const lifted = slimBar && hover.resting;
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.
@@ -1488,7 +1486,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={() => onMouseLeave(objectId)}
+      onMouseLeave={() => { if (!hover.holding.current) onMouseLeave(objectId); }}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
         marginLeft,
@@ -1507,11 +1505,11 @@ const ZoneFanCard = memo(function ZoneFanCard({
       }}
       onPointerLeave={(event) => {
         longPressHandlers.onPointerLeave(event);
-        hover.handlers.onPointerLeave();
+        hover.handlers.onPointerLeave(event);
       }}
     >
       {lifted && skirt > 0 && (
-        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0" style={{ top: `calc(100% - ${HOVER_SKIRT_TUCK})`, height: `calc(${skirt}px + ${HOVER_SKIRT_TUCK})` }} />
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
       )}
       <CardCarrySurface carry={carry}>
       <motion.div
