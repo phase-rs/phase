@@ -20,8 +20,8 @@ function inFootCorner(card: Element, x: number, y: number) {
   return x >= box.left && x <= box.right && y <= box.bottom && y >= box.bottom - box.width * FOOT_CORNER;
 }
 
-/** The card keeping its hover over its bare corner, so no other card takes it. */
-let cornerHolder: Element | null = null;
+/** A corner keeps only its own pointer from lifting the card underneath. */
+const cornerHolders = new Map<number, Element>();
 
 /** Hover for elements the pointer has to cross to reach something else.
  *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or
@@ -56,7 +56,7 @@ export function useRestingHover(
 
   const settle = () => {
     window.clearTimeout(timer.current);
-    if (restingRef.current || (cornerHolder && cornerHolder !== element.current)) return;
+    if (restingRef.current) return;
     restingRef.current = true;
     setResting(true);
     if (element.current) onRest(element.current);
@@ -64,12 +64,16 @@ export function useRestingHover(
 
   const track = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch" || (owner.current !== null && event.pointerId !== owner.current)) return;
+    pointing.current = true;
+    visited.current = true;
+    // The underlying card gets pointerenter before the next move. Suppress its
+    // mouse preview too, but leave it free for a different pointer to rest on.
+    const holder = cornerHolders.get(event.pointerId);
+    if (holder && holder !== event.currentTarget) return;
     owner.current = event.pointerId;
     element.current = event.currentTarget;
     const returned = unhold.current !== null;
     unhold.current?.();
-    pointing.current = true;
-    visited.current = true;
     // Anything that closed while the pointer was off the face opens again. Not
     // `onRest`: it measures the element where it rests, and this one is lifted.
     if (returned) corner?.back();
@@ -99,13 +103,13 @@ export function useRestingHover(
     setResting(false);
   };
 
-  const hold = (card: Element) => {
+  const hold = (card: Element, pointerId: number) => {
     unhold.current?.();
     const end = () => {
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerout", gone, true);
       window.removeEventListener("pointercancel", cancel, true);
-      if (cornerHolder === card) cornerHolder = null;
+      if (cornerHolders.get(pointerId) === card) cornerHolders.delete(pointerId);
       holding.current = false;
       unhold.current = null;
     };
@@ -128,12 +132,13 @@ export function useRestingHover(
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerout", gone, true);
     window.addEventListener("pointercancel", cancel, true);
-    cornerHolder = card;
+    cornerHolders.set(pointerId, card);
     holding.current = true;
     unhold.current = end;
   };
 
   const leave = (event: ReactPointerEvent) => {
+    if (owner.current === null && event.pointerType !== "touch") pointing.current = false;
     if (event.pointerId !== owner.current) return;
     window.clearTimeout(timer.current);
     const card = element.current;
@@ -141,7 +146,7 @@ export function useRestingHover(
     if (event.nativeEvent.relatedTarget !== null
       && corner && restingRef.current && card
       && inFootCorner(card, event.clientX, event.clientY)) {
-      hold(card);
+      hold(card, event.pointerId);
       return;
     }
     reset();

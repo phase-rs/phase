@@ -86,6 +86,46 @@ describe("useRestingHover", () => {
     for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
   });
 
+  it.each(["beside", "under"])("lets a pen lift a card %s a mouse-held corner", (position) => {
+    vi.useFakeTimers();
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const pen = { pointerId: 2, pointerType: "pen", buttons: 0 };
+    const release = vi.fn();
+    const lift = vi.fn();
+    const Card = ({ name }: { name: string }) => {
+      const { resting, handlers } = useRestingHover(lift, { release: () => release(name), back: vi.fn() });
+      return <div data-testid={name} data-resting={resting} {...handlers} />;
+    };
+    const view = render(<><Card name="A" /><Card name="B" /></>);
+    const a = view.getByTestId("A");
+    const b = view.getByTestId("B");
+    a.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const dwell = () => act(() => vi.advanceTimersByTime(200));
+    fireEvent.pointerEnter(a, mouse);
+    dwell();
+    const target = position === "under" ? b : document.body;
+    fireEvent.pointerOut(a, { ...mouse, relatedTarget: target, clientX: 4, clientY: 136 });
+    fireEvent.pointerMove(target, { ...mouse, clientX: 4, clientY: 136 });
+    dwell();
+    expect(a.dataset.resting).toBe("true");
+    expect(b.dataset.resting).toBe("false");
+
+    fireEvent.pointerEnter(b, pen);
+    fireEvent.pointerMove(b, { ...pen, clientX: 120, clientY: 80 });
+    dwell();
+    expect(a.dataset.resting).toBe("true");
+    expect(b.dataset.resting).toBe("true");
+    expect(lift).toHaveBeenCalledWith(b);
+    expect(release).not.toHaveBeenCalled();
+
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });
+    expect(release).toHaveBeenCalledExactlyOnceWith("A");
+    expect(a.dataset.resting).toBe("false");
+    expect(b.dataset.resting).toBe("true");
+    fireEvent.pointerLeave(b, { ...pen, relatedTarget: null });
+    expect(b.dataset.resting).toBe("false");
+  });
+
   it("measures once, and lets go of a pen lifted out of range over the bare corner", () => {
     vi.useFakeTimers();
     const onRest = vi.fn();
