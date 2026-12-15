@@ -247,16 +247,10 @@ export function DialogHost({ children }: { children: ReactNode }) {
         {children}
       </motion.div>
       {showPeekTab ? (
-        // The portal is outside the board column. Supply the space above
-        // the stacked log so the side tab can yield to the menu at any zoom.
-        <div className={logOpen && !isNarrow
-          ? `pointer-events-none fixed inset-x-0 top-0 ${GAME_Z_LAYER.floatingOverlay} [container:restore-board/size] h-[calc(50dvh_-_env(safe-area-inset-top,0px)_-_var(--game-top-overlay-offset,0px))] lg:contents`
-          : "contents"}>
-          <PeekRestoreTab
-            direction={isNarrow ? "bottom" : "right"}
-            onClick={() => setPeeked(false)}
-          />
-        </div>
+        <PeekRestoreTab
+          direction={isNarrow ? "bottom" : "right"}
+          onClick={() => setPeeked(false)}
+        />
       ) : null}
     </DialogPeekCtx.Provider>
   );
@@ -270,6 +264,7 @@ export function PeekRestoreTab({
   onClick: () => void;
 }) {
   const { t } = useTranslation("game");
+  const logOpen = useUiStore((s) => s.logPanelOpen);
   // Inset by `right-3` / `bottom-3` so all four borders render fully —
   // flush-to-edge positioning clips the outer border on some browsers
   // (especially with non-zero safe-area insets).
@@ -280,7 +275,7 @@ export function PeekRestoreTab({
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
 
-  return (
+  const tab = (
     <motion.button
       type="button"
       data-peek-restore=""
@@ -320,6 +315,15 @@ export function PeekRestoreTab({
         />
       </svg>
     </motion.button>
+  );
+  // Both DialogHost and MulliganPanel render outside the board column.
+  // Supply the space above the stacked log for the beside-menu fallback.
+  return (
+    <div className={logOpen && direction === "right"
+      ? `pointer-events-none fixed inset-x-0 top-0 ${GAME_Z_LAYER.floatingOverlay} [container:restore-board/size] h-[calc(50dvh_-_env(safe-area-inset-top,0px)_-_var(--game-top-overlay-offset,0px))] lg:contents`
+      : "contents"}>
+      {tab}
+    </div>
   );
 }
 

@@ -194,6 +194,6 @@ export const PEEK_RESTORE_TAB = [
  * the tab stands beside the button, at the column's bottom. `[data-peek-tab]` outranks the log-open
  * `top` above. */
 export const PEEK_RESTORE_BESIDE_MENU = [
-  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:5.74rem)]:left-[calc(3rem_+_2px_+_env(safe-area-inset-left,0px))]!",
-  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:5.74rem)]:top-[max(env(safe-area-inset-top,0px),100%_-_2.75rem)]!",
+  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:calc(3rem_+_44px))]:left-[calc(3rem_+_2px_+_env(safe-area-inset-left,0px))]!",
+  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:calc(3rem_+_44px))]:top-[max(env(safe-area-inset-top,0px),100%_-_44px)]!",
 ].join(" ");
