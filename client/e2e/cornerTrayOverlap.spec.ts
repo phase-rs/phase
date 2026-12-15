@@ -923,6 +923,29 @@ test("scrolling a rail in a fixed pane releases and restores the rows' clearance
   for (let i = 2; i < parts.length; i += 4) expect(parts[i]).toBeGreaterThanOrEqual(Math.floor(edge));
 });
 
+test("the local commander stays at its edge across a resize when the hand gap clears the docked rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
+  await expect(commander).toBeVisible();
+  const read = () => commander.evaluate(card => {
+    const box = card.getBoundingClientRect();
+    return { right: innerWidth - box.right, top: box.top };
+  });
+  let home;
+  for (const width of [1366, 1121, 1119, 1046, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
+    const layout = await settledGeometry(page);
+    expect(layout.railOverlaps).toEqual([]);
+    const box = await read();
+    home ??= box;
+    expect(box.right, `commander inset at ${width}`).toBeCloseTo(home.right, 0);
+    if (width === 1366) expect(box.top).toBeCloseTo(home.top, 0);
+    await page.waitForTimeout(500);
+    expect(await read()).toEqual(box);
+  }
+});
+
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   // The resting fan lifts this row above the default rail. Enlarge the
