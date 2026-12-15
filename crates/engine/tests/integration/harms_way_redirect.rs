@@ -4719,19 +4719,22 @@ mod finite_allocation {
         }
     }
 
+    fn daughter_of_autumn(s: &mut GameScenario, player: PlayerId) -> ObjectId {
+        s.add_creature_from_oracle(
+            player,
+            "Daughter of Autumn",
+            2,
+            4,
+            "{W}: The next 1 damage that would be dealt to target white creature this turn is dealt to Daughter of Autumn instead.",
+        )
+        .id()
+    }
+
     #[test]
     fn daughter_of_autumn_receives_the_protected_angels_point_before_harms_way() {
         let mut s = board(2);
         let [protected, other] = angels(&mut s);
-        let daughter = s
-            .add_creature_from_oracle(
-                P1,
-                "Daughter of Autumn",
-                2,
-                4,
-                "{W}: The next 1 damage that would be dealt to target white creature this turn is dealt to Daughter of Autumn instead.",
-            )
-            .id();
+        let daughter = daughter_of_autumn(&mut s, P1);
         let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
         let [way] = shields(&mut s);
         let mut r = s.build();
@@ -6019,12 +6022,17 @@ mod finite_allocation {
         assert_eq!([a, b].map(|id| damage_marked(&live, id)), [0, 0]);
     }
 
-    fn trample_board(players: u8, blocker: &str) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+    fn combat_board(players: u8) -> GameScenario {
         let mut s = GameScenario::new_n_player(players, 42);
         s.at_phase(Phase::End);
         for seat in 0..players {
             s.with_library_top(PlayerId(seat), &["Plains"; 4]);
         }
+        s
+    }
+
+    fn trample_board(players: u8, blocker: &str) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+        let mut s = combat_board(players);
         let attacker = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);
         let blocker = card(&mut s, P0, blocker, Zone::Battlefield);
         let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
@@ -6053,6 +6061,13 @@ mod finite_allocation {
         attackers: [ObjectId; N],
         blocks: &[(ObjectId, ObjectId)],
     ) -> GameRunner {
+        let mut r = declare_attacks(s, attackers);
+        finish_blocks(&mut r, blocks);
+        r
+    }
+
+    // CR 508.1 + CR 508.2: Leave priority open after P1 attacks P0.
+    fn declare_attacks<const N: usize>(s: GameScenario, attackers: [ObjectId; N]) -> GameRunner {
         let mut r = s.build();
         r.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(r.state().active_player, P1);
@@ -6067,6 +6082,11 @@ mod finite_allocation {
             r.state().waiting_for,
             WaitingFor::Priority { player: P1 }
         ));
+        r
+    }
+
+    // CR 117.4 + CR 509.1a + CR 509.2: Pass into blocks and return priority to P1.
+    fn finish_blocks(r: &mut GameRunner, blocks: &[(ObjectId, ObjectId)]) {
         for _ in 0..r.state().players.len() {
             r.act(GameAction::PassPriority).unwrap();
         }
@@ -6083,7 +6103,6 @@ mod finite_allocation {
             r.state().waiting_for,
             WaitingFor::Priority { player: P1 }
         ));
-        r
     }
 
     // CR 601.2c + CR 608.2b + CR 609.7a + CR 400.7. Bind the cast destination
@@ -6352,6 +6371,98 @@ mod finite_allocation {
                 assert_eq!(damage_marked(r, blocker), n);
             }
         }
+    }
+
+    #[test]
+    fn daughter_of_autumn_redirects_do_not_follow_her_through_cloudshift() {
+        let mut s = combat_board(2);
+        let mastodon = card(&mut s, P1, "Siege Mastodon", Zone::Battlefield);
+        let daughter = daughter_of_autumn(&mut s, P0);
+        // Keep both target choices explicit by providing a second legal option.
+        card(&mut s, P0, "Serra Angel", Zone::Battlefield);
+        let cloudshift = card(&mut s, P0, "Cloudshift", Zone::Hand);
+        for _ in 0..3 {
+            s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        }
+        let mut r = declare_attacks(s, [mastodon]);
+        pass_to_redirect_seat(&mut r, P0);
+        let original = ObjectIncarnationRef::of(daughter, r.state().objects[&daughter].incarnation);
+
+        // CR 117.3c + CR 405.2: P0 retains priority to put Cloudshift between
+        // two activations of the same Daughter, both targeting Mastodon.
+        announce_activation(&mut r, daughter, mastodon);
+        assert_eq!(r.state().stack.len(), 1);
+        let first = r.state().stack[0].id;
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        r.cast(cloudshift).target_object(daughter).commit();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        announce_activation(&mut r, daughter, mastodon);
+        let stack = &r.state().stack;
+        assert_eq!(stack.len(), 3);
+        assert_eq!(stack[1].source_id, cloudshift);
+        for entry in [&stack[0], &stack[2]] {
+            let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+                panic!("expected Daughter's activation");
+            };
+            assert_eq!(entry.source_id, daughter);
+            assert_eq!(ability.source_incarnation, Some(original.incarnation));
+            assert_eq!(ability.targets, [Object(mastodon)]);
+        }
+
+        // CR 117.4 + CR 201.5: The top activation binds the original Daughter.
+        resolve_top(&mut r);
+        assert_eq!(r.state().stack.len(), 2);
+        assert_eq!(r.state().stack[1].source_id, cloudshift);
+        let shields = &r.state().objects[&mastodon].replacement_definitions;
+        assert_eq!(shields.len(), 1);
+        assert_eq!(shields[0].redirect_destination, Some(original));
+
+        // CR 400.7 + CR 113.7a: Cloudshift returns a new permanent while
+        // the first activation remains on the stack with its original source.
+        resolve_top(&mut r);
+        assert_eq!(r.state().objects[&cloudshift].zone, Zone::Graveyard);
+        let returned = &r.state().objects[&daughter];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert_eq!(returned.controller, P0);
+        assert_ne!(returned.incarnation, original.incarnation);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].id, first);
+        assert_eq!(
+            r.state().stack[0].ability().unwrap().source_ref(r.state()),
+            Some(original)
+        );
+        resolve_top(&mut r);
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        let shields = &r.state().objects[&mastodon].replacement_definitions;
+        assert_eq!(shields.len(), 2);
+        for shield in shields.as_slice() {
+            assert_eq!(shield.redirect_destination, Some(original));
+        }
+
+        // CR 509.1a + CR 614.9 + CR 510.2: The returned Daughter can block,
+        // but neither redirect can send her the damage she deals to Mastodon.
+        finish_blocks(&mut r, &[(daughter, mastodon)]);
+        let mut events = r.act(GameAction::PassPriority).unwrap().events;
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        combat_done(&r, mastodon, daughter, [20, 20], Some(3), 2);
+        combat_hits(
+            &events,
+            &[
+                (mastodon, Object(daughter), 3),
+                (daughter, Object(mastodon), 2),
+            ],
+            None,
+        );
     }
 
     // CR 510.2 + CR 614.9. Harm's Way ruling 5 leaves all three splits to P0.
