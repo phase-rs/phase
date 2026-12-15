@@ -192,7 +192,7 @@ describe("game column reservations", () => {
     "matches main's `--game-player-row-height` fan anchor at %i × %i (index.css:405)",
     (width, height) => {
       const plan = resolveGameLayout(inputs(width, height));
-      expect(plan.fanAnchor).toBe(Math.ceil(Math.min(height * 0.18, 150 * 1)));
+      expect(plan.fanAnchor).toBe(Math.min(height * 0.18, 150));
     },
   );
 

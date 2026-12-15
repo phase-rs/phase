@@ -1986,7 +1986,7 @@ function GamePageContent({
           <span aria-hidden data-hand-reference="" className="invisible pointer-events-none absolute bottom-0 h-[var(--hand-card-h)]" />
           <div
             className={`absolute inset-x-0 ${isMobile && !cardCarried ? "overflow-clip" : ""}`}
-            style={{ bottom: plan.fanLift, height: slimBar ? "var(--game-player-row-height)" : plan.fanAnchor }}
+            style={{ bottom: plan.fanLift, height: plan.fanAnchor }}
           >
             <div
               className="flex items-end justify-center"

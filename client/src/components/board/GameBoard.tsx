@@ -291,8 +291,10 @@ export const GameBoard = memo(function GameBoard({
     <BoardInteractionContext.Provider value={boardInteractionState}>
       <div data-tap-through data-battlefield-clip={bounds ? "" : undefined}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}
+        // Extend the clip into the existing header without changing the
+        // content box. A clip-path here would also cut a fixed carried card.
         style={bounds && is1v1 && !isMobile ? {
-          overflow: "visible", clipPath: `inset(-${bounds.y}px 0 0)`, "--hud-headroom": `${bounds.y}px`,
+          marginTop: -bounds.y, paddingTop: bounds.y, "--hud-headroom": `${bounds.y}px`,
         } as React.CSSProperties : undefined}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />

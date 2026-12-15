@@ -796,6 +796,7 @@ test("1366x1024 with the log open: moving support leaves the enlarged rail in it
   await openLog(page);
   const rail = page.locator("[data-flex-zone='actionRail']");
   await expect(rail).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await geometry(page)).actionHandOverlaps).toEqual([]);
   await page.keyboard.press("Control+Shift+L");
   const ownArea = page.getByTestId("player-area-0");
   const painted = () => rail.evaluate((element) => {
@@ -845,10 +846,22 @@ test("only the visible part of a scrolling local row reserves rail clearance", a
   const row = page.locator("[data-rail-yield]:has([data-seat-rows-scroller])");
   const viewport = row.locator("[data-seat-rows-scroller]");
   await expect(viewport).toBeVisible();
-  // Add travel after the last card without changing the rail or the row's height.
-  await viewport.evaluate((el) => { (el.firstElementChild as HTMLElement).style.paddingBottom = "160px"; });
+  // Give the last card enough travel to leave even the tallest available
+  // middle row. Fix the viewport first so the spacer itself cannot grow it.
+  await viewport.evaluate((el) => {
+    const height = el.clientHeight;
+    (el as HTMLElement).style.maxHeight = `${height}px`;
+    (el.firstElementChild as HTMLElement).style.paddingBottom = `${height + 20}px`;
+  });
   for (const visible of [true, false, true]) {
     await viewport.evaluate((el, show) => { el.scrollTop = show ? 0 : el.scrollHeight; }, visible);
+    await expect.poll(() => viewport.evaluate(el => {
+      const band = el.getBoundingClientRect();
+      return Array.from(el.querySelectorAll("[data-permanent-card]")).some(card => {
+        const box = card.getBoundingClientRect();
+        return box.top < band.bottom && box.bottom > band.top;
+      });
+    })).toBe(visible);
     await expect.poll(() => row.evaluate((el) => el.hasAttribute("data-rail-padded"))).toBe(visible);
     const layout = await settledGeometry(page);
     expect(layout.railOverlaps).toEqual([]);
@@ -1227,6 +1240,14 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
     const widths = await opponentFaceWidths(page);
     expect(widths).toHaveLength(10);
     expect(Math.min(...widths)).toBeGreaterThanOrEqual(44);
+    const leaders = page.locator("[data-split-seats] [data-command-dock] [data-object-id]");
+    await expect(leaders).toHaveCount(5);
+    for (const leader of await leaders.all()) {
+      await leader.scrollIntoViewIfNeeded();
+      await expect(leader).toBeInViewport({ ratio: 0.99 });
+      const box = (await leader.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
   });
 });
 

@@ -144,8 +144,8 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // opposite direction would let the fan re-inflate the space it is given, the
   // bug this replaces). `bar`'s own reservation lives in `handFloor` below, not
   // here, matching main's separate `--player-bar-clearance`.
-  const fanAnchor = Math.ceil(portrait ? Math.min(viewportHeight * 0.24, 190)
-    : Math.min(viewportHeight * 0.18, 150 * scale));
+  const fanAnchor = portrait ? Math.ceil(Math.min(viewportHeight * 0.24, 190))
+    : Math.min(viewportHeight * 0.18, 150 * scale);
   // Match the slim bar's resting reveal. Only the origin moves; the
   // measured card cannot increase the height used to size itself.
   // The bar slot can be taller than its visible 54px plate when controls
