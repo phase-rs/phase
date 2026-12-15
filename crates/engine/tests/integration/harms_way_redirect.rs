@@ -3697,6 +3697,46 @@ mod finite_allocation {
         assert_eq!(placements, [(protected, CounterType::Plus1Plus1, 3, P0)]);
     }
 
+    // CR 700.1 + CR 616.1f + CR 615.5 + CR 614.16: after the redirect,
+    // Vigor prevents one hit on B. Scales modifies one placement of three.
+    #[test]
+    fn vigor_places_counters_once_for_converging_staticaster_damage() {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let ids = [(); 3].map(|_| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let [a, b, c] = ids;
+        card(&mut s, P1, "Vigor", Zone::Battlefield);
+        card(&mut s, P1, "Hardened Scales", Zone::Battlefield);
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        activate(&mut r, source, a);
+        protect(&mut r, way, Object(b), source);
+        let mut events = paused(&mut r, source, &ids, &[2]);
+        let index = redirect(r.state(), Object(b));
+        events.extend(order(&mut r, index));
+        r = reload_redirect(&r);
+        original_rows(r.state(), Object(b), source, &ids, 1);
+        events.extend(allocate(&mut r, Object(b), |row| {
+            u32::from(row.recipient == Object(a) || row.recipient == Object(c))
+        }));
+        settled(&r, &events, source, &[]);
+        prevention_done(&r, &events, source, &[(Object(b), 3)]);
+        assert_eq!(counters(&r, b), 4);
+        let placements: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type: CounterType::Plus1Plus1,
+                    count,
+                    ..
+                } => Some((*object_id, *count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placements, [(b, 4)]);
+    }
+
     // CR 608.2f + CR 614.9 + CR 616.1f. P1 redirects A's and C's points
     // before Torbran applies. Under CR 700.1 + CR 614.5, Staticaster now deals
     // three to B in one event, so Torbran adds two only once.

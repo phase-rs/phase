@@ -3274,7 +3274,37 @@ fn shield_has_per_event_execute_followup(state: &GameState, rid: ReplacementId) 
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.is_some_and(|r| r.execute.is_some() && r.runtime_execute.is_none())
+    repl.is_some_and(has_per_event_execute_followup)
+}
+
+fn has_per_event_execute_followup(def: &ReplacementDefinition) -> bool {
+    def.execute.is_some() && def.runtime_execute.is_none()
+}
+
+/// CR 615.5 + CR 700.1: only a follow-up that measures the prevented
+/// amount needs the joint total. Fixed actions keep their event timing.
+fn measures_prevented_amount(action: &AbilityDefinition) -> bool {
+    let reads_amount = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| matches!(qty, QuantityRef::EventContextAmount))
+    };
+    let mut found = false;
+    action
+        .effect
+        .for_each_quantity_expr(&mut |expr| found |= reads_amount(expr));
+    found
+        || action.repeat_for.as_ref().is_some_and(reads_amount)
+        || action
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.any_quantity_expr(&reads_amount))
+        || action
+            .sub_ability
+            .as_deref()
+            .is_some_and(measures_prevented_amount)
+        || action
+            .else_ability
+            .as_deref()
+            .is_some_and(measures_prevented_amount)
 }
 
 /// CR 615.5: Unshared `Next` and `AllBut` shields stash their rider per event and drain it
@@ -7393,8 +7423,8 @@ fn shield_prevention_amount(amount: PreventionAmount, incoming: u64) -> u64 {
     }
 }
 
-/// CR 700.1 + CR 616.1f: each static amount change is one ordering
-/// choice per source and recipient, including a double or triple.
+/// CR 700.1 + CR 616.1f + CR 615.5: each static amount change and each
+/// per-event prevention follow-up sees one hit per source and recipient.
 fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
     def.event == ReplacementEvent::DamageDone
         && !def.is_consumed
@@ -7402,15 +7432,24 @@ fn joint_damage_definition(def: &ReplacementDefinition) -> bool {
         && !replacement_definition_spends_shared_capacity(def)
         && match (&def.damage_modification, def.shield_kind) {
             (Some(_), _) => true,
-            (
-                None,
-                ShieldKind::Prevention {
-                    amount: amount @ PreventionAmount::AllBut(_),
-                },
-            ) => matches!(
-                prevention_shield_route_for_def(def, amount),
-                PreventionShieldRoute::Prevent
-            ),
+            (None, ShieldKind::Prevention { amount }) => {
+                let needs_total = match amount {
+                    PreventionAmount::All => {
+                        has_per_event_execute_followup(def)
+                            && def
+                                .execute
+                                .as_deref()
+                                .is_some_and(measures_prevented_amount)
+                    }
+                    PreventionAmount::AllBut(_) => true,
+                    PreventionAmount::Next(_) => false,
+                };
+                needs_total
+                    && matches!(
+                        prevention_shield_route_for_def(def, amount),
+                        PreventionShieldRoute::Prevent
+                    )
+            }
             _ => false,
         }
 }
@@ -8478,7 +8517,7 @@ pub(crate) fn commit_group_prevention(
     };
     *amount = u32::try_from(incoming).unwrap_or(u32::MAX);
     let key = AppliedReplacementKey::for_event(&proposal, rid);
-    apply_replacement_with(
+    let result = apply_replacement_with(
         state,
         proposal,
         rid,
@@ -8496,13 +8535,20 @@ pub(crate) fn commit_group_prevention(
             {
                 state.last_effect_count = Some(u32_to_i32_saturating(prevented));
             }
+            // CR 615.5: full prevention binds the original dealer and
+            // recipient to the follow-up, just as for an unsplit hit.
+            if prevented > 0 && outgoing == 0 {
+                return ApplyResult::Prevented;
+            }
             if let ProposedEvent::Damage { amount, .. } = &mut event {
                 *amount = u32::try_from(outgoing).unwrap_or(u32::MAX);
             }
             ApplyResult::Modified(event)
         },
-    )
-    .map_err(|_| invalid_damage_operation())?;
+    );
+    if !matches!(result, Ok(_) | Err(ApplyResult::Prevented)) {
+        return Err(invalid_damage_operation());
+    }
     for (index, key, amount, depth) in staged {
         let leg = &mut legs[index];
         leg.applied.push(key);
