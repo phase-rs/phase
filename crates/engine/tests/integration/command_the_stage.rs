@@ -3,6 +3,8 @@
 //! siblings (Martial Coup), and Class B turn-windowed damage-history conditions
 //! (`TurnWindow::LastTurn` + `GameState::damage_dealt_last_turn`).
 //!
+//! CR 102.3: In multiplayer team games (Two-Headed Giant), teammates are not
+//! opponents; only players on opposing teams satisfy opponent predicates.
 //! CR 111.1 + CR 111.3 + CR 111.4: creating tokens with defined characteristics.
 //! CR 113.6m: graveyard-returning triggers function only from the graveyard.
 //! CR 120.1 + CR 120.2a + CR 120.2b + CR 120.3: combat vs. noncombat damage and
@@ -23,9 +25,12 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{Effect, FilterProp, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -34,6 +39,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 /// Verbatim Scryfall Oracle text for Command the Stage (`FRA #77`, `{2}{R}` Sorcery).
 const COMMAND_THE_STAGE_ORACLE: &str = "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.";
@@ -41,6 +47,9 @@ const COMMAND_THE_STAGE_ORACLE: &str = "Create a 2/2 colorless Wizard Soldier cr
 /// Verbatim Scryfall Oracle text for Martial Coup (`FRC #28`, `{X}{W}{W}` Sorcery).
 const MARTIAL_COUP_ORACLE: &str =
     "Create X 1/1 white Soldier creature tokens. If X is 5 or more, destroy all other creatures.";
+
+/// Verbatim Scryfall Oracle text for Abyssal Harvester (`FDN #54`, `{1}{B}{B}` Creature).
+const ABYSSAL_HARVESTER_ORACLE: &str = "{T}: Exile target creature card from a graveyard that was put there this turn. Create a token that's a copy of it, except it's a Nightmare in addition to its other types. Then exile all other Nightmare tokens you control.";
 
 /// Verbatim Scryfall Oracle text for Shock (`{R}` Instant).
 const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
@@ -315,6 +324,38 @@ fn martial_coup_x5_spares_created_soldiers_and_destroys_preexisting_soldier_toke
         .expect("seeded Soldier token exists")
         .is_token = true;
 
+    // Pin the actual cast spell's DestroyAll filter so reverting the parser
+    // rewrite fails this integration test (the base DestroyAll resolver also
+    // carries a resolution-event fallback for `FilterProp::Another`).
+    let destroy_step = runner.state().objects[&spell]
+        .abilities
+        .first()
+        .and_then(|ab| ab.sub_ability.as_deref())
+        .expect("Martial Coup cast must chain a DestroyAll sub-ability after Token");
+    let Effect::DestroyAll {
+        target: TargetFilter::Typed(destroy_typed),
+        ..
+    } = destroy_step.effect.as_ref()
+    else {
+        panic!(
+            "expected Typed DestroyAll sub-ability on cast Martial Coup, got {:?}",
+            destroy_step.effect
+        );
+    };
+    let expected_distinct = FilterProp::DistinctFrom {
+        reference: Box::new(TargetFilter::LastCreated),
+    };
+    assert!(
+        destroy_typed.properties.contains(&expected_distinct),
+        "cast Martial Coup DestroyAll must carry DistinctFrom {{ LastCreated }}, got {:?}",
+        destroy_typed.properties
+    );
+    assert!(
+        !destroy_typed.properties.contains(&FilterProp::Another),
+        "cast Martial Coup DestroyAll must not retain FilterProp::Another, got {:?}",
+        destroy_typed.properties
+    );
+
     let outcome = runner.cast(spell).x(5).resolve();
 
     assert!(runner.state().stack.is_empty());
@@ -324,17 +365,34 @@ fn martial_coup_x5_spares_created_soldiers_and_destroys_preexisting_soldier_toke
         outcome.final_waiting_for()
     );
 
-    // Positive reach-guard: DestroyAll ran and destroyed both pre-existing creatures.
+    // CR 701.8a: Prove both victims were destroyed (not exiled or bounced) —
+    // check destruction events for both and graveyard destination for the card
+    // (the token ceases to exist in the graveyard under CR 704.5d).
+    assert!(
+        outcome.events().iter().any(|e| matches!(
+            e,
+            GameEvent::CreatureDestroyed { object_id, .. } if *object_id == preexisting_soldier_token
+        )),
+        "pre-existing P0 Soldier token must emit CreatureDestroyed on Martial Coup X=5"
+    );
+    assert!(
+        outcome.events().iter().any(|e| matches!(
+            e,
+            GameEvent::CreatureDestroyed { object_id, .. } if *object_id == opp_bears
+        )),
+        "opponent's Grizzly Bears must emit CreatureDestroyed on Martial Coup X=5"
+    );
     assert!(
         !runner
             .state()
             .battlefield
             .contains(&preexisting_soldier_token),
-        "pre-existing P0 Soldier token must be destroyed by Martial Coup X=5"
+        "pre-existing P0 Soldier token must leave the battlefield on Martial Coup X=5"
     );
-    assert!(
-        !runner.state().battlefield.contains(&opp_bears),
-        "opponent's Grizzly Bears must be destroyed by Martial Coup X=5"
+    assert_eq!(
+        runner.state().objects[&opp_bears].zone,
+        Zone::Graveyard,
+        "CR 701.8a: opponent's Grizzly Bears must be in P1's graveyard after destruction"
     );
 
     // Newly created 5 1/1 white Soldier tokens must survive.
@@ -455,6 +513,11 @@ fn advance_to_next_upkeep(runner: &mut GameRunner, expected_active: PlayerId) {
             WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
                 assignments: vec![],
             },
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                }
+            }
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             ref other => panic!("unexpected prompt while advancing to upkeep: {other:?}"),
         };
@@ -502,6 +565,11 @@ fn advance_to_phase(runner: &mut GameRunner, target_phase: Phase) {
             WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
                 assignments: vec![],
             },
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                GameAction::ChooseDrawStepPlayer {
+                    player: candidates[0],
+                }
+            }
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             ref other => panic!("unexpected prompt advancing to {target_phase:?}: {other:?}"),
         };
@@ -1099,4 +1167,233 @@ fn command_the_stage_full_card_cast_graveyard_upkeep_return_and_recast_lifecycle
     cast_2.assert_counters(preexisting_wizard, CounterType::Plus1Plus1, 2);
     cast_2.assert_counters(cadet_1, CounterType::Plus1Plus1, 1);
     cast_2.assert_counters(cadet_2, CounterType::Plus1Plus1, 0);
+}
+
+/// CR 608.2c + CR 111.1 + CR 707.2 (CopyTokenOf -> ChangeZoneAll Exile):
+/// Activating Abyssal Harvester twice through the production pipeline on
+/// creature cards put into a graveyard that turn leaves the newly created
+/// Nightmare token on the battlefield while exiling the older Nightmare token.
+/// Unlike DestroyAll, ChangeZoneAll has no `FilterProp::Another` fallback for
+/// created tokens, so reverting the `DistinctFrom { LastCreated }` rewrite
+/// causes the second activation to exile its own newly created Nightmare too.
+#[test]
+fn abyssal_harvester_second_activation_keeps_new_nightmare_and_exiles_older_nightmare() {
+    let mut scenario = scenario_with_libraries(2);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::Red);
+
+    let harvester = scenario
+        .add_creature_from_oracle(P0, "Abyssal Harvester", 2, 3, ABYSSAL_HARVESTER_ORACLE)
+        .with_subtypes(vec!["Demon", "Warlock"])
+        .id();
+    let shock_1 = add_shock(&mut scenario, P0);
+    let shock_2 = add_shock(&mut scenario, P0);
+    let bears_1 = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let bears_2 = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+
+    let mut runner = scenario.build();
+
+    // Turn 1: Kill Grizzly Bears with Shock so it entered a graveyard this turn,
+    // then activate Abyssal Harvester targeting it.
+    runner.cast(shock_1).target_object(bears_1).resolve();
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&bears_1].zone,
+        Zone::Graveyard,
+        "REACH: Grizzly Bears must be in graveyard this turn before Harvester activation #1"
+    );
+
+    let act_1 = runner
+        .activate(harvester, 0)
+        .target_object(bears_1)
+        .resolve();
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&bears_1].zone,
+        Zone::Exile,
+        "Abyssal Harvester activation #1 must exile Grizzly Bears from the graveyard"
+    );
+    let nightmares_after_1: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            runner.state().objects.get(id).is_some_and(|obj| {
+                obj.is_token
+                    && obj.controller == P0
+                    && obj
+                        .card_types
+                        .subtypes
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case("Nightmare"))
+            })
+        })
+        .collect();
+    assert_eq!(
+        nightmares_after_1.len(),
+        1,
+        "activation #1 must leave exactly 1 Nightmare copy token on P0's battlefield, events={:?}",
+        act_1.events()
+    );
+    let nightmare_1 = nightmares_after_1[0];
+    assert_eq!(runner.state().objects[&nightmare_1].name, "Grizzly Bears");
+
+    // Advance to P0's next turn (Turn 3 PreCombatMain) so Harvester untaps cleanly.
+    advance_to_next_upkeep(&mut runner, P1);
+    assert_idle(&runner);
+    advance_to_next_upkeep(&mut runner, P0);
+    assert_idle(&runner);
+    advance_to_phase(&mut runner, Phase::PreCombatMain);
+    assert!(
+        !runner.state().objects[&harvester].tapped,
+        "REACH: Abyssal Harvester must untap on P0's Turn 3"
+    );
+
+    // Turn 3: Kill Runeclaw Bear with Shock so it entered a graveyard this turn,
+    // then activate Abyssal Harvester a second time targeting it.
+    runner.cast(shock_2).target_object(bears_2).resolve();
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&bears_2].zone,
+        Zone::Graveyard,
+        "REACH: Runeclaw Bear must be in graveyard this turn before Harvester activation #2"
+    );
+
+    let act_2 = runner
+        .activate(harvester, 0)
+        .target_object(bears_2)
+        .resolve();
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&bears_2].zone,
+        Zone::Exile,
+        "Abyssal Harvester activation #2 must exile Runeclaw Bear from the graveyard"
+    );
+
+    // The older Nightmare token must be exiled (verified via ZoneChanged -> Exile
+    // event and battlefield removal), while the newly created Nightmare copy of
+    // Runeclaw Bear must survive on P0's battlefield.
+    assert!(
+        act_2.events().iter().any(|e| matches!(
+            e,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Exile,
+                ..
+            } if *object_id == nightmare_1
+        )),
+        "activation #2 must exile the older Nightmare token (nightmare_1={nightmare_1:?}), events={:?}",
+        act_2.events()
+    );
+    assert!(
+        !runner.state().battlefield.contains(&nightmare_1),
+        "older Nightmare token must no longer be on the battlefield"
+    );
+    let nightmares_after_2: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            runner.state().objects.get(id).is_some_and(|obj| {
+                obj.is_token
+                    && obj.controller == P0
+                    && obj
+                        .card_types
+                        .subtypes
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case("Nightmare"))
+            })
+        })
+        .collect();
+    assert_eq!(
+        nightmares_after_2.len(),
+        1,
+        "activation #2 must leave exactly the newly created Nightmare copy on P0's battlefield"
+    );
+    let nightmare_2 = nightmares_after_2[0];
+    assert_ne!(
+        nightmare_2, nightmare_1,
+        "surviving Nightmare must be the newly created second copy"
+    );
+    assert_eq!(runner.state().objects[&nightmare_2].name, "Runeclaw Bear");
+}
+
+/// CR 102.3 + CR 603.4 + CR 810.2 (Two-Headed Giant):
+/// In 4-player Two-Headed Giant (Team A: P0 + P1, Team B: P2 + P3), noncombat
+/// damage dealt only to teammate P1 last turn does NOT satisfy Command the
+/// Stage's "if an opponent was dealt noncombat damage last turn" — it stays in
+/// P0's graveyard. Subsequent noncombat damage to opposing-team player P2 DOES
+/// satisfy the condition and returns Command the Stage to P0's hand on the next
+/// upkeep.
+#[test]
+fn command_the_stage_two_headed_giant_teammate_damage_ignored_opposing_team_returns() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..10 {
+            scenario.add_card_to_library_top(seat, "Filler");
+        }
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::Red);
+
+    let cts = add_command_the_stage_in_graveyard(&mut scenario, P0);
+    let shock_teammate = add_shock(&mut scenario, P0);
+    let shock_opponent = add_shock(&mut scenario, P0);
+    let mut runner = scenario.build();
+
+    // Turn 1 (Team A's turn, active_player == P0): P0 casts Shock targeting teammate P1.
+    runner.cast(shock_teammate).target_player(P1).resolve();
+    assert_idle(&runner);
+    assert!(
+        runner
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .any(|r| r.target == engine::types::ability::TargetRef::Player(P1) && !r.is_combat),
+        "REACH: noncombat damage to teammate P1 must be recorded on Turn 1"
+    );
+
+    // Turn 2 (Team B's Upkeep, active_player == P2): teammate-only damage must
+    // NOT satisfy "an opponent was dealt noncombat damage last turn" (CR 102.3).
+    advance_to_next_upkeep(&mut runner, P2);
+    assert!(
+        runner
+            .state()
+            .damage_dealt_last_turn
+            .iter()
+            .any(|r| r.target == engine::types::ability::TargetRef::Player(P1) && !r.is_combat),
+        "REACH: Turn 1 teammate damage record must rotate into damage_dealt_last_turn"
+    );
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&cts].zone,
+        Zone::Graveyard,
+        "CR 102.3: teammate-only noncombat damage must leave Command the Stage in P0's graveyard"
+    );
+
+    // Turn 2 (Team B's PreCombatMain): pass priority to P0 and Shock opposing-team P2.
+    advance_to_phase(&mut runner, Phase::PreCombatMain);
+    pass_priority_to(&mut runner, P0);
+    runner.cast(shock_opponent).target_player(P2).resolve();
+    assert_idle(&runner);
+
+    // Turn 3 (Team A's Upkeep, active_player == P0): opposing-team damage returns
+    // Command the Stage from P0's graveyard to P0's hand.
+    advance_to_next_upkeep(&mut runner, P0);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "opposing-team noncombat damage last turn must trigger Command the Stage on Turn 3 upkeep"
+    );
+    assert_eq!(runner.state().stack[0].source_id, cts);
+    resolve_current_stack(&mut runner);
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&cts].zone,
+        Zone::Hand,
+        "Command the Stage must return to P0's hand after opposing-team noncombat damage"
+    );
 }

@@ -3834,7 +3834,7 @@ pub(super) fn exclude_this_way_cards_from_other_linked_pile(def: &mut AbilityDef
 /// `"other"` (`FilterProp::Another`), `"other"` excludes the token(s) just
 /// created (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`),
 /// not the resolving ability's source (Command the Stage, Abyssal Harvester,
-/// Faerie Artisans, Martial Coup, White Sun's Twilight).
+/// Martial Coup, White Sun's Twilight).
 ///
 /// Restricted to the direct `sub_ability` boundary: an intervening selection
 /// step (Brudiclad, Telchor Engineer: create token → choose a token → each

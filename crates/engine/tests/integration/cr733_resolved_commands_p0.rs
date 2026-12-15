@@ -125,6 +125,24 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The compressed P0 snapshot also predates the previous-turn damage ledger
+    // (`damage_dealt_last_turn`), which rotates from `damage_dealt_this_turn`
+    // at `turns::begin_next_turn` after turn-skip exits and shares its P2
+    // ledger command family.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "damage_dealt_last_turn",
+            "classification": "proposed_authority",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit (P2, new)",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "previous-turn damage ledger rotated from damage_dealt_this_turn at committed turn boundaries."
+            }],
+            "composition_policy": "semantic keyed edit; rotate from damage_dealt_this_turn only at a committed turn boundary after turn-skip exits."
+        }));
     matrix
 }
 

@@ -8641,7 +8641,7 @@ mod tests {
                     rhs: QuantityExpr::Fixed { .. },
                     ..
                 }) if *window == TurnWindow::LastTurn => Some(qty),
-                _ => None,
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
             })
             .expect(
                 "reach: Command the Stage in the graveyard must surface a DamageDealtThisTurn(LastTurn) comparator",
@@ -8671,7 +8671,7 @@ mod tests {
                     rhs: QuantityExpr::Fixed { .. },
                     ..
                 }) if *window == TurnWindow::ThisTurn => Some(qty),
-                _ => None,
+                ComparatorRead::Stated(_) | ComparatorRead::Unstated => None,
             })
             .expect(
                 "reach: Wall of Resistance on the battlefield must surface a DamageDealtThisTurn(ThisTurn) comparator",

@@ -3689,8 +3689,8 @@ pub(crate) fn exclude_parent_target_from_others(filter: &mut TargetFilter) {
 /// (`FilterProp::Another`) to "other than the token(s) just created"
 /// (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`) —
 /// for a mass-population effect immediately following a token-creating
-/// instruction (Command the Stage, Abyssal Harvester, Faerie Artisans,
-/// Martial Coup, White Sun's Twilight).
+/// instruction (Command the Stage, Abyssal Harvester, Martial Coup,
+/// White Sun's Twilight).
 pub(crate) fn exclude_last_created_from_others(filter: &mut TargetFilter) {
     rewrite_other_as_exclusion(filter, &TargetFilter::LastCreated, &|_| true);
 }

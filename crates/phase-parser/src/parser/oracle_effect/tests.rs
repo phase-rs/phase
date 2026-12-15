@@ -122701,6 +122701,60 @@ fn brudiclad_intervening_choice_preserves_another_on_mass_copy() {
     );
 }
 
+/// SHAPE — Faerie Artisans negative fence (`confirmed-misparses.toml` `dropped_qualifier`):
+/// "Then exile all other tokens created with this creature." carries an unmodeled
+/// creator-provenance qualifier ("created with <source>"), so
+/// `exclude_created_tokens_from_other_population` must fence it out and preserve
+/// `FilterProp::Another` rather than rewriting it to `DistinctFrom { LastCreated }`
+/// (which would still lack creator provenance and exile unrelated tokens).
+#[test]
+fn faerie_artisans_created_with_qualifier_is_fenced_from_last_created_rewrite() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever a nontoken creature an opponent controls enters, create a token that's a copy of that creature except it's an artifact in addition to its other types. Then exile all other tokens created with this creature.",
+        "Faerie Artisans",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Faerie".to_string(), "Artificer".to_string()],
+    );
+    let execute = parsed
+        .triggers
+        .first()
+        .and_then(|t| t.execute.as_ref())
+        .expect("REACH: Faerie Artisans must parse its ETB trigger");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::CopyTokenOf { .. }),
+        "REACH: expected CopyTokenOf head, got {:?}",
+        execute.effect
+    );
+    let exile_all = execute
+        .sub_ability
+        .as_deref()
+        .expect("REACH: Faerie Artisans must chain ChangeZoneAll after CopyTokenOf");
+    let Effect::ChangeZoneAll {
+        destination: Zone::Exile,
+        target: TargetFilter::Typed(typed),
+        ..
+    } = exile_all.effect.as_ref()
+    else {
+        panic!(
+            "REACH: expected Typed ChangeZoneAll to Exile, got {:?}",
+            exile_all.effect
+        );
+    };
+    assert!(
+        typed.properties.contains(&FilterProp::Another),
+        "Faerie Artisans ChangeZoneAll must retain FilterProp::Another while creator provenance is unmodeled, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        }),
+        "Faerie Artisans ChangeZoneAll must be fenced out of DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+}
+
 /// Building-block unit test for `oracle_target::exclude_last_created_from_others`:
 /// verifies recursive traversal across `And`, `Or`, `Not`, and `TrackedSetFiltered`
 /// rewrites every `FilterProp::Another` to `DistinctFrom { LastCreated }` while

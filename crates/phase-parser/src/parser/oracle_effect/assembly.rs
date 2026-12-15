@@ -5605,9 +5605,17 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // CR 608.2c + CR 111.1 + CR 701.7a: "each/all other <filter>" on a mass-population
     // sub-ability immediately following a token-creating instruction excludes the
     // token(s) just created (`DistinctFrom { LastCreated }`) rather than the ability
-    // source (Command the Stage, Abyssal Harvester, Faerie Artisans, Martial Coup,
-    // White Sun's Twilight), while leaving intervening-choice chains (Brudiclad) untouched.
-    exclude_created_tokens_from_other_population(&mut result);
+    // source (Command the Stage, Abyssal Harvester, Martial Coup, White Sun's Twilight),
+    // while leaving intervening-choice chains (Brudiclad) and unmodeled creator-provenance
+    // qualifiers ("created with <source>", e.g. Faerie Artisans) untouched.
+    let chain_has_unmodeled_creator_qualifier = ir.clauses.iter().any(|clause| {
+        clause.source.fragment().is_some_and(|frag| {
+            super::scan_contains_phrase(&frag.to_ascii_lowercase(), "created with")
+        })
+    });
+    if !chain_has_unmodeled_creator_qualifier {
+        exclude_created_tokens_from_other_population(&mut result);
+    }
     // CR 608.2c: a leading "If it's a [type] card" rider on a single-card
     // library-edge move names the moved card. Bare "it" lowers to `ParentTarget`,
     // which a `Mill` head cannot resolve. Rebind it before trigger lowering can

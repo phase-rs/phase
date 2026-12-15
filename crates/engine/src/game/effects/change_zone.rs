@@ -4892,9 +4892,11 @@ pub(super) fn resolve_all_with_arrivals(
         ability,
         filter_controller,
     );
-    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    // CR 607.2a + CR 608.2h: bind linked-exile pile and created-token membership
+    // once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, &effective_filter, &ctx);
-    let ctx = ctx.scoped_to(&pile);
+    let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+    let ctx = ctx.scoped_to(&pile).scoped_to_last_created(&last_created);
     let mut matching: Vec<_> = if let Some(objects) = choice_members.or(selected_objects) {
         objects
     } else if let Some(player) = player_scope {

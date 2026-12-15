@@ -52589,23 +52589,28 @@ fn marchesa_since_your_last_turn_does_not_lower_to_damage_last_turn() {
         &["Creature".into()],
         &["Human".into(), "Noble".into()],
     );
+    let upkeep = marchesa
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Upkeep))
+        .expect(
+            "REACH: Marchesa must still emit its upkeep TriggerDefinition (not drop it or match only the attack trigger)",
+        );
     assert!(
-        !marchesa.triggers.is_empty(),
-        "REACH: Marchesa parsed at least one trigger"
+        upkeep.condition.is_none(),
+        "Marchesa's \"since your last turn\" upkeep condition must not lower to a live condition (especially not DamageDealtThisTurn(LastTurn)), got {:?}",
+        upkeep.condition
     );
+    let execute = upkeep
+        .execute
+        .as_deref()
+        .expect("REACH: Marchesa's upkeep trigger must carry a fail-closed execute node");
     assert!(
-        !marchesa.triggers.iter().any(|t| matches!(
-            t.condition,
-            Some(TriggerCondition::QuantityComparison {
-                lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::DamageDealtThisTurn {
-                        window: TurnWindow::LastTurn,
-                        ..
-                    },
-                },
-                ..
-            })
-        )),
-        "Marchesa's \"since your last turn\" must never lower to DamageDealtThisTurn(LastTurn)"
+        matches!(
+            execute.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "unparsed_condition"
+        ),
+        "Marchesa's \"since your last turn\" upkeep clause must fail closed as Effect::Unimplemented {{ name: \"unparsed_condition\" }} rather than lowering to an unconditional draw, got {:?}",
+        execute.effect
     );
 }

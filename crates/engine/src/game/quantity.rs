@@ -8093,7 +8093,11 @@ fn damage_source_controller_matches(
 ) -> bool {
     match expected {
         ControllerRef::You => actual == controller,
-        ControllerRef::Opponent => actual != controller,
+        // CR 102.3 + CR 800.4i: Use the team-aware opponent relation so
+        // teammates in Two-Headed Giant / team formats are not treated as
+        // opponents while departed opponents remain opponents (team_id is pure
+        // seat/topology arithmetic and never filters on is_alive).
+        ControllerRef::Opponent => crate::game::topology::is_opponent(state, controller, actual),
         ControllerRef::ScopedPlayer => {
             actual == scoped_player_or_controller(ctx.scoped_player, ability, controller)
         }

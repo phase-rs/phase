@@ -2120,6 +2120,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.triggers_fired_this_game.clear();
     filtered.triggered_abilities_added_mana_this_turn.clear();
     filtered.batched_zone_change_trigger_fired.clear();
+    // CR 400.2 + CR 400.7: `damage_dealt_last_turn` is rules-execution authority
+    // (no viewer/client consumer reads it); clearing it in viewer projections both
+    // prevents cross-turn hidden-source leakage and avoids repeating the full
+    // previous-turn damage ledger on every `StateUpdate` frame. Authoritative
+    // saves serialize the full ledger, and `redact_hidden_identity_side_tables`
+    // retains its redaction pass as defense-in-depth.
+    filtered.damage_dealt_last_turn.clear();
     for trigger in &mut filtered.delayed_triggers {
         trigger.provenance = crate::types::identifiers::DelayedInstallIdentity::LegacyDelayed;
     }
@@ -7480,14 +7487,9 @@ mod tests {
         assert_eq!(damage.source_mana_value, 0);
         assert_eq!(damage.amount, 2, "the damage amount is not identity");
 
-        assert_eq!(opponent.damage_dealt_last_turn.len(), 1);
-        let last_damage = &opponent.damage_dealt_last_turn[0];
-        assert_eq!(last_damage.source_name, HIDDEN_CARD_NAME);
-        assert!(last_damage.source_core_types.is_empty());
-        assert_eq!(last_damage.source_mana_value, 0);
-        assert_eq!(
-            last_damage.amount, 2,
-            "last-turn damage amount is not identity"
+        assert!(
+            opponent.damage_dealt_last_turn.is_empty(),
+            "viewer projection clears damage_dealt_last_turn (no viewer consumer; avoids wire bloat and cross-turn leakage)"
         );
 
         let unseated = filter_state_for_unseated_viewer(&state);
@@ -7497,16 +7499,24 @@ mod tests {
             !unseated_json.contains("Ledger Sentinel"),
             "unseated projection must not leak hidden last-turn damage source"
         );
-        assert_eq!(unseated.damage_dealt_last_turn.len(), 1);
-        assert_eq!(
-            unseated.damage_dealt_last_turn[0].source_name,
-            HIDDEN_CARD_NAME
+        assert!(
+            unseated.damage_dealt_last_turn.is_empty(),
+            "unseated projection clears damage_dealt_last_turn"
         );
-        assert!(unseated.damage_dealt_last_turn[0]
-            .source_core_types
-            .is_empty());
-        assert_eq!(unseated.damage_dealt_last_turn[0].source_mana_value, 0);
-        assert_eq!(unseated.damage_dealt_last_turn[0].amount, 2);
+
+        // Defense-in-depth: `redact_hidden_identity_side_tables` also redacts
+        // `damage_dealt_last_turn` directly when invoked on an un-cleared state.
+        let mut direct_redacted = state.clone();
+        redact_hidden_identity_side_tables(&mut direct_redacted, &HashSet::from([secret]));
+        assert_eq!(direct_redacted.damage_dealt_last_turn.len(), 1);
+        let last_damage = &direct_redacted.damage_dealt_last_turn[0];
+        assert_eq!(last_damage.source_name, HIDDEN_CARD_NAME);
+        assert!(last_damage.source_core_types.is_empty());
+        assert_eq!(last_damage.source_mana_value, 0);
+        assert_eq!(
+            last_damage.amount, 2,
+            "last-turn damage amount is not identity"
+        );
 
         assert_eq!(opponent.attacker_declarations_this_turn.len(), 1);
         let attack = &opponent.attacker_declarations_this_turn[0];
@@ -7555,9 +7565,9 @@ mod tests {
             owner_view.damage_dealt_this_turn[0].source_name,
             "Ledger Sentinel"
         );
-        assert_eq!(
-            owner_view.damage_dealt_last_turn[0].source_name,
-            "Ledger Sentinel"
+        assert!(
+            owner_view.damage_dealt_last_turn.is_empty(),
+            "owner viewer projection also clears damage_dealt_last_turn"
         );
     }
 
