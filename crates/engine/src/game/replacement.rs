@@ -7858,9 +7858,9 @@ impl DamageOffer<'_> {
         }
     }
 
-    fn decision(self, state: &GameState) -> Result<DamageDecision, EffectError> {
+    fn decision(&self, state: &GameState) -> Result<DamageDecision, EffectError> {
         let Some(capacity) = self.capacity() else {
-            return Ok(DamageDecision::Selected(self.operation));
+            return Ok(DamageDecision::Selected(self.operation.clone()));
         };
         // CR 614.9: the shield's controller chooses which simultaneous
         // damage to redirect (Harm's Way ruling 5). Test full coverage with
@@ -7886,13 +7886,13 @@ impl DamageOffer<'_> {
                 .map(|m| (m.occurrence.id, m.leg.amount.min(capacity)))
                 .collect();
             Ok(DamageDecision::Assigned {
-                chosen: self.operation,
+                chosen: self.operation.clone(),
                 shares,
             })
         } else {
             Ok(DamageDecision::Allocate {
                 player,
-                chosen: self.operation,
+                chosen: self.operation.clone(),
                 members: self.members.iter().map(|m| m.occurrence.id).collect(),
                 total: capacity,
             })
@@ -7940,26 +7940,22 @@ fn damage_offers<'a>(
     let mut offers: Vec<DamageOffer<'a>> = Vec::new();
     let mut caps = HashMap::new();
     let mut amounts = HashMap::new();
-    let mut optional_groups: Vec<(usize, u32)> = Vec::new();
     for member in members {
         let leg = member.leg;
         let event = damage_proposal(leg);
         if leg.depth >= replacement_depth_limit(&event) {
             continue;
         }
-        let Some(player) = replacement_order_choice_player(state, &event) else {
+        let Some(affected) = replacement_order_choice_player(state, &event) else {
             continue;
         };
         let mut tier = damage_tier(state, &event);
-        // CR 616.2: compare the live tier before probing thresholds. Effects
-        // that may apply only to the combined amount must not split an optional group.
-        let current = tier == leg.candidates;
         for rid in damage_thresholds(state, &event) {
             if !tier.contains(&rid) {
                 tier.push(rid);
             }
         }
-        let player = optional_prevention_chooser(state, &event, &tier).unwrap_or(player);
+        let player = optional_prevention_chooser(state, &event, &tier).unwrap_or(affected);
         let material = leg.auto_choice_tail.is_some()
             || (tier.len() > 1 && replacement_ordering_is_material(state, &tier, &event));
         let id = member.occurrence.id;
@@ -7987,41 +7983,9 @@ fn damage_offers<'a>(
                     continue;
                 }
                 operation
-            } else if replacement_definition_for_id(state, rid)
-                .is_some_and(optional_damage_prevention)
+            } else if joint_damage_amount(state, &event, rid)
+                || replacement_definition_for_id(state, rid).is_some_and(optional_damage_prevention)
             {
-                // CR 615.10 + CR 616.1: retain the individual rows for every
-                // ordering option. Only compatible paths can later share one
-                // ordinary optional proposal, including its replay history.
-                let operation = damage_operation(state, id, rid, None);
-                if current
-                    && leg.source != ObjectId(0)
-                    && leg.auto_choice_tail.is_none()
-                    && operation.host.is_some_and(|pin| {
-                        pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
-                    })
-                    && deal_damage::live_damage_leg(state, leg)
-                {
-                    let group = optional_groups.iter_mut().find_map(|(index, total)| {
-                        let offer = &offers[*index];
-                        let incoming = total.checked_add(leg.amount)?;
-                        if offer.player != player
-                            || offer.operation.rid != rid
-                            || !compatible_redirect_shares(state, offer.members[0].leg, leg)
-                        {
-                            return None;
-                        }
-                        *total = incoming;
-                        Some(*index)
-                    });
-                    if let Some(index) = group {
-                        offers[index].members.push(member);
-                        continue;
-                    }
-                    optional_groups.push((offers.len(), leg.amount));
-                }
-                operation
-            } else if joint_damage_amount(state, &event, rid) {
                 // CR 400.7 + CR 700.1 + CR 615.10: one live rid fixes the
                 // definition and host throughout this read. A missing dealer
                 // incarnation or object pin cannot prove a common event.
@@ -8048,7 +8012,7 @@ fn damage_offers<'a>(
                     let group = (
                         rid,
                         operation.host,
-                        player,
+                        affected,
                         leg.source,
                         dealer,
                         leg.is_combat,
@@ -8056,6 +8020,11 @@ fn damage_offers<'a>(
                     );
                     let position = *amounts.entry(group).or_insert(offers.len());
                     if let Some(offer) = offers.get_mut(position) {
+                        // CR 616.1: competition on any member gives the affected
+                        // player the order. The optional branch keeps its own decider.
+                        if player == affected {
+                            offer.player = affected;
+                        }
                         offer.members.push(member);
                         continue;
                     }
@@ -8150,9 +8119,53 @@ pub(crate) fn damage_decision(
     if let Some(offer) = offers.iter().find(|offer| whole(offer) && forced(offer)) {
         return Ok(Some(DamageDecision::Selected(offer.operation.clone())));
     }
-    // CR 615.10 + CR 616.2 + CR 700.1: each redirect can expose another
-    // redirect, so a sibling's next destination need not be its final one.
-    // Defer forced static amounts and recheck convergence after each hop.
+    // CR 614.5 + CR 616.2: a redirect can expose another redirect, so a
+    // sibling's next destination need not be its final one.
+    let can_feed = |redirect: &DamageOffer<'_>, amount: &DamageOffer<'_>| {
+        let leg = amount.members[0].leg;
+        redirect.operation.destination.is_some()
+            && redirect.members.iter().any(|member| {
+                let peer = member.leg;
+                peer.source == leg.source
+                    && peer.is_combat == leg.is_combat
+                    && peer
+                        .context
+                        .as_ref()
+                        .and_then(|s| s.snapshot.source_incarnation)
+                        == leg
+                            .context
+                            .as_ref()
+                            .and_then(|s| s.snapshot.source_incarnation)
+                    && !damage_proposal(peer).already_applied(&amount.operation.rid)
+            })
+    };
+    // CR 614.9 + CR 615.10: a forced finite redirect can add to the hit
+    // before an earlier seat answers an optional prevention. Keep allocations,
+    // saved orders and competing shield choices in the ordinary consult.
+    for offer in &offers {
+        if offer.capacity().is_some()
+            && offers.iter().any(|other| {
+                other
+                    .operation
+                    .definition
+                    .as_deref()
+                    .is_some_and(optional_damage_prevention)
+                    && can_feed(offer, other)
+            })
+            && offer
+                .members
+                .iter()
+                .all(|member| member.leg.auto_choice_tail.is_none())
+            && forced(offer)
+            && !offer.feeds_prevention(state, &offers)
+        {
+            if let assigned @ DamageDecision::Assigned { .. } = offer.decision(state)? {
+                return Ok(Some(assigned));
+            }
+        }
+    }
+    // CR 615.10 + CR 700.1: defer forced static amounts and recheck
+    // convergence after each hop.
     let mut waiting = HashSet::new();
     let mut has_static_amount = false;
     for offer in &offers {
@@ -8168,24 +8181,7 @@ pub(crate) fn damage_decision(
         if !forced(offer) {
             continue;
         }
-        let leg = offer.members[0].leg;
-        if offers.iter().any(|other| {
-            other.operation.destination.is_some()
-                && other.members.iter().any(|member| {
-                    let peer = member.leg;
-                    peer.source == leg.source
-                        && peer.is_combat == leg.is_combat
-                        && peer
-                            .context
-                            .as_ref()
-                            .and_then(|s| s.snapshot.source_incarnation)
-                            == leg
-                                .context
-                                .as_ref()
-                                .and_then(|s| s.snapshot.source_incarnation)
-                        && !damage_proposal(peer).already_applied(&offer.operation.rid)
-                })
-        }) {
+        if offers.iter().any(|other| can_feed(other, offer)) {
             waiting.insert((offer.operation.occurrence, offer.operation.rid));
             continue;
         }
@@ -8569,23 +8565,64 @@ pub(crate) fn commit_group_prevention(
     }
     let anchor = &legs[deal_damage::damage_leg_index(legs, chosen.occurrence)?];
     let rid = chosen.rid;
-    let mut proposal = damage_proposal(anchor);
+    let proposal = damage_proposal(anchor);
     if batch_prevention_capacity(state, &proposal, rid).is_some() {
         return commit_prevention_point(state, legs, chosen);
     }
     if !joint_damage_amount(state, &proposal, rid) {
         return Ok(Vec::new());
     }
+    commit_damage_amount(state, legs, chosen, ReplacementBranch::Execute, events)
+}
+
+/// CR 615.10 + CR 616.1f: the ordinary optional prompt owns one occurrence.
+/// Rebuild its offer under the active ledger, including on remembered answers.
+pub(in crate::game) fn commit_optional_prevention(
+    state: &mut GameState,
+    legs: &mut [DeferredDamageChoice],
+    occurrence: u32,
+    rid: ReplacementId,
+    branch: ReplacementBranch,
+    events: &mut Vec<GameEvent>,
+) -> Result<Vec<u32>, EffectError> {
+    let chosen = damage_operation(state, occurrence, rid, None);
+    if !chosen
+        .definition
+        .as_deref()
+        .is_some_and(optional_damage_prevention)
+    {
+        return Err(invalid_damage_operation());
+    }
+    commit_damage_amount(state, legs, &chosen, branch, events)
+}
+
+fn commit_damage_amount(
+    state: &mut GameState,
+    legs: &mut [DeferredDamageChoice],
+    chosen: &DamageOperation,
+    branch: ReplacementBranch,
+    events: &mut Vec<GameEvent>,
+) -> Result<Vec<u32>, EffectError> {
+    let anchor = &legs[deal_damage::damage_leg_index(legs, chosen.occurrence)?];
+    let rid = chosen.rid;
+    let mut proposal = damage_proposal(anchor);
+    let optional = chosen
+        .definition
+        .as_deref()
+        .is_some_and(optional_damage_prevention);
     let Some(offer) = damage_offers(state, legs)?
         .into_iter()
         .find(|offer| offer.operation == *chosen)
     else {
-        if anchor.candidates.is_empty() && damage_thresholds(state, &proposal).contains(&rid) {
+        if !optional
+            && anchor.candidates.is_empty()
+            && damage_thresholds(state, &proposal).contains(&rid)
+        {
             return Ok(Vec::new());
         }
         return Err(invalid_damage_operation());
     };
-    if offer.members.len() == 1 {
+    if !optional && offer.members.len() == 1 {
         return Ok(Vec::new());
     }
     let incoming = offer.incoming();
@@ -8594,14 +8631,19 @@ pub(crate) fn commit_group_prevention(
         .definition
         .as_deref()
         .is_some_and(damage_counter_substitution);
-    let prevention = offer.prevention_shares(state);
+    let prevention = match branch {
+        ReplacementBranch::Execute => offer.prevention_shares(state),
+        ReplacementBranch::Decline => None,
+    };
     let prevented = prevention
         .iter()
         .flatten()
         .copied()
         .map(u64::from)
         .sum::<u64>();
-    let outgoing = if substitute {
+    let outgoing = if branch == ReplacementBranch::Decline {
+        incoming
+    } else if substitute {
         // CR 614.6: retire every eligible portion without crediting prevention.
         0
     } else if prevention.is_some() {
@@ -8668,7 +8710,7 @@ pub(crate) fn commit_group_prevention(
         state,
         proposal,
         rid,
-        ReplacementBranch::Execute,
+        branch,
         replacement_registry(),
         events,
         |apply, mut event, state, events| {
@@ -8927,54 +8969,6 @@ fn combine_damage_shares(
     hit.additional_origins
         .extend_from_slice(&incoming.additional_origins);
     Ok(hit.id)
-}
-
-/// CR 615.10 + CR 616.1e: only the selected optional operation needs
-/// a common proposal. Keep every competing operation's rows until then.
-pub(crate) fn prepare_optional_prevention(
-    state: &GameState,
-    legs: &mut [DeferredDamageChoice],
-    chosen: &DamageOperation,
-    same_credit: impl Fn(u32, u32) -> bool,
-) -> Result<Vec<u32>, EffectError> {
-    if !chosen
-        .definition
-        .as_deref()
-        .is_some_and(optional_damage_prevention)
-    {
-        return Ok(Vec::new());
-    }
-    let offer = damage_offers(state, legs)?
-        .into_iter()
-        .find(|offer| offer.operation == *chosen)
-        .ok_or_else(invalid_damage_operation)?;
-    let (anchor, peers) = offer
-        .members
-        .split_first()
-        .ok_or_else(invalid_damage_operation)?;
-    if peers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut combined = anchor.leg.clone();
-    let mut changed = vec![chosen.occurrence];
-    let mut donors = Vec::with_capacity(peers.len());
-    for peer in peers {
-        if !same_credit(chosen.occurrence, peer.occurrence.id) {
-            continue;
-        }
-        combine_damage_shares(&mut combined, peer.leg)?;
-        changed.push(peer.occurrence.id);
-        donors.push(peer.index);
-    }
-    if donors.is_empty() {
-        return Ok(Vec::new());
-    }
-    let index = anchor.index;
-    for donor in donors {
-        legs[donor].amount = 0;
-    }
-    legs[index] = combined;
-    Ok(changed)
 }
 
 /// CR 614.9: noncombat damage carries all credit in its named source.
@@ -21725,17 +21719,36 @@ fn run_combat_damage_pass(
                         auto_choice_tail: state.replacement_auto_choice_tail.take(),
                     };
                     if let (Some(consult), Some(DamageIntercept::Picked(rid, tail))) =
-                        (&mut pass.redirect, intercept)
+                        (&mut pass.redirect, &intercept)
                     {
-                        parked.auto_choice_tail = tail;
+                        parked.auto_choice_tail.clone_from(tail);
                         consult.decision = combat_choice(&pass.entries[leg], chooser, &parked)
-                            .and_then(|choice| picked_damage_operation(state, &choice, rid))
+                            .and_then(|choice| picked_damage_operation(state, &choice, *rid))
                             .map(DamageDecision::Selected);
                     }
                     pass.resolved[leg] = PendingCombatLegProgress::AwaitingChoice {
                         chooser,
                         parked: Some(Box::new(parked)),
                     };
+                    if let Some(DamageIntercept::Prevention(rid, branch)) = intercept {
+                        let id = pass.entries[leg]
+                            .occurrence
+                            .as_ref()
+                            .expect("collected hit")
+                            .id;
+                        let mut orders = CombatOrders::project(&pass.entries, &pass.resolved)
+                            .expect("the answered combat occurrence retains its assignment");
+                        let changed = commit_optional_prevention(
+                            state,
+                            &mut orders.legs,
+                            id,
+                            rid,
+                            branch,
+                            events,
+                        )
+                        .expect("the answered prevention belongs to this combat pass");
+                        orders.update_legs(pass, changed);
+                    }
                 }
                 // CR 616.1g: the event settled, but its substitute raised a
                 // prompt. That prompt is already open, so the batch parks on it.
@@ -21939,12 +21952,6 @@ fn run_combat_damage_pass(
                         }
                         continue;
                     }
-                    let changed =
-                        prepare_optional_prevention(state, &mut orders.legs, &chosen, |a, b| {
-                            same_combat_credit(&pass.entries, &orders.slots, a, b)
-                        })
-                        .expect("the combat decision was checked against these offers");
-                    orders.update_legs(pass, changed);
                     let slot = orders.slots[&chosen.occurrence];
                     let choice = orders.leg(chosen.occurrence);
                     previous = Some(damage_proposal(choice));
@@ -21983,7 +21990,7 @@ fn run_combat_damage_pass(
                                 .damage_batch_ledger
                                 .as_ref()
                                 .and_then(|ledger| ledger.consult.as_ref()),
-                            Some(DamageIntercept::Picked(..))
+                            Some(DamageIntercept::Picked(..) | DamageIntercept::Prevention(..))
                         ) {
                             pass.resolved[slot] = PendingCombatLegProgress::AwaitingChoice {
                                 chooser: *chooser,
@@ -24037,6 +24044,25 @@ fn continue_replacement_impl(
             // Blood Scrivener's life loss is not such an action), so both are
             // the accept-side follow-up recorded on PR #9235.
             (ReplacementBranch::Execute, None) => state.abandon_active_post_replacement_drains(),
+        }
+
+        // CR 615.10 + CR 616.1f: both an explicit answer and a replay
+        // return the still-unmarked portion to its batch. Restore the order
+        // peers so the owner can project it alongside the other portions.
+        if matches!(proposed, ProposedEvent::Damage { .. })
+            && replacement_definition_for_id(state, rid).is_some_and(optional_damage_prevention)
+        {
+            if let Some(intercept) = state
+                .damage_batch_ledger
+                .as_mut()
+                .and_then(|ledger| ledger.consult.as_mut())
+            {
+                *intercept = DamageIntercept::Prevention(rid, branch);
+                pending.is_optional = false;
+                pending.candidates.append(&mut pending.ordering_peers);
+                state.pending_replacement = Some(pending);
+                return ReplacementResult::NeedsChoice(payer);
+            }
         }
 
         match apply_chosen_replacement(

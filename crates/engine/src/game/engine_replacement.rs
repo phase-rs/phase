@@ -2450,15 +2450,19 @@ fn handle_replacement_choice_inner(
             }
             // A parked damage batch's answer is never a roll, so only the live
             // board's re-scan can hold riders.
-            None => (
-                effects::resume_damage_delivery(state, parked_damage_owner, |state| {
-                    let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
-                    effects::deal_damage::hold_riders_for_awaited_portion(state, |state| {
-                        operation(state, events)
-                    })
-                }),
-                None,
-            ),
+            None => {
+                let result =
+                    effects::resume_damage_delivery(state, parked_damage_owner, |state| {
+                        let _ = effects::deal_damage::adopt_legacy_damage_batch(state);
+                        effects::deal_damage::hold_riders_for_awaited_portion(
+                            state, events, operation,
+                        )
+                    })?;
+                let Some(result) = result else {
+                    return effects::deal_damage::resume_damage_decision(state, events);
+                };
+                (result, None)
+            }
         }
     };
     if let Some(outer) = outer_destructions {

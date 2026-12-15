@@ -2856,16 +2856,6 @@ fn run_damage_batch_phases(
                             rescan = begin_damage_rescan(&mut deferred);
                             continue;
                         }
-                        if !replacement::prepare_optional_prevention(
-                            state,
-                            &mut deferred,
-                            &chosen,
-                            |_, _| true,
-                        )?
-                        .is_empty()
-                        {
-                            deferred.retain(|leg| leg.amount > 0);
-                        }
                         selected_index = Some(damage_leg_index(&deferred, chosen.occurrence)?);
                         step = DamageStep::Apply(chosen);
                     }
@@ -3072,6 +3062,19 @@ fn run_damage_batch_phases(
                         })
                     }
                 };
+                if let Some(DamageIntercept::Prevention(rid, branch)) = intercept {
+                    commit_prevention_answer(
+                        state,
+                        &mut deferred,
+                        occurrence,
+                        Some(ctx.named_source()),
+                        rid,
+                        branch,
+                        events,
+                    )?;
+                    rescan = begin_damage_rescan(&mut deferred);
+                    continue;
+                }
                 if collect || matches!(intercept, Some(DamageIntercept::Picked(..))) {
                     if let Some(mut leg) =
                         take_pending_damage_choice(state, player, Some(ctx.named_source()))
@@ -5285,14 +5288,42 @@ fn resolving_damage_spell(
     .then_some(root)
 }
 
+/// CR 615.10 + CR 616.1f: return the answered occurrence to its siblings
+/// before applying the branch. Both replay and a restored prompt rescan
+/// the surviving proposals with their own histories.
+fn commit_prevention_answer(
+    state: &mut GameState,
+    deferred: &mut Vec<DeferredDamageChoice>,
+    occurrence: Option<DamageOccurrence>,
+    context: Option<NamedDamageSource>,
+    rid: crate::types::proposed_event::ReplacementId,
+    branch: replacement::ReplacementBranch,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let invalid = || EffectError::InvalidParam("missing optional damage occurrence".into());
+    let hit = occurrence.ok_or_else(invalid)?;
+    let id = hit.id;
+    let pending = state.pending_replacement.as_ref().ok_or_else(invalid)?;
+    let chooser = replacement::pending_replacement_chooser(state, pending);
+    let mut anchor = take_pending_damage_choice(state, chooser, context).ok_or_else(invalid)?;
+    anchor.occurrence = Some(hit);
+    deferred.push(anchor);
+    replacement::commit_optional_prevention(state, deferred, id, rid, branch, events)?;
+    deferred.retain(|leg| leg.amount > 0);
+    Ok(())
+}
+
 /// CR 616.1 + CR 615.5: run `answer` (an order answer resuming the replacement pipeline) holding
 /// riders for the parked two-phase batch awaiting that event's portion: the answer is one of the
 /// batch's original choices, so the chosen replacement's action or rider joins the batch's held
 /// work (run after its damage) instead of running at the answer. Any other answer runs as is.
-pub(crate) fn hold_riders_for_awaited_portion<T>(
+/// A grouped answer hands every portion back to the batch, leaving no
+/// individual result for the ordinary delivery epilogue.
+pub(crate) fn hold_riders_for_awaited_portion(
     state: &mut GameState,
-    answer: impl FnOnce(&mut GameState) -> T,
-) -> T {
+    events: &mut Vec<GameEvent>,
+    answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
+) -> Result<Option<ReplacementResult>, EngineError> {
     let Some((source, incarnation, owner)) =
         state
             .pending_replacement
@@ -5310,10 +5341,10 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
                 _ => None,
             })
     else {
-        return answer(state);
+        return Ok(Some(answer(state, events)));
     };
     let Some(batch) = awaiting_batch(state, source, incarnation, owner) else {
-        return answer(state);
+        return Ok(Some(answer(state, events)));
     };
     let (ability, parked) = damage_resume_parts(batch);
     let mut context = parked.awaited_context;
@@ -5360,25 +5391,47 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         // the answer accumulates onto the tally the batch parked.
         let parked_tally = tally_map_from_record_entries(&parked.prevention_tally);
         let enclosing_tally = state.combat_prevention_tally.replace(parked_tally);
-        let result = answer(state);
+        let result = answer(state, events);
+        let intercept = take_damage_intercept(state);
         let transferred = redirect.as_mut().and_then(|consult| {
             if let (Some(hit), Some(previous)) = (&mut consult.awaited, &previous) {
                 follow_damage_redirect(state, hit, previous);
             }
-            let DamageIntercept::Picked(rid, tail) = take_damage_intercept(state)? else {
+            let DamageIntercept::Picked(rid, tail) = intercept.as_ref()? else {
                 return None;
             };
             let pending = state.pending_replacement.as_ref()?;
             let chooser = replacement::pending_replacement_chooser(state, pending);
             let mut leg = pending_damage_choice(state, chooser, context.clone())?;
             leg.occurrence.clone_from(&consult.awaited);
-            leg.auto_choice_tail = tail;
-            let chosen = replacement::picked_damage_operation(state, &leg, rid)?;
+            leg.auto_choice_tail.clone_from(tail);
+            let chosen = replacement::picked_damage_operation(state, &leg, *rid)?;
             consult.decision = Some(DamageDecision::Selected(chosen));
             Some(leg)
         });
+        let grouped = if let (Some(consult), Some(DamageIntercept::Prevention(rid, branch))) =
+            (&mut redirect, intercept)
+        {
+            let mut deferred = parked.deferred;
+            Some(
+                commit_prevention_answer(
+                    state,
+                    &mut deferred,
+                    consult.awaited.take(),
+                    context.clone(),
+                    rid,
+                    branch,
+                    events,
+                )
+                .map(|()| deferred),
+            )
+        } else {
+            None
+        };
         let prevention_tally = take_batch_prevention_tally(state);
         state.combat_prevention_tally = enclosing_tally;
+        let grouped = grouped.transpose().map_err(|_| EngineError::StaleAction)?;
+        let result = grouped.is_none().then_some(result);
         let held = take_held_riders(state);
         // CR 614.9: a capped redirect the answer applied splits a portion off into the batch too.
         let split = take_split_portions(state, context.as_ref());
@@ -5397,7 +5450,13 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
                     .context
                     .parked_damage_batch
                     .get_or_insert_with(Default::default);
-                if redirect.is_some() {
+                if let Some(deferred) = grouped {
+                    if let Effect::ResumeDamageBatch { awaiting, .. } = &mut batch.effect {
+                        *awaiting = None;
+                    }
+                    parked.awaited_context = None;
+                    parked.deferred = deferred;
+                } else if redirect.is_some() {
                     parked.awaited_context = context;
                 }
                 parked.redirect = redirect;
@@ -5413,7 +5472,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
                 }
             }
         }
-        result
+        Ok(result)
     })
 }
 

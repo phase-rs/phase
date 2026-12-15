@@ -42374,14 +42374,16 @@ pub enum TokenSubstituteChoice {
     CopySource,
 }
 
-/// CR 614.9 + CR 616.1: hand a finite redirect back to the active batch
-/// before marking or consuming it. Only the parked decision survives a save.
+/// CR 616.1: hand a local choice back to the active damage batch before
+/// application. Only the parked decision survives a save.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DamageIntercept {
     /// CR 616.1e: gather eligible operations before choosing one.
     Collect,
     /// CR 616.1f: preserve the selected operation and its remaining order.
     Picked(ReplacementId, Option<ReplacementAutoChoiceTail>),
+    /// CR 615.10: apply the answered branch once to all eligible portions.
+    Prevention(ReplacementId, crate::game::replacement::ReplacementBranch),
 }
 
 /// CR 510.2 + CR 700.1 + CR 615.8 + CR 611.3a: what one simultaneous damage batch has

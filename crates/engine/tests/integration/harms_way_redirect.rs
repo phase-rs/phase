@@ -3777,15 +3777,7 @@ mod finite_allocation {
         (r, source, alchemist, bears)
     }
 
-    // CR 616.1f + CR 120.3a. Either answer finishes the event immediately.
-    fn assert_alchemist_answers(
-        r: &GameRunner,
-        events: &[GameEvent],
-        source: ObjectId,
-        alchemist: ObjectId,
-        bears: [ObjectId; 2],
-        redirect_to: Option<PlayerId>,
-    ) {
+    fn assert_alchemist_prompt(r: &GameRunner, alchemist: ObjectId) {
         let WaitingFor::ReplacementChoice {
             player: P0,
             kind: ReplacementChoiceKind::OptionalBranch,
@@ -3803,7 +3795,18 @@ mod finite_allocation {
         assert_eq!(candidates[0].source_id, alchemist);
         assert_ne!(candidates[0].description, "Decline");
         assert_eq!(candidates[1].description, "Decline");
+    }
 
+    // CR 616.1f + CR 120.3a. Either answer finishes the event immediately.
+    fn assert_alchemist_answers(
+        r: &GameRunner,
+        events: &[GameEvent],
+        source: ObjectId,
+        alchemist: ObjectId,
+        creatures: [ObjectId; 2],
+        redirect_to: Option<PlayerId>,
+    ) {
+        assert_alchemist_prompt(r, alchemist);
         for (index, damage, life, prevented) in
             [(0, 1, 19, Some((Player(P0), 1))), (1, 2, 18, None)]
         {
@@ -3820,9 +3823,9 @@ mod finite_allocation {
             assert_prevention_log(&log, source, prevented.as_slice());
             assert_eq!(branch.life(recipient), life);
             assert_eq!(branch.life(if recipient == P0 { P1 } else { P0 }), 20);
-            for bear in bears {
-                assert_eq!(branch.state().objects[&bear].zone, Zone::Battlefield);
-                assert_eq!(damage_marked(&branch, bear), 0);
+            for creature in creatures {
+                assert_eq!(branch.state().objects[&creature].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&branch, creature), 0);
             }
             if let (Some(to), Some(_)) = (redirect_to, prevented) {
                 assert_redirect_remaining(branch.state(), Player(to), source, 1);
@@ -3852,6 +3855,87 @@ mod finite_allocation {
             undelivered(&r, &events, bears, &[]);
             bind(&mut r);
             assert_alchemist_answers(&r, &events, source, alchemist, bears, None);
+        }
+    }
+
+    #[test]
+    fn battletide_alchemist_offers_one_choice_after_separate_jade_monolith_redirects() {
+        assert_distinct_staticaster_redirects("Grizzly Bears", Some("Jade Monolith"));
+    }
+
+    #[test]
+    fn battletide_alchemist_offers_one_choice_after_two_zhalfirin_crusader_redirects() {
+        assert_distinct_staticaster_redirects("Zhalfirin Crusader", None);
+    }
+
+    // CR 608.2f + CR 614.9. Separate activations redirect one point each,
+    // but Staticaster still deals both points to P0 simultaneously.
+    // CR 700.1 + CR 615.10. One Cleric gives P0 one choice to prevent one.
+    fn assert_distinct_staticaster_redirects(name: &str, artifact: Option<&str>) {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let alchemist = card(&mut s, P0, "Battletide Alchemist", Zone::Battlefield);
+        let creatures = [(); 2].map(|_| card(&mut s, P1, name, Zone::Battlefield));
+        let jade = artifact.map(|name| card(&mut s, P0, name, Zone::Battlefield));
+        let mut r = s.build();
+
+        for creature in creatures {
+            if let Some(jade) = jade {
+                let activation = r.activate(jade, 0).target_object(creature).resolve();
+                choose_source(&mut r, activation.final_waiting_for(), source);
+            } else {
+                // CR 117.3b/d + CR 106.4. Pass to P1 for each activation.
+                // The four white mana from board() cover both {1}{W} costs.
+                pass_to_redirect_seat(&mut r, P1);
+                r.activate(creature, 0).target_player(P0).resolve();
+            }
+            assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+        }
+
+        activate(&mut r, source, creatures[0]);
+        let events = resolve_top(&mut r);
+        undelivered(&r, &events, creatures, &[]);
+        bind(&mut r);
+        assert_alchemist_answers(&r, &events, source, alchemist, creatures, None);
+    }
+
+    // CR 615.10 + CR 700.1. Remember the choice on reflected damage, then
+    // replay it once when two separate Jade redirects converge after reload.
+    #[test]
+    fn battletide_alchemist_replays_accept_and_decline_once_for_distinct_redirects() {
+        use engine::types::actions::ReplacementAutoChoice;
+
+        let mut s = board(2);
+        let jade = card(&mut s, P0, "Jade Monolith", Zone::Battlefield);
+        let second = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let (mut r, first, alchemist, bears) = reflected_staticaster(s, [P1; 2]);
+        let events = resolve_top(&mut r);
+        assert_alchemist_prompt(&r, alchemist);
+        for (index, damage, life, prevented) in
+            [(0, 1, 18, Some((Player(P0), 1))), (1, 2, 16, None)]
+        {
+            let mut branch = reload_redirect(&r);
+            let mut log = events.clone();
+            let choice = ReplacementAutoChoice::Optional { index };
+            log.extend(
+                branch
+                    .act(GameAction::ChooseReplacementAndRemember { choice })
+                    .unwrap()
+                    .events,
+            );
+            settled(&branch, &log, first, &[(Player(P0), damage)]);
+            prevention_done(&branch, &log, first, prevented.as_slice());
+
+            branch = reload_redirect(&branch);
+            for bear in bears {
+                let activation = branch.activate(jade, 0).target_object(bear).resolve();
+                choose_source(&mut branch, activation.final_waiting_for(), second);
+            }
+            activate(&mut branch, second, bears[0]);
+            let replay = resolve_top(&mut branch);
+            settled(&branch, &replay, second, &[(Player(P0), damage)]);
+            prevention_done(&branch, &replay, second, prevented.as_slice());
+            assert_eq!(branch.life(P0), life);
         }
     }
 
@@ -6348,6 +6432,43 @@ mod finite_allocation {
             trample_rows(&op.rows, attacker, blocker, incoming);
             true
         })
+    }
+
+    // CR 702.19b + CR 510.2. Assign lethal to the 2/2 before redirecting.
+    // CR 614.9 + CR 615.10. Jade's two points and the four excess points
+    // reach P0 together, so the lone Cleric can prevent just one.
+    #[test]
+    fn combat_alchemist_offers_one_choice_for_jade_monolith_and_trample_damage() {
+        let (mut s, attacker, bear, _) = trample_board(2, "Grizzly Bears");
+        let jade = card(&mut s, P0, "Jade Monolith", Zone::Battlefield);
+        let alchemist = card(&mut s, P0, "Battletide Alchemist", Zone::Battlefield);
+        let mut r = block(s, attacker, bear);
+        pass_to_redirect_seat(&mut r, P0);
+        add_white_mana(&mut r);
+        let activation = r.activate(jade, 0).target_object(bear).resolve();
+        choose_source(&mut r, activation.final_waiting_for(), attacker);
+        let events = assign(&mut r, attacker, bear, 2, 4);
+        undelivered(&r, &events, [attacker, bear], &[]);
+        assert_alchemist_prompt(&r, alchemist);
+        bind(&mut r);
+        for (index, damage, life, prevented) in
+            [(0, 5, 15, Some((Player(P0), 1))), (1, 6, 14, None)]
+        {
+            let mut branch = reload_redirect(&r);
+            assert_eq!(branch.state().waiting_for, r.state().waiting_for);
+            let mut log = events.clone();
+            log.extend(answer_as(
+                &mut branch,
+                P0,
+                GameAction::ChooseReplacement { index },
+            ));
+            combat_hits(
+                &log,
+                &[(attacker, Player(P0), damage), (bear, Object(attacker), 2)],
+                prevented,
+            );
+            combat_done(&branch, attacker, bear, [life, 20], Some(0), 2);
+        }
     }
 
     // CR 702.19b + CR 510.2 + CR 614.9 + CR 615.10. Assign lethal before

@@ -818,6 +818,32 @@ mod reflect_damage {
         }
     }
 
+    // CR 615.10. The lone Cleric offers one optional prevention choice.
+    fn answer_alchemist(
+        runner: &mut GameRunner,
+        alchemist: ObjectId,
+        index: usize,
+    ) -> Vec<GameEvent> {
+        reload_choice(runner);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::OptionalBranch,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Alchemist choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].source_id, alchemist);
+        assert_eq!(candidates[1].description, "Decline");
+        choose_replacement(runner, index)
+    }
+
     // CR 616.1 + CR 616.1f + CR 615.10. Alchemist must leave both origins
     // visible while P0 orders Furnace then Presence. The lone Cleric can
     // prevent one point from the resulting three.
@@ -835,30 +861,30 @@ mod reflect_damage {
         // Each four-point hit already qualifies for both modifiers on P1's side.
         let mut events = reflect_first(&mut runner, spell, bolt, 5);
         reload_choice(&mut runner);
-        let [double, _, _] =
+        let [double, _, prevent] =
             reflected_order(&runner, bolt, bears, 4, [furnace, presence, alchemist]);
+
+        // CR 616.1f + CR 700.1. Declining first leaves both four-point rows
+        // intact. After Furnace, Presence is mandatory and caps the total once.
+        let mut branch = GameRunner::from_state(runner.state().clone());
+        let mut branch_events = events.clone();
+        branch_events.extend(choose_replacement(&mut branch, prevent));
+        branch_events.extend(answer_alchemist(&mut branch, alchemist, 1));
+        reload_choice(&mut branch);
+        let [double_first, _] = reflected_order(&branch, bolt, bears, 4, [furnace, presence]);
+        branch_events.extend(choose_replacement(&mut branch, double_first));
+        assert_eq!(
+            branch.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert_single_hit(&branch_events, bolt, Player(P0), 3);
+        finish_and_assert(branch, branch_events, bolt, bears, 17, 0);
+
         events.extend(choose_replacement(&mut runner, double));
         reload_choice(&mut runner);
         let [cap, _] = reflected_order(&runner, bolt, bears, 8, [presence, alchemist]);
         events.extend(choose_replacement(&mut runner, cap));
-        reload_choice(&mut runner);
-        let WaitingFor::ReplacementChoice {
-            player: P0,
-            kind: ReplacementChoiceKind::OptionalBranch,
-            candidate_count: 2,
-            candidates,
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!(
-                "expected Alchemist after Divine Presence, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert_eq!(candidates.len(), 2);
-        assert_eq!(candidates[0].source_id, alchemist);
-        assert_eq!(candidates[1].description, "Decline");
-        events.extend(choose_replacement(&mut runner, 0));
+        events.extend(answer_alchemist(&mut runner, alchemist, 0));
         assert_single_hit(&events, bolt, Player(P0), 2);
         finish_and_assert(runner, events, bolt, bears, 18, 1);
     }
