@@ -965,7 +965,7 @@ test("full-card Equipment with artwork keeps the width of its host", async ({ pa
   const attachments = host.locator("[data-attach-peek] > [data-permanent-card]");
   await expect(attachments).toHaveCount(2);
   for (const card of await attachments.all()) {
-    await expect.poll(() => card.locator("img").first().evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    await expect.poll(() => card.locator("img").first().evaluate(img => img instanceof HTMLImageElement && img.naturalWidth > 0)).toBe(true);
     await expect.poll(async () => Math.abs((await card.boundingBox())!.width - (await host.boundingBox())!.width))
       .toBeLessThan(0.5);
   }
