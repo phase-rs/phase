@@ -15666,7 +15666,9 @@ mod fifo_scheduler_tests {
             }
             let armed = pick_timer_id(&fx, &code).await.expect("the restored timer");
             let conn = faulted.then(|| fault(&fx.db_path, Some(&code)));
-            advance_secs(3).await;
+            // The countdown starts, reading its deadline, before the clock moves.
+            yield_a_few().await;
+            advance_secs(2).await;
             drop(fx.scheduler.draft_state.lock().await);
             if let Some(conn) = conn {
                 for sender in senders.iter_mut() {
@@ -19074,7 +19076,9 @@ mod fifo_scheduler_tests {
         let (code, tokens, mut receivers) = restored_window(&fx, 2, 7).await;
         let armed = pick_timer_id(&fx, &code).await.unwrap();
         let late_card = committed_card(&fx, &code, 7).await;
-        advance_secs(3).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(2).await;
         drop(fx.scheduler.draft_state.lock().await);
         // The expiry auto-picked seat 7, opened the next window and re-armed.
         assert_eq!(saved_pools(&fx, &code), vec![1; 8]);
@@ -19116,7 +19120,9 @@ mod fifo_scheduler_tests {
             &command(&fx, &code, &tokens[7], Some(1), 5, pick(7, card)).await
         ));
         release(conn);
-        advance_secs(3).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(2).await;
         drop(fx.scheduler.draft_state.lock().await);
         // The expiry committed seat 7's pick and staged nothing on the core
         // that commit made.
@@ -19201,7 +19207,9 @@ mod fifo_scheduler_tests {
         let mut expected = prior.clone();
         draft_core::session::apply(&mut expected, forced, None).expect("the decision applies");
         assert_ne!(expected, prior);
-        advance_secs(76).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(75).await;
         let after = committed_core(&fx, &pod.code).await;
         assert_eq!(after, expected);
         assert!(!pending(&fx, &pod.code).await);
@@ -19227,7 +19235,9 @@ mod fifo_scheduler_tests {
         ));
         assert_eq!(committed_core(&fx, &pod.code).await, prior);
         release(conn);
-        advance_secs(76).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(75).await;
         let after = committed_core(&fx, &pod.code).await;
         assert_eq!(after, expected);
         assert!(!pending(&fx, &pod.code).await);

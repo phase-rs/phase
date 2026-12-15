@@ -897,12 +897,15 @@ fn tap_mountain(runner: &mut GameRunner, seat: PlayerId) -> Result<(), EngineErr
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the grouped board map offers the untapped Mountain's mana ability");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .map(|_| ())
 }
 
@@ -2861,13 +2864,16 @@ fn tap_an_untapped_land(runner: &mut GameRunner) -> ObjectId {
         .iter()
         .find_map(|(id, actions)| {
             actions.iter().find_map(|action| match action {
-                GameAction::TapLandForMana { selection } => Some((*id, selection.clone())),
+                GameAction::TapLandForMana { selection, .. } => Some((*id, selection.clone())),
                 _ => None,
             })
         })
         .expect("the grouped board map offers an untapped land's mana ability");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the land's mana ability is accepted at the shortened boundary");
     land
 }

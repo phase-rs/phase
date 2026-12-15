@@ -512,7 +512,7 @@ fn mana_source(r: &GameRunner, source: ObjectId) -> GameAction {
         .into_iter()
         .find(|action| {
             matches!(
-                action, GameAction::TapLandForMana { selection }
+                action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == source
             )
         })
