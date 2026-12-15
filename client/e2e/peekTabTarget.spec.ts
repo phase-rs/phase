@@ -492,29 +492,57 @@ test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
 // The Un-actions button sits low on the left edge, where a restore tab reaches it on a short or a
 // narrow screen. Touch and Go in the graveyard makes the engine offer the gesture to a player who
 // has opted in, so the menu is the engine's own.
-const touchAndGo = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/t.jsonl", import.meta.url), "utf8")
-  .split("\n").find((line) => line.startsWith('{"key":"touch and go",'))!) as { card: { card_type: object; triggers: unknown[] } };
-const withGesture = (scene: Scene): Scene => {
+const withGesture = (scene: Scene, names = ["Touch and Go"]): Scene => {
   type Saved = { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
   const root = JSON.parse(scene.save) as Saved & { state?: Saved };
   // The aura scene's save is an export that wraps the state.
   const state = root.state ?? root;
-  const card = gameObjectFactory.sorcery().ownedBy(0).named("Touch and Go").withId(900).build();
-  state.objects[900] = {
-    ...card, zone: "Graveyard", base_name: "Touch and Go",
-    card_types: touchAndGo.card.card_type, base_card_types: touchAndGo.card.card_type,
-    trigger_definitions: touchAndGo.card.triggers, base_trigger_definitions: touchAndGo.card.triggers,
-  };
-  state.players[0]!.graveyard = [900];
+  const database: Record<string, unknown> = { ...(scene.database as object) };
+  state.players[0]!.graveyard = names.map((name, index) => {
+    const id = 900 + index;
+    const key = name.toLowerCase();
+    const definition = fixtureCard(key);
+    database[key] = definition;
+    state.objects[id] = {
+      ...gameObjectFactory.sorcery().ownedBy(0).named(name).withId(id).build(),
+      zone: "Graveyard", base_name: name,
+      card_types: definition.card_type, base_card_types: definition.card_type,
+      trigger_definitions: definition.triggers, base_trigger_definitions: definition.triggers,
+    };
+    return id;
+  });
   return {
     ...scene,
-    database: { ...(scene.database as object), "touch and go": touchAndGo.card },
+    database,
     save: JSON.stringify(root),
     preferences: { unCardActionsEnabled: true },
   };
 };
 const gotcha = withGesture(named4);
 const launcherOf = (page: Page) => page.getByRole("button", { name: "Open Un-actions menu", exact: true });
+
+test.describe("short Un-actions menu above the log", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+  test("all four gestures are reachable while the dialog is aside", async ({ page }) => {
+    await load(page, withGesture(aura, ["Touch and Go", "Cardpecker", "Laughing Hyena", "Stop That"]));
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    await launcherOf(page).tap();
+    const menu = page.getByRole("menu");
+    const gestures = menu.getByRole("menuitem");
+    await expect(gestures).toHaveCount(4);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    for (const item of await gestures.all()) {
+      await item.scrollIntoViewIfNeeded();
+      await expect(item).toBeInViewport({ ratio: 0.95 });
+    }
+    await gestures.first().tap();
+    await expect(menu).toHaveCount(0);
+    await log.getByRole("button", { name: "Close game log" }).tap();
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+  });
+});
 
 test.describe("square Restore with Un-actions and the open log", () => {
   test.use({ viewport: { width: 320, height: 700 }, hasTouch: true });
@@ -656,10 +684,12 @@ for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, 
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.
-const fixtureCard = (key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+function fixtureCard(key: string) {
+  return (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
-    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: { mode_descriptions: string[] }; additional_cost?: object };
+    card: { card_type: object; mana_cost: object; abilities: unknown[]; triggers: unknown[]; modal: { mode_descriptions: string[] }; additional_cost?: object };
   }).card;
+}
 
 /** The start of a printed mode, short of any symbol the row draws as an icon. */
 const modeStart = (description: string) => description.replace(/^~ /, "").slice(0, 24);
