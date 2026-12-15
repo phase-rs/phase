@@ -832,6 +832,42 @@ test.describe("action rail tooltips", () => {
   });
 });
 
+test("scrolling a rail in a fixed pane releases and restores the rows' clearance", async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 375 });
+  await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
+  const dock = page.locator("[data-action-dock]");
+  const panel = page.locator(".corner-action-panel").first();
+  await expect(panel).toBeVisible();
+  // Give the real panel travel below its last control, without resizing the
+  // seat. At scrollTop 0 all buttons sit just above the reversed scrollport.
+  await page.addStyleTag({ content: `
+    [data-action-dock] { height: 140px !important; overflow-y: auto; flex-direction: column-reverse; justify-content: flex-start; }
+    [data-mobile-action-right] { padding-bottom: 160px; }
+  ` });
+  const read = () => page.getByTestId("player-area-0").evaluate((area) => {
+    const pane = area.getBoundingClientRect();
+    const rows = Array.from(area.querySelectorAll<HTMLElement>("[data-rail-yield]"));
+    return {
+      pane: [pane.width, pane.height],
+      padding: Math.max(...rows.map((row) => (parseFloat(row.style.paddingRight) || 0) *
+        row.getBoundingClientRect().width / row.offsetWidth)),
+    };
+  });
+  const { pane } = await read();
+  for (const scrollTop of [-160, 0, -160]) {
+    await dock.evaluate((element, offset) => { element.scrollTop = offset; }, scrollTop);
+    await expect.poll(async () => {
+      const box = (await panel.boundingBox())!;
+      return box.y + box.height > (await dock.boundingBox())!.y;
+    }).toBe(scrollTop !== 0);
+    await settledGeometry(page);
+    const after = await read();
+    expect(after.pane).toEqual(pane);
+    if (scrollTop === 0) expect(after.padding).toBe(0);
+    else expect(after.padding).toBeGreaterThan(0);
+  }
+});
+
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop", { supportLeft: true });
