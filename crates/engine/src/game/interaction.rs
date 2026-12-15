@@ -13705,6 +13705,21 @@ mod tests {
         let mut one_byte_more = full();
         one_byte_more.changes[0] = counters(MAX_INTERACTION_STRING_LEN);
         assert_eq!(bound_shortcut_period(&one_byte_more), refused);
+        let remade = || InteractionShortcutPeriod {
+            entries: None,
+            changes: vec![
+                InteractionShortcutObjectChange {
+                    object: surface(InteractionRoleCode::Changed),
+                    change: InteractionShortcutObjectChangeKind::Remade,
+                };
+                MAX_INTERACTION_LIST_LEN
+            ],
+            sources: Vec::new(),
+        };
+        assert_eq!(bound_shortcut_period(&remade()), Ok(()));
+        let mut one_source_more = remade();
+        one_source_more.sources = vec![surface(InteractionRoleCode::Source)];
+        assert_eq!(bound_shortcut_period(&one_source_more), refused);
 
         let spec = InteractionResponseSpec::Shortcut {
             count: InteractionShortcutCountSpec::WithoutEnd,
