@@ -281,7 +281,9 @@ it("Back from a deck-backed launch does not initialize a fresh game under the co
   await act(async () => { await navigate("/"); });
   await screen.findByTestId("home-route");
   await act(async () => { await navigate(-1); });
-  await waitFor(() => expect(screen.getByTestId("home-route")).toBeInTheDocument());
+  await waitFor(() => expect(
+    screen.queryByTestId("home-route") !== null || adapter.initializeGame.mock.calls.length > 1,
+  ).toBe(true));
   expect(adapter.initializeGame).toHaveBeenCalledOnce();
   expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
 });
