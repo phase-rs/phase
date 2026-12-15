@@ -285,10 +285,14 @@ export function GameLogPanel() {
             </div>
           </div>
 
-          <div role="group" className={`[@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&>button]:px-1 max-lg:[&>button]:min-w-11 max-lg:[&>button]:[overflow-wrap:anywhere] max-lg:[&>span]:shrink-[99] flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
-            {VIEWS.map((candidate) => (
-              <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
-            ))}
+          <div role="group" className={`[@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:[&>span]:shrink-[99] flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
+            {/* Keep Jump outside the horizontal scrollport when safe insets,
+                the launcher and Restore leave less than three touch targets. */}
+            <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] max-lg:[&>button]:min-w-11 max-lg:[&>button]:[overflow-wrap:anywhere]">
+              {VIEWS.map((candidate) => (
+                <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
+              ))}
+            </div>
             {unreadCount > 0 ? (
               // When the view row itself can scroll away, pin the shortcut to
               // the safe corner and reserve its width in the header.
@@ -310,7 +314,7 @@ export function GameLogPanel() {
               labels can't extend the panel past the list when jumping.
               Reserve one 37px event plus 8px on each side. If the header must
               scroll away, keep the board's fixed Restore slot clear of the list. */}
-          <div ref={bodyRef} onScroll={handleScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto max-lg:min-h-[min(100%,53px)] [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
+          <div ref={bodyRef} onScroll={handleScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:min-h-[min(100%,53px)] [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
             {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
             <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "shrink-0 overflow-y-auto max-h-[max(116px,60%)]" : "shrink-0"}`}>

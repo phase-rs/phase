@@ -1756,7 +1756,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
-  for (const [height, inset] of [[320, 0], [254, 21], [160, 34], [120, 21]] as const) test(`Jump to latest reveals an arriving play hidden by expanded Filters at 568x${height}, bottom inset ${inset}`, async ({ page }) => {
+  for (const [width, height, inset] of [[568, 320, 0], [568, 254, 21], [568, 160, 34], [568, 120, 21], [320, 254, 21], [320, 254, 22], [320, 375, 21]] as const) test(`Jump to latest reveals an arriving play hidden by expanded Filters at ${width}x${height}, bottom inset ${inset}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const state = JSON.parse(abradeModes.save);
     // Seed a populated Timeline in the inset case. The next play arrives
@@ -1771,8 +1771,11 @@ test.describe("log filter space", () => {
     const scene = { ...abradeModes, save: JSON.stringify(state), open: async () => {
       await expect(handCard(312)).toBeVisible();
       for (const id of earlier) {
-        await handCard(id).dispatchEvent("dblclick");
-        await expect(handCard(id)).toHaveCount(0);
+        await expect(async () => {
+          const held = handCard(id);
+          if (await held.isVisible()) await held.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
+          await expect(held).toHaveCount(0, { timeout: 2_000 });
+        }).toPass({ timeout: 15_000 });
       }
     } };
     await load(page, inset ? withGesture(scene) : scene);
@@ -1802,7 +1805,8 @@ test.describe("log filter space", () => {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 20 }] });
       }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expect(land).toHaveCount(0);
+      if (id === 301) await expect(page.getByLabel(PEEK)).toBeVisible();
+      else await expect(land).toHaveCount(0);
       // Let Chromium settle the native swipe before the next touch.
       await page.waitForTimeout(500);
     };
@@ -1810,6 +1814,31 @@ test.describe("log filter space", () => {
     await expect(play).toHaveCount(earlier.length + 1);
     await expect(play.last()).not.toBeInViewport();
     const jump = log.getByRole("button", { name: "Jump to latest (1)" });
+    if (width === 320) {
+      // Keep Filters covering the entries during the cast. Growing to a
+      // desktop viewport here would reveal the list and clear unread.
+      await lift(301);
+      await page.getByLabel(PEEK).tap();
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 44, right: 44, bottom: inset } });
+      await page.setViewportSize({ width, height });
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      const views = log.getByRole("button", { name: "Diagnostics", exact: true });
+      await views.scrollIntoViewIfNeeded();
+      const tab = await probe(page, RESTORE);
+      const target = (await jump.boundingBox())!;
+      const view = (await views.boundingBox())!;
+      expect(target.x + target.width).toBeLessThanOrEqual(width - 44);
+      expect(target.x + target.width <= tab.area.left || target.y > tab.drawn.bottom).toBe(true);
+      expect(view.x + view.width).toBeLessThanOrEqual(target.x);
+      await jump.tap();
+      await expect(jump).toHaveCount(0);
+      await expect(play.last()).toBeInViewport();
+      await views.tap();
+      await expect(views).toHaveAttribute("aria-pressed", "true");
+      await page.getByLabel(RESTORE).tap();
+      await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+      return;
+    }
     if (inset) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: inset, right: 59 } });
       await page.setViewportSize({ width: 568, height });

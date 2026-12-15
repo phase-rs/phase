@@ -292,7 +292,7 @@ export function PeekRestoreTab({
   const besideMenu = logOpen && stacked && !square;
   const positionClass =
     besideMenu
-      ? "pointer-events-auto left-[calc(max(50px,3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] pointer-coarse:before:content-[''] [body:has([data-peek-yields])_&]:invisible"
+      ? "pointer-events-auto left-[calc(max(50px,3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] [body:has([data-peek-yields])_&]:invisible"
       : !square
         ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
         : `left-3 pointer-coarse:left-[max(12px,0.75rem,env(safe-area-inset-left,0px)_+_12px)] top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;

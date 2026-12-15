@@ -80,9 +80,9 @@ export const PEEK_SQUARE_LOG_OPEN = [
  * padding with the root font squeezed out the 10px labels. Let translated labels wrap
  * inside their buttons rather than pushing the count into the Restore slot. */
 export const PEEK_LOG_ROW_SLOT = [
-  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:min-w-11",
-  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:px-[clamp(2px,8px_-_env(safe-area-inset-right,0px),8px)]",
-  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:[overflow-wrap:anywhere]",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&_button]:min-w-11",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&_button]:px-[clamp(2px,8px_-_env(safe-area-inset-right,0px),8px)]",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&_button]:[overflow-wrap:anywhere]",
   "max-lg:[body:has([data-peek-tab=square])_&]:[&>span]:shrink-[99]",
   "max-lg:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]",
 ].join(" ");
