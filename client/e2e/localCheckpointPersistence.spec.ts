@@ -46,7 +46,7 @@ async function readSave(page: Page, key: string) {
   }, key);
 }
 
-test("ordinary saves avoid main-thread parsing and puts and reload the last committed position", async ({ page }) => {
+async function instrument(page: Page) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -89,6 +89,10 @@ test("ordinary saves avoid main-thread parsing and puts and reload the last comm
     };
   });
   await page.goto("/");
+}
+
+async function warmSave(page: Page) {
+  await instrument(page);
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
@@ -102,6 +106,11 @@ test("ordinary saves avoid main-thread parsing and puts and reload the last comm
   await expect.poll(() => page.evaluate(() => window.checkpointProbe.starting)).toBe(false);
   await page.evaluate((key) => { window.checkpointProbe.key = key; }, key);
 
+  return { key, scry };
+}
+
+test("ordinary saves avoid main-thread parsing and puts and reload the last committed position", async ({ page }) => {
+  const { key, scry } = await warmSave(page);
   let last;
   for (const step of [1, 2, 3]) {
     if (step < 3) await page.keyboard.press("f");
@@ -117,4 +126,69 @@ test("ordinary saves avoid main-thread parsing and puts and reload the last comm
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   await expect(scry).toBeHidden();
   expect(await page.evaluate(() => window.checkpointProbe.resumed)).toEqual(last);
+});
+
+test("another tab resumes the completed checkpoint and keeps its next save through reload", async ({ page, context }) => {
+  // Pause delivery inside the real worker before its handler opens a transaction.
+  await page.route("**/*gamePersistenceWorker*.js", async (route) => {
+    const response = await route.fetch();
+    const pause = `
+      const channel = new BroadcastChannel("checkpoint-test");
+      let held;
+      self.addEventListener("message", function pause(event) {
+        if (event.data.json && JSON.parse(event.data.json).state.waiting_for.type === "Priority") {
+          self.removeEventListener("message", pause);
+          event.stopImmediatePropagation();
+          held = event.data;
+          channel.postMessage("held");
+        }
+      });
+      channel.onmessage = () => self.onmessage({ data: held });
+    `;
+    await route.fulfill({ response, body: pause + await response.text() });
+  });
+  const { key } = await warmSave(page);
+  const other = await context.newPage();
+  await instrument(other);
+  const resume = other.getByRole("button", { name: /Resume Game/ });
+  await expect(resume).toBeVisible();
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("checkpoint-test");
+    channel.onmessage = () => { document.body.dataset.saveHeld = "true"; };
+  });
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-save-held", "true");
+  const completed = JSON.parse(await page.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+  expect(completed.state.waiting_for.type).toBe("Priority");
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "ScryChoice" } } });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Main Menu", exact: true }).click();
+
+  await resume.click();
+  // Wait for the provider read to queue, or for a stale resume on the broken path.
+  await expect.poll(() => other.evaluate(async (key) => {
+    const { held, pending } = await navigator.locks.query();
+    const writer = held?.find((lock) => lock.name === key);
+    return !!window.checkpointProbe.resumed || pending?.some((lock) => lock.name === key && lock.clientId !== writer?.clientId);
+  }, key)).toBe(true);
+  await other.evaluate(() => {
+    const channel = new BroadcastChannel("checkpoint-test");
+    channel.postMessage("release");
+    channel.close();
+  });
+  await expect.poll(() => other.evaluate(() => window.checkpointProbe.resumed)).toEqual(completed);
+  await expect(other.getByTestId("player-area-0")).toBeVisible();
+  await expect(other.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
+
+  await other.evaluate((key) => { window.checkpointProbe.key = key; }, key);
+  await other.keyboard.press("f");
+  await expect.poll(() => other.evaluate(() => window.checkpointProbe.captures.length)).toBeGreaterThan(0);
+  const next = JSON.parse(await other.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+  expect(next.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
+  expect(next).not.toEqual(completed);
+  await expect.poll(() => readSave(other, key)).toEqual(next);
+  await other.reload();
+  await expect(other.getByTestId("player-area-0")).toBeVisible();
+  expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(next);
+  expect(await readSave(other, key)).toEqual(next);
 });

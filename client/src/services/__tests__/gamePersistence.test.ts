@@ -158,6 +158,15 @@ describe("game persistence", () => {
       worker.onmessage = null;
       worker.onerror = null;
       vi.stubGlobal("Worker", function () { return worker; });
+      // Serialize requests by key here. The two-page browser spec exercises real Web Locks.
+      const tails = new Map<string, Promise<void>>();
+      vi.stubGlobal("navigator", { locks: {
+        request(name: string, _options: LockOptions, run: () => Promise<unknown>) {
+          const result = (tails.get(name) ?? Promise.resolve()).then(run);
+          tails.set(name, result.then(() => {}, () => {}));
+          return result;
+        },
+      } });
       persistence = await import("../gamePersistence");
       save = persistence.saveOwnedLocalGame;
     });
@@ -297,6 +306,15 @@ describe("game persistence", () => {
         [key, envelope], [GAME_CHECKPOINTS_PREFIX + gameId, []],
       ], expect.anything());
       expect(idbSet).not.toHaveBeenCalled();
+    });
+
+    it("keeps warmed ordinary saves on main without cross-tab locks", async () => {
+      vi.stubGlobal("navigator", {});
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      worker.reply({ type: "ready" });
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(worker.postMessage).not.toHaveBeenCalled();
+      expect(idbSet).toHaveBeenCalledTimes(2);
     });
 
     it("writes on main when worker construction fails", async () => {
