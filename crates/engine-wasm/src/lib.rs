@@ -5206,6 +5206,15 @@ pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
         .map_err(|error| JsValue::from_str(&error))
 }
 
+// The saved contest clock is obsolete. Settlement can spend ordinals after
+// the shared decoder's last check, so admit the result before installation.
+fn settle_restored_contest(state: &mut GameState) -> Result<(), String> {
+    engine::game::contest::cancel_contest_after_restore(state);
+    state
+        .refuse_exhausted_rules_journal()
+        .map_err(|error| format!("Failed to restore GameState: {error}"))
+}
+
 /// The natively-callable body of [`restore_game_state`].
 ///
 /// Split for the same reason — and in the same shape — as `scored_candidates_inner`:
@@ -5243,9 +5252,7 @@ fn restore_local_game_state_with_intent(
     state.debug_mode = true;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, false);
     bind_interaction_session(&mut state);
-    // A contest's timestamps belong to the host clock that stamped them; this restore
-    // may be an import from another page or worker (see the engine function).
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
     // A restore over a live game replaces it in place (undo, developer restore, recovery):
     // continue the replaced state's revision and advance it, so the restored snapshot never
     // repeats a revision already used with different rules state (the clients' staleness key).
@@ -5462,9 +5469,7 @@ fn resume_multiplayer_host_state_inner(
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, true);
 
     bind_interaction_session(&mut state);
-    // The host clock that stamped a saved contest does not survive the reload; see
-    // `restore_game_state_inner`.
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
 
     install_game_state(Some(state));
     MULTIPLAYER_MODE.with(|cell| cell.set(true));
@@ -16149,8 +16154,88 @@ mod contest_restore_tests {
             // does not fire twice either.
             assert_eq!(state.objects[&victim].zone, Zone::Battlefield);
             assert!(state.stack.is_empty());
+            state.refuse_exhausted_rules_journal().unwrap();
         })
         .expect("a live game");
+    }
+
+    fn contest_at_restore_limit(phase: &str) -> String {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let (json, _) = exported_contest(phase);
+        let mut save: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["state"]["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        let admitted = decode_and_rehydrate_restored_game_state(&json, |state| {
+            state.rehydrate_rng();
+            Ok(())
+        })
+        .expect("the shared decoder still admits the parked contest")
+        .state;
+        assert!(matches!(
+            admitted.waiting_for,
+            WaitingFor::PhysicalContest { .. }
+        ));
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            limit
+        );
+        json
+    }
+
+    #[test]
+    fn local_restore_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let mut live = GameState::new_two_player(17);
+            live.state_revision = 41;
+            install_game_state(Some(live));
+            let installation = LOCAL_INSTALLATION.with(|slot| slot.get().unwrap());
+            let error = restore_game_state_inner(&json).expect_err("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(
+                LOCAL_INSTALLATION.with(|slot| slot.get()),
+                Some(installation)
+            );
+            assert_eq!(
+                with_state(|s| (s.rng_seed, s.state_revision)).unwrap(),
+                (17, 41)
+            );
+            assert!(!is_multiplayer_mode());
+            clear_game_state();
+        }
+    }
+
+    #[test]
+    fn host_resume_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let error = resume_multiplayer_host_state_inner(&json)
+                .err()
+                .expect("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+            assert!(!is_multiplayer_mode());
+        }
+    }
+
+    fn assert_settled_save_reloads(victim: ObjectId) {
+        assert_settled_as_cancelled(victim);
+        let json = with_state_mut(serialize_trusted_game_state)
+            .unwrap()
+            .unwrap();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        restore_game_state_inner(&json).expect("the settled save remains playable");
+        assert_settled_as_cancelled(victim);
     }
 
     #[test]
@@ -16162,13 +16247,13 @@ mod contest_restore_tests {
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             restore_game_state_inner(&json).expect("the local restore imports");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             resume_multiplayer_host_state_inner(&json).expect("the P2P host resumes");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);

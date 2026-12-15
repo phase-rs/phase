@@ -557,7 +557,7 @@ fn finish_restored_full_startup(
             "restored Full session game code does not match its persistence key".to_string(),
         );
     }
-    manager.restore_session(session);
+    manager.restore_session(session)?;
 
     let completion = (|| {
         // Restore-window access, two statements after `restore_session`: the
@@ -18455,7 +18455,9 @@ mod full_socket_authority_tests {
             activation_epoch: persisted.activation_epoch,
         });
         let mut restored_manager = SessionManager::new();
-        restored_manager.restore_session(restored);
+        restored_manager
+            .restore_session(restored)
+            .expect("install restored Full session");
         let state: SharedState = Arc::new(Mutex::new(restored_manager));
         let connections: SharedConnections = Arc::new(Mutex::new(HashMap::new()));
         let (tx, _rx) = crate::socket_mailbox::channel();

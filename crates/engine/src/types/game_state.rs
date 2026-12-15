@@ -21095,13 +21095,16 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
         Ok(())
     };
 
-    if let WaitingFor::CastOffer {
+    let needs_owner = if let WaitingFor::CastOffer {
         kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
         ..
     } = &state.waiting_for
     {
         observe(cleanup)?;
-    }
+        cleanup.offer_id.is_none()
+    } else {
+        false
+    };
     // CR 118.9: a paid offer's permission is the printed-cost shape, or, for a
     // cast paying a non-mana alternative cost (Amped Raptor), a zero-cost one
     // that already carries the offer's owner.
@@ -21141,16 +21144,17 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
             }
             Ok(())
         };
-    state.edit_waiting_for(|prompt| {
+    if needs_owner {
+        let mut prompt = state.waiting_for.clone();
         if let WaitingFor::CastOffer {
             kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
             ..
-        } = prompt
+        } = &mut prompt
         {
             allocate_missing(cleanup)?;
         }
-        Ok::<(), String>(())
-    })?;
+        state.set_decoded_journaled_prompt(prompt)?;
+    }
     for (_, object) in state.objects.iter_mut() {
         for permission in &mut object.casting_permissions {
             if let CastingPermission::ExileWithAltCost {
@@ -21188,6 +21192,7 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
                 != crate::analysis::decision_template::IterationCount::WithoutEnd
         {
             let player = *proposer;
+            // Retiring a loop negotiation records no transition and needs no ordinals.
             state.set_waiting_for(WaitingFor::Priority { player });
         }
     }
@@ -21203,7 +21208,10 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
 ///   reserve, which the guard refuses past the per-turn tally's room.
 ///
 /// Only ever narrows, and `min` follows `max` down so the published range stays non-empty.
-pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
+///
+/// # Errors
+/// Returns an error if the journal cannot admit a prompt repair.
+pub fn normalize_parked_pay_amount_max(state: &mut GameState) -> Result<(), String> {
     let bound = match &state.waiting_for {
         WaitingFor::PayAmountChoice {
             player,
@@ -21217,13 +21225,14 @@ pub fn normalize_parked_pay_amount_max(state: &mut GameState) {
         _ => None,
     };
     if let Some(bound) = bound {
-        state.edit_waiting_for(|prompt| {
-            if let WaitingFor::PayAmountChoice { min, max, .. } = prompt {
-                *max = (*max).min(bound);
-                *min = (*min).min(*max);
-            }
-        });
+        let mut prompt = state.waiting_for.clone();
+        if let WaitingFor::PayAmountChoice { min, max, .. } = &mut prompt {
+            *max = (*max).min(bound);
+            *min = (*min).min(*max);
+        }
+        state.set_decoded_journaled_prompt(prompt)?;
     }
+    Ok(())
 }
 
 /// CR 608.2c + CR 616.1: Checks that serialized instruction-result owners
@@ -25360,6 +25369,17 @@ impl GameState {
         if !answerable {
             return Err("recovery checkpoint prompt has no admissible answer".to_string());
         }
+        Ok(())
+    }
+
+    /// Decode can repair a prompt before restore admission. Check only transitions
+    /// that record a change so unchanged transport payloads remain decodable.
+    pub(crate) fn set_decoded_journaled_prompt(&mut self, next: WaitingFor) -> Result<(), String> {
+        if !crate::analysis::repetition_delta::position_eq(&self.waiting_for, &next) {
+            self.refuse_exhausted_rules_journal()
+                .map_err(|error| error.to_string())?;
+        }
+        self.set_waiting_for(next);
         Ok(())
     }
 
@@ -40528,7 +40548,7 @@ impl GameStateDecode {
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
-        normalize_parked_pay_amount_max(&mut state);
+        normalize_parked_pay_amount_max(&mut state)?;
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.
@@ -40594,7 +40614,7 @@ impl GameStateDecode {
         normalize_resolution_cast_offer_allocator(&mut state)?;
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
-        normalize_parked_pay_amount_max(&mut state);
+        normalize_parked_pay_amount_max(&mut state)?;
         normalize_restored_loop_shortcut_offer(&mut state);
         // NO viewer-projection guard here, deliberately. This is the TRANSPORT decode
         // path as much as a restore path: `ServerMessage::GameStarted { state, .. }`
@@ -57647,21 +57667,50 @@ mod tests {
         };
         cleanup.delayed_trigger_receipts.clear();
         cleanup.offer_id = None;
+        let mut wire =
+            serde_json::to_value(ResolutionStateWire::from_game_state(state.clone())).unwrap();
+        downgrade_paid_offer_cleanup_to_legacy(&mut wire);
         let mut raw = serde_json::to_value(state).expect("fixture serializes");
         downgrade_paid_offer_cleanup_to_legacy(&mut raw);
-        let restored: GameState = serde_json::from_value(raw)
-            .expect("ownerless legacy cleanup without receipts is migratable");
-        let WaitingFor::CastOffer {
-            kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
-            ..
-        } = restored.waiting_for
-        else {
-            panic!("migration retains the paid offer");
-        };
-        let offer_id = cleanup.offer_id.expect("migration allocates an owner");
-        assert_eq!(offer_id, ResolutionCastOfferId(2));
-        assert_eq!(restored.next_resolution_cast_offer_id, 3);
-        assert!(cleanup.delayed_trigger_receipts.is_empty());
+        for allocator in ["next_command_ordinal", "next_settlement_node_ordinal"] {
+            let mut exhausted = raw.clone();
+            exhausted["resolved_rules_journal"][allocator] = u64::MAX.into();
+            let mut versioned = wire.clone();
+            versioned["resolved_rules_journal"][allocator] = u64::MAX.into();
+            for error in [
+                serde_json::from_value::<GameState>(exhausted.clone()).unwrap_err(),
+                serde_json::from_value::<PersistedGameState>(exhausted).unwrap_err(),
+                serde_json::from_value::<PersistedGameState>(
+                    serde_json::json!({"state": versioned}),
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("persisted resolved-rules journal is exhausted"),
+                    "{error}"
+                );
+            }
+        }
+        for restored in [
+            serde_json::from_value::<GameState>(raw).unwrap(),
+            serde_json::from_value::<ResolutionStateWire>(wire)
+                .unwrap()
+                .into_game_state(),
+        ] {
+            let WaitingFor::CastOffer {
+                kind: CastOfferKind::GraveyardPaidCast { cleanup, .. },
+                ..
+            } = restored.waiting_for
+            else {
+                panic!("migration retains the paid offer");
+            };
+            let offer_id = cleanup.offer_id.expect("migration allocates an owner");
+            assert_eq!(offer_id, ResolutionCastOfferId(2));
+            assert_eq!(restored.next_resolution_cast_offer_id, 3);
+            assert!(cleanup.delayed_trigger_receipts.is_empty());
+        }
     }
 
     #[test]
