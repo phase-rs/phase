@@ -653,7 +653,15 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
       if (primary) clickGuardRef.current = null;
     };
+    // A finger can already be resting on another card when a mouse drag
+    // begins. Motion listens to all primary pointers on window. Cancel its
+    // pan in capture before a different pointer can move or submit the card.
+    const cancelForeignPan = (event: PointerEvent) => {
+      const press = pressRef.current;
+      if (press?.down && event.isPrimary && press.pointerId !== event.pointerId) cancelGesture();
+    };
     const onPointerEnd = (event: PointerEvent) => {
+      cancelForeignPan(event);
       const press = pressRef.current;
       if (!press?.down || press.pointerId !== event.pointerId) return;
       if (isGestureCancelEvent(event)) cancelGesture(false);
@@ -664,10 +672,12 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointermove", cancelForeignPan, true);
     window.addEventListener("pointerup", onPointerEnd, true);
     window.addEventListener("pointercancel", onPointerEnd, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointermove", cancelForeignPan, true);
       window.removeEventListener("pointerup", onPointerEnd, true);
       window.removeEventListener("pointercancel", onPointerEnd, true);
     };
