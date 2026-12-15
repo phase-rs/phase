@@ -23877,9 +23877,12 @@ fn handle_station_announcement(
     }
 
     // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
-    // creature's exact contribution (its power, or the characteristic a static
-    // ability names, plus every delta), at least 0. It is read here, before the
-    // creature is tapped, and resolution places exactly this many.
+    // creature's power, or the characteristic a static ability names, plus
+    // every delta. CR 608.2h: the rules determine that number once, when the
+    // effect is applied at resolution, from the creature's current or last
+    // known information. Engine limitation: the value is captured here, at
+    // announcement before the creature is tapped, and resolution places
+    // exactly this snapshot, so a change in the priority window is not seen.
     let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,

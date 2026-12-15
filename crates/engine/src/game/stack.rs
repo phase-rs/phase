@@ -4859,10 +4859,12 @@ fn resolve_keyword_action(
                 subject: None,
             });
         }
-        // CR 702.184a + CR 702.184c: place exactly the snapshotted contribution
-        // (the tapped creature's power, or the characteristic a static ability
-        // names, plus any static-ability delta), read at announcement, so this
-        // holds even if the paid creature has since left the battlefield.
+        // CR 702.184a + CR 702.184c: put charge counters equal to the tapped
+        // creature's power, or the characteristic a static ability names, plus
+        // any static-ability delta. CR 608.2h: the rules determine that number
+        // once, when this effect is applied, from the creature's current or last
+        // known information. Engine limitation: the engine places the value
+        // captured at announcement instead of reading it here.
         KeywordAction::Station {
             spacecraft_id,
             paid_creature_id,

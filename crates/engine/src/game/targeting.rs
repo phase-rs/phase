@@ -4563,8 +4563,8 @@ pub(crate) fn extract_amount_from_event_exact(
         // symbolic planar die has no numeric result (`None`, CR 901.9d), so such
         // effects ignore it.
         GameEvent::DieRolled { result, .. } => result.map(i64::from),
-        // CR 120.1 + CR 603.7c: total combat damage dealt to this player by the
-        // matching source set. For DamageDoneOnceByController triggers, this is
+        // CR 120.1 + CR 510.2: total combat damage dealt simultaneously to this
+        // player by the matching source set. For DamageDoneOnceByController triggers, this is
         // the filtered total stamped by matching_damage_done_once_by_controller_event.
         GameEvent::CombatDamageDealtToPlayer { total_damage, .. } => Some(i64::from(*total_damage)),
         _ => None,

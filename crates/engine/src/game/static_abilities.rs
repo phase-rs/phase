@@ -2979,7 +2979,16 @@ pub fn object_crew_power_contribution(
 
 /// CR 702.184a + CR 702.184c: the exact number a creature contributes to a
 /// crew, saddle or station action — its power, or the characteristic a
-/// static ability names, plus every delta — at least 0 (CR 107.1b).
+/// static ability names, plus every delta — floored at 0.
+///
+/// For Station the floor matches the rules: the value is the number of charge
+/// counters an effect puts, and CR 107.1b says "If a calculation that would
+/// determine the result of an effect yields a negative number, zero is used
+/// instead." For Crew and Saddle the floor is existing engine behaviour that
+/// departs from the rules: CR 702.122a and CR 702.171a compare the total power
+/// of the tapped creatures, and CR 107.1b says "If a calculation or comparison
+/// needs to use a negative value, it does so," so a negative-power creature
+/// lowers that signed total.
 pub(crate) fn object_crew_power_contribution_exact(
     state: &GameState,
     object_id: ObjectId,
