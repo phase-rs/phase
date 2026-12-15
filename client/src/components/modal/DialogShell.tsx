@@ -197,7 +197,7 @@ export function DialogShell({
 
   // On a phone the narrow tab moves clear of the close button's 44px tap area,
   // which it sits under at `right-3`.
-  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[3.5rem]" : undefined;
+  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[max(3.5rem,56px)]" : undefined;
 
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
@@ -378,7 +378,7 @@ export function PeekTab({
       ? `top-1/2 h-24 w-9 -translate-y-1/2 ${PEEK_TAB_PLACEMENT[placement]}`
       : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
         // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
-        "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:!-bottom-[17px]";
+        `right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:bottom-[min(-17px,calc(100%_-_43px))]! ${className ? "" : "touch-phone:right-[max(0.75rem,12px)]"}`;
 
   // The chevron points the way the modal exits: right as-is, down when rotated.
   const iconClass =
