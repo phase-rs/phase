@@ -323,12 +323,7 @@ async function holdLock(holder: Page, key: string, mode: LockMode) {
   }), { key, mode });
 }
 
-test("reload cannot reopen a queued concession when local storage is full", async ({ page, context }) => {
-  const { key } = await warmSave(page);
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
-  const holder = await context.newPage();
-  await holdLock(holder, key, "shared");
+async function refuseLocalMarker(page: Page) {
   await page.evaluate(() => {
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
@@ -339,6 +334,15 @@ test("reload cannot reopen a queued concession when local storage is full", asyn
       set.call(this, key, value);
     };
   });
+}
+
+test("reload cannot reopen a queued concession when local storage is full", async ({ page, context }) => {
+  const { key } = await warmSave(page);
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  const holder = await context.newPage();
+  await holdLock(holder, key, "shared");
+  await refuseLocalMarker(page);
   const waitingWriter = () => holder.evaluate(async (key) =>
     (await navigator.locks.query()).pending?.find((lock) => lock.name === key && lock.mode === "exclusive")?.clientId, key);
   try {
@@ -370,6 +374,7 @@ test("a resume queued before concession never sends the discarded checkpoint to 
   await expect(resume).toBeVisible();
   const holder = await context.newPage();
   await holdLock(holder, key, "exclusive");
+  await refuseLocalMarker(page);
   const queued = () => holder.evaluate(async (key) =>
     (await navigator.locks.query()).pending?.filter((lock) => lock.name === key).map((lock) => lock.mode), key);
   try {
@@ -378,10 +383,38 @@ test("a resume queued before concession never sends the discarded checkpoint to 
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: "Concede", exact: true }).click();
     await expect.poll(queued).toEqual(["shared", "exclusive"]);
+    await expect(page.locator("body")).toHaveAttribute("data-quota-refused", "true");
   } finally {
     await holder.evaluate(() => window.dispatchEvent(new Event("release-reader")));
   }
   await expect(other.getByRole("button", { name: "Load Game State", exact: true })).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
+  expect(await readSave(holder, key)).toBeUndefined();
+});
+
+test("a sibling autosave queued behind concession cannot recreate the game", async ({ page, context }) => {
+  const { key } = await warmSave(page);
+  const other = await context.newPage();
+  await instrument(other);
+  await other.getByRole("button", { name: /Resume Game/ }).click();
+  await other.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(other, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  const holder = await context.newPage();
+  await holdLock(holder, key, "shared");
+  const writers = () => holder.evaluate(async (key) => {
+    const { held, pending } = await navigator.locks.query();
+    return [...held ?? [], ...pending ?? []].filter((lock) => lock.name === key && lock.mode === "exclusive").length;
+  }, key);
+  try {
+    await other.getByRole("button", { name: "Game menu", exact: true }).click();
+    await other.getByRole("button", { name: "Concede", exact: true }).click();
+    await expect.poll(writers).toBe(1);
+    // The first tab still has Scry open and its ordinary worker is warmed.
+    await page.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect.poll(writers).toBe(2);
+  } finally {
+    await holder.evaluate(() => window.dispatchEvent(new Event("release-reader")));
+  }
+  await expect.poll(writers).toBe(0);
   expect(await readSave(holder, key)).toBeUndefined();
 });

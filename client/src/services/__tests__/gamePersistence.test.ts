@@ -116,7 +116,7 @@ describe("game persistence", () => {
     }));
     let owns = true;
     const writing = saveOwnedLocalGame("same-game", fixtureState(), () => owns, []);
-    await vi.waitFor(() => expect(idbGet).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(idbGet).toHaveBeenCalledWith("phase-full-terminal-cleanup:same-game", expect.anything()));
     owns = false;
     finishLookup();
 
@@ -289,7 +289,9 @@ describe("game persistence", () => {
       const second = save(gameId, json, () => true);
       const ring = save(gameId, envelope, () => true, []);
       await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce());
-      expect(idbGet).toHaveBeenCalledOnce();
+      expect(vi.mocked(idbGet).mock.calls.map(([key]) => key)).toEqual([
+        "phase-full-terminal-cleanup:" + gameId, "phase-conceded:" + gameId,
+      ]);
       worker.reply({ type: "result", id: worker.postMessage.mock.calls[0][0].id, saved: true });
       await expect(first).resolves.toBe(true);
       await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(2));

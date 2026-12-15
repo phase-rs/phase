@@ -159,7 +159,7 @@ describe("useConcedeHandler", () => {
     const exit = vi.fn();
     let release!: () => void;
     clearGameMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
-    markConceded("old-result");
+    await markConceded("old-result");
     const view = renderHook((id) => useExitAfterConcede(id), { initialProps: "old-result", wrapper });
     view.result.current(exit);
     expect(clearGameMock).toHaveBeenCalledWith("old-result");
