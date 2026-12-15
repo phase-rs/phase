@@ -8,6 +8,7 @@ import { RichLabel } from "../mana/RichLabel.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { DialogShell } from "./DialogShell.tsx";
+import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
 
 export interface ChoiceOption {
   id: string;
@@ -176,7 +177,8 @@ export function ChoiceModal({
   const suppressHeldKeyRepeat = autoFocusFirstOption || pointerGuardMs > 0;
   // A trapped chooser that is peeked away is hidden and inert; a stray
   // activation (assistive tech, a host that ignores `inert`) must not commit.
-  const hiddenByPeek = useOptionalDialogPeek()?.peeked === true && trapFocus;
+  const peek = useOptionalDialogPeek();
+  const hiddenByPeek = peek?.peeked === true && trapFocus;
 
   // The control that had focus when the chooser opened, kept for as long as the
   // prompt is up: the focus scope's own record of it is spent when a peek
@@ -383,7 +385,7 @@ export function ChoiceModal({
             )}
           </div>
         )}
-        <div className={styles.actionColumn}>
+        <div className={`${styles.actionColumn} ${peek && resolvedLayout === "stacked" ? PEEK_OPTION_CLEARANCE : ""}`}>
           <div className={styles.options}>{optionButtons}</div>
           {footer && <div className={styles.footer}>{footer}</div>}
         </div>

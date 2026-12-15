@@ -116,6 +116,11 @@ const HIT_INWARD =
  * utilities of equal specificity would fight over which wins. */
 export type PeekTabPlacement = "centred" | "dialog" | "choice" | "tight";
 
+// The side tab on a small or medium DialogShell hangs 12px outside the card
+// and reaches 4px inward. Stacked options must end before that touch area.
+export const PEEK_OPTION_CLEARANCE =
+  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(2.25rem_-_8px)]";
+
 export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,
   // `100%` is the card's width and `100vw` the screen, so the calc is exactly
