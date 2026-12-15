@@ -164,6 +164,19 @@ describe("game column reservations", () => {
     expect(floating.battlefield).toEqual(docked.battlefield);
   });
 
+  it.each([[2560, 1440], [3840, 2160]])("keeps the original fan and bar centers at %ix%i", (width, height) => {
+    const scale = width / 1920;
+    for (const log of [0, 320]) {
+      const p = resolveGameLayout({
+        ...inputs(width, height), viewportWidth: width, width: width - log, scale, barHeight: 54 * scale,
+      });
+      const piles = 3 * Math.min(height * 0.0648, width * 0.0365) + 40;
+      const center = (width - log + piles - 360) / 2;
+      expect((p.hand.width + p.fanLeft - p.fanRight) / 2).toBeCloseTo(center);
+      expect((p.hand.width + p.barLeft - p.barRight) / 2).toBeCloseTo(center - 4);
+    }
+  });
+
   it("does not change wrapping inputs when a taller rail switches to a side track", () => {
     const base = inputs(1366, 1024);
     const bottom = resolveGameLayout(base);
