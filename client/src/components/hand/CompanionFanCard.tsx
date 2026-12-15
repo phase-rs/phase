@@ -209,7 +209,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         <div className={`pointer-events-none absolute inset-0 ${radiusClass} ${theme.ring}`} />
       )}
       {holdLayer != null && hovered && holdPatch != null && createPortal(
-        <span aria-hidden data-hand-hold-patch="" className="absolute" style={holdPatch} />,
+        <span aria-hidden data-hand-hold-patch="" data-companion-hold-patch="" className="absolute" style={holdPatch} />,
         holdLayer,
       )}
       </CardCarrySurface>

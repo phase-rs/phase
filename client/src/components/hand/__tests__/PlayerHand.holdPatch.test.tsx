@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -142,6 +143,36 @@ describe("PlayerHand slim hold patch", () => {
 
     expect(neighbour).toHaveAttribute("data-hand-peek", "active");
     expect(end.querySelector("[data-hand-hold-patch]")).toBeNull();
+  });
+
+  it("keeps a finger's held card when a mouse presses the companion's hold patch", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    appendBar();
+    const state = useGameStore.getState().gameState!;
+    state.players[0].companion = { card: { card: { name: "Lurrus" }, count: 1 }, used: false };
+    const { container } = render(<PlayerHand slimBar />);
+    const companion = container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
+    const layer = companion.closest<HTMLElement>("[data-hand-peek]")!;
+    layer.getBoundingClientRect = () => rect(1100, 300, LAYER_WIDTH, 400);
+    Object.defineProperty(companion, "offsetWidth", { configurable: true, value: CARD_WIDTH });
+    fireEvent.pointerEnter(layer, { pointerType: "mouse", buttons: 0, clientX: 1130, clientY: BAR_TOP - 10 });
+    act(() => vi.advanceTimersByTime(40));
+    const patch = layer.querySelector<HTMLElement>("[data-hand-hold-patch]")!;
+    expect(patch).not.toBeNull();
+
+    act(() => {
+      useUiStore.getState().beginTouchHold(HAND_IDS[0]);
+      useUiStore.getState().inspectObjectSticky(HAND_IDS[0], undefined, "cursor", undefined, "playerHand");
+    });
+    const probe = document.elementFromPoint;
+    document.elementFromPoint = () => patch;
+    renderHook(() => usePreviewDismiss());
+    act(() => vi.advanceTimersByTime(1));
+    fireEvent.pointerDown(patch, { pointerType: "mouse", button: 0, clientX: 1130, clientY: BAR_TOP - 10 });
+    document.elementFromPoint = probe;
+
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[0]);
   });
 
   it("holds the pressed spot at once, before the pointer has rested", () => {

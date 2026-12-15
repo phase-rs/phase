@@ -1267,6 +1267,8 @@ const HandCard = memo(function HandCard({
     onLift: () => {
       // This card's touch hold ends its centred view at once when it turns into
       // a drag; another card's hold and a newer inspection are left alone.
+      // Its own long press may still be waiting: a drag under way is not a hold.
+      cancelLongPress();
       endTouchHold(objectId);
       leaveInspect(objectId);
       // A lifted card is never hidden for the hand zoom's exit.
@@ -1661,6 +1663,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
       // This card's touch hold ends its centred view at once when it turns into
       // a flick-to-cast; the deferred inspectObject(null) below can be swallowed
       // by the pointer still resting on the card. Another card's hold stays.
+      // Its own long press may still be waiting: a drag under way is not a hold.
+      cancelLongPress();
       endTouchHold(objectId);
       leaveInspect(objectId);
       onDragStart(objectId);

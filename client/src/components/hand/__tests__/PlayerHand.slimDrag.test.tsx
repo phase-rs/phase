@@ -348,9 +348,11 @@ describe("slim hand drag band", () => {
       const { container, card, wing } = holdACard();
 
       fireEvent.pointerDown(container.querySelector(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!, { ...mouse, pointerType });
-      drag(wing.id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+      // Held still past the long-press delay once the drag is under way.
+      drag(wing.id, pan(500, BAND_ABOVE_RESTING_PEEK, -10), () => vi.advanceTimersByTime(600));
       act(() => vi.advanceTimersByTime(200));
 
+      expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
       expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
       expect(useUiStore.getState().mobileHandGesture?.objectId).toBe(HAND[1]);
 

@@ -369,7 +369,7 @@ export function useHandScrubPreview(
       // A wing or companion card has its own drag: a mouse or pen working one is
       // not a second finger, and leaves the held card shown.
       if (event.pointerType !== "touch" && event.target instanceof Element
-        && event.target.closest("[data-zone-fan-card], [data-companion-fan-card]")) return;
+        && event.target.closest("[data-zone-fan-card], [data-companion-fan-card], [data-companion-hold-patch]")) return;
       finishScrub("cancel");
     };
     // Capture is best-effort. An up/cancel routed outside the hand must
