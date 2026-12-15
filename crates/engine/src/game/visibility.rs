@@ -6341,8 +6341,12 @@ fn redact_hidden_identity_side_tables(
     {
         for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
             if hidden_identity_ids.contains(&entry.source_id) {
-                entry.source_name = HIDDEN_CARD_NAME.to_owned();
-                entry.source_core_types.clear();
+                redact_damage_source(
+                    &mut entry.source_id,
+                    &mut entry.source_incarnation,
+                    &mut entry.source_name,
+                    &mut entry.source_core_types,
+                );
             }
         }
     }
@@ -6471,16 +6475,29 @@ fn redact_battlefield_entry_record(record: &mut crate::types::game_state::Battle
     keywords.clear();
 }
 
-/// The damage ledger keeps who dealt how much to what; the hidden source's characteristics
-/// snapshot is blanked.
+/// CR 400.2 + CR 708.5: keep the hit anonymous in both histories. A stable
+/// source id alone could identify a card now in hand or manifested face down.
+/// Use the viewer's placeholder for a required id and drop the incarnation.
+fn redact_damage_source(
+    id: &mut ObjectId,
+    incarnation: &mut Option<u64>,
+    name: &mut String,
+    core_types: &mut Vec<crate::types::card_type::CoreType>,
+) {
+    *id = ObjectId(0);
+    *incarnation = None;
+    *name = HIDDEN_CARD_NAME.to_owned();
+    core_types.clear();
+}
+
 fn redact_damage_record_source(record: &mut crate::types::game_state::DamageRecord) {
     let crate::types::game_state::DamageRecord {
-        source_id: _,
+        source_id,
         source_controller: _,
         target: _,
         target_controller: _,
         target_incarnation: _,
-        source_incarnation: _,
+        source_incarnation,
         amount: _,
         is_combat: _,
         source_name,
@@ -6497,8 +6514,12 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
         source_zone: _,
         excess: _,
     } = record;
-    *source_name = HIDDEN_CARD_NAME.to_string();
-    source_core_types.clear();
+    redact_damage_source(
+        source_id,
+        source_incarnation,
+        source_name,
+        source_core_types,
+    );
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();

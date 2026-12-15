@@ -10675,7 +10675,12 @@ fn redcap_take_records_each_returned_damage_source() {
         settle(&mut runner, &score);
     }
     let offer = runner.state();
-    assert!(is_offer(offer), "{:?}, {:?}", offer.waiting_for, latest_verdict(offer));
+    assert!(
+        is_offer(offer),
+        "{:?}, {:?}",
+        offer.waiting_for,
+        latest_verdict(offer)
+    );
     assert_eq!(offer.players[1].life, 18);
     assert_eq!(offer.player_damage_history.len(), 2);
     let (taken, batch) = take_both_ways(offer, 6);
@@ -10697,10 +10702,13 @@ fn redcap_take_records_each_returned_damage_source() {
     }
     let mut resumed = GameRunner::from_state(taken);
     settle(&mut resumed, &score);
-    assert!(resumed.state().stack.is_empty(), "{:?}", resumed.state().waiting_for);
+    assert!(
+        resumed.state().stack.is_empty(),
+        "{:?}",
+        resumed.state().waiting_for
+    );
     assert_eq!(resumed.life(P1), 4);
     assert_gollum_payoff(resumed.state().clone(), stalker, gain);
-
 }
 
 /// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first

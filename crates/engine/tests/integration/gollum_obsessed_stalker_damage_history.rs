@@ -1,7 +1,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -444,9 +444,11 @@ fn equal_damage_sources_redact_independently_on_the_wire() {
     assert_eq!(before.len(), 2);
     let bytes = serde_json::to_vec(&filter_state_for_viewer(state, P1)).unwrap();
     let view: GameState = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(row(&view, hidden).source_name, view.objects[&hidden].name);
-    assert_ne!(row(&view, hidden).source_name, BEARS);
-    assert!(row(&view, hidden).source_core_types.is_empty());
+    assert_eq!(view.player_damage_history.len(), 2);
+    let anonymous = row(&view, ObjectId(0));
+    assert_eq!(anonymous.source_name, HIDDEN_CARD_NAME);
+    assert!(anonymous.source_core_types.is_empty());
+    assert_eq!(anonymous.source_incarnation, None);
     assert_eq!(row(&view, public), row(state, public));
     assert_eq!(row(&view, public).source_name, BEARS);
     assert_eq!(row(&view, public).source_core_types, [CoreType::Creature]);
@@ -505,11 +507,19 @@ fn v1_bounced_source_identity_is_redacted_after_cleanup() {
     for source in [stalker, willbender] {
         assert_eq!(state.objects[&source].zone, Zone::Hand);
         assert_eq!(row(state, source).source_core_types, [CoreType::Creature]);
-        assert!(row(&view, source).source_core_types.is_empty());
-        assert_eq!(row(&view, source).source_name, view.objects[&source].name);
+    }
+    assert_eq!(view.player_damage_history.len(), 3);
+    for entry in view
+        .player_damage_history
+        .iter()
+        .filter(|entry| entry.source_id != bears)
+    {
+        assert!(lifetime_hit(entry, ObjectId(0), P1));
+        assert_eq!(entry.source_incarnation, None);
+        assert!(entry.source_core_types.is_empty());
+        assert_eq!(entry.source_name, HIDDEN_CARD_NAME);
     }
     assert_eq!(row(state, stalker).source_name, GOLLUM);
-    assert_ne!(row(&view, stalker).source_name, GOLLUM);
     assert_eq!(row(&view, bears), row(state, bears));
 }
 
@@ -544,91 +554,134 @@ fn r6_turn_window_counts_current_hits_and_clears_on_the_next_turn() {
 }
 
 #[test]
-fn manifested_damage_source_is_private_on_the_wire() {
-    for after_cleanup in [true, false] {
-        let mut board = ffa(&[P0, P1]);
-        let stalker = gollum(&mut board, P0);
-        let scroll = board.add_artifact_from_oracle(P0, "Scroll of Fate",
+fn manifested_damage_source_is_private_on_the_wire_after_cleanup() {
+    check_manifest_choice(true);
+}
+
+#[test]
+fn manifested_damage_source_is_private_on_the_wire_same_turn() {
+    check_manifest_choice(false);
+}
+
+fn check_manifest_choice(after_cleanup: bool) {
+    let mut board = ffa(&[P0, P1]);
+    let stalker = gollum(&mut board, P0);
+    let scroll = board.add_artifact_from_oracle(P0, "Scroll of Fate",
             "{T}: Manifest a card from your hand. (Put that card onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)").id();
-        let bounce = spell(
-            &mut board,
-            P0,
-            "Unsummon",
-            "{U}",
-            true,
-            "Return target creature to its owner's hand.",
-        );
-        let gain = nectar(&mut board);
-        lands(&mut board, P0, ManaColor::Blue, 1);
-        lands(&mut board, P0, ManaColor::Black, 2);
-        lands(&mut board, P0, ManaColor::White, 2);
-        let mut runner = board.build();
-        attack(&mut runner, &[(stalker, P1)]);
-        assert!(turn_hit(runner.state(), stalker, P1, true));
-        if after_cleanup {
-            next_main(&mut runner, P0);
-            assert!(runner.state().damage_dealt_this_turn.is_empty());
-        }
-        runner
-            .cast(bounce)
-            .target_object(stalker)
-            .resolve()
-            .assert_zone(&[stalker], Zone::Hand);
-        runner.activate(scroll, 0).resolve();
-        assert!(matches!(&runner.state().waiting_for,
+    let bounce = spell(
+        &mut board,
+        P0,
+        "Unsummon",
+        "{U}",
+        true,
+        "Return target creature to its owner's hand.",
+    );
+    let gain = nectar(&mut board);
+    lands(&mut board, P0, ManaColor::Blue, 1);
+    lands(&mut board, P0, ManaColor::Black, 2);
+    lands(&mut board, P0, ManaColor::White, 2);
+    let mut runner = board.build();
+    attack(&mut runner, &[(stalker, P1)]);
+    assert!(turn_hit(runner.state(), stalker, P1, true));
+    if after_cleanup {
+        next_main(&mut runner, P0);
+        assert!(runner.state().damage_dealt_this_turn.is_empty());
+    }
+    runner
+        .cast(bounce)
+        .target_object(stalker)
+        .resolve()
+        .assert_zone(&[stalker], Zone::Hand);
+    runner.activate(scroll, 0).resolve();
+    assert!(matches!(&runner.state().waiting_for,
             WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. }
             if cards.contains(&stalker) && cards.contains(&gain)));
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![stalker],
-            })
-            .unwrap();
-        let state = runner.state();
-        assert!(state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }));
-        assert_eq!(state.objects[&gain].zone, Zone::Hand);
-        // CR 701.40a + CR 708.5: the observer cannot recover the chosen card's face.
-        assert_eq!(state.objects[&stalker].zone, Zone::Battlefield);
-        assert!(state.objects[&stalker].face_down);
-        let bytes = serde_json::to_string(&filter_state_for_viewer(state, P1)).unwrap();
-        let view: GameState = serde_json::from_str(&bytes).unwrap();
-        assert!(view.objects[&stalker].face_down);
-        assert_eq!(row(&view, stalker).source_name, view.objects[&stalker].name);
-        assert_ne!(row(&view, stalker).source_name, GOLLUM);
-        assert!(row(&view, stalker).source_core_types.is_empty());
-        if !after_cleanup {
-            let from_stalker = |record: &&DamageRecord| hit(record, stalker, P1, true);
-            let trusted = state
-                .damage_dealt_this_turn
-                .iter()
-                .find(from_stalker)
+    let [(mut runner, manifested), (_, in_hand)] =
+        [(stalker, gain), (gain, stalker)].map(|(chosen, other)| {
+            let mut branch = GameRunner::from_state(runner.state().clone());
+            branch
+                .act(GameAction::SelectCards {
+                    cards: vec![chosen],
+                })
                 .unwrap();
-            let visible = view
-                .damage_dealt_this_turn
-                .iter()
-                .find(from_stalker)
-                .unwrap();
-            assert_eq!(trusted.source_name, GOLLUM);
-            assert_eq!(visible.source_name, row(&view, stalker).source_name);
-            assert!(visible.source_core_types.is_empty());
-        }
-        assert!(!bytes.contains(GOLLUM));
-        assert_eq!(row(state, stalker).source_name, GOLLUM);
-        assert_eq!(
-            row(&filter_state_for_viewer(state, P0), stalker),
-            row(state, stalker)
-        );
+            let state = branch.state();
+            assert!(
+                state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            );
+            assert_eq!(state.objects[&other].zone, Zone::Hand);
+            assert_eq!(state.objects[&chosen].zone, Zone::Battlefield);
+            assert!(state.objects[&chosen].face_down);
 
-        // CR 701.40b: turn the manifested creature face up for its mana cost.
-        runner
-            .act(GameAction::TurnFaceUp {
-                object_id: stalker,
-                x: Some(0),
-            })
-            .unwrap();
-        assert_eq!(runner.state().objects[&stalker].name, GOLLUM);
-        runner.cast(gain).resolve();
-        assert_eq!(runner.life(P0), 24);
-        resolve_end_step_trigger(&mut runner, stalker);
-        assert_eq!(runner.life(P1), 15);
+            let bytes = serde_json::to_string(&filter_state_for_viewer(state, P1)).unwrap();
+            let view: GameState = serde_json::from_str(&bytes).unwrap();
+            assert!(view.objects[&chosen].face_down);
+            assert_eq!(view.objects[&other].zone, Zone::Hand);
+            assert!(!bytes.contains(GOLLUM));
+            let owner = filter_state_for_viewer(state, P0);
+            assert_eq!(row(state, stalker).source_name, GOLLUM);
+            assert_eq!(owner.player_damage_history, state.player_damage_history);
+            assert_eq!(owner.damage_dealt_this_turn, state.damage_dealt_this_turn);
+            assert_eq!(
+                state.damage_dealt_this_turn.len(),
+                usize::from(!after_cleanup)
+            );
+            if !after_cleanup {
+                let trusted = &state.damage_dealt_this_turn[0];
+                assert!(hit(trusted, stalker, P1, true));
+                assert_eq!(trusted.source_name, GOLLUM);
+            }
+            (branch, view)
+        });
+
+    // CR 701.40a + CR 708.5: neither the manifest nor the remaining hand
+    // card can be identified by joining the observed hit to a current object.
+    assert_eq!(
+        manifested.player_damage_history,
+        in_hand.player_damage_history
+    );
+    assert_eq!(
+        manifested.damage_dealt_this_turn,
+        in_hand.damage_dealt_this_turn
+    );
+    for view in [&manifested, &in_hand] {
+        assert_eq!(view.player_damage_history.len(), 1);
+        let entry = &view.player_damage_history[0];
+        assert!(entry.is_combat() && entry.recipient == P1);
+        assert_eq!(
+            view.damage_dealt_this_turn.len(),
+            usize::from(!after_cleanup)
+        );
+        for record in &view.damage_dealt_this_turn {
+            assert!(record.is_combat && record.target == TargetRef::Player(P1));
+            assert!(
+                !view.objects.contains_key(&record.source_id),
+                "turn journal identifies {:?}",
+                record.source_id
+            );
+            assert_eq!(record.source_incarnation, None);
+            assert_eq!(record.source_name, HIDDEN_CARD_NAME);
+            assert!(record.source_core_types.is_empty());
+        }
+        assert!(
+            !view.objects.contains_key(&entry.source_id),
+            "lifetime history identifies {:?}",
+            entry.source_id
+        );
+        assert_eq!(entry.source_incarnation, None);
+        assert_eq!(entry.source_name, HIDDEN_CARD_NAME);
+        assert!(entry.source_core_types.is_empty());
     }
+
+    // CR 701.40b: turn the manifested creature face up for its mana cost.
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: stalker,
+            x: Some(0),
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&stalker].name, GOLLUM);
+    runner.cast(gain).resolve();
+    assert_eq!(runner.life(P0), 24);
+    resolve_end_step_trigger(&mut runner, stalker);
+    assert_eq!(runner.life(P1), 15);
 }
