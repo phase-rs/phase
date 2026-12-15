@@ -256,18 +256,25 @@ export interface FullTerminalCleanupObligation {
 
 const gameWriteQueues = new Map<string, Promise<void>>();
 
+// A worker opens its IDB transaction after the page posts the save. Hold an
+// exclusive origin-wide lock through its acknowledgement. Other operations
+// share the lock so a resume can still supersede an unadmitted local write.
+function withCheckpointLock<T>(gameId: string, mode: LockMode, operation: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(GAME_KEY_PREFIX + gameId, { mode }, operation) : operation();
+}
+
 /** Serialize lifecycle writes so a delayed autosave cannot follow terminal cleanup. */
-async function withGameWriteLock<T>(gameId: string, operation: () => Promise<T>): Promise<T> {
+async function withGameWriteLock<T>(gameId: string, operation: () => Promise<T>, mode: LockMode = "shared"): Promise<T> {
   const previous = gameWriteQueues.get(gameId);
   let release!: () => void;
   const next = new Promise<void>((resolve) => { release = resolve; });
   const queued = previous ? previous.then(() => next) : next;
   gameWriteQueues.set(gameId, queued);
-  // Start the first operation synchronously, matching IndexedDB's usual
-  // async-function behavior while still making later same-game writes wait.
+  // Request the first lock immediately. Later local writes queue behind it.
   if (previous) await previous;
   try {
-    return await operation();
+    return await withCheckpointLock(gameId, mode, operation);
   } finally {
     release();
     if (gameWriteQueues.get(gameId) === queued) gameWriteQueues.delete(gameId);
@@ -331,9 +338,6 @@ let workerStarted = false;
 let readyWorker: Worker | undefined;
 let nextSaveId = 0;
 const pendingSaves = new Map<number, { resolve(saved: boolean): void; reject(error: Error): void }>();
-// Only a posted save can lack an IDB transaction after its final ownership check.
-// The game lock permits at most one such save per game.
-const postedSaves = new Map<string, Promise<void>>();
 
 function startSaveWorker(): void {
   if (workerStarted) return;
@@ -394,19 +398,22 @@ export async function saveOwnedLocalGame(
   ownsWrite: () => boolean,
   prunedCheckpoints?: PersistedGameState[],
 ): Promise<boolean> {
-  if (typeof state === "string") startSaveWorker();
-  else if (isTerminalPersistedState(state)) return false;
+  if (typeof state !== "string" && isTerminalPersistedState(state)) return false;
+  // Choose before queuing: a worker becoming ready during a shared operation
+  // must not turn that operation into an uncoordinated worker save.
+  let worker: Worker | undefined;
+  if (typeof state === "string" && prunedCheckpoints === undefined && globalThis.navigator?.locks) {
+    startSaveWorker();
+    worker = readyWorker;
+  }
   return withGameWriteLock(gameId, async () => {
     if (!ownsWrite() || await hasTerminalCleanup(gameId) || !ownsWrite()) return false;
     if (typeof state === "string") {
-      if (readyWorker && prunedCheckpoints === undefined) {
+      if (worker && worker === readyWorker) {
         const id = ++nextSaveId;
         const result = new Promise<boolean>((resolve, reject) => pendingSaves.set(id, { resolve, reject }));
         try {
-          readyWorker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
-          const settled = () => { postedSaves.delete(gameId); };
-          // A failed save still leaves the previous record readable.
-          postedSaves.set(gameId, result.then(settled, settled));
+          worker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
           return result;
         } catch {
           // A synchronous throw means the message was never queued.
@@ -426,7 +433,7 @@ export async function saveOwnedLocalGame(
       ], store);
     }
     return true;
-  });
+  }, worker ? "exclusive" : "shared");
 }
 
 /**
@@ -502,8 +509,10 @@ export async function loadGame(gameId: string): Promise<PersistedGameState | nul
 
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
 export async function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
-  const pending = postedSaves.get(gameId);
-  if (pending) await pending;
+  return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId));
+}
+
+async function readGameRecord(gameId: string): Promise<PersistedGameState | null> {
   const state = await get<PersistedGameState>(GAME_KEY_PREFIX + gameId, getGameStore());
   return state === undefined ? null : migratePersistedGameState(state);
 }
@@ -669,7 +678,7 @@ export function loadDraftRoomHostStartStrict(
     if (closed) return closed;
     if (!session) return { type: "fresh" };
 
-    const state = session.gameStarted ? await loadGameStrict(gameId) : null;
+    const state = session.gameStarted ? await readGameRecord(gameId) : null;
     const terminal = await loadP2PTerminalResult(session.sessionKey);
     assertLease();
     const closedAfterRead = closedDecision();
@@ -795,9 +804,8 @@ export async function saveCheckpoints(gameId: string, checkpoints: PersistedGame
 
 export async function loadCheckpoints(gameId: string): Promise<PersistedGameState[]> {
   try {
-    const pending = postedSaves.get(gameId);
-    if (pending) await pending;
-    const checkpoints = await get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore());
+    const checkpoints = await withCheckpointLock(gameId, "shared", () =>
+      get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch {
     return [];
