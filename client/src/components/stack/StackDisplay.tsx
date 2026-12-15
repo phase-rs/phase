@@ -261,9 +261,11 @@ export function StackDisplay({
   effectiveMultiplayerBoardLayout,
   onDockWidth,
   inBottomRow = false,
+  railScroll = false,
 }: {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   inBottomRow?: boolean;
+  railScroll?: boolean;
   /** Intrinsic width, before the host cap. Keep the reservation through exit. */
   onDockWidth?: (width: number) => void;
 }) {
@@ -566,7 +568,9 @@ export function StackDisplay({
   // The entry whose ability callout shows: the active one while a callout fits beside the
   // panel; otherwise only one hovered, focused or tapped, since a callout anywhere else
   // would cover other rows or controls (see stackCalloutFitsBeside).
-  const calloutEntry = calloutFitsBeside ? activeEntry : askedEntry;
+  // A scrolling rail can bring the phase chip under the callout at any
+  // time. Use the same on-demand behavior as a narrow panel in that case.
+  const calloutEntry = calloutFitsBeside && !railScroll ? activeEntry : askedEntry;
   const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;

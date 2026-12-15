@@ -46,6 +46,7 @@ import { useDraftStore } from "../stores/draftStore";
 import { loadActiveQuickDraft } from "../services/quickDraftPersistence";
 import type { DraftMatchResult } from "../services/quickDraftPersistence";
 import { useGameLayout } from "../hooks/useGameLayout.ts";
+import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
@@ -1782,6 +1783,11 @@ function GamePageContent({
       : showReportCardNudge
         ? "report"
         : null;
+  // The automatic rail must yield to opponent cards. A player can still
+  // deliberately drag the complete rail, including its hint, over the board.
+  const railNudgeYields = useNudgeYieldsToOpponentRows(
+    plan.railDocked ? railNudge : null, effectiveMultiplayerBoardLayout,
+  );
 
   return (
     <div
@@ -2069,6 +2075,7 @@ function GamePageContent({
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             onDockWidth={layout.setStackWidth}
             inBottomRow={stack.y > 0}
+            railScroll={plan.railScroll}
           />
         </div>
 
@@ -2145,9 +2152,9 @@ function GamePageContent({
           data-tap-through
           className="game-scaled-chrome flex w-full min-w-0 flex-col items-end gap-1.5 max-lg:portrait:items-stretch tight-rail:gap-0.5 [&>*]:max-w-full"
         >
-          {railNudge === "flow" && <FlowHelpNudge />}
-          {railNudge === "sandbox" && <SandboxToolsNudge />}
-          {railNudge === "report" && <ReportCardNudge />}
+          {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
+          {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
+          {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
               short desktop); only landscape phones keep this copy in the rail. */}
           <div data-tap-through className="hidden max-lg:landscape:block">

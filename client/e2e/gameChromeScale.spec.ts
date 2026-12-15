@@ -815,7 +815,10 @@ test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px f
       }).toBeGreaterThanOrEqual(0);
       const header = page.getByTestId(`opponent-seat-header-${seat}`);
       await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
-      await expect(area.getByRole("button", { name: "Open support drawer (2 permanents)" })).toBeVisible();
+      // The measured row fits Sol Ring and Pithing Needle inline at this width.
+      const support = area.locator('[data-debug-label="Support"] [data-permanent-card]');
+      await expect(support).toHaveCount(2);
+      for (const card of await support.all()) await expect(card).toBeInViewport({ ratio: 0.95 });
     }
   }
 });
