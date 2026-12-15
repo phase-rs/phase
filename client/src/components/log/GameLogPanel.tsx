@@ -270,65 +270,67 @@ export function GameLogPanel() {
             ))}
             <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
           </div>
-          {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
+          {/* Keep the view buttons fixed. If the form and a readable log row
+              cannot fit together, scroll between them below the view buttons. */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
-          {/* Keep the collapsed button whole. When expanded, let the form scroll
-              independently and leave room for matching events below it. */}
-          <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "overflow-y-auto max-h-[45%]" : "shrink-0"}`}>
-            <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
-            {filtersOpen && (
-              <div className="space-y-2 pt-2">
-                <label className="sr-only" htmlFor="game-log-search">{t("log.searchLabel")}</label>
-                <input id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className="block min-h-11 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-[11px] text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none" />
-                <label className="block text-[10px] text-gray-300">
-                  {t("log.turnFilterLabel")}
-                  <select
-                    value={turnFilter ?? ""}
-                    onChange={(event) => setTurnFilter(event.target.value ? Number(event.target.value) : null)}
-                    className="mt-1 min-h-11 w-full rounded border border-gray-700 bg-gray-950 px-2 text-xs text-gray-200 focus:border-cyan-500 focus:outline-none"
-                  >
-                    <option value="">{t("log.allTurns")}</option>
-                    {availableTurns.map((turn) => <option key={turn} value={turn}>{t("log.turnChip", { turn })}</option>)}
-                  </select>
-                </label>
-                <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
-                  {LOG_CATEGORIES.map((category) => <button key={category} type="button" onClick={() => toggleCategory(category)} aria-pressed={categoryFilter.has(category)} className={`min-h-11 rounded px-2 text-[9px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${categoryFilter.has(category) ? "bg-indigo-600 text-white" : "bg-gray-800 text-white"}`}>{t(CATEGORY_LABEL_KEYS[category])}</button>)}
+            <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "shrink-0 overflow-y-auto max-h-[max(116px,60%)]" : "shrink-0"}`}>
+              <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
+              {filtersOpen && (
+                <div className="space-y-2 pt-2">
+                  <label className="sr-only" htmlFor="game-log-search">{t("log.searchLabel")}</label>
+                  <input id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className="block min-h-11 w-full rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-[11px] text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none" />
+                  <label className="block text-[10px] text-gray-300">
+                    {t("log.turnFilterLabel")}
+                    <select
+                      value={turnFilter ?? ""}
+                      onChange={(event) => setTurnFilter(event.target.value ? Number(event.target.value) : null)}
+                      className="mt-1 min-h-11 w-full rounded border border-gray-700 bg-gray-950 px-2 text-xs text-gray-200 focus:border-cyan-500 focus:outline-none"
+                    >
+                      <option value="">{t("log.allTurns")}</option>
+                      {availableTurns.map((turn) => <option key={turn} value={turn}>{t("log.turnChip", { turn })}</option>)}
+                    </select>
+                  </label>
+                  <div className="flex max-h-20 flex-wrap gap-1 overflow-y-auto">
+                    {LOG_CATEGORIES.map((category) => <button key={category} type="button" onClick={() => toggleCategory(category)} aria-pressed={categoryFilter.has(category)} className={`min-h-11 rounded px-2 text-[9px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${categoryFilter.has(category) ? "bg-indigo-600 text-white" : "bg-gray-800 text-white"}`}>{t(CATEGORY_LABEL_KEYS[category])}</button>)}
+                  </div>
+                  <button type="button" onClick={clearFilters} className="min-h-11 rounded px-2 text-[10px] text-cyan-300 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.clearFilters")}</button>
                 </div>
-                <button type="button" onClick={clearFilters} className="min-h-11 rounded px-2 text-[10px] text-cyan-300 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.clearFilters")}</button>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
 
-          <div ref={scrollRef} role="region" tabIndex={0} aria-label={t("log.title")} onScroll={handleScroll} className="select-text flex-1 overflow-y-auto px-2 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
-            {rows.length === 0 ? (
-              <div className="py-4 text-center text-xs text-gray-500">
-                <p>{t("log.noMatchingEvents")}</p>
-                <button type="button" onClick={clearFilters} className="mt-2 min-h-11 rounded px-2 text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
-                  {t("log.clearFilters")}
-                </button>
-              </div>
-            ) : rows.map((row) => row.type === "entry" ? (
-              <LogEntry
-                key={row.entry.seq}
-                entry={row.entry}
-                categoryLabel={t(CATEGORY_LABEL_KEYS[row.entry.category])}
-                showCategoryLabel={view !== "timeline"}
-                onInspectObjectSticky={inspectLogCardSticky}
-              />
-            ) : (
-              <div
-                key={`divider-${row.divider.seq}`}
-                data-boundary={row.divider.turnSegments ? "Turn" : row.divider.boundary}
-                className={row.divider.turnSegments
-                  ? "my-3 rounded-md border-y border-cyan-700/70 bg-cyan-950/35 px-2 py-2 text-center text-xs font-bold uppercase tracking-[0.14em] text-cyan-100 shadow-sm"
-                  : "my-2 border-y border-gray-700/80 bg-gray-800/30 px-2 py-1.5 text-center text-[11px] font-semibold uppercase tracking-wider text-gray-300"}
-              >
-                {row.divider.turnSegments
-                  ? `${segmentsToPlainText(row.divider.turnSegments)} · `
-                  : row.divider.turn > 0 && `${t("log.turnChip", { turn: row.divider.turn })} · `}
-                {t(`phaseName.${row.divider.phase}`)}
-              </div>
-            ))}
+            <div ref={scrollRef} role="region" tabIndex={0} aria-label={t("log.title")} onScroll={handleScroll} className="select-text flex-1 min-h-[min(100%,112px)] overflow-y-auto px-2 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
+              {rows.length === 0 ? (
+                <div className="py-4 text-center text-xs text-gray-500">
+                  <p>{t("log.noMatchingEvents")}</p>
+                  <button type="button" onClick={clearFilters} className="mt-2 min-h-11 rounded px-2 text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
+                    {t("log.clearFilters")}
+                  </button>
+                </div>
+              ) : rows.map((row) => row.type === "entry" ? (
+                <LogEntry
+                  key={row.entry.seq}
+                  entry={row.entry}
+                  categoryLabel={t(CATEGORY_LABEL_KEYS[row.entry.category])}
+                  showCategoryLabel={view !== "timeline"}
+                  onInspectObjectSticky={inspectLogCardSticky}
+                />
+              ) : (
+                <div
+                  key={`divider-${row.divider.seq}`}
+                  data-boundary={row.divider.turnSegments ? "Turn" : row.divider.boundary}
+                  className={row.divider.turnSegments
+                    ? "my-3 rounded-md border-y border-cyan-700/70 bg-cyan-950/35 px-2 py-2 text-center text-xs font-bold uppercase tracking-[0.14em] text-cyan-100 shadow-sm"
+                    : "my-2 border-y border-gray-700/80 bg-gray-800/30 px-2 py-1.5 text-center text-[11px] font-semibold uppercase tracking-wider text-gray-300"}
+                >
+                  {row.divider.turnSegments
+                    ? `${segmentsToPlainText(row.divider.turnSegments)} · `
+                    : row.divider.turn > 0 && `${t("log.turnChip", { turn: row.divider.turn })} · `}
+                  {t(`phaseName.${row.divider.phase}`)}
+                </div>
+              ))}
+            </div>
           </div>
           {unreadCount > 0 && <button type="button" onClick={jumpToLatest} className="m-2 min-h-11 rounded bg-cyan-700 px-3 text-xs font-medium text-white shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200">{t("log.jumpToLatest", { count: unreadCount })}</button>}
           <p className="sr-only" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
