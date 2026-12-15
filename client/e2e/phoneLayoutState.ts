@@ -16,6 +16,11 @@ const nativeDefaults = Object.fromEntries(Object.entries((envelope.data as { sta
 const nativeObjectDefaults = readJson("../../fixtures/adapter-contract/game_object.json");
 const nativePlayerDefaults = Object.fromEntries(Object.entries((nativeDefaults.players as object[])[0]));
 const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { waiting_for: { data: { pending_cast: object } } } };
+// Two saves the engine wrote (see each .provenance), loaded as they are where a case checks what the engine does with
+// a tap: a four-seat Free-for-All choosing Lightning Bolt's target, and a Planechase game paused on Susan Foreman's
+// planar-deck choice.
+export const BOLT_SAVE = readFileSync(new URL("./fixtures/phoneTargetSave.json", import.meta.url), "utf8");
+export const PLANAR_SAVE = readFileSync(new URL("./fixtures/phonePlanarSave.json", import.meta.url), "utf8");
 const pendingCast = targetSave.state.waiting_for.data.pending_cast;
 
 const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/c.jsonl", import.meta.url), "utf8")
@@ -25,12 +30,6 @@ const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixt
     oracle_text: string; static_abilities: object[];
   };
 }).card;
-
-const plane = (name: string, subtype: string, oracle_text: string) => ({
-  name, card_type: { supertypes: [], core_types: ["Plane"], subtypes: [subtype] }, oracle_text,
-});
-const AKOUM = plane("Akoum", "Zendikar", "Players may cast enchantment spells as though they had flash.\nWhenever chaos ensues, destroy target creature that isn't enchanted.");
-const AGYREM = plane("Agyrem", "Ravnica", "Whenever a white creature dies, return it to the battlefield under its owner's control at the beginning of the next end step.\nWhenever a nonwhite creature dies, return it to its owner's hand at the beginning of the next end step.\nWhenever chaos ensues, creatures can't attack you until a player planeswalks.");
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
@@ -114,7 +113,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost" | "planar";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -166,18 +165,6 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
       return waiting(state, "ScryChoice", { player: 0, cards: libraryIds });
     case "surveil":
       return waiting(state, "SurveilChoice", { player: 0, cards: libraryIds });
-    case "planar": {
-      // Susan Foreman's planeswalk: two planes off the top of seat 0's planar deck, exactly one stays on top.
-      const objects = state.objects as Record<number, object>;
-      const planes = [960, 961];
-      [AKOUM, AGYREM].forEach((plane, index) => {
-        objects[planes[index]] = {
-          ...objectFor("island", planes[index], 0, "Command"), name: plane.name, base_name: plane.name,
-          card_types: plane.card_type, base_card_types: plane.card_type, face_down: true,
-        };
-      });
-      return waiting(state, "ArrangePlanarDeckTopChoice", { player: 0, cards: planes, keep_on_top: 1 }, { objects, planar_deck: planes, planar_controller: 0 });
-    }
     case "attackers": {
       // Seat 0's untapped creatures may attack seat 1.
       const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { tapped?: boolean }>;
@@ -195,6 +182,11 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
 export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
+  await openSave(page, JSON.stringify(sceneState(scene, seats)), layout);
+}
+
+/** Load a saved game through the same UI. */
+export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto"): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -212,7 +204,7 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   }, layout);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(sceneState(scene, seats)));
+  await page.getByRole("textbox").fill(save);
   // The loaded game's id seeds the opponent names, and they decide how the target buttons wrap. With this one they
   // are short (Ajani, Karn, Jace), so on a phone on its side Cancel joins their row. Only the load's own id is fixed:
   // the app needs its other ids to differ.
@@ -226,4 +218,31 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-testid=player-area-0]")).toBeVisible({ timeout: 90_000 });
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
+}
+
+type SavedGame = {
+  objects: Record<string, { name: string; face_down?: boolean; card_types: { core_types: string[] } }>;
+  command_zone: number[];
+  waiting_for: { type: string; data: { cards?: number[] } };
+  players: { hand: number[]; library: number[] }[];
+  stack: { kind: { data?: { ability?: { targets?: unknown[] } } } }[];
+};
+
+/** The loaded game as the app's autosave holds it, which is the engine's own state after each action. */
+export async function savedGame(page: Page): Promise<SavedGame> {
+  return page.evaluate(async () => {
+    const meta = JSON.parse(localStorage.getItem("phase-active-game") ?? "null") as { id: string } | null;
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const request = indexedDB.open("phase-game-state");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction("phase-game-state", "readonly");
+      const saved = transaction.objectStore("phase-game-state").get(`phase-game:${meta?.id}`);
+      transaction.oncomplete = () => { db.close(); resolve(saved.result); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+    const value = await promise as { state?: unknown };
+    return (value.state ?? value) as never;
+  });
 }

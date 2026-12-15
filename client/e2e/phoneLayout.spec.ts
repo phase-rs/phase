@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { openScene } from "./phoneLayoutState";
+import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -370,8 +370,14 @@ for (const { width, height } of PHONES) {
       await expect(picked).toHaveClass(/ring-cyan-300/);
       await expect(page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)")).toHaveCount(1);
       await expect(confirm).toBeEnabled();
+      const { players: [before] } = await savedGame(page);
       await confirm.tap();
       await expect(confirm).toBeHidden();
+      // The engine took it: one card fewer in hand, one more in the library.
+      await expect.poll(async () => {
+        const { players: [after] } = await savedGame(page);
+        return [after.hand.length - before.hand.length, after.library.length - before.library.length];
+      }).toEqual([-1, 1]);
     });
 
     for (const seats of SEATS) test(`long commander names stay on screen in the ${seats}-seat starting-player roll`, async ({ page }) => {
@@ -395,18 +401,26 @@ for (const { width, height } of PHONES) {
       for (const point of [{ x: 24, y: 8 }, { x: 48, y: 30 }]) {
         expect(await seat.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)).toBe(true);
       }
-      // These states are for layout, not play: what matters is that the seat's target button gets the real tap.
-      await seat.evaluate((element) => element.addEventListener("click", () => { document.body.dataset.seatTapped = "yes"; }, { once: true }));
-      await page.touchscreen.tap(48, 30);
-      await expect(page.locator("body")).toHaveAttribute("data-seat-tapped", "yes");
-      await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
       // The menu's own face still opens it.
       await menu.tap();
       await expect(page.locator(".game-menu-scroll")).toHaveCount(1);
     });
 
-    test("keeping one plane of two: Confirm completes the prompt", async ({ page }) => {
-      await openScene(page, "planar", 2);
+    test("on a four-seat split board a tap beside the menu targets the first opponent", async ({ page }) => {
+      await openSave(page, BOLT_SAVE, "split");
+      const seat = page.getByTestId("opponent-seat-header-1").locator("button[data-hud-target]");
+      expect(await seat.evaluate((element) => element.contains(document.elementFromPoint(48, 30)))).toBe(true);
+      await page.touchscreen.tap(48, 30);
+      // Lightning Bolt is on the stack and names that player.
+      await expect.poll(async () => (await savedGame(page)).stack.map((entry) => entry.kind.data?.ability?.targets))
+        .toEqual([[{ Player: 1 }]]);
+      await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
+      await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+      await expect(page.locator(".game-menu-scroll")).toHaveCount(1);
+    });
+
+    test("keeping one plane of two: Confirm planeswalks to the plane left on top", async ({ page }) => {
+      await openSave(page, PLANAR_SAVE);
       const dialog = page.getByRole("dialog", { name: /^Scry/ });
       const confirm = dialog.getByRole("button", { name: /^Confirm/ });
       await expectOnScreen(page, confirm, "Confirm");
@@ -418,14 +432,27 @@ for (const { width, height } of PHONES) {
       const button = (await confirm.boundingBox())!;
       if (height < 375) expect(button.y + button.height).toBeLessThanOrEqual(cards.y);
       else expect(button.y).toBeGreaterThanOrEqual(cards.y + cards.height);
-      // With both kept, Confirm does nothing; with one sent to the bottom it completes the prompt.
+      // With both kept, Confirm does nothing; with one sent to the bottom the game planeswalks to the other.
       await confirm.tap();
       await expect(dialog).toBeVisible();
-      await dialog.getByRole("button", { name: "Top", exact: true }).nth(1).tap();
-      await expect(dialog.getByRole("button", { name: "Top", exact: true })).toHaveCount(1);
+      const top = dialog.getByRole("button", { name: "Top", exact: true });
+      await top.nth(1).tap();
+      await expect(top).toHaveCount(1);
       await expect(dialog.getByRole("button", { name: "Bottom", exact: true })).toHaveCount(1);
+      // The dialog names both cards "Hidden Card", so the one marked Top is told by its place among the prompt's cards.
+      const groups = dialog.getByRole("group");
+      const place = await groups.evaluateAll((cards) => cards.findIndex((card) =>
+        Array.from(card.querySelectorAll("button")).some((button) => button.textContent === "Top")));
+      const { objects, waiting_for: prompt } = await savedGame(page);
+      const kept = objects[prompt.data.cards![place]].name;
+      expect(kept).toBe("Akoum");
       await confirm.tap();
       await expect(dialog).toBeHidden();
+      await expect.poll(async () => {
+        const game = await savedGame(page);
+        return game.command_zone.map((id) => game.objects[id])
+          .filter((card) => card.card_types.core_types.includes("Plane") && !card.face_down).map((card) => card.name);
+      }).toEqual([kept]);
     });
 
     test("the game-over screen keeps its title and all three buttons on screen", async ({ page }) => {
