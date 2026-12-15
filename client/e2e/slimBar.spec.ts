@@ -892,6 +892,10 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   await expect(undo).toBeVisible();
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
+  // Undo appears while the opponent still has priority in Main 1.
+  // Drag only once the Combat label and local priority have arrived.
+  await expect(row.getByRole("button", { name: /current phase: combat/i })).toBeVisible();
+  await expect(row.getByTestId("turn-status-line")).toContainText("Your priority");
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
   // Place Undo beside the chips with about 105px left, above the action
   // panel. The field now extends behind the panel, so its right edge
@@ -929,19 +933,9 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     return covered;
   }).toEqual([]);
   for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
-  // A change of priority can shorten the status label as the editor
-  // closes. Require a continuous half second of stable painted frames.
-  await expect.poll(() => row.evaluate(async (el) => {
-    const initial = el.getBoundingClientRect();
-    const start = performance.now();
-    do {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      const box = el.getBoundingClientRect();
-      if (box.x !== initial.x || box.y !== initial.y ||
-          box.width !== initial.width || box.height !== initial.height) return false;
-    } while (performance.now() - start < 500);
-    return true;
-  })).toBe(true);
+  const atRest = await row.boundingBox();
+  await page.waitForTimeout(500);
+  expect(await row.boundingBox()).toEqual(atRest);
   for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
 });
 

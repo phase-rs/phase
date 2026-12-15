@@ -1537,7 +1537,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (auraCount > 1) await land.click(); // Shipped selection expands the peek stack.
+      if (auraCount > 1) {
+        await land.click(); // Shipped selection expands the peek stack.
+        await page.mouse.move(0, 0);
+      }
       await page.clock.runFor(1200); // Settle mount/selection layout before measuring.
       await expect(rows.locator("[data-permanent-card]")).toHaveCount(1 + auraCount);
       await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
@@ -1559,6 +1562,13 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
           await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+          // A newly selected attachment can still be expanding on the
+          // compositor after the simulated clock has advanced.
+          await expect.poll(async () => {
+            const host = (await land.boundingBox())!;
+            const face = (await aura.boundingBox())!;
+            return Math.max(Math.abs(face.width - host.width), Math.abs(face.height - host.height));
+          }).toBeLessThan(0.5);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           // permanentKeywordStrip clamps the width-based size, not just its cap.
@@ -2593,7 +2603,7 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   await expectRailInDock(page);
 });
 
-test("a first-run hint stays docked across changes to bands, orientation, layout and log", async ({ page }) => {
+test("a docked first-run hint yields to opponent rows and returns across orientation changes", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1300 });
   await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", logPanelLastChoice: "open" });
   await openCustomizeLayout(page);
@@ -2609,10 +2619,13 @@ test("a first-run hint stays docked across changes to bands, orientation, layout
     await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
     await expectRailInDock(page);
   }
+  // Portrait gives the hint its own bottom band. In these landscape
+  // layouts its footprint would cover the focused opponent's rows.
   for (const [width, height] of [[700, 740], [900, 740], [900, 900], [900, 885], [900, 700]]) {
     await page.setViewportSize({ width, height });
-    await expect(page.locator("[data-rail-nudge]")).toBeVisible();
     await expectRailInDock(page);
+    await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))])
+      .toEqual([height >= width ? 1 : 0]);
   }
   for (const name of ["Close Game Log", "Open Game Log"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
