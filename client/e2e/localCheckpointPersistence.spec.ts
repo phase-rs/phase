@@ -128,7 +128,7 @@ test("ordinary saves avoid main-thread parsing and puts and reload the last comm
   expect(await page.evaluate(() => window.checkpointProbe.resumed)).toEqual(last);
 });
 
-test("another tab resumes the completed checkpoint and keeps its next save through reload", async ({ page, context }) => {
+async function pauseBeforeTransaction(page: Page) {
   // Pause delivery inside the real worker before its handler opens a transaction.
   await page.route("**/*gamePersistenceWorker*.js", async (route) => {
     const response = await route.fetch();
@@ -148,7 +148,7 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
     await route.fulfill({ response, body: pause + await response.text() });
   });
   const { key } = await warmSave(page);
-  const other = await context.newPage();
+  const other = await page.context().newPage();
   await instrument(other);
   const resume = other.getByRole("button", { name: /Resume Game/ });
   await expect(resume).toBeVisible();
@@ -171,11 +171,20 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
     const writer = held?.find((lock) => lock.name === key);
     return !!window.checkpointProbe.resumed || pending?.some((lock) => lock.name === key && lock.clientId !== writer?.clientId);
   }, key)).toBe(true);
+  return { key, other, completed };
+}
+
+async function releaseSave(other: Page) {
   await other.evaluate(() => {
     const channel = new BroadcastChannel("checkpoint-test");
     channel.postMessage("release");
     channel.close();
   });
+}
+
+test("another tab resumes the completed checkpoint and keeps its next save through reload", async ({ page }) => {
+  const { key, other, completed } = await pauseBeforeTransaction(page);
+  await releaseSave(other);
   await expect.poll(() => other.evaluate(() => window.checkpointProbe.resumed)).toEqual(completed);
   await expect(other.getByTestId("player-area-0")).toBeVisible();
   await expect(other.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
@@ -191,8 +200,57 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   await expect(other.getByTestId("player-area-0")).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(next);
   // Resume re-saves with fresh interaction IDs. Its gameplay must still match.
+  await expect.poll(async () => {
+    const id = (await readSave(other, key) as typeof next)?.state?.interaction_session_id;
+    return typeof id === "string" && id !== next.state.interaction_session_id;
+  }).toBe(true);
   const stored = await readSave(other, key) as typeof next;
   expect(stored.state.waiting_for).toEqual(next.state.waiting_for);
   expect(stored.state.players).toEqual(next.state.players);
   expect(stored.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
+});
+
+test("a silent writer cannot block another tab or overwrite its later checkpoint", async ({ page }) => {
+  const { key, other } = await pauseBeforeTransaction(page);
+  const prior = await readSave(page, key);
+  // Never release A's handler while it owns the lock. Its deadline must
+  // terminate that worker and let B resume the last committed Scry prompt.
+  await expect.poll(() => other.evaluate(() => window.checkpointProbe.resumed), { timeout: 40_000 }).toEqual(prior);
+  await expect(other.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
+  expect(page.workers().some((worker) => worker.url().includes("gamePersistenceWorker"))).toBe(false);
+  await other.evaluate((key) => { window.checkpointProbe.key = key; }, key);
+  await other.keyboard.press("f");
+  await expect.poll(() => other.evaluate(() => window.checkpointProbe.captures.length)).toBeGreaterThan(0);
+  const later = JSON.parse(await other.evaluate(() => window.checkpointProbe.captures.at(-1)!));
+  expect(later.state.waiting_for.type).toBe("ScryChoice");
+  expect(later.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
+  await expect.poll(() => readSave(other, key)).toEqual(later);
+  await releaseSave(other);
+  await other.reload();
+  await expect(other.getByRole("heading", { name: "Scry", exact: true })).toBeVisible();
+  expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(later);
+});
+
+test("a refused checkpoint lock preserves Resume Game for the next successful validation", async ({ page }) => {
+  const { key } = await warmSave(page);
+  const pointer = await page.evaluate(() => localStorage.getItem("phase-active-game"));
+  expect(pointer).toBeTruthy();
+  const menu = await page.context().newPage();
+  await menu.addInitScript((key) => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = new Proxy(request, {
+      apply(target, receiver, args) {
+        if (args[0] === key && !document.body.dataset.lockRefused) {
+          document.body.dataset.lockRefused = "true";
+          return Promise.reject(new DOMException("Lock unavailable", "SecurityError"));
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+  }, key);
+  await instrument(menu);
+  await expect(menu.locator("body")).toHaveAttribute("data-lock-refused", "true");
+  expect(await menu.evaluate(() => localStorage.getItem("phase-active-game"))).toBe(pointer);
+  await menu.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(menu.getByRole("button", { name: /Resume Game/ })).toBeVisible();
 });
