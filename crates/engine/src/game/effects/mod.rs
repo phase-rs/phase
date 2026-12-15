@@ -29161,7 +29161,7 @@ fn void_unoccurred_reflexive_head(state: &mut GameState, source_id: ObjectId) {
             inert.context = head.context.clone();
             inert
         });
-    frame.pending.chain = Box::new(replacement);
+    *frame.pending.chain = replacement;
 }
 
 #[cfg(test)]
