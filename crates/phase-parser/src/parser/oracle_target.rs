@@ -977,6 +977,61 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
     (restricted, after)
 }
 
+/// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
+/// compound card class. A basic land has both the Land type and the Basic supertype.
+fn fold_graveyard_target_card_class_exclusion(
+    filter: TargetFilter,
+    rest: &str,
+) -> (TargetFilter, &str) {
+    let TargetFilter::Typed(base) = &filter else {
+        return (filter, rest);
+    };
+    if base.type_filters != [TypeFilter::Card]
+        || !base.properties.contains(&FilterProp::InZone {
+            zone: Zone::Graveyard,
+        })
+    {
+        return (filter, rest);
+    }
+
+    let lower = rest.to_lowercase();
+    let Some(((supertype, card_type), after)) = nom_on_lower(rest, &lower, |input| {
+        let (rest, _) = preceded(space0, tag("other than ")).parse(input)?;
+        let (rest, _) = alt((tag("an "), tag("a "))).parse(rest)?;
+        let (rest, supertype) = nom_target::parse_supertype_prefix(rest)?;
+        let (rest, card_type) = verify(nom_target::parse_type_filter_word, |ty| {
+            is_relative_core_type_filter(ty)
+                && !matches!(ty, TypeFilter::Card | TypeFilter::Permanent)
+        })
+        .parse(rest)?;
+        let (rest, _) = preceded(space1, tag("card")).parse(rest)?;
+        let (rest, _) = peek(alt((
+            value((), (space0, eof)),
+            value((), (space0, tag("."))),
+        )))
+        .parse(rest)?;
+        Ok((rest, (supertype, card_type)))
+    }) else {
+        return (filter, rest);
+    };
+
+    let mut excluded = TypedFilter::new(card_type);
+    excluded
+        .properties
+        .push(FilterProp::HasSupertype { value: supertype });
+    (
+        TargetFilter::And {
+            filters: vec![
+                filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Typed(excluded)),
+                },
+            ],
+        },
+        after,
+    )
+}
+
 /// CR 115.10a + CR 608.2h: Bind an untargeted "each other" population to the
 /// immediate instruction's sole object target, never to a target-selection slot.
 pub(crate) fn parse_parent_target_controller_population<'a>(
@@ -1780,6 +1835,7 @@ fn parse_target_with_referent<'a>(
             fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        let (filter, rest) = fold_graveyard_target_card_class_exclusion(filter, rest);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
         // object-headed coordinated list whose later leg is a player
         // ("creature token, player, or planeswalker") is still one target
@@ -14157,6 +14213,47 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    #[test]
+    fn graveyard_target_card_class_exclusion_requires_a_complete_suffix() {
+        let (base, rest) = parse_target("target card in a graveyard");
+        assert!(rest.is_empty());
+        assert!(matches!(&base, TargetFilter::Typed(typed)
+            if typed.type_filters == [TypeFilter::Card]
+                && typed.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard })));
+
+        // CR 115.1a + CR 205.4c: The printed noun phrase excludes the full class.
+        let (filter, rest) =
+            parse_target("target card in a graveyard other than a basic land card. Search");
+        let mut excluded = TypedFilter::new(TypeFilter::Land);
+        excluded.properties.push(FilterProp::HasSupertype {
+            value: Supertype::Basic,
+        });
+        assert_eq!(
+            filter,
+            TargetFilter::And {
+                filters: vec![
+                    base.clone(),
+                    TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(excluded))
+                    }
+                ],
+            }
+        );
+        assert_eq!(rest, ". Search");
+
+        // Synthetic near misses pin the word boundary and decline of a longer restriction.
+        for suffix in [
+            "other than a basic land cardboard",
+            "other than a basic land card with flying",
+        ] {
+            let text = format!("target card in a graveyard {suffix}. Search");
+            let (filter, rest) = parse_target(&text);
+            assert_eq!(filter, base, "{text}");
+            assert_eq!(rest.trim_start(), format!("{suffix}. Search"));
+            assert!(continues_target_noun_phrase(rest), "{rest:?}");
+        }
+    }
 
     /// CR 400.1: "cards" directly qualified by a zone phrase names that zone's
     /// population. The zone phrase grammar is `parse_zone_phrase_entry`'s, so

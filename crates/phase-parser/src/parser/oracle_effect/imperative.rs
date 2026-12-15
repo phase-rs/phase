@@ -29849,8 +29849,8 @@ mod tests {
     /// declaration, so later "that player" / "it" readers keep it as their
     /// antecedent, and the remainder is reported as a `TargetFallback` coverage
     /// gap instead of being dropped silently. One verbatim printed clause per
-    /// recognizer arm that a printed card still reaches: an "or" leg, "other
-    /// than", "who" (triggered and activated), "with", "controlled by", "for
+    /// recognizer arm covered here: an "or" leg, "who" (triggered and
+    /// activated), "with", "controlled by", "for
     /// each", and a coordinated declared target.
     ///
     /// Reach guards: Daretti's −6 reaches the same fallback with an empty
@@ -29873,14 +29873,6 @@ mod tests {
                 strings(&["Artifact", "Creature"]),
                 strings(&["Insect"]),
                 "or suspended card you own",
-            ),
-            (
-                "Surgical Extraction",
-                "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
-                strings(&[]),
-                strings(&["Instant"]),
-                strings(&[]),
-                "other than a basic land card",
             ),
             (
                 "Oath of Mages",
@@ -30089,6 +30081,77 @@ mod tests {
                     && typed.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }))),
             "{target:?}"
         );
+    }
+
+    fn assert_graveyard_target_excludes_basic_lands(
+        parsed: &crate::parser::oracle::ParsedAbilities,
+    ) {
+        use crate::types::card_type::Supertype;
+
+        // CR 115.1a + CR 205.4c: The declared slot excludes cards that are both Basic and Land.
+        let head = &parsed.abilities[0];
+        let mut base = TypedFilter::new(TypeFilter::Card);
+        base.properties.push(FilterProp::InZone {
+            zone: Zone::Graveyard,
+        });
+        let mut excluded = TypedFilter::new(TypeFilter::Land);
+        excluded.properties.push(FilterProp::HasSupertype {
+            value: Supertype::Basic,
+        });
+        assert_eq!(
+            head.effect.as_ref(),
+            &Effect::TargetOnly {
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::Typed(base),
+                        TargetFilter::Not {
+                            filter: Box::new(TargetFilter::Typed(excluded))
+                        }
+                    ],
+                },
+            }
+        );
+        assert!(
+            target_fallback_texts(parsed).is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    #[test]
+    fn surgical_extraction_keeps_its_qualified_slot_and_resolution() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+            "Surgical Extraction",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_graveyard_target_excludes_basic_lands(&parsed);
+        // CR 608.2c: Preserve the search, delivery, and owner shuffle in printed order.
+        let nodes = parsed_chain_nodes(&parsed);
+        let effects: Vec<_> = nodes.iter().map(|node| node.effect.as_ref()).collect();
+        assert!(
+            matches!(effects.as_slice(), [
+            Effect::TargetOnly { .. },
+            Effect::SearchLibrary { source_zones, count: QuantityExpr::UpTo { .. }, .. },
+            Effect::ChangeZone { destination: Zone::Exile, .. },
+            Effect::Shuffle { target: TargetFilter::ParentTargetOwner },
+        ] if source_zones == &[Zone::Graveyard, Zone::Hand, Zone::Library]),
+            "{parsed:#?}"
+        );
+    }
+
+    #[test]
+    fn extirpate_retains_the_qualified_target_slot() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for all cards with the same name as that card and exile them. Then that player shuffles.",
+            "Extirpate",
+            &["split second".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert_graveyard_target_excludes_basic_lands(&parsed);
     }
 
     /// CR 115.1: remainders another consumer reads stay `TargetOnly` and are
