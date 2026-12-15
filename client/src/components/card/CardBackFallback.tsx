@@ -6,7 +6,7 @@ import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { resolveBack, type BackPresentation } from "../../services/sleeves.ts";
 import { useGameStore } from "../../stores/gameStore";
-import { gameSleeveUrlForSeat, useGameSleeveImage } from "../../services/gameSleeves";
+import { gameSleeveImageForSeat, useGameSleeveImage } from "../../services/gameSleeves";
 import { useCardBackImage } from "../../hooks/useCardImage.ts";
 
 interface CardBackFallbackProps {
@@ -24,9 +24,13 @@ export function CardBackFallback({ sleeve, className = "", style }: CardBackFall
   const showOpponents = usePreferencesStore((s) => s.showOpponentsSleeves);
   const gameId = useGameStore((s) => s.gameId);
   const viewer = spectator ? null : playerId;
-  const localImage = useGameSleeveImage((images) => gameSleeveUrlForSeat(images, gameId, sleeve?.seat, viewer));
-  const sleeveSrc = resolveBack(sleeve, viewer, showOpponents, localImage);
+  const receiveShared = usePreferencesStore((s) => s.receiveSharedSleeves);
+  const imageUrl = useGameSleeveImage((images) => {
+    const image = gameSleeveImageForSeat(images, gameId, sleeve?.seat, viewer);
+    return image?.source === "shared" && !receiveShared ? undefined : image?.url;
+  });
   const [failedSleeveSrc, setFailedSleeveSrc] = useState<string>();
+  const sleeveSrc = resolveBack(sleeve, viewer, showOpponents, imageUrl === failedSleeveSrc ? undefined : imageUrl);
   const label = t("hand.cardBack");
 
   if (sleeveSrc && sleeveSrc !== failedSleeveSrc) {

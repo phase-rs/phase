@@ -499,6 +499,10 @@
     "inherit": "Usar o padrão do perfil",
     "default": "Verso padrão da carta",
     "showOpponents": "Mostrar protetores dos oponentes",
+    "receiveShared": "Mostrar as imagens dos protetores personalizados de outros jogadores em partidas P2P privadas da sala multijogador",
+    "shareOwn": "Compartilhar as imagens das minhas capas personalizadas em partidas P2P privadas",
+    "sharingHelp": "Ao ativar o compartilhamento, o anfitrião da partida recebe e repassa as imagens das suas capas. Os outros jogadores só as veem se ativarem o recebimento. Isso vale para partidas P2P privadas iniciadas na sala multijogador, exceto partidas de draft.",
+    "unshareable": "Este navegador não pode compartilhar esta imagem com outros jogadores. Eles verão seu padrão e sua cor.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",

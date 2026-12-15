@@ -499,6 +499,10 @@
     "inherit": "Use profile default",
     "default": "Default card back",
     "showOpponents": "Show opponents' sleeves",
+    "receiveShared": "Show other players' custom sleeve images in private P2P games from the multiplayer lobby",
+    "shareOwn": "Share my custom sleeve images in private P2P games",
+    "sharingHelp": "When you share, the game host receives and relays your sleeve images. Other players see them only if they enable receiving. This applies to private P2P games started from the multiplayer lobby, excluding draft matches.",
+    "unshareable": "This image can't be shared with other players from this browser. They'll see your pattern and color.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",

@@ -113,6 +113,7 @@ const p2pMocks = vi.hoisted(() => ({
   applySeatMutation: vi.fn(async (_mutation: SeatMutation) => undefined),
   startNow: vi.fn(),
   startPregameGame: vi.fn(async () => undefined),
+  setSleeveShareSources: vi.fn(),
   getPlayerSlots: vi.fn((): PlayerSlot[] => []),
   dispose: vi.fn(),
 }));
@@ -184,6 +185,7 @@ vi.mock("../../adapter/p2p-adapter", () => ({
       applySeatMutation: p2pMocks.applySeatMutation,
       startNow: p2pMocks.startNow,
       startPregameGame: p2pMocks.startPregameGame,
+      setSleeveShareSources: p2pMocks.setSleeveShareSources,
       getPlayerSlots: p2pMocks.getPlayerSlots,
       dispose: p2pMocks.dispose,
     };
@@ -1676,8 +1678,15 @@ describe("multiplayerStore", () => {
           data: { seatIndex: 2, kind: { data: { deck: aiDeck } } },
         });
         expect(JSON.stringify(p2pMocks.applySeatMutation.mock.calls[0])).not.toContain(custom);
+        expect(p2pMocks.setSleeveShareSources).not.toHaveBeenCalled();
+        p2pMocks.setSleeveShareSources.mockImplementationOnce(() => {
+          expect(p2pMocks.startPregameGame).toHaveBeenCalledOnce();
+          const saved = JSON.parse(localStorage.getItem("phase-local-game-sleeves") ?? "[]");
+          expect(saved[0]?.[1]).toEqual({ 0: [latest], 2: [custom] });
+        });
         p2pMocks.getPlayerSlots.mockReturnValueOnce([host, waiting(1), ai(2)]);
         await useMultiplayerStore.getState().seatMutateAsync({ type: "Start" });
+        expect(p2pMocks.setSleeveShareSources).toHaveBeenCalledExactlyOnceWith({ 0: [latest], 2: [custom] });
       }
       expect(gameBindings()).toEqual({ 0: [latest], [seat]: [custom] });
     });
@@ -3157,11 +3166,11 @@ describe("multiplayerStore", () => {
     expect(p2pMocks.applySeatMutation).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "uses the P2P host visibility setting when listing in the broker: %s",
-    async (isPublic) => {
+  it.each([[false, ""], [true, ""], [true, "secret"]] as const)(
+    "preserves P2P broker visibility %s with password %s for sleeve sharing",
+    async (isPublic, password) => {
       const hosting = useMultiplayerStore.getState().startP2PHostingSession(
-        hostingSettings({ public: isPublic }),
+        hostingSettings({ public: isPublic, password }),
         {
           main_deck: ["Forest"],
           sideboard: [],
@@ -3175,6 +3184,11 @@ describe("multiplayerStore", () => {
       useMultiplayerStore.setState({ hostingServer: "wss://dedicated.example/ws" });
       expect(await hosting).toBe(true);
       expect(useMultiplayerStore.getState().hostIsPublic).toBe(isPublic);
+      expect(vi.mocked(P2PHostAdapter).mock.lastCall?.[10]).toMatchObject({
+        listing: isPublic ? "public" : "unlisted",
+        onSharedSleeveImage: expect.any(Function),
+        clearSharedSleeveDisplay: expect.any(Function),
+      });
       expect(brokerMocks.openBrokerClient).toHaveBeenCalledWith("wss://broker.example/ws");
       expect(brokerMocks.registerHost).toHaveBeenCalledOnce();
       expect(brokerMocks.registerHost).toHaveBeenCalledWith(

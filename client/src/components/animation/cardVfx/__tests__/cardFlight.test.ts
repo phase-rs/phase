@@ -123,7 +123,7 @@ function card(effectHost: EffectHost) {
 
 it("switches sleeves at the midpoint and shares the current texture to a successor", () => {
   const slate = { seat: 0, image: { texture: new Texture(), loading: false } };
-  const coral = { seat: 1, local: true as const, image: { texture: new Texture(), loading: false } };
+  const coral = { seat: 1, source: "local" as const, image: { texture: new Texture(), loading: false } };
   coral.image.texture.repeat.set(0.5, 1);
   const route: CardFlightRoute = { from: "Hand", to: "Stack", ownerId: 0 };
   const target = own(TO);

@@ -7,6 +7,7 @@ import { createPeerSession } from "../peer";
 import type { PeerSessionOptions } from "../peer";
 import { encodeWireMessage, validateMessage } from "../protocol";
 import type { P2PMessage } from "../protocol";
+import * as protocol from "../protocol";
 import { FakeDataConnection } from "./fakeDataConnection";
 
 vi.mock("../../services/telemetry", () => ({ trackEvent: vi.fn() }));
@@ -91,6 +92,39 @@ describe("P2P Protocol - validateMessage", () => {
 });
 
 describe("PeerSession", () => {
+  it("drops sends aborted during encoding or while queued and still sends the next frame", async () => {
+    const { conn, session } = createTestSession();
+    const encoding = new AbortController();
+    const queued = new AbortController();
+    const ready = { type: "sleeve_images_ready" } as const;
+    const following = { type: "concede" } as const;
+    const encoded = await encodeWireMessage(ready);
+    let begin!: () => void;
+    let finish!: (bytes: Uint8Array) => void;
+    const entered = new Promise<void>((resolve) => { begin = resolve; });
+    const bytes = new Promise<Uint8Array>((resolve) => { finish = resolve; });
+    const encode = vi.spyOn(protocol, "encodeWireMessage").mockImplementationOnce(() => {
+      begin();
+      return bytes;
+    });
+    try {
+      const first = session.send(ready, encoding.signal);
+      await entered;
+      const second = session.send(ready, queued.signal);
+      const next = session.send(following);
+      encoding.abort();
+      queued.abort();
+      finish(encoded);
+      await expect(Promise.all([first, second, next])).resolves.toEqual([false, false, true]);
+      expect(encode.mock.calls).toEqual([[ready], [following]]);
+      expect(await conn.getSentMessages()).toStrictEqual([following]);
+    } finally {
+      finish(encoded);
+      encode.mockRestore();
+      session.close();
+    }
+  });
+
   it("delivers claimed state acknowledgements while preserving the game FIFO", async () => {
     vi.useFakeTimers();
     const acknowledged: number[] = [];

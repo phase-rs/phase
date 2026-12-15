@@ -499,6 +499,10 @@
     "inherit": "Usar la del perfil",
     "default": "Reverso predeterminado",
     "showOpponents": "Mostrar las fundas de los oponentes",
+    "receiveShared": "Mostrar las fundas personalizadas de otros jugadores en partidas P2P privadas de la sala multijugador",
+    "shareOwn": "Compartir las imágenes de mis fundas personalizadas en partidas P2P privadas",
+    "sharingHelp": "Si activas esta opción, el anfitrión recibe y reenvía las imágenes de tus fundas. Los demás jugadores solo las ven si activan la recepción. Esto se aplica a las partidas P2P privadas iniciadas desde la sala multijugador, salvo las de draft.",
+    "unshareable": "Este navegador no permite compartir esta imagen con otros jugadores. Verán tu diseño y tu color.",
     "patterns": {
       "Panel": "Panel",
       "Slash": "Slash",
