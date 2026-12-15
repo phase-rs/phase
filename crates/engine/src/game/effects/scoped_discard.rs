@@ -608,29 +608,61 @@ mod tests {
         let land = land_in_hand(&mut state, 1, PlayerId(1));
         let other_land = land_in_hand(&mut state, 2, PlayerId(1));
         let template = scoped_land_discard(false);
-        let ScopedDiscardStep::Prompt {
+
+        // Production entry: the player-scope fan-out hands the scoped clause to the collector,
+        // which publishes the seat's prompt and parks the `PendingPlayerScopeChoice` carrier.
+        let mut events = Vec::new();
+        let progress = start_player_scope_choices(
+            &mut state,
+            &template,
+            PlayerId(0),
+            &[PlayerId(1)],
+            &mut events,
+            0,
+        )
+        .expect("the collector parks on the seat's choice");
+        assert!(matches!(
+            progress,
+            crate::game::effects::ResolutionProgress::Waiting
+        ));
+        let WaitingFor::DiscardChoice {
             player,
-            count,
+            cards,
             up_to,
             min_count,
-            cards,
-        } = scoped_discard_step(&state, &template, PlayerId(0), PlayerId(1))
+            ..
+        } = &state.waiting_for
         else {
-            panic!("a seat holding two lands must prompt (not Noop/Forced)");
+            panic!(
+                "a seat holding two lands must be prompted, got {:?}",
+                state.waiting_for
+            );
         };
-        assert_eq!(player, PlayerId(1));
-        assert!(up_to);
-        assert_eq!(min_count, 1);
+        assert_eq!(*player, PlayerId(1));
+        assert!(*up_to);
+        assert_eq!(*min_count, 1, "the collector must publish the card's floor");
         assert!(cards.contains(&land) && cards.contains(&other_land));
-        set_scoped_discard_waiting_for(
-            &mut state, &template, player, count, up_to, min_count, cards,
+        assert!(
+            state.pending_player_scope_choice.is_some(),
+            "the scoped carrier holds the clause while the seat chooses"
         );
+
         assert!(
             apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).is_err(),
             "zero cards is below the floor of one"
         );
+        assert!(
+            state.pending_player_scope_choice.is_some(),
+            "a refused answer leaves the carrier parked"
+        );
         apply_as_current(&mut state, GameAction::SelectCards { cards: vec![land] })
             .expect("one land meets the floor");
+        assert!(
+            state.pending_player_scope_choice.is_none(),
+            "the accepted answer settles through the carrier"
+        );
+        assert_eq!(state.objects[&land].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&other_land].zone, Zone::Hand);
 
         // Control for the pre-existing `pool.is_empty()` guard (fails if that
         // guard is removed; makes no floor claim): a seat holding no land
