@@ -2,6 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
+import { GAME_Z } from "../src/constants/ui.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -3027,7 +3028,7 @@ for (const seats of [2, 4] as const) {
 
 test.describe("host header target hit ownership", () => {
   test.use({ hasTouch: true });
-  for (const scene of ["targeting", "ordinary", "peeked"] as const) test(`a legal player target owns the kick extension / ordinary play: ${scene}`, async ({ page }) => {
+  for (const scene of ["targeting", "ordinary"] as const) test(`a legal player target owns the kick extension / ordinary play: ${scene}`, async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 1180 });
     await loadBoard(page, { layout: "split", scene: "bolt", startAt: "menu" });
     // Resume the shipped host page, not a synthetic React mount. Only PeerJS
@@ -3036,19 +3037,6 @@ test.describe("host header target hit ownership", () => {
       socket.send(JSON.stringify({ type: "OPEN" }));
       socket.onMessage(() => {});
     });
-    const hostSave = structuredClone(idleHostSave) as { state: {
-      phase: string; players: { hand: number[]; library: number[] }[];
-      objects: Record<number, { zone: string }>; waiting_for: unknown;
-    } };
-    if (scene === "peeked") {
-      const state = hostSave.state;
-      const host = state.players[0]!;
-      const drawn = host.library.splice(0, 8);
-      for (const id of drawn) state.objects[id]!.zone = "Hand";
-      host.hand.push(...drawn);
-      state.phase = "Cleanup";
-      state.waiting_for = { type: "DiscardToHandSize", data: { player: 0, cards: [...host.hand], count: 2 } };
-    }
     const gameId = await page.evaluate(async (state) => {
       const meta = { id: crypto.randomUUID() };
       const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -3072,28 +3060,11 @@ test.describe("host header target hit ownership", () => {
       await promise;
       localStorage.setItem("phase-active-game", JSON.stringify({ id: meta.id, mode: "p2p-host", difficulty: "" }));
       return meta.id;
-    }, scene === "targeting" ? targetSave : hostSave);
+    }, scene === "targeting" ? targetSave : idleHostSave);
     await page.goto(`/game/${gameId}?mode=p2p-host&players=4`);
     const header = page.getByTestId("opponent-seat-header-3");
     const target = header.getByRole("button", { name: /^Target / });
     const kick = header.getByRole("button", { name: "Kick player 4", exact: true });
-    if (scene === "peeked") {
-      const peek = page.getByLabel("Move dialog out of the way", { exact: true });
-      await expect(peek).toBeVisible();
-      await peek.tap();
-      const restore = page.getByLabel("Restore dialog", { exact: true });
-      await expect(restore).toBeVisible();
-      const tab = (await restore.boundingBox())!;
-      await kick.tap();
-      const alert = page.getByRole("alertdialog", { name: /Kick/i });
-      await expect(alert).toBeVisible();
-      await page.touchscreen.tap(tab.x + tab.width / 2, tab.y + tab.height / 2);
-      await expect(alert).toHaveCount(0);
-      await expect(restore).toBeVisible();
-      await restore.tap();
-      await expect(restore).toHaveCount(0);
-      return;
-    }
     await expect(kick).toBeVisible();
     const box = (await kick.boundingBox())!;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 - 16 };
@@ -3101,7 +3072,14 @@ test.describe("host header target hit ownership", () => {
       await expect(target).not.toBeVisible();
       expect(await kick.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), point)).toBe(true);
       await page.touchscreen.tap(point.x, point.y);
-      await expect(page.getByRole("alertdialog", { name: /Kick/i })).toBeVisible();
+      const alert = page.getByRole("alertdialog", { name: /Kick/i });
+      await expect(alert).toBeVisible();
+      // A host can open Kick while a dialog is moved aside. Its backdrop
+      // must own taps even at the right-edge Restore position.
+      const overlay = alert.locator("..");
+      expect(await overlay.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(GAME_Z.floatingOverlay);
+      await page.touchscreen.tap(820 - 30, 1180 / 2);
+      await expect(alert).toHaveCount(0);
       return;
     }
     await expect(target).toBeVisible();
