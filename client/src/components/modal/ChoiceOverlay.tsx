@@ -186,7 +186,7 @@ export function ChoiceOverlay({
             <div
               ref={contentRef}
               className={`thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pl-2 pt-3 pb-2 lg:pl-5 lg:pt-5 lg:pb-5 ${
-                peek ? "pr-[calc(2.75rem_+_env(safe-area-inset-right,0px))] lg:pr-12" : "pr-2 lg:pr-5"
+                peek ? "pr-[calc(max(44px,2.75rem)_+_env(safe-area-inset-right,0px))] lg:pr-[max(3rem,32px)]" : "pr-2 lg:pr-5"
               }`}
             >
               {children}
@@ -200,7 +200,7 @@ export function ChoiceOverlay({
             <div
               data-testid="choice-footer"
               className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2 ${
-                peek ? "max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(2.75rem_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
+                peek ? "max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(max(44px,2.75rem)_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
               }`}
             >
               {footer}

@@ -421,10 +421,10 @@ export function AttackTargetPicker({
   // Attack All's card (420px) hangs the tab less than 12px while the overlay's content box is under
   // 428px; Distribute's rows are full width at every size, and so are its footer buttons, which the
   // tab reaches down to on a short screen.
-  const sidePadding = mode === "all" ? "px-8 @max-[428px]:pointer-coarse:px-9" : "px-4 sm:px-6";
+  const sidePadding = mode === "all" ? "px-8 @max-[428px]:pointer-coarse:px-[max(2.25rem,44px_-_0.75rem)]" : "px-4 sm:px-6";
   const rowPadding = mode === "all"
     ? sidePadding
-    : `${sidePadding} pointer-coarse:pr-9 sm:pointer-coarse:pr-9`;
+    : `${sidePadding} pointer-coarse:pr-[max(2.25rem,44px_-_0.75rem)] sm:pointer-coarse:pr-[max(2.25rem,44px_-_0.75rem)]`;
 
   return createPortal(
     <>

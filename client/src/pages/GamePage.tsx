@@ -3071,7 +3071,7 @@ function MulliganPanel({
                 <OpeningTurnPosition />
               </div>
 
-              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5 [@media(min-width:640px)]:pr-[1.75rem] [@media(min-width:640px)]:pointer-coarse:pr-[calc(1.75rem_+_8px)]">{children}</div>
+              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5 [@media(min-width:640px)]:pr-[1.75rem] [@media(min-width:640px)]:pointer-coarse:pr-[max(36px,1.75rem_+_8px)]">{children}</div>
 
               {footer && (
                 <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">

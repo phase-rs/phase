@@ -375,7 +375,7 @@ export function PeekTab({
 
   const positionClass =
     direction === "right"
-      ? `top-1/2 h-24 w-9 -translate-y-1/2 ${PEEK_TAB_PLACEMENT[placement]}`
+      ? `top-1/2 h-24 w-9 pointer-coarse:min-w-[36px] pointer-coarse:min-h-[44px] -translate-y-1/2 ${PEEK_TAB_PLACEMENT[placement]}`
       : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
         // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
         `right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:bottom-[min(-17px,calc(100%_-_43px))]! ${className ? "" : "touch-phone:right-[max(0.75rem,12px)]"}`;

@@ -128,7 +128,7 @@ export type PeekTabPlacement = "centred" | "mulligan" | "dialog" | "choice" | "t
 // intrusion as well. Padding percentages use the inner width (two borders
 // less than the wrapper used by the tab).
 export const PEEK_OPTION_CLEARANCE =
-  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(2.25rem_+_max(-8px,calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
+  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(max(2.25rem,36px)_+_max(-8px,calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
 
 export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,
@@ -179,6 +179,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
+  "pointer-coarse:min-w-[36px] pointer-coarse:min-h-[44px]",
   // The picker stays inside the board column when the log is stacked.
   "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
   `[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,

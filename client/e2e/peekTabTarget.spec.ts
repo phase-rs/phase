@@ -750,6 +750,10 @@ for (const hasTouch of [true, false]) test.describe(`mulligan strip with ${hasTo
     // normally paints its scrollbars over the content.
     await page.addStyleTag({ content: "[style*='--mulligan-panel-scale'] { scrollbar-gutter: stable }" });
     if (!hasTouch) {
+      // The Load button leaves the pointer over the hand. Clear that card's
+      // preview before scrolling a different card beneath the pointer.
+      await page.mouse.move(1, 1);
+      await expect(page.locator("[data-card-preview]")).toHaveCount(0);
       const cdp = await context.newCDPSession(page);
       await cdp.send("Page.enable");
       await cdp.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
@@ -762,6 +766,10 @@ for (const hasTouch of [true, false]) test.describe(`mulligan strip with ${hasTo
     expect(y).toBeGreaterThan(box.y);
     expect(y).toBeLessThan(box.y + box.height);
     const hit = (x: number) => hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    expect(await last.evaluate((el, point) => {
+      const target = document.elementFromPoint(point.x, point.y);
+      return el.contains(target) ? "last card" : target?.outerHTML.slice(0, 240);
+    }, { x: box.x + box.width - 2, y })).toBe("last card");
     await hit(box.x + box.width - 2);
     await expect(page.getByRole("button", { name: "Confirm Selection" })).toBeEnabled();
     await expect(page.getByLabel(RESTORE)).toHaveCount(0);
