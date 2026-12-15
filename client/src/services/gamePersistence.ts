@@ -331,6 +331,9 @@ let workerStarted = false;
 let readyWorker: Worker | undefined;
 let nextSaveId = 0;
 const pendingSaves = new Map<number, { resolve(saved: boolean): void; reject(error: Error): void }>();
+// Only a posted save can lack an IDB transaction after its final ownership check.
+// The game lock permits at most one such save per game.
+const postedSaves = new Map<string, Promise<void>>();
 
 function startSaveWorker(): void {
   if (workerStarted) return;
@@ -401,6 +404,9 @@ export async function saveOwnedLocalGame(
         const result = new Promise<boolean>((resolve, reject) => pendingSaves.set(id, { resolve, reject }));
         try {
           readyWorker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
+          const settled = () => { postedSaves.delete(gameId); };
+          // A failed save still leaves the previous record readable.
+          postedSaves.set(gameId, result.then(settled, settled));
           return result;
         } catch {
           // A synchronous throw means the message was never queued.
@@ -488,8 +494,7 @@ async function authoritativePersistenceState(
 
 export async function loadGame(gameId: string): Promise<PersistedGameState | null> {
   try {
-    const state = await get<PersistedGameState>(GAME_KEY_PREFIX + gameId, getGameStore());
-    return state ? migratePersistedGameState(state) : null;
+    return await loadGameStrict(gameId);
   } catch {
     return null;
   }
@@ -497,6 +502,8 @@ export async function loadGame(gameId: string): Promise<PersistedGameState | nul
 
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
 export async function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
+  const pending = postedSaves.get(gameId);
+  if (pending) await pending;
   const state = await get<PersistedGameState>(GAME_KEY_PREFIX + gameId, getGameStore());
   return state === undefined ? null : migratePersistedGameState(state);
 }
@@ -788,6 +795,8 @@ export async function saveCheckpoints(gameId: string, checkpoints: PersistedGame
 
 export async function loadCheckpoints(gameId: string): Promise<PersistedGameState[]> {
   try {
+    const pending = postedSaves.get(gameId);
+    if (pending) await pending;
     const checkpoints = await get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore());
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch {
