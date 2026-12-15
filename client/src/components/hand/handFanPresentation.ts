@@ -200,13 +200,22 @@ function paintedShape(
   upperY: number,
   lowerY: number,
   reach: number,
+  stripCenter: number,
 ) {
   const upper = paintedRun(card, originX, x, upperY, reach);
   if (!upper) return null;
   // Near a tilted edge the pointer's column can leave the card lower down.
   const lower = paintedRun(card, originX, x, lowerY, reach)
+    ?? paintedRun(card, originX, stripCenter, lowerY, reach)
     ?? paintedRun(card, originX, (upper[0] + upper[1]) / 2, lowerY, reach)
     ?? upper;
+  // Above the next card's top edge the full face can be visible. That
+  // upper run cannot define the shared edge below it. Project the edge
+  // seen halfway down and at the bar back up to the pointer row.
+  if (lowerY > upperY && upper[1] > lower[1]) {
+    const middle = paintedRun(card, originX, (lower[0] + lower[1]) / 2, (upperY + lowerY) / 2, reach);
+    if (middle) upper[1] = Math.min(upper[1], 2 * middle[1] - lower[1]);
+  }
   return { upper, lower, upperY, lowerY };
 }
 
@@ -249,9 +258,9 @@ export function handHoldPatchGeometry(
   if (!(height > 0)) return undefined;
   // A tilted card's painted edges are not its upright box. The hovered card has
   // not lifted yet, so ask the page what it paints at the pointer and at the bar;
-  // the edges are straight, so the shape between them is exactly the card's own.
+  // clip against the next card even when it begins below the pointer.
   const painted = card && typeof document.elementFromPoint === "function"
-    ? paintedShape(card, layerRect.left, x, point.y, floor - 2, cardWidth)
+    ? paintedShape(card, layerRect.left, x, point.y, floor - 2, cardWidth, cardLeft + strip / 2)
     : null;
   if (painted) {
     const edgeAt = (y: number, side: 0 | 1) => {
