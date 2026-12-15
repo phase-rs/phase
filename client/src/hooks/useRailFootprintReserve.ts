@@ -1,6 +1,6 @@
 import { type RefObject, useLayoutEffect } from "react";
 import { scrollportRect, visibleRect } from "../utils/visibleRect.ts";
-import { choosePlateSpot } from "./railPlateSpot.ts";
+import { choosePlateSpot, resetPlateAdjustment } from "./railPlateSpot.ts";
 import { HAND_FAN_RESTING_Y } from "../components/hand/handFanPresentation.ts";
 
 /** What the action rail draws over the board. */
@@ -302,10 +302,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       if (!plate) return;
       resized.observe(plate);
       // Decided from where the plate sits unmoved, or a move would undo its own cause.
-      plate.style.removeProperty("--rail-shift");
-      plate.style.removeProperty("--rail-drop");
-      plate.style.removeProperty("scale");
       const widget = plate.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
+      // The drag takes ownership of the painted position until release.
+      if (widget?.hasAttribute("data-widget-dragging")) return;
+      resetPlateAdjustment(plate);
       if (widget && getComputedStyle(widget).transform !== "none") return;
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
@@ -325,13 +325,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
       // The portrait dock takes height instead of width. A short board
       // above an open log can still put the plate over a creature.
-      if (shift === 0 && !dock?.hasAttribute("data-portrait-dock")) return;
+      const portrait = dock?.hasAttribute("data-portrait-dock");
+      if (shift === 0 && !portrait) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
       const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;
       // The move must not carry it onto a hand card: those are obstacles to the gap search too.
       const hand = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
-      const spot = choosePlateSpot(drawn(), cards, hand, area.getBoundingClientRect().left);
+      const bounds = area.getBoundingClientRect();
+      const spot = choosePlateSpot(drawn(), cards, hand, bounds.left, portrait ? bounds : undefined);
       if (spot) {
         if (spot.left !== 0) plate.style.setProperty("--rail-shift", `${shift + spot.left / zoom}px`);
         if (spot.up !== 0) plate.style.setProperty("--rail-drop", `${-spot.up / zoom}px`);
@@ -381,9 +383,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         row.querySelector<HTMLElement>("[data-command-cell]")?.style.removeProperty("right");
       }
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
-      plate?.style.removeProperty("--rail-shift");
-      plate?.style.removeProperty("--rail-drop");
-      plate?.style.removeProperty("scale");
+      if (plate) resetPlateAdjustment(plate);
     };
   }, [areaRef, enabled, seat]);
 }

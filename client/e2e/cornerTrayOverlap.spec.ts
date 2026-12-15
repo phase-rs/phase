@@ -733,18 +733,16 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
       };
     })).toEqual({ enlarged: true, moved: [0, 0], barFits: true });
     await checkDockedCorner(page);
-    await expect.poll(async () => (await geometry(page)).cardOverlaps).toEqual([]);
-    await expect.poll(async () => {
-      const layout = await geometry(page);
-      const width = await middle.evaluate((row) => row.clientWidth);
-      const fit = Math.min(1, (width - natural.fixed) / natural.width);
-      return before.cards.every((prior) => {
-        const scale = prior.name && natural.ids.includes(prior.name) ? fit : 1;
-        return layout.cards.some((card) => card.name === prior.name &&
-          card.width >= prior.width * scale - 0.5 && card.height >= prior.height * scale - 0.5);
-      });
-    }).toBe(true);
-    await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
+    const layout = await settledGeometry(page);
+    expect(layout.cardOverlaps).toEqual([]);
+    const width = await middle.evaluate((row) => row.clientWidth);
+    const fit = Math.min(1, (width - natural.fixed) / natural.width);
+    expect(before.cards.every((prior) => {
+      const scale = prior.name && natural.ids.includes(prior.name) ? fit : 1;
+      return layout.cards.some((card) => card.name === prior.name &&
+        card.width >= prior.width * scale - 0.5 && card.height >= prior.height * scale - 0.5);
+    })).toBe(true);
+    expect(layout).toMatchObject({ ...expectedClearance, phaseStops: 0 });
     await checkDrawers(page);
   };
   await page.keyboard.press("Escape");

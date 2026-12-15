@@ -9,6 +9,8 @@ import {
   type WidgetOffset,
 } from "../stores/preferencesStore.ts";
 
+import { resetPlateAdjustment } from "./railPlateSpot.ts";
+
 /** Release within this many pixels of the docked home (offset 0,0) and the
  *  widget magnetically snaps back home. Matches the home-ghost affordance. */
 const SNAP_HOME_PX = 28;
@@ -281,6 +283,18 @@ export function useDraggableWidget(
     const anchor = sample ? measureAnchor() : null;
     let dx = Math.round(sample && anchor ? sample.screenX - anchor.x : x.get());
     let dy = Math.round(sample && anchor ? sample.screenY - anchor.y : y.get());
+    // Store the painted HUD position relative to its unadjusted home. The
+    // automatic clearance belongs to the anchor only while it is undragged.
+    const widget = ref.current;
+    const plate = widget?.closest<HTMLElement>("[data-player-hud-anchor]");
+    if (widget && plate && widget.dataset.flexZone === "playerHud") {
+      const held = widget.getBoundingClientRect();
+      resetPlateAdjustment(plate);
+      const home = widget.getBoundingClientRect();
+      const zoom = widget.currentCSSZoom || 1;
+      dx += Math.round((held.left - home.left) / zoom);
+      dy += Math.round((held.top - home.top) / zoom);
+    }
     // Magnetic snap is a candidate offset, not an exemption from current bounds.
     if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
       dx = 0;
