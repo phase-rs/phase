@@ -520,10 +520,12 @@ fn early_projections_for_plan(
                     cards.push((fetched, false));
                 }
             }
-            boards.push(
-                HandProjection::for_cards_with_faces_applying_entries(state, player, cards)
-                    .with_progression_mana(),
-            );
+            let board = HandProjection::for_cards_with_faces_applying_entries(state, player, cards);
+            boards.push(if size < 3 {
+                board.with_progression_mana()
+            } else {
+                board
+            });
             if !next_combination(&mut indices, hand_cards.len()) {
                 break;
             }

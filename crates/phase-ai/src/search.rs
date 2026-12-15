@@ -21594,21 +21594,36 @@ mod tests {
             "Lotus Vale sacrifices two Mountains and pays Spectral Procession"
         );
 
-        // F2: by turn three Urza's Cave can be joined by at most two Islands,
-        // which cannot pay its {3} activation; fetching Lotus Vale cannot
-        // supply black for Baleful Strix.
+        // A fourth land drop cannot fund Day of Judgment after Vale has
+        // consumed the third land drop and sacrificed the first two lands.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Day of Judgment");
+        add_real_hand(&mut scenario, "Day of Judgment");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let judgment_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&judgment_state),
+            "Lotus Vale's three mana cannot pay Day of Judgment without a fourth land drop"
+        );
+
+        // F2: Tomb plus an Island can pay Cave's {3}, but both are tapped by
+        // that payment, so fetched Lotus Vale cannot sacrifice two untapped
+        // lands and cannot supply black for Baleful Strix.
         let mut scenario = live_scenario(FormatConfig::legacy());
         add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
         for _ in 0..3 {
             add_real_hand(&mut scenario, "Island");
         }
-        for _ in 0..3 {
-            add_real_hand(&mut scenario, "Baleful Strix");
-        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
         add_real_library(&mut scenario, "Lotus Vale");
-        for _ in 0..3 {
-            add_real_library(&mut scenario, "Island");
-        }
         let cave_state = live_declare_state(scenario, 0, true, |_| {});
         assert!(
             !live_keeps(&cave_state),
