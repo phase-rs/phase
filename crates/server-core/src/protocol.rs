@@ -4359,8 +4359,12 @@ mod tests {
                 max_copies: 2,
             },
         ];
-        let json =
-            serde_json::to_string(&ServerMessage::DraftStateUpdate { view: view.clone() }).unwrap();
+        let json = serde_json::to_string(&ServerMessage::DraftStateUpdate {
+            view: view.clone(),
+            readings: None,
+            server_now_ms: None,
+        })
+        .unwrap();
         let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             shape["data"]["view"]["addable_cards"],
@@ -4374,7 +4378,7 @@ mod tests {
             ])
         );
         match serde_json::from_str::<ServerMessage>(&json).unwrap() {
-            ServerMessage::DraftStateUpdate { view: parsed } => {
+            ServerMessage::DraftStateUpdate { view: parsed, .. } => {
                 assert_eq!(parsed.addable_cards, view.addable_cards);
                 assert_eq!(
                     parsed.grantable_commander_fillers,
