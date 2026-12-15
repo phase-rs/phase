@@ -3,10 +3,12 @@ import { resolveGameLayout } from "../components/flexlayout/gameLayout.ts";
 import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../components/hand/handFanPresentation.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
-import { visibleRect } from "../utils/visibleRect.ts";
+import { stackFootprint, visibleRect } from "../utils/visibleRect.ts";
 
 // These widgets can cross a stationary stack without resizing the board.
 const MOVABLE_CHROME = '[data-flex-zone="playerHud"], [data-flex-zone="opponentHud"], [data-flex-zone="actionRail"]';
+
+const HUD_SURFACES = "[data-player-hud], [data-player-bar-layout], [data-player-hud-side-controls]";
 
 function overlapsPanel(element: Element, panel: DOMRect) {
   const b = visibleRect(element);
@@ -104,8 +106,13 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       // the first delivery, never the newly docked panel or a later size.
       const fanBlocked = element.matches("[data-hand-lift]");
       const mover = element.closest(MOVABLE_CHROME);
+      const hud = element.closest('[data-flex-zone="playerHud"]');
       const release = () => {
-        if (!frame.contains(element)) {
+        if (widget.hasAttribute("data-widget-dragging") || !frame.contains(element)) {
+          // Switch to the floating anchor while the drag can still
+          // compensate the change, before persisting the final offset.
+          setStackBlocker(null);
+        } else if (hud && !Array.from(hud.querySelectorAll(HUD_SURFACES)).some(part => overlapsPanel(part, panel))) {
           setStackBlocker(null);
         } else if (fanBlocked) {
           const fan = element.getBoundingClientRect();
@@ -115,10 +122,13 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       release();
       const removed = new MutationObserver(release);
       removed.observe(frame, { childList: true, subtree: true });
+      removed.observe(widget, { attributes: true, attributeFilter: ["data-widget-dragging"] });
+      if (hud) removed.observe(hud, { attributes: true, subtree: true, attributeFilter: ["data-placement"] });
       // Docking can itself reposition a widget. Only a fresh movement
       // of its wrapper should release a previously reserved column.
       const movement = new MutationObserver(() => {
-        if (!overlapsPanel(element, panel)) setStackBlocker(null);
+        if (hud) release();
+        else if (!overlapsPanel(element, panel)) setStackBlocker(null);
       });
       if (mover) movement.observe(mover, { attributes: true, attributeFilter: ["style"] });
       const scrolled = (event: Event) => {
@@ -142,11 +152,11 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const check = () => {
       if (widget.hasAttribute("data-widget-dragging")) return;
       // The wrapper is stationary while the panel inside slides in.
-      const p = widget.getBoundingClientRect();
+      const p = stackFootprint(widget);
       if (!p.width || !p.height) return;
       for (const card of frame.querySelectorAll(
         "[data-permanent-card], [data-command-dock], [data-zone-summary], [data-hand-lift], " +
-        "[data-player-hud], [data-player-bar-layout], [data-action-button-panel], [data-testid=turn-status-line]",
+        HUD_SURFACES + ", [data-action-button-panel], [data-testid=turn-status-line]",
       )) {
         if (overlapsPanel(card, p)) {
           setStackBlocker({ element: card, panel: p });
@@ -177,7 +187,10 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     // its translation on the widget, without a resize or child mutation.
     for (const mover of frame.querySelectorAll(MOVABLE_CHROME)) {
       updates.observe(mover, { attributes: true, attributeFilter: ["style"] });
+      const side = mover.querySelector("[data-player-hud-side-controls]");
+      if (side) resize?.observe(side);
     }
+    updates.observe(widget, { attributes: true, attributeFilter: ["data-widget-dragging"] });
     board.addEventListener("scroll", schedule, true);
     return () => {
       resize?.disconnect();

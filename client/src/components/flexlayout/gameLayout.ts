@@ -131,10 +131,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const maxHeight = Math.max(44 + 2 * gap, portrait ? Math.floor(height * 0.4)
     : Math.max(height, columnFloor) - (stackWidth && stackOnRight ? STACK_MIN_DOCK_PX : 0));
   const railHeight = Math.min(naturalHeight, maxHeight);
-  // A detached rail has no track to reserve below the field either - only
-  // the docked portrait rail actually sits in this row (Sol review finding 2;
-  // `bottomMin` below already gates the equivalent landscape reservation on
-  // `sideDock || portrait`, so a detached rail there correctly reserves 0).
+  // A detached rail no longer claims a track in either orientation.
   const railBelow = portrait && railDocked ? railHeight : 0;
 
   // Ported verbatim from main's index.css `--game-player-row-height` (the fan's
@@ -246,7 +243,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Neither saved bands nor intrinsic chrome may eat the field. When the log
   // or toolbar leaves less than the functional minima, scroll the independent
   // outer viewport, not a zero-height field or a header-only stack.
-  const bottomMin = Math.max(handFloor, (sideDock && !stackAboveRail) || portrait || (bar && !stackWidth) ? 0 : railHeight);
+  const bottomMin = Math.max(handFloor, !railDocked || (sideDock && !stackAboveRail) || portrait || (bar && !stackWidth) ? 0 : railHeight);
   const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
   const available = frameHeight - railBelow - stackRow;

@@ -9,6 +9,7 @@ import {
   type WidgetOffset,
 } from "../stores/preferencesStore.ts";
 
+import { stackFootprint } from "../utils/visibleRect.ts";
 import { resetPlateAdjustment } from "./railPlateSpot.ts";
 
 /** Release within this many pixels of the docked home (offset 0,0) and the
@@ -96,7 +97,8 @@ function placementBounds(el: HTMLElement, savedY?: number): WidgetOffsetBounds {
   // leaving both pointer travel and the saved offset independent of the stack.
   if (savedY !== undefined && el.closest("[data-player-bar-slot]")) {
     const dock = el.closest("[data-board-grid]")?.querySelector<HTMLElement>("[data-reserved-stack-side]");
-    const panel = dock?.querySelector('[data-flex-zone="stackPanel"]')?.getBoundingClientRect();
+    const stack = dock?.querySelector('[data-flex-zone="stackPanel"]');
+    const panel = stack && stackFootprint(stack);
     const y = box.top + (Math.max(top, Math.min(bottom, savedY)) - (matrix?.f ?? 0)) * zoom;
     if (dock && panel?.width && panel.height && y < panel.bottom && y + box.height > panel.top) {
       // Round toward the free space so a serialized transform never

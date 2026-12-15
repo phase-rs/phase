@@ -1068,9 +1068,13 @@ function ActionScrollHint({ frame, actions }: {
     observer.observe(row);
     // The grid can grow above the dock without changing the row's own size.
     if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+    const rail = row.closest('[data-flex-zone="actionRail"]');
+    const moved = new MutationObserver(measure);
+    if (rail) moved.observe(rail, { attributes: true, attributeFilter: ["style"] });
     viewport.addEventListener("scroll", measure, { passive: true });
     return () => {
       observer.disconnect();
+      moved.disconnect();
       viewport.removeEventListener("scroll", measure);
     };
   }, [frame, actions]);

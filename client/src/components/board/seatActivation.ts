@@ -34,6 +34,9 @@ function decisionIdentity(game: ReturnType<typeof useGameStore.getState>) {
   if (!ids.length && windowId === undefined && revision === undefined) return null;
   return JSON.stringify([
     derived.waiting_for_identity, windowId, ids, revision,
+    // The restored projection already has new IDs before the separate
+    // rewind notice arrives. Without them, a rewind invalidates the press.
+    viewer?.interactionIds?.length ? null : game.rewindCount,
     viewer?.canSubmit, viewer?.authorizedSubmitters,
   ]);
 }
@@ -48,10 +51,10 @@ export function seatAuthority(content: HTMLElement, seat: HTMLElement) {
   return (origin: PressIdentity | undefined, target: Element | null) => {
     const game = useGameStore.getState();
     const viewer = useMultiplayerStore.getState();
-    if (game.gameSessionGeneration !== gameSessionGeneration || game.rewindCount !== rewindCount
+    if (game.gameSessionGeneration !== gameSessionGeneration
       || game.pendingUndoId !== null
       || (decision === null
-        ? game.waitingFor !== waitingFor || game.viewerInteraction !== viewerInteraction
+        ? game.rewindCount !== rewindCount || game.waitingFor !== waitingFor || game.viewerInteraction !== viewerInteraction
         : decisionIdentity(game) !== decision)
       || viewer.activePlayerId !== activePlayerId || viewer.isSpectator !== isSpectator
       || content.parentElement !== seat || seat.dataset.playSurface !== seatId || !target || !seat.contains(target)) return false;
