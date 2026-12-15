@@ -1,9 +1,48 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 
+import { GAME_Z } from "../../constants/ui.ts";
+import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
 import { fanGeometry, rotatedCardSize, spreadFactor } from "../card/fanGeometry.ts";
 
-/** The column publishes the free width between piles and controls. Standalone
- * hands (gallery, previews) have no dock and use the viewport fallback. */
+export function useFanCardLayer(
+  { phase, refusing }: Pick<CardGestureBindings, "phase" | "refusing">,
+  { position, slimBar, expanded, active = false, instantHover = false }: {
+    position: number;
+    slimBar: boolean;
+    expanded: boolean;
+    active?: boolean;
+    instantHover?: boolean;
+  },
+) {
+  const [hovered, setHovered] = useState(false);
+  // A single writer owns z-index. Motion's hover and drag variants animate
+  // pose only; their priorities must not override the gesture's paint layer.
+  const resting = Math.min(
+    position + (slimBar && expanded ? GAME_Z.handLifted : 0),
+    GAME_Z.handReturn - 1,
+  );
+  // Once let go the card is on its way, into play or home: neither paints over the slim bar.
+  const letGo = refusing || phase === "Cancelled" || phase === "Releasing";
+  const lifted = active || (instantHover && hovered);
+  const gestureLayer = slimBar ? (letGo ? GAME_Z.handReturn : GAME_Z.handDrag) : 9999;
+
+  return {
+    zIndex: phase === "Idle" ? (lifted ? GAME_Z.handActive : resting) : gestureLayer,
+    // Tracked in every layout, so a hover that ends while the slim bar is up
+    // does not come back when the layout changes.
+    hoverHandlers: {
+      onHoverStart: () => setHovered(true),
+      onHoverEnd: () => setHovered(false),
+    },
+  };
+}
+
+/** Width one fan may occupy. The column publishes the free width between
+ *  piles and controls into `--hand-fan-width-budget` (`gameLayout.ts`'s
+ *  `fanWidth`, index.css's consumer) - CSS falls back to `92vw` where there
+ *  is no column (standalone hands: gallery, previews). Sharing one variable
+ *  keeps the fan's card-size cap in step with the hand row's insets without
+ *  duplicating the arithmetic here. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
 /** The most of one card the next may be tightened to cover. A hand large
  *  enough that the fan's own profile covers more keeps the profile's figure:

@@ -49,8 +49,9 @@ function dockStyle(scale: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-const INLINE_SCALE = 0.68;
-const POPOVER_SCALE = 0.82;
+const INLINE_SCALE = 0.9;
+const SPLIT_INLINE_SCALE = 0.68;
+const POPOVER_SCALE = 1;
 
 /**
  * Command zone (CR 408) rendered as a self-contained corner dock — commander
@@ -121,7 +122,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, fit =
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(INLINE_SCALE * fit)}
+        style={dockStyle((splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE) * fit)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
@@ -256,6 +257,10 @@ function CompactCommandDock({
   const scheduleCloseDock = () => {
     if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
+      if (popoverRef.current?.querySelector("[data-command-card-carried]")) {
+        scheduleCloseDock();
+        return;
+      }
       setOpen(false);
       closeTimerRef.current = null;
     }, 120);

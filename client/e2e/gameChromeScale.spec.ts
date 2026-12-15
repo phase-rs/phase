@@ -1102,6 +1102,48 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   await expect.poll(async () => Math.round((await lineHeight()) / base * 10) / 10).toBe(2);
 });
 
+test("a blocked commander paints over the chevrons while carried", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  state.next_object_id = 901;
+  await loadBoard(page, {
+    seats: 2, scene: "commanders", commandZoneDisplay: "inline", motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const frame = page.locator('[data-commander-cast-frame="900"]');
+  const card = frame.locator("[data-command-card]");
+  await card.hover();
+  const box = (await card.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 86, { steps: 8 });
+  const lane = frame.locator("[data-commander-cast-affordance][data-blocked]");
+  await expect(lane).toHaveCSS("opacity", "1");
+
+  await expect.poll(() => frame.evaluate((el) => {
+    const card = el.querySelector("[data-command-card]")!;
+    const chevrons = el.querySelectorAll<HTMLElement>('[data-testid="commander-cast-chevrons"] i');
+    for (const arrow of Array.from(chevrons)) {
+      const rect = arrow.getBoundingClientRect();
+      // The decoration normally ignores input; include it in the paint-order
+      // probe without changing its geometry or stacking context.
+      arrow.style.pointerEvents = "auto";
+      const layers = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      arrow.style.removeProperty("pointer-events");
+      const faceIndex = layers.findIndex((node) => card.contains(node));
+      const arrowIndex = layers.indexOf(arrow);
+      if (faceIndex !== -1 && arrowIndex !== -1) return faceIndex < arrowIndex;
+    }
+    return null; // Not overlapping yet.
+  })).toBe(true);
+  await page.mouse.up();
+});
+
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });

@@ -2911,6 +2911,8 @@ pub(crate) fn finalize_persisted_restore(
     state: &mut GameState,
     recovered_terminal_rest: bool,
 ) -> Result<(), PersistedRestoreError> {
+    super::combat::restore_declared_block_pairs(state)
+        .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
     super::casting_costs::restore_conspire_payment_origin(state);
     super::casting_costs::restore_additional_cost_prompt_key(state);
@@ -7434,10 +7436,10 @@ pub(crate) fn certify_object_growth_frames(
     let (first_remade, second_remade) = (remade_tokens(s_n, s_n1), remade_tokens(s_n1, s_n2));
     if !first_remade.is_empty() || !second_remade.is_empty() {
         let without = |prior: &GameState, current: &GameState, remade: &[(ObjectId, ObjectId)]| {
-            let (spent, made): (Vec<ObjectId>, Vec<ObjectId>) = remade.iter().copied().unzip();
+            let spent: Vec<ObjectId> = remade.iter().map(|&(spent, _)| spent).collect();
             (
                 crate::analysis::resource::frame_without(prior, &spent),
-                crate::analysis::resource::frame_without(current, &made),
+                frame_naming_made_as_spent(prior, current, remade),
             )
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
@@ -7601,6 +7603,65 @@ fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, Object
         }
     }
     pairs
+}
+
+/// CR 111.7 + CR 732.2a: `current` without each made token of `remade`, its combat records,
+/// carrier targets and tracked-set memberships naming its spent twin instead, and each tracked set
+/// the period published for made tokens keyed as the set `prior` published for their twins.
+fn frame_naming_made_as_spent(
+    prior: &GameState,
+    current: &GameState,
+    remade: &[(ObjectId, ObjectId)],
+) -> GameState {
+    fn rekey<K: std::hash::Hash + Eq + Clone, V: Clone>(
+        map: &mut im::HashMap<K, V>,
+        from: K,
+        to: K,
+    ) {
+        if let Some(value) = map.remove(&from) {
+            map.insert(to, value);
+        }
+    }
+    let (spent, made): (Vec<ObjectId>, Vec<ObjectId>) = remade.iter().copied().unzip();
+    let mut frame = crate::analysis::resource::frame_without(current, &made);
+    for &(spent, made) in remade {
+        if let Some(combat) = frame.combat.as_mut() {
+            combat.rename_object_for_loop(made, spent);
+        }
+        frame.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+            ability.rename_target_object_for_loop(made, spent)
+        });
+        for (_, members) in frame.tracked_object_sets.iter_mut() {
+            members
+                .iter_mut()
+                .filter(|member| **member == made)
+                .for_each(|member| *member = spent);
+        }
+    }
+    // Each set `prior` holds and `current` no longer does is paired at most once.
+    let mut unclaimed: Vec<_> = prior
+        .tracked_object_sets
+        .iter()
+        .filter(|(set, _)| !frame.tracked_object_sets.contains_key(set))
+        .collect();
+    let mut rekeys = Vec::new();
+    for (set, members) in frame.tracked_object_sets.iter() {
+        let published = set.0 >= prior.next_tracked_set_id;
+        if published && members.iter().any(|member| spent.contains(member)) {
+            if let Some(at) = unclaimed.iter().position(|(_, held)| *held == members) {
+                rekeys.push((*set, *unclaimed.remove(at).0));
+            }
+        }
+    }
+    for (from, to) in rekeys {
+        rekey(&mut frame.tracked_object_sets, from, to);
+        rekey(&mut frame.tracked_set_member_causes, from, to);
+        rekey(&mut frame.tracked_set_member_origins, from, to);
+        frame.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+            ability.rename_tracked_set_for_loop(from, to)
+        });
+    }
+    frame
 }
 
 /// CR 111.3 / CR 707.2: the content classes of the reproduced fodder, each with the per-cycle count
@@ -13247,12 +13308,12 @@ pub(crate) fn pass_turn_action() -> GameAction {
 /// to, or `None` when the live prompt does not admit it.
 ///
 /// This is the same owner and authorization composition the `SetAutoPass`
-/// reducer applies: CR 805.5a/CR 805.8 on a shared Priority window, CR 723.5
-/// under turn-decision control, and the `WaitingFor` placeholder of the
-/// declaration boundaries where `SetAutoPass` is legal. Both publishing the
-/// bound submission and materializing its opaque choice ask this one predicate,
-/// so a capability the client could capture is exactly one admission would
-/// accept.
+/// reducer applies: CR 805.5a/CR 805.8 on a shared Priority window, CR
+/// 805.10b on the shared attack declaration, CR 723.5 under turn-decision
+/// control, and the `WaitingFor` placeholder of the declaration boundaries
+/// where `SetAutoPass` is legal. Both publishing the bound submission and
+/// materializing its opaque choice ask this one predicate, so a capability
+/// the client could capture is exactly one admission would accept.
 pub(crate) fn pass_turn_install_seat(state: &GameState, actor: PlayerId) -> Option<PlayerId> {
     // Cheap state dispatch first: most prompts admit no install at all.
     let holder = match &state.waiting_for {
@@ -13271,7 +13332,15 @@ pub(crate) fn pass_turn_install_seat(state: &GameState, actor: PlayerId) -> Opti
             direct_auto_pass_legality(state, *player, owner).ok()?;
             Some(owner)
         }
-        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. } => Some(holder),
+        // CR 805.10b: the attack declaration is team-owned, but the Pass
+        // Turn it carries binds per-seat — resolve the owner from the
+        // authenticated actor exactly as the reducer arm does, so an ally
+        // cannot capture the representative's auto-pass state. Blockers
+        // prompts name one defender at a time, so the holder stands there.
+        WaitingFor::DeclareAttackers { player, .. } => {
+            Some(resolve_team_priority_owner(state, *player, actor, &action))
+        }
+        WaitingFor::DeclareBlockers { .. } => Some(holder),
         _ => None,
     }
 }
@@ -13419,6 +13488,17 @@ fn store_legacy_auto_pass_request(
     // for an explicit end-of-turn `UnlessResponse` request, whatever the
     // standing mode; removed otherwise).
     priority::record_pass_turn_shortcut(state, auto_pass_owner, mode);
+    // Mirror install_auto_pass_and_pass_priority: a reaction-aware Pass
+    // turn (a live record for the request just stored): the stop the
+    // request is installed at counts as held for the rest of the step,
+    // so the runner never hits that same stop a second time (R2-F1:
+    // without this, a stop-hit Finish scrubs the standing request).
+    if priority::pass_turn_shortcut(state, auto_pass_owner).is_some() {
+        let stop_held = state.phase_stop_hit(auto_pass_owner).then_some(state.phase);
+        if let Some(record) = state.pass_turn_shortcuts.get_mut(&auto_pass_owner) {
+            record.consumed_step = stop_held;
+        }
+    }
 }
 
 /// CR 605.3a + CR 605.3b + CR 616.1: whether the current prompt belongs to a
@@ -14621,6 +14701,12 @@ fn apply_action(
         // to its authenticated actor rather than that other priority seat.
         (_, GameAction::Concede { .. }) => actor,
         (WaitingFor::Priority { player }, _) => {
+            resolve_team_priority_owner(state, *player, actor, &action)
+        }
+        // CR 805.5b + CR 805.10b: the combined attack declaration is
+        // team-owned — a teammate's deliberate declaration clears their
+        // own request (stored under them), not the parked holder's.
+        (WaitingFor::DeclareAttackers { player, .. }, _) => {
             resolve_team_priority_owner(state, *player, actor, &action)
         }
         _ => semantic_actor,
@@ -18257,13 +18343,19 @@ fn apply_non_priority_pass_action(
         }
         (
             WaitingFor::DeclareAttackers { player, .. },
-            GameAction::SetAutoPass {
+            action @ GameAction::SetAutoPass {
                 mode: AutoPassRequest::UntilTurnBoundary { until, first_pass },
             },
         ) => {
+            // CR 805.10b: the attack declaration is team-owned, but the
+            // auto-pass preference it carries is still per-seat — resolve
+            // the owner from the authenticated actor (a teammate stores
+            // under itself), mirroring the Priority window, so an ally
+            // cannot rewrite the representative's standing decisions.
+            let owner = resolve_team_priority_owner(state, *player, actor, &action);
             store_direct_auto_pass_request(
                 state,
-                *player,
+                owner,
                 AutoPassRequest::UntilTurnBoundary { until, first_pass },
             );
             state.waiting_for.clone()
@@ -18426,11 +18518,13 @@ fn apply_non_priority_pass_action(
             };
             untap_completion_waiting_for(state, &mut events, *progress, skipped)
         }
-        // CR 508.1g + CR 701.43d: the active player decides whether to pay the
-        // optional "exert as it attacks" cost for the prompted attacker, one
-        // attacker at a time. Triggers are deferred to `finish_declare_attackers`
-        // (the buffered declaration + exert events fire together), so suppress
-        // the epilogue's trigger pass for every step of the loop.
+        // CR 508.1g + CR 701.43d: each attacker's controller decides whether to
+        // pay the optional "exert as it attacks" cost for the prompted
+        // attacker, one attacker at a time (CR 805.10b: the prompt follows the
+        // attacker across controllers on a combined team attack). Triggers are
+        // deferred to `finish_declare_attackers` (the buffered declaration +
+        // exert events fire together), so suppress the epilogue's trigger pass
+        // for every step of the loop.
         (
             WaitingFor::ExertChoice {
                 player,
@@ -18457,14 +18551,12 @@ fn apply_non_priority_pass_action(
             }
             if let Some((next, rest)) = remaining.split_first() {
                 WaitingFor::ExertChoice {
-                    player: *player,
+                    player: engine_combat::attack_cost_decider(state, next.attacker),
                     attacker: next.attacker,
                     permission: next.permission.clone(),
                     remaining: rest.to_vec(),
                 }
-            } else if let Some(waiting_for) =
-                engine_combat::next_current_enlist_choice(state, *player)
-            {
+            } else if let Some(waiting_for) = engine_combat::next_current_enlist_choice(state) {
                 waiting_for
             } else {
                 // CR 508.1g + CR 701.43d: this action carries only the exert
@@ -18473,10 +18565,11 @@ fn apply_non_priority_pass_action(
                 engine_combat::finish_declare_attackers(state, &mut events, 0, false)?
             }
         }
-        // CR 508.1g + CR 702.154a: the active player may tap up to one eligible
-        // creature for each Enlist instance as the source attacks. As with
-        // exert, declaration/tap/enlist triggers are deferred until all optional
-        // attack costs are decided.
+        // CR 508.1g + CR 702.154a: each attacker's controller may tap up to one
+        // eligible creature for each Enlist instance as the source attacks
+        // (CR 805.10b: the prompt follows the attacker across controllers on a
+        // combined team attack). As with exert, declaration/tap/enlist triggers
+        // are deferred until all optional attack costs are decided.
         (
             WaitingFor::EnlistChoice {
                 player,
@@ -18500,9 +18593,7 @@ fn apply_non_priority_pass_action(
                 }
                 engine_combat::apply_attack_enlist(state, *attacker, target, &mut events)?;
             }
-            if let Some(waiting_for) =
-                engine_combat::next_enlist_choice(state, *player, remaining.clone())
-            {
+            if let Some(waiting_for) = engine_combat::next_enlist_choice(state, remaining.clone()) {
                 waiting_for
             } else {
                 // CR 508.1g + CR 702.154a: this action carries only the enlist
@@ -31527,6 +31618,181 @@ mod minted_battlefield_set_tests {
         let mut moved = remade.clone();
         put(&mut moved, spent.0, "Treasure", Zone::Graveyard);
         assert_eq!(minted_battlefield_ids(&before, &moved), vec![twin]);
+    }
+
+    /// CR 111.7 + CR 608.2c: the made token's combat records, the rider's targets and pins, and
+    /// the set published for it are named as the spent twin's; `other` and its set are not.
+    #[test]
+    fn a_made_token_and_its_set_are_named_as_their_spent_twins() {
+        use super::frame_naming_made_as_spent;
+        use crate::game::combat::{
+            AttackTarget, AttackedPermanentKinds, AttackerInfo, BlockHistoryPair, CombatState,
+            RemovedAttackerDefender,
+        };
+        use crate::types::ability::{
+            DelayedTriggerCondition, Effect, LibraryInstructionActor, ResolvedAbility,
+            TargetFilter, TargetRef,
+        };
+        use crate::types::game_state::DelayedTrigger;
+        use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
+        use crate::types::phase::Phase;
+        use std::collections::HashSet;
+
+        let pin = |object_id| ObjectIncarnationRef {
+            object_id,
+            incarnation: 1,
+        };
+        let combat_naming = |id: ObjectId, other: ObjectId| CombatState {
+            attackers: vec![
+                AttackerInfo {
+                    object_id: id,
+                    defending_player: PlayerId(1),
+                    attack_target: AttackTarget::Battle(id),
+                    blocked: false,
+                    band_id: None,
+                },
+                AttackerInfo {
+                    object_id: other,
+                    defending_player: PlayerId(1),
+                    attack_target: AttackTarget::Player(PlayerId(1)),
+                    blocked: false,
+                    band_id: None,
+                },
+            ],
+            attacked_permanents: [(id, pin(id))].into(),
+            attacked_permanent_kinds: [(id, AttackedPermanentKinds::Battle)].into(),
+            blocker_assignments: [(id, vec![id])].into(),
+            blocker_to_attacker: [(id, vec![id])].into(),
+            creature_attacked_defenders_this_combat: [(id, HashSet::from([PlayerId(1)]))].into(),
+            attacking_incarnations_this_combat: [pin(id)].into(),
+            creature_blocked_attackers_this_combat: [BlockHistoryPair {
+                blocker: pin(id),
+                attacker: pin(id),
+            }]
+            .into(),
+            removed_attackers_this_combat: [id].into(),
+            removed_attacker_defenders: vec![RemovedAttackerDefender {
+                attacker: pin(id),
+                defending_player: PlayerId(1),
+            }],
+            first_strike_participants: Some([id].into()),
+            ..CombatState::default()
+        };
+        let rider_naming = |id: ObjectId, other: ObjectId, set: u64| {
+            let exile = || Effect::ChangeZoneAll {
+                actor: LibraryInstructionActor::Controller,
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Exile,
+                target: TargetFilter::TrackedSet {
+                    id: TrackedSetId(set),
+                },
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                library_position: None,
+                library_shuffle: Default::default(),
+                random_order: false,
+                host_restriction: None,
+            };
+            let naming = |effect| {
+                let mut ability = ResolvedAbility::new(
+                    effect,
+                    vec![TargetRef::Object(id), TargetRef::Object(other)],
+                    other,
+                    PlayerId(0),
+                );
+                ability.target_incarnations = vec![pin(id), pin(other)];
+                ability.target_pins = vec![Some(pin(id)), Some(pin(other))];
+                ability
+            };
+            let mut ability = naming(exile());
+            ability.sub_ability = Some(Box::new(naming(exile())));
+            vec![DelayedTrigger::new(
+                DelayedTriggerCondition::AtNextPhase {
+                    phase: Phase::EndCombat,
+                },
+                Box::new(ability),
+                PlayerId(0),
+                other,
+                true,
+            )]
+        };
+
+        let mut prior = GameState::new_two_player(7);
+        let other = put(&mut prior, 1, "Engine", Zone::Battlefield);
+        let spent = put(&mut prior, 2, "Angel", Zone::Battlefield);
+        let mut current = prior.clone();
+        current.objects.remove(&spent);
+        current.battlefield.retain(|id| *id != spent);
+        let made = put(&mut current, 3, "Angel", Zone::Battlefield);
+
+        prior.combat = Some(combat_naming(spent, other));
+        prior.delayed_triggers = rider_naming(spent, other, 2);
+        prior.tracked_object_sets = [
+            (TrackedSetId(1), vec![other]),
+            (TrackedSetId(2), vec![spent]),
+        ]
+        .into_iter()
+        .collect();
+        prior.tracked_set_member_causes = [(TrackedSetId(2), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        prior.tracked_set_member_origins = [(TrackedSetId(2), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        prior.next_tracked_set_id = 3;
+        current.combat = Some(combat_naming(made, other));
+        current.delayed_triggers = rider_naming(made, other, 3);
+        current.tracked_object_sets = [
+            (TrackedSetId(3), vec![made]),
+            (TrackedSetId(4), vec![other]),
+        ]
+        .into_iter()
+        .collect();
+        current.tracked_set_member_causes = [(TrackedSetId(3), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        current.tracked_set_member_origins = [(TrackedSetId(3), im::HashMap::new())]
+            .into_iter()
+            .collect();
+        current.next_tracked_set_id = 5;
+
+        // Set 4 matches the vanished set 1 but holds no spent id, so it keeps its key.
+        let sets: im::HashMap<TrackedSetId, Vec<ObjectId>> = [
+            (TrackedSetId(2), vec![spent]),
+            (TrackedSetId(4), vec![other]),
+        ]
+        .into_iter()
+        .collect();
+        assert_ne!(current.combat, prior.combat);
+        assert_ne!(current.delayed_triggers, prior.delayed_triggers);
+        assert_ne!(current.tracked_object_sets, sets);
+        assert_ne!(
+            current.tracked_set_member_causes,
+            prior.tracked_set_member_causes
+        );
+        assert_ne!(
+            current.tracked_set_member_origins,
+            prior.tracked_set_member_origins
+        );
+
+        let frame = frame_naming_made_as_spent(&prior, &current, &[(spent, made)]);
+        assert_eq!(frame.combat, Some(combat_naming(spent, other)));
+        assert_eq!(frame.delayed_triggers, prior.delayed_triggers);
+        assert_eq!(frame.tracked_object_sets, sets);
+        assert_eq!(
+            frame.tracked_set_member_causes,
+            prior.tracked_set_member_causes
+        );
+        assert_eq!(
+            frame.tracked_set_member_origins,
+            prior.tracked_set_member_origins
+        );
+        assert_eq!(frame.next_tracked_set_id, 5);
+        assert!(!frame.objects.contains_key(&made) && !frame.battlefield.contains(&made));
     }
 
     /// **`derived_fodder_classes` reports `k` over the MINTED members only.**

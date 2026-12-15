@@ -10,6 +10,8 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { CARD_CARRY_REFAN_DURATION_S, useCardCarry } from "../../animation/cardCarry.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -55,6 +57,7 @@ import {
   handFanVerticalMetrics,
   type HandDemand,
   playerHandFanSizingStyle,
+  useFanCardLayer,
 } from "./handFanPresentation.ts";
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
 import { MobileHeldHandCard } from "./MobileHeldHandCard.tsx";
@@ -305,7 +308,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   } = useHandScrubPreview(handContainerRef, isMobile, {
     isPlayable: isMobileHandCardPlayable,
     canReleaseToCast: canReleaseMobileHandCardToCast,
-    // The hook owns the held pose until settlement, including a refusal glide.
+    // The submission owns the held pose and auto-pass hold until it settles.
+    // A refusal returns visually without extending the hold.
     onReleaseToCast: commitHandPlay,
   });
 
@@ -344,13 +348,14 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
       });
   }, []);
 
-  const shouldReduceMotion = useReducedMotion();
+  const reducedMotion = useReducedMotion();
+  const motionEnabled = usePreferencesStore((s) => s.animationSpeedMultiplier > 0) && !reducedMotion;
 
   // Drop-position arrow (drag-to-rearrange). A single bouncing arrow marks the
   // gap the flanking cards open. Driven by MotionValues set imperatively in
   // handleDrag — NOT React state — so the memoized fan never re-renders on
   // pointer move. A short spring glides the arrow between slots; when
-  // prefers-reduced-motion is set we bind the raw values so it snaps. The arrow
+  // animations are off, bind the raw values so it snaps. The arrow
   // is tilted to the average fan rotation of the two flanking cards so it sits
   // square in the angled gap.
   const arrowXRaw = useMotionValue(0);
@@ -359,9 +364,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   const arrowXSpring = useSpring(arrowXRaw, { stiffness: 900, damping: 48, mass: 0.4 });
   const arrowYSpring = useSpring(arrowYRaw, { stiffness: 900, damping: 48, mass: 0.4 });
   const arrowRotateSpring = useSpring(arrowRotateRaw, { stiffness: 900, damping: 48, mass: 0.4 });
-  const arrowX = shouldReduceMotion ? arrowXRaw : arrowXSpring;
-  const arrowY = shouldReduceMotion ? arrowYRaw : arrowYSpring;
-  const arrowRotate = shouldReduceMotion ? arrowRotateRaw : arrowRotateSpring;
+  const arrowX = motionEnabled ? arrowXSpring : arrowXRaw;
+  const arrowY = motionEnabled ? arrowYSpring : arrowYRaw;
+  const arrowRotate = motionEnabled ? arrowRotateSpring : arrowRotateRaw;
   const arrowOpacity = useMotionValue(0);
 
   // Shared slide-apart signal: the active insertion slot (drag-excluded space)
@@ -765,7 +770,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
         // card's layer, a carried one included, under the docked bar.
         className={`flex items-end justify-center ${slimBar ? "relative" : ""}`}
         animate={slimBar ? { top: expanded ? -50 : 0, y: 0 } : { top: 0, y: expanded ? -50 : 0 }}
-        transition={{ duration: 0.25 }}
+        transition={{ duration: motionEnabled ? 0.25 : 0 }}
       >
         <AnimatePresence>
           {/* Exile wing (left): absolute fan positions 0 .. E-1. Cast-only —
@@ -825,7 +830,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
               backFaceManaCost={obj.back_face?.mana_cost}
               unimplementedMechanics={obj.unimplemented_mechanics}
               index={i}
-              handSize={handObjects.length}
+              handSize={handSize}
+              fanIndex={k}
               insertionSlotMV={insertionSlotMV}
               draggingIndexMV={draggingIndexMV}
               gapPxMV={gapPxMV}
@@ -878,7 +884,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
                 restingY={verticalMetrics.restingY}
                 hoverY={verticalMetrics.hoverY}
                 marginLeft={j === 0 ? 0 : fan.overlap}
-                zIndex={handSize + j}
+                zIndex={k}
                 theme={ZONE_THEME.graveyard}
                 hasPriority={hasPriority}
                 isSelected={selectedCardId === obj.id}
@@ -911,7 +917,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
               restingY={verticalMetrics.restingY}
               hoverY={verticalMetrics.hoverY}
               marginLeft={0}
-              zIndex={handSize + graveyardCards.length}
+              zIndex={totalFanCards - 1}
+              slimBar={slimBar}
+              expanded={expanded}
             />
           )}
         </AnimatePresence>
@@ -925,7 +933,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
       {!isMobile && (
         <motion.div
           aria-hidden
-          // Above the dragged card (whileDrag z-9999, or `GAME_Z.handDrag` under
+          // Above the carried card (z-9999, or `GAME_Z.handDrag` under
           // the slim bar), so the drop arrow is never occluded.
           className={`pointer-events-none absolute left-0 top-0 ${slimBar ? "" : "z-[10000]"}`}
           // Pivot the tilt around the arrow's TIP (chevron point, ARROW_TIP_FRAC
@@ -945,12 +953,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
           }}
         >
           <motion.div
-            animate={shouldReduceMotion ? undefined : { y: [0, 9, 0] }}
-            transition={
-              shouldReduceMotion
-                ? undefined
-                : { duration: 0.85, repeat: Infinity, ease: "easeInOut" }
-            }
+            animate={motionEnabled ? { y: [0, 9, 0] } : undefined}
+            transition={motionEnabled ? { duration: 0.85, repeat: Infinity, ease: "easeInOut" } : undefined}
           >
             <svg
               width={DROP_ARROW_PX}
@@ -997,6 +1001,7 @@ interface HandCardProps {
   unimplementedMechanics?: string[];
   index: number;
   handSize: number;
+  fanIndex: number;
   insertionSlotMV: MotionValue<number>;
   draggingIndexMV: MotionValue<number>;
   gapPxMV: MotionValue<number>;
@@ -1047,6 +1052,7 @@ const HandCard = memo(function HandCard({
   unimplementedMechanics,
   index,
   handSize,
+  fanIndex,
   insertionSlotMV,
   draggingIndexMV,
   gapPxMV,
@@ -1093,8 +1099,7 @@ const HandCard = memo(function HandCard({
   );
   const isMobileDragged = useUiStore(
     (s) =>
-      s.mobileHandGesture?.phase === "drag"
-      && s.mobileHandGesture.objectId === objectId,
+      s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
   const flightHidden = useFlightVeil(objectId);
 
@@ -1103,23 +1108,15 @@ const HandCard = memo(function HandCard({
   // change (pointer move) and never re-renders this memoized component; the
   // transformer closure is refreshed on every real re-render, so index stays
   // current after a reorder. A gentle spring keeps cards from oscillating;
-  // prefers-reduced-motion binds the raw target so the gap snaps open/closed.
-  const shouldReduceMotion = useReducedMotion();
+  // with animations off, bind the raw target so the gap snaps open/closed.
   const foilDragX = useMotionValue(0);
   const foilDragY = useMotionValue(0);
-  useEffect(() => {
-    if (!isDragging || shouldReduceMotion) {
-      foilDragX.set(0);
-      foilDragY.set(0);
-    }
-  }, [isDragging, shouldReduceMotion, foilDragX, foilDragY]);
   const displaceTarget = useTransform(
     [insertionSlotMV, draggingIndexMV, gapPxMV],
     ([slot, draggingIndex, gapPx]: number[]) =>
       computeFlankDisplacement(index, slot, draggingIndex, gapPx),
   );
   const displaceSpring = useSpring(displaceTarget, { stiffness: 550, damping: 70 });
-  const displaceX = shouldReduceMotion ? displaceTarget : displaceSpring;
 
   // Inner-edge highlights: when this card flanks the active slot, light up the
   // edge facing the gap. The card to the LEFT of the gap lights its RIGHT edge;
@@ -1180,10 +1177,20 @@ const HandCard = memo(function HandCard({
   // `onSample` callback.
   // A card with no engine offer hops on click or tap and shakes home when
   // flicked past the play line. Same engine fact as the playable glow.
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const refanDelay = slimBar && hover.visited.current ? 0 : index * 0.03;
+  const carry = useCardCarry(rotation, refanDelay, flightHidden ? 0 : CARD_CARRY_REFAN_DURATION_S);
+  const displaceX = carry.enabled ? displaceSpring : displaceTarget;
+  useEffect(() => {
+    if (!isDragging || !carry.enabled) {
+      foilDragX.set(0);
+      foilDragY.set(0);
+    }
+  }, [isDragging, carry.enabled, foilDragX, foilDragY]);
   const gesture = useCardGesture<HTMLDivElement>({
     source: "hand",
+    carry,
     // On mobile the hand surface (drawer / scrub) owns every touch.
     draggable: !isMobile,
     disabled,
@@ -1209,7 +1216,7 @@ const HandCard = memo(function HandCard({
       onDragStop();
     },
     onSample: (info) => {
-      if (!shouldReduceMotion && ownerPrinting) {
+      if (carry.enabled && ownerPrinting) {
         foilDragX.set(Math.max(-5, Math.min(5, info.offset.x / 24)));
         foilDragY.set(Math.max(-5, Math.min(5, info.offset.y / 24)));
       }
@@ -1224,20 +1231,10 @@ const HandCard = memo(function HandCard({
   // `fanGeometry` (sized by hand + wing count) so the hand stays continuous with
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
-  // With the slim bar the card's own layer decides what the bar hides: resting
-  // cards stay below it (clamped under `GAME_Z.slimBar` whatever the hand size),
-  // and hovering, selecting or carrying lifts this card above it. An expanded
-  // hand raises the resting cards into `GAME_Z.handLifted`'s band, because the
-  // container deliberately takes no layer of its own. `-arcOffset` cancels the
-  // fan's downward arc and 28/36 clear the bar plus the hover scale, so an
-  // active card paints whole. Below `lg` there is no bar and the old hover lift
-  // and stacking are untouched.
-  const restingZ = (position: number) => slimBar
-    ? (expanded
-        ? Math.min(GAME_Z.handLifted + position, GAME_Z.slimBar - 1)
-        : Math.min(position, GAME_Z.slimBar - 1))
-    : position;
-  const dragZ = slimBar ? GAME_Z.handDrag : 9999;
+  const instantHover = !isMobile && !slimBar;
+  const layer = useFanCardLayer(gesture, {
+    position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
+  });
 
   return (
     <motion.div
@@ -1248,23 +1245,24 @@ const HandCard = memo(function HandCard({
       data-hand-card
       data-hand-rotation={rotation}
       data-object-id={objectId}
-      layout
-      initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
+      layout={carry.enabled}
+      initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
         opacity: 1,
         y: lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset,
         scale: lifted ? 1.08 : 1,
-        rotate: rotation,
+        rotate: carry.enabled ? 0 : rotation,
       }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={isMobile || slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: dragZ }}
-      transition={{
-        // The deal-in stagger must not hold back a card the pointer has visited.
-        delay: slimBar && hover.visited.current ? 0 : index * HAND_STAGGER_SECONDS,
-        duration: HAND_TWEEN_SECONDS,
+      whileHover={instantHover ? { y: hoverY + arcOffset, scale: 1.08 } : undefined}
+      whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
+      // The deal-in stagger must not hold back a card the pointer has visited.
+      transition={carry.enabled ? {
+        delay: refanDelay,
+        duration: CARD_CARRY_REFAN_DURATION_S,
         layout: { duration: 0.15, delay: 0 },
-      }}
+      } : { duration: 0 }}
       {...gesture.surface}
       onClick={isMobile ? undefined : (e) => {
         e.stopPropagation();
@@ -1290,14 +1288,7 @@ const HandCard = memo(function HandCard({
       }`}
       style={{
         marginLeft: isMobileDragged ? 0 : marginLeft,
-        // Selected card sits above every non-selected hand card. Offset by
-        // handSize (not a fixed 20) so it still wins in a Commander-sized hand
-        // whose plain indices can exceed 20.
-        zIndex: isDragging
-          ? dragZ
-          : isSelected || lifted
-            ? (slimBar ? GAME_Z.handActive : handSize + 20)
-            : restingZ(index),
+        zIndex: layer.zIndex,
         visibility: flightHidden ? "hidden" : undefined,
       }}
       {...(isMobile ? {} : {
@@ -1320,10 +1311,11 @@ const HandCard = memo(function HandCard({
       {lifted && skirt > 0 && (
         <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
       )}
+      <CardCarrySurface carry={carry}>
       <motion.div
         ref={nudgeRef}
         className={`relative rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : glowClass} ${isSelected && !choosing && !gesture.refusing ? "ring-2 ring-cyan-400" : ""}`}
-        style={{ x: displaceX }}
+        style={{ x: displaceX, boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         <AbilityChoiceRing objectId={objectId} />
         <div data-hand-card-face className={isZoomSource ? "opacity-0" : undefined}>
@@ -1335,7 +1327,7 @@ const HandCard = memo(function HandCard({
           ownerPrinting={ownerPrinting}
           foilObjectId={objectId}
           foilHidden={flightHidden || isMobileDragged}
-          foilTilt={isDragging && !shouldReduceMotion ? { x: foilDragX, y: foilDragY } : undefined}
+          foilTilt={isDragging && carry.enabled ? { x: foilDragX, y: foilDragY } : undefined}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
         {/* The cost pips are part of the face: the zoom redraws the cost, so a
@@ -1368,6 +1360,7 @@ const HandCard = memo(function HandCard({
           style={{ opacity: rightEdgeOpacity }}
         />
       </motion.div>
+      </CardCarrySurface>
     </motion.div>
   );
 });
@@ -1457,14 +1450,6 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, manaCost);
   const backFace = useBackFaceSpellCost(objectId, backFaceManaCost);
-  // Same slim-bar layering as the hand's own cards: resting wings stay under
-  // the bar, a hovered, selected or carried one rises above it.
-  const restingZ = slimBar
-    ? (expanded
-        ? Math.min(GAME_Z.handLifted + zIndex, GAME_Z.slimBar - 1)
-        : Math.min(zIndex, GAME_Z.slimBar - 1))
-    : zIndex;
-  const dragZ = slimBar ? GAME_Z.handDrag : 9999;
   // Over the slim bar the hand lies between the board and the bar, so a pointer
   // on its way there crosses the cards: one lifts and previews only when the
   // pointer slows or stops on it.
@@ -1479,10 +1464,12 @@ const ZoneFanCard = memo(function ZoneFanCard({
   useLayoutEffect(() => lifted ? registerLift?.() : undefined, [lifted, registerLift]);
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry(rotation);
   const gesture = useCardGesture<HTMLDivElement>({
     source: "wing",
+    carry,
     draggable: true,
     disabled,
     playable: hasPriority,
@@ -1504,6 +1491,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onCancel: onDragStop,
   });
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
+  const layer = useFanCardLayer(gesture, {
+    position: zIndex, slimBar, expanded, active: isSelected || lifted, instantHover: !slimBar,
+  });
 
   return (
     <motion.div
@@ -1518,18 +1508,19 @@ const ZoneFanCard = memo(function ZoneFanCard({
       // exactly like a hand card. It does NOT make the card reorderable: the
       // reorder sweeps select `[data-hand-card]`.
       data-card-hover
-      layout
-      initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
+      layout={carry.enabled}
+      initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
         opacity: 1,
         y: lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset,
         scale: lifted ? 1.08 : 1,
-        rotate: rotation,
+        rotate: carry.enabled ? 0 : rotation,
       }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: dragZ }}
-      transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
+      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
+      whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
+      transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();
@@ -1548,7 +1539,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onMouseLeave={() => onMouseLeave(objectId)}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
-        marginLeft, zIndex: lifted ? GAME_Z.handActive : restingZ,
+        marginLeft,
+        zIndex: layer.zIndex,
         visibility: flightHidden ? "hidden" : undefined,
       }}
       {...longPressHandlers}
@@ -1569,11 +1561,13 @@ const ZoneFanCard = memo(function ZoneFanCard({
       {lifted && skirt > 0 && (
         <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
       )}
-      <div
+      <CardCarrySurface carry={carry}>
+      <motion.div
         ref={nudgeRef}
         className={`relative overflow-hidden rounded-lg ${
           isSelected && !gesture.refusing ? "ring-2 ring-cyan-400" : ""
         } ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         <CardImage
           cardName={cardName}
@@ -1589,7 +1583,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
             the zone's border over the face, so the card keeps a hand card's
             width, which is what the row's width budget counts. */}
         <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
-      </div>
+      </motion.div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
       <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing || gesture.refusing ? "" : theme.ring}`} />
       <AbilityChoiceRing objectId={objectId} />
@@ -1598,6 +1592,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       <div className="pointer-events-none absolute inset-0 @container">
         <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
       </div>
+      </CardCarrySurface>
     </motion.div>
   );
 });
