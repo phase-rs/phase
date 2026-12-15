@@ -79,6 +79,7 @@ import { consumeRecentAutoUpdateMarker } from "../pwa/updateMarker";
 import { inspectActiveQuickDraftLifecycle, loadDraftRun } from "../services/quickDraftPersistence";
 import {
   CheckpointHistoryUnavailable,
+  GameDiscarded,
   clearFullTerminalCleanupStrict,
   clearGameStrict,
   clearNativeSoloSession,
@@ -1922,7 +1923,9 @@ export function GameProvider({
       const soloDraft = source === "draft" && !!draftId;
       const draftDeckKey = `phase:draft-deck:${gameId}`;
       const reportLocalSetupError = (error: unknown) => {
-        if (!cancelled) onNoDeckRef.current?.(error instanceof CheckpointHistoryUnavailable
+        if (cancelled) return;
+        if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
+        onNoDeckRef.current?.(error instanceof CheckpointHistoryUnavailable
           ? tRef.current("gameProvider.toasts.turnHistoryUnavailable")
           : error instanceof Error ? error.message : String(error));
       };
@@ -2114,7 +2117,7 @@ export function GameProvider({
           audioManager.setContext("battlefield");
         } catch (err) {
           if (cancelled) return;
-          if (err instanceof CheckpointHistoryUnavailable) {
+          if (err instanceof CheckpointHistoryUnavailable || err instanceof GameDiscarded) {
             reportLocalSetupError(err);
             return;
           }
@@ -2334,12 +2337,15 @@ export function GameProvider({
           let saved: PersistedGameState | null;
           try {
             saved = await loadGameStrict(gameId);
-          } catch {
+          } catch (firstError) {
             if (cancelled) return;
+            if (firstError instanceof GameDiscarded) return onNoDeckRef.current?.();
             try {
               saved = await loadGameStrict(gameId);
             } catch (error) {
-              if (!cancelled) onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
+              if (cancelled) return;
+              if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
+              onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
               return;
             }
           }

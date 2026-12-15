@@ -185,7 +185,7 @@ export function useConcedeHandler({
           releaseCommanderPodState();
         }
         // A reload can cancel a queued lock request without running its catch.
-        if (mode === "ai" || mode === "local") await markConceded(gameId);
+        if (mode === "ai" || mode === "local") markConceded(gameId);
         try {
           await clearGameStrict(gameId);
         } catch (error) {

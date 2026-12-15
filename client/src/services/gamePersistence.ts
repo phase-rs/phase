@@ -548,7 +548,7 @@ async function authoritativePersistenceState(
 const pendingDiscards = new Set<string>();
 const discardKey = (gameId: string) => "phase-conceded:" + gameId;
 
-export async function markConceded(gameId: string): Promise<void> {
+export function markConceded(gameId: string): void {
   // sessionStorage can survive a reload even if the origin-wide quota is full.
   pendingDiscards.add(gameId);
   for (const storage of ["localStorage", "sessionStorage"] as const) {
@@ -557,14 +557,9 @@ export async function markConceded(gameId: string): Promise<void> {
       break;
     } catch { /* retain at least the current document's intent */ }
   }
-  // This small tombstone outlives deletion of the save. A different tab
-  // can still own a queued writer for this ID. A rematch gets a new UUID.
-  try {
-    await set(discardKey(gameId), true, getGameStore());
-  } catch (error) {
-    console.warn("[game persistence] could not record concession in IndexedDB", error);
-  }
 }
+
+export class GameDiscarded extends Error {}
 
 async function wasConceded(gameId: string): Promise<boolean> {
   return needsDiscard(gameId) || await get(discardKey(gameId), getGameStore()) === true;
@@ -593,7 +588,7 @@ async function readCheckpoint<T>(gameId: string, read: () => Promise<T>): Promis
   return withCheckpointLock<T | typeof discarded>(gameId, "shared", async () => {
     if (needsDiscard(gameId)) return discarded;
     const value = await read();
-    return value != null && await wasConceded(gameId) ? discarded : value;
+    return await wasConceded(gameId) ? discarded : value;
   });
 }
 
@@ -603,8 +598,8 @@ async function readSavedGame(gameId: string, strict: boolean): Promise<Persisted
     return strict ? record : record.catch(() => null);
   });
   if (saved !== discarded) return saved;
-  await clearGameStrict(gameId);
-  return null;
+  if (needsDiscard(gameId)) await clearGameStrict(gameId);
+  throw new GameDiscarded();
 }
 
 export function loadGame(gameId: string): Promise<PersistedGameState | null> {
@@ -636,6 +631,10 @@ export async function clearGame(gameId: string): Promise<void> {
 /** Remove every game-scoped record before reusing a game ID for a fresh start. */
 export async function clearGameStrict(gameId: string): Promise<void> {
   const pointer = activeGamePointerToken();
+  // Publish retirement before waiting on the lock. Without this durable
+  // fence a queued sibling writer could recreate the game after deletion.
+  // Do not clear any records or the temporary intent if publication fails.
+  if (needsDiscard(gameId)) await set(discardKey(gameId), true, getGameStore());
   // The active pointer changes only after the snapshot, its history and the
   // host binding commit together. The terminal cleanup obligation is separate.
   await withGameWriteLock(gameId, () => delMany([
@@ -914,9 +913,10 @@ export async function loadCheckpoints(gameId: string): Promise<PersistedGameStat
     const checkpoints = await read().catch(read);
     // The caller may already have read the primary save. Do not install it
     // with empty history if the game was conceded between the two reads.
-    if (checkpoints === discarded) throw new Error("Discard pending");
+    if (checkpoints === discarded) throw new GameDiscarded();
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch (cause) {
+    if (cause instanceof GameDiscarded) throw cause;
     throw new CheckpointHistoryUnavailable(undefined, { cause });
   }
 }
