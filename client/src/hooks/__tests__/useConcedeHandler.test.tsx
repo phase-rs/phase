@@ -25,6 +25,11 @@ const sendMatchConcedeMock = vi.fn();
 const navigateMock = vi.fn();
 let adapterForTest: unknown = { supportsMatchConcede: true, sendMatchConcede: sendMatchConcedeMock };
 
+vi.mock("../../services/gamePersistence", async (original) => ({
+  ...await original<typeof import("../../services/gamePersistence")>(),
+  clearGameStrict: (...args: unknown[]) => clearGameMock(...args),
+}));
+
 vi.mock("../../game/sessionCleanup", () => ({
   clearPromptOverlayState: () => clearPromptOverlayStateMock(),
 }));

@@ -2,6 +2,9 @@ import { useCallback } from "react";
 import { useNavigate } from "react-router";
 
 import { clearPromptOverlayState } from "../game/sessionCleanup";
+import { clearGameStrict } from "../services/gamePersistence";
+import { useAppNotificationStore } from "../stores/appToastStore";
+import i18n from "../i18n";
 import { clearGame, useGameStore } from "../stores/gameStore";
 import { useDraftStore } from "../stores/draftStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
@@ -131,18 +134,22 @@ export function useConcedeHandler({
     void useGameStore
       .getState()
       .dispatch({ type: "Concede", data: { player_id: getPlayerId() } })
+      .catch((err) => {
+        // The decision to leave still applies if dispatch failed.
+        console.error("[useConcedeHandler] concede dispatch failed:", err);
+      })
       .then(async () => {
         clearPromptOverlayState();
         releaseCommanderPodState();
-        await clearGame(gameId);
-        navigate("/");
-      })
-      .catch(async (err) => {
-        console.error("[useConcedeHandler] concede dispatch failed:", err);
-        // Still clear + navigate on failure — the user has decided to leave.
-        clearPromptOverlayState();
-        releaseCommanderPodState();
-        await clearGame(gameId);
+        try {
+          await clearGameStrict(gameId);
+        } catch (error) {
+          console.error("[useConcedeHandler] could not discard the saved game:", error);
+          useAppNotificationStore.getState().showNotification({
+            title: i18n.t("game:gameProvider.toasts.localSaveFailed"), description: "",
+          });
+          return;
+        }
         navigate("/");
       });
   }, [gameId, isDraft, isDraftPodMatch, navigate]);

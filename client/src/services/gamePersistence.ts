@@ -265,7 +265,11 @@ function withCheckpointLock<T>(gameId: string, mode: LockMode, operation: () => 
 }
 
 /** Serialize lifecycle writes so a delayed autosave cannot follow terminal cleanup. */
-async function withGameWriteLock<T>(gameId: string, operation: () => Promise<T>, mode: LockMode = "shared"): Promise<T> {
+async function withGameWriteLock<T>(
+  gameId: string, operation: () => Promise<T>, { mode = "shared", retryRefusal = false }: {
+    mode?: LockMode; retryRefusal?: boolean;
+  } = {},
+): Promise<T> {
   const previous = gameWriteQueues.get(gameId);
   let release!: () => void;
   const next = new Promise<void>((resolve) => { release = resolve; });
@@ -274,7 +278,19 @@ async function withGameWriteLock<T>(gameId: string, operation: () => Promise<T>,
   // Request the first lock immediately. Later local writes queue behind it.
   if (previous) await previous;
   try {
-    return await withCheckpointLock(gameId, mode, operation);
+    if (!retryRefusal) return await withCheckpointLock(gameId, mode, operation);
+    // Keep the same local queue position. Never repeat an admitted operation,
+    // even if its transaction or worker subsequently fails.
+    let admitted = false;
+    try {
+      return await withCheckpointLock(gameId, mode, () => {
+        admitted = true;
+        return operation();
+      });
+    } catch (error) {
+      if (admitted) throw error;
+      return await withCheckpointLock(gameId, mode, operation);
+    }
   } finally {
     release();
     if (gameWriteQueues.get(gameId) === queued) gameWriteQueues.delete(gameId);
@@ -461,7 +477,7 @@ export async function saveOwnedLocalGame(
       ], store);
     }
     return true;
-  }, worker ? "exclusive" : "shared");
+  }, { mode: worker ? "exclusive" : "shared" });
 }
 
 /**
@@ -552,7 +568,7 @@ export async function clearGame(gameId: string): Promise<void> {
       // must drop its resume metadata too, or the menu's Resume button
       // would surface a game the engine has forgotten.
       await del(P2P_HOST_KEY_PREFIX + gameId, getGameStore());
-    });
+    }, { retryRefusal: true });
   } catch { /* best effort */ }
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId).catch(() => true)) return;
@@ -567,7 +583,7 @@ export async function clearGameStrict(gameId: string): Promise<void> {
     await del(GAME_CHECKPOINTS_PREFIX + gameId, store);
     await del(P2P_HOST_KEY_PREFIX + gameId, store);
     await del(GAME_KEY_PREFIX + gameId, store);
-  });
+  }, { retryRefusal: true });
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
   if (ownsActiveGame(gameId, pointer)) clearActiveGame();
