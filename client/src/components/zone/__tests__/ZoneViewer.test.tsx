@@ -29,6 +29,7 @@ import {
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   buildTargetSelectionWaitingFor,
+  buildTriggerTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { ZoneViewer } from "../ZoneViewer.tsx";
 
@@ -506,28 +507,29 @@ describe("ZoneViewer", () => {
       expect(shownNames()).toEqual(["Grizzly Bears"]);
     });
 
-    it("shows every card again when a prompt arrives, and keeps a filter set during it until the next", () => {
-      const prompt = (waitingFor: WaitingFor) =>
-        act(() => useGameStore.setState({ waitingFor, legalActions: [], legalActionsByObject: {} }));
-      // Faerie Macabre, "Exile up to two target cards from graveyards."
-      const slots = [0, 1].map(() =>
-        buildTargetSelectionSlot({
-          legal_targets: ids.map((id) => ({ Object: id })),
-          optional: true,
-        }),
+    /** A prompt step, or Priority, for `waitingFor`'s player. */
+    const arrive = (
+      waitingFor: WaitingFor,
+      legalActionsByObject: Record<string, GameAction[]> = {},
+    ) => act(() => useGameStore.setState({ waitingFor, legalActions: [], legalActionsByObject }));
+    const targets = (...objectIds: number[]) => objectIds.map((id) => ({ Object: id }));
+
+    it("shows every card again at each step of a prompt, and keeps the sort (Grim Discovery)", () => {
+      // "Return target creature card from your graveyard to your hand." and
+      // "Return target land card from your graveyard to your hand."
+      const target_slots = [creature.id, land.id].map((id) =>
+        buildTargetSelectionSlot({ legal_targets: targets(id) }),
       );
-      const targetPrompt = (chosen: number[]) =>
+      const step = (current_slot: 0 | 1) =>
         buildTargetSelectionWaitingFor({
           data: {
             player: 0,
             pending_cast: buildPendingCast(),
-            target_slots: slots,
+            target_slots,
             selection: buildTargetSelectionProgress({
-              current_slot: chosen.length,
-              selected_slots: chosen.map((id) => ({ Object: id })),
-              current_legal_targets: ids
-                .filter((id) => !chosen.includes(id))
-                .map((id) => ({ Object: id })),
+              current_slot,
+              selected_slots: current_slot === 0 ? [] : targets(creature.id),
+              current_legal_targets: targets(current_slot === 0 ? creature.id : land.id),
             }),
           },
         });
@@ -538,15 +540,129 @@ describe("ZoneViewer", () => {
       choose(/^Show/, "lands");
       expect(shownNames()).toEqual(["Forest"]);
 
-      prompt(targetPrompt([]));
+      arrive(step(0));
       expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
 
-      choose(/^Show/, "nonland");
-      prompt(targetPrompt([creature.id]));
-      expect(shownNames()).toEqual(["Flame Jab", "Grizzly Bears"]);
-
-      prompt(buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }));
+      choose(/^Show/, "creatures");
+      expect(shownNames()).toEqual(["Grizzly Bears"]);
+      arrive(step(1));
       expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+    });
+
+    it("shows every card again when a second trigger asks for the same kind of target", () => {
+      const trigger = () =>
+        buildTriggerTargetSelectionWaitingFor({
+          data: {
+            player: 0,
+            target_slots: [buildTargetSelectionSlot({ legal_targets: targets(...ids) })],
+            selection: buildTargetSelectionProgress({ current_legal_targets: targets(...ids) }),
+          },
+        });
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      arrive(trigger());
+      choose(/^Show/, "lands");
+      expect(shownNames()).toEqual(["Forest"]);
+
+      arrive(trigger());
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+    });
+
+    it("keeps the filter while browsing through priority and the opponent's prompts", () => {
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, "lands");
+
+      arrive(buildManaPaymentWaitingFor({ data: { player: 1 } }));
+      expect(shownNames()).toEqual(["Forest"]);
+      arrive(buildPriorityWaitingFor());
+      expect(shownNames()).toEqual(["Forest"]);
+    });
+
+    it("counts a card that can pay for delve as playable", () => {
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      arrive(buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }), {
+        [land.id]: [
+          { type: "TapForConvoke", data: { object_id: land.id, mana_type: "Colorless" } },
+        ],
+      });
+      choose(/^Show/, "playable");
+      expect(shownNames()).toEqual(["Forest"]);
+    });
+
+    it("keeps Tab on the open controls", async () => {
+      const user = userEvent.setup();
+      seed("graveyard");
+      render(
+        <>
+          <button type="button">Behind the viewer</button>
+          <ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />
+        </>,
+      );
+      const trigger = screen.getByRole("button", { name: "Organize graveyard" });
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      await user.click(trigger);
+      const controls = screen.getByRole("dialog", { name: "Organize graveyard" });
+      await waitFor(() => expect(controls.firstElementChild).toHaveFocus());
+
+      await user.tab();
+      expect(screen.getByLabelText(/Sort/)).toHaveFocus();
+      await user.tab();
+      expect(screen.getByLabelText(/^Show/)).toHaveFocus();
+      await user.tab();
+      expect(screen.getByLabelText(/Sort/)).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(screen.getByLabelText(/^Show/)).toHaveFocus();
+    });
+
+    it("keeps focus in the viewer when the graveyard empties under the open controls", async () => {
+      const user = userEvent.setup();
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      await user.click(screen.getByRole("button", { name: "Organize graveyard" }));
+      act(() => screen.getByLabelText(/Sort/).focus());
+
+      const current = useGameStore.getState().gameState!;
+      act(() =>
+        useGameStore.setState({
+          gameState: {
+            ...current,
+            players: current.players.map((player) => ({ ...player, graveyard: [] })),
+          },
+        }),
+      );
+
+      expect(screen.queryByLabelText(/Sort/)).not.toBeInTheDocument();
+      const viewer = screen.getByRole("dialog", { name: "Graveyard (0)" });
+      await waitFor(() => expect(viewer).toContainElement(document.activeElement as HTMLElement));
+    });
+
+    it("returns focus to the launcher when the viewer closes under the open controls", async () => {
+      const user = userEvent.setup();
+      seed("graveyard");
+      function Host({ open }: { open: boolean }) {
+        const launcherRef = useRef<HTMLButtonElement>(null);
+        return (
+          <>
+            <button ref={launcherRef} type="button">Graveyard pile</button>
+            {open && (
+              <ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} returnFocusRef={launcherRef} />
+            )}
+          </>
+        );
+      }
+      const { rerender } = render(<Host open />);
+      await user.click(screen.getByRole("button", { name: "Organize graveyard" }));
+      act(() => screen.getByLabelText(/Sort/).focus());
+
+      rerender(<Host open={false} />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Graveyard pile" })).toHaveFocus(),
+      );
     });
 
     it("never organizes exile, where the order could identify a face-down card", () => {

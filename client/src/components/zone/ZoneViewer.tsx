@@ -1,11 +1,12 @@
 import type { ParseKeys } from "i18next";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameAction, GameObject, ObjectId } from "../../adapter/types.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
+import { FocusScope } from "../ui/FocusScope.tsx";
 import { ModalPanelShell } from "../ui/ModalPanelShell.tsx";
 import { ScrollableCardStrip } from "../modal/ChoiceOverlay.tsx";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
@@ -58,6 +59,26 @@ const ZONE_TITLE_LOWER_KEYS = {
   exile: "zone.exileLower",
   library: "zone.libraryLower",
 } as const satisfies Record<ZoneViewerProps["zone"], ParseKeys<"game">>;
+
+/** The open organizer's controls: a focus scope inside the viewer's, so Tab stays
+ *  on them and focus goes back to the viewer if they leave while focused. */
+function OrganizerControls({ onEscape, children }: { onEscape: () => void; children: ReactNode }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  return (
+    <FocusScope active containerRef={containerRef} onEscape={onEscape}>
+      {({ onKeyDown }) => (
+        <div
+          ref={containerRef}
+          tabIndex={-1}
+          onKeyDown={onKeyDown}
+          className="px-3 py-2 focus:outline-none"
+        >
+          {children}
+        </div>
+      )}
+    </FocusScope>
+  );
+}
 
 /** Keyed by pile, so a viewer moved to another pile for a choice starts over
  *  rather than hiding that pile's cards with the filter set on the last one. */
@@ -112,14 +133,12 @@ function ZoneViewerPanel({
   const graveyardSort = usePreferencesStore((s) => s.graveyardSort);
   const setGraveyardSort = usePreferencesStore((s) => s.setGraveyardSort);
   const cardIds = useMemo(() => cards.map((obj) => obj.id), [cards]);
-  // The cards the viewer marks castable below, so "Playable" keeps exactly those.
+  // Every card the engine offers an action for, as the hand's "Playable" does.
   const playableIds = useMemo(
     () => new Set(
-      hasPriority
-        ? cardIds.filter((id) => collectObjectActions(legalActionsByObject, id).length > 0)
-        : [],
+      cardIds.filter((id) => collectObjectActions(legalActionsByObject, id).length > 0),
     ),
-    [cardIds, hasPriority, legalActionsByObject],
+    [cardIds, legalActionsByObject],
   );
   const organizer = useCardOrganizer({
     cards: cardIds,
@@ -127,14 +146,14 @@ function ZoneViewerPanel({
     playableIds,
     sort: { value: graveyardSort, onChange: setGraveyardSort },
   });
-  // A filter is for browsing: a prompt that arrives while one is set starts
-  // unfiltered, so it never hides a card the prompt offers. One set during a
-  // prompt lasts through its later steps (a second target).
-  const promptType = canActForWaitingState && !hasPriority ? waitingFor?.type ?? null : null;
-  const [lastPromptType, setLastPromptType] = useState(promptType);
-  if (promptType !== lastPromptType) {
-    setLastPromptType(promptType);
-    if (promptType !== null) organizer.setFilter("none");
+  // Each prompt, and each step of one, starts unfiltered: its cards can differ
+  // from the last step's under the same prompt type (Grim Discovery's creature
+  // target, then its land target), so a filter left on could hide all of them.
+  const prompt = canActForWaitingState && !hasPriority ? waitingFor : null;
+  const [lastPrompt, setLastPrompt] = useState(prompt);
+  if (prompt !== lastPrompt) {
+    setLastPrompt(prompt);
+    if (prompt) organizer.setFilter("none");
   }
   const shownCards = useMemo(
     () => canOrganize
@@ -210,11 +229,10 @@ function ZoneViewerPanel({
           variant="dialog"
           ownsActivationKeys
           menuWidthPx={220}
-          returnFocus={() => returnFocusRef?.current?.focus()}
           triggerClassName="flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] border border-white/10 bg-slate-950/80 text-slate-400 transition hover:bg-slate-900 hover:text-white lg:h-11 lg:w-11"
         >
-          {() => (
-            <div className="px-3 py-2">
+          {(close) => (
+            <OrganizerControls onEscape={close}>
               <CardOrganizerToolbar
                 className="flex flex-col gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
                 sort={organizer.sort}
@@ -224,7 +242,7 @@ function ZoneViewerPanel({
                 showSort
                 showFilter
               />
-            </div>
+            </OrganizerControls>
           )}
         </PopoverMenu>
       )}
