@@ -668,7 +668,7 @@ for (const height of [375, 498]) {
   test.describe(`coarse 812x${height} game log under a moved-aside dialog`, () => {
     test.use({ viewport: { width: 812, height }, hasTouch: true });
 
-    test("the restore tab stands above the log and still takes a touch", async ({ page }) => {
+    test("the restore tab owns its slot in the log view row", async ({ page }) => {
       await load(page, named4);
       await page.getByLabel(PEEK).tap();
       await page.getByRole("button", { name: "Game menu", exact: true }).tap();
@@ -677,13 +677,36 @@ for (const height of [375, 498]) {
       await expect(log).toBeVisible();
       await page.waitForTimeout(700);
       const tab = await probe(page, RESTORE);
-      expect(tab.drawn.bottom, "the tab stands above the log").toBeLessThanOrEqual((await log.boundingBox())!.y);
+      const row = (await log.getByRole("group").first().boundingBox())!;
+      expect(tab.drawn.top - 4).toBeGreaterThanOrEqual(row.y);
+      expect(tab.drawn.bottom + 4).toBeLessThanOrEqual(row.y + row.height);
+      expect((await beneath(page)).controls).toEqual([]);
+      expect(tab.tall).toBeGreaterThanOrEqual(43);
       expect(tab.reach.w, "touches still reach it").toBeGreaterThanOrEqual(43);
       await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE)).toHaveCount(0);
     });
   });
 }
+
+test.describe("short stacked log resize", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+  test("Restore stays reachable across the log slot threshold", async ({ page }) => {
+    await load(page, discard(2));
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    for (const height of [212, 211, 160, 120]) {
+      await page.setViewportSize({ width: 568, height });
+      await expect.poll(async () => (await probe(page, RESTORE)).tall).toBeGreaterThanOrEqual(43);
+      const tab = await probe(page, RESTORE);
+      expect(tab.reach.w).toBeGreaterThanOrEqual(43);
+      expect(tab.stolen).toEqual([]);
+    }
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    await expect(log).toBeVisible();
+  });
+});
 
 test.describe("mulligan Restore beside Game Menu", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
