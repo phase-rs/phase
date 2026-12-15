@@ -826,12 +826,16 @@ test.describe("desktop fan hit areas", () => {
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
     const strip = (await patch.boundingBox())!;
     expect(strip.y + strip.height).toBeLessThanOrEqual(bar.y + 1);
-    // The neighbouring strip must remain reachable from above. A press
+    // The neighbouring strip must remain reachable. A press
     // there must go to that card, even after the pointer pauses to lift it.
     const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
     const neighbourPatch = neighbour.locator("..").locator("[data-hand-hold-patch]");
-    const near = await pointOn(page, shown[5], 0.3);
-    await page.mouse.move(near.x, near.y, { steps: 40 });
+    // Move horizontally along the exposed strips. A diagonal from the
+    // lifted face can cross a third card above the arched neighbour.
+    const near = (await neighbour.boundingBox())!;
+    const y = bar.y - 10;
+    await page.mouse.move(face.x, y);
+    await page.mouse.move(near.x + near.width * 0.3, y, { steps: 40 });
     await expect(neighbourPatch).toHaveCount(1);
     await expect(patch).toHaveCount(0);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
