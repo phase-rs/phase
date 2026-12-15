@@ -338,16 +338,18 @@ fn owns_discard_instruction(
 /// characteristics are undefined (CR 701.9c), and CR 701.9a says such a card
 /// was still discarded, so every delivered card counts. That is the plain
 /// `Typed(card)` and the empty `Typed[]` ("a third of the cards in their hand",
-/// Pox), together with an absent filter.
+/// Pox), together with an absent filter. A controller on such a noun names no
+/// characteristic either (CR 109.3: an object's controller isn't one).
 pub(crate) fn characteristic_noun(filter: Option<&TargetFilter>) -> Option<Box<TargetFilter>> {
     let filter = filter?;
     let names_characteristic = match filter {
+        // CR 109.3: `controller` is not a characteristic, so it never makes
+        // a plain card noun name one.
         TargetFilter::Typed(typed) => {
             !(matches!(
                 typed.type_filters.as_slice(),
                 [] | [crate::types::ability::TypeFilter::Card]
-            ) && typed.controller.is_none()
-                && typed.properties.is_empty())
+            ) && typed.properties.is_empty())
         }
         // "any card": no characteristic named.
         TargetFilter::Any => false,
@@ -2157,6 +2159,14 @@ mod characteristic_noun_tests {
         assert_eq!(characteristic_noun(Some(&pox_empty_noun)), None, "Typed[]");
         let plain_card = TargetFilter::Typed(TypedFilter::card());
         assert_eq!(characteristic_noun(Some(&plain_card)), None, "Typed[Card]");
+        // CR 109.3: a controller is not a characteristic.
+        let controlled_card =
+            TargetFilter::Typed(TypedFilter::card().controller(ControllerRef::You));
+        assert_eq!(
+            characteristic_noun(Some(&controlled_card)),
+            None,
+            "Typed[Card] with a controller"
+        );
 
         let named: Vec<(&str, TargetFilter)> = vec![
             (
@@ -2165,10 +2175,6 @@ mod characteristic_noun_tests {
                     comparator: crate::types::ability::Comparator::EQ,
                     count: 0,
                 }])),
-            ),
-            (
-                "Typed[Card] with a controller",
-                TargetFilter::Typed(TypedFilter::card().controller(ControllerRef::You)),
             ),
             ("Typed[Land]", TargetFilter::Typed(TypedFilter::land())),
             (

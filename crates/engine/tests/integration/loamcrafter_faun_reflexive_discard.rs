@@ -21,7 +21,10 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCondition, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PendingDiscardBatchCompletion, PersistedGameState,
+    PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -801,6 +804,82 @@ fn library_of_leng_unrevealed_forest_gives_the_faun_no_target() {
         state.active_ability_continuation().is_none(),
         "the continuation was consumed"
     );
+    settle(&mut board.runner, "the Faun's trigger resolved");
+    assert_eq!(zone(&board.runner, board.sol_ring), Zone::Graveyard);
+    assert_eq!(zone(&board.runner, board.kami), Zone::Graveyard);
+}
+
+/// The engine's own save/restore pipeline (`PersistedGameState`), not a bare
+/// `serde_json::from_str::<GameState>`.
+fn round_trip(runner: &GameRunner) -> GameRunner {
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("state serializes");
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("persisted state decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("persisted state is admissible")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restored state is publishable");
+    GameRunner::from_state(state)
+}
+
+/// F1 across a save/restore at the Library of Leng prompt: the parked discard
+/// batch keeps its latched "land cards" noun (CR 701.9c), so after the restore
+/// the unrevealed Forest still gives the Faun no target.
+#[test]
+fn library_of_leng_prompt_round_trip_keeps_the_latched_land_noun() {
+    let mut board = leng_board(1, true, false);
+    let forest = board.forests[0];
+    faun_discards(&mut board, vec![forest]);
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "reach: Library of Leng's offer, got {:?}",
+        board.runner.state().waiting_for
+    );
+    let parked = board
+        .runner
+        .state()
+        .pending_discard_batch
+        .clone()
+        .expect("the Faun's discard batch is parked behind Library of Leng");
+    let PendingDiscardBatchCompletion::DiscardChoice {
+        chosen,
+        filter: Some(_),
+    } = &parked.completion
+    else {
+        panic!(
+            "expected a DiscardChoice batch with a latched noun, got {:?}",
+            parked.completion
+        );
+    };
+    assert_eq!(chosen.len(), 1, "the Forest is the one chosen card");
+
+    board.runner = round_trip(&board.runner);
+    assert_eq!(
+        board.runner.state().pending_discard_batch.as_ref(),
+        Some(&parked),
+        "the parked batch, latched noun included, survives the round trip"
+    );
+
+    answer_leng(&mut board.runner, board.faun, "Accept");
+    assert_eq!(zone(&board.runner, forest), Zone::Library);
+    assert_eq!(library_top(&board.runner, 0), Some(forest));
+    let state = board.runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "no reflexive target prompt; the trigger finished, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        !faun_sourced(state, board.faun),
+        "no Faun reflexive on the stack"
+    );
+    assert!(state.deferred_triggers.is_empty(), "no deferred reflexive");
+    assert!(state.pending_trigger.is_none(), "no pending reflexive");
+    assert!(state.pending_discard_batch.is_none(), "the batch settled");
     settle(&mut board.runner, "the Faun's trigger resolved");
     assert_eq!(zone(&board.runner, board.sol_ring), Zone::Graveyard);
     assert_eq!(zone(&board.runner, board.kami), Zone::Graveyard);
