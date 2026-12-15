@@ -290,6 +290,90 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
   });
 
+  it("keeps a hold that finishes opening while another card is dragged and refused", () => {
+    setHand();
+    const { container } = render(<PlayerHand />);
+    const held = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(held, finger);
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+
+    // The long press fires with the other card already in the air.
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK - 200, -250), () => vi.advanceTimersByTime(600));
+
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+    expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+
+    act(() => vi.advanceTimersByTime(2000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+
+    fireEvent.pointerUp(held, finger);
+    act(() => vi.advanceTimersByTime(200));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  describe("below 1024px, with a finger scrubbing the hand", () => {
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    const mouse = { pointerType: "mouse", pointerId: 1, isPrimary: true, button: 0 };
+
+    function holdACard() {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+      setHand(true);
+      const wing = gameObjectFactory.withId(501).inExile().named("Plot Card").build();
+      const state = useGameStore.getState().gameState!;
+      const cast = { type: "CastSpell", data: { object_id: wing.id, card_id: wing.id, targets: [] } } as GameAction;
+      useGameStore.setState({
+        gameState: { ...state, objects: { ...state.objects, [wing.id]: wing }, exile: [wing.id] },
+        legalActions: [cast],
+        legalActionsByObject: { [wing.id]: [cast] },
+      });
+      const { container } = render(<PlayerHand />);
+      const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+      const rect = { left: 100, right: 200, top: 400, bottom: 540, width: 100, height: 140, x: 100, y: 400, toJSON: () => ({}) } as DOMRect;
+      for (const node of [card, ...card.querySelectorAll<HTMLElement>("*")]) node.getBoundingClientRect = () => rect;
+      vi.useFakeTimers();
+      fireEvent.pointerDown(card, finger);
+      act(() => vi.advanceTimersByTime(400));
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+      return { container, card, wing };
+    }
+
+    it("keeps the held card through a mouse's short drag of a wing", () => {
+      const { container, card, wing } = holdACard();
+
+      fireEvent.pointerDown(container.querySelector(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!, mouse);
+      drag(wing.id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+      act(() => vi.advanceTimersByTime(200));
+
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+      expect(useUiStore.getState().mobileHandGesture?.objectId).toBe(HAND[1]);
+
+      fireEvent.pointerUp(card, finger);
+      act(() => vi.advanceTimersByTime(200));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    });
+
+    it("lets a mouse press the companion without ending the hold", () => {
+      const { container } = holdACard();
+
+      fireEvent.pointerDown(container.querySelector("[data-companion-fan-card]")!, mouse);
+
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+    });
+
+    it("still ends the hold when a second finger lands on a wing", () => {
+      const { container, wing } = holdACard();
+
+      fireEvent.pointerDown(container.querySelector(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!,
+        { ...finger, pointerId: 8, isPrimary: false });
+
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+  });
+
   it.each([
     { name: "keeps a newer inspection when the finger lifts before the clear runs", left: null, shown: HAND[2] },
     { name: "still closes the shown card when the pointer leaves it", left: HAND[2], shown: null },
