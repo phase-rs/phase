@@ -60,7 +60,7 @@ describe("useRestingHover", () => {
     const corner = { clientX: 4, clientY: 136 };
     fireEvent.pointerEnter(held, { pointerType: "mouse", buttons: 0 });
     act(() => vi.advanceTimersByTime(200));
-    fireEvent.pointerLeave(held, { pointerType: "mouse", ...corner });
+    fireEvent.pointerLeave(held, { pointerType: "mouse", relatedTarget: document.body, ...corner });
     expect(moves(added)).toBe(1);
     fireEvent.pointerLeave(held, { pointerType: "touch", ...corner });
     fireEvent.pointerMove(window, { pointerType: "mouse", clientX: 400, clientY: 400 });
@@ -83,7 +83,8 @@ describe("useRestingHover", () => {
       fireEvent.pointerEnter(held, { pointerType: "pen", buttons: 0 });
       act(() => vi.advanceTimersByTime(200));
     };
-    const toCorner = () => fireEvent.pointerLeave(held, { pointerType: "pen", clientX: 4, clientY: 136 });
+    const toCorner = (relatedTarget: Element | null = document.body) =>
+      fireEvent.pointerLeave(held, { pointerType: "pen", clientX: 4, clientY: 136, relatedTarget });
     rest();
     toCorner();
     rest();
@@ -92,6 +93,10 @@ describe("useRestingHover", () => {
     toCorner();
     fireEvent.pointerOut(document.body, { pointerType: "pen", relatedTarget: null });
     expect(hand.release).toHaveBeenCalledTimes(1);
+    expect(held.dataset.resting).toBe("false");
+    // Lifted away straight from the face, over the corner band: no hold at all.
+    rest();
+    toCorner(null);
     expect(held.dataset.resting).toBe("false");
   });
 });

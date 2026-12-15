@@ -124,7 +124,9 @@ export function useRestingHover(
   const leave = (event?: ReactPointerEvent) => {
     window.clearTimeout(timer.current);
     const card = element.current;
-    if (event && event.pointerType !== "touch" && corner && restingRef.current && card
+    // A pointer that goes nowhere (a pen lifted away) sends no later move: nothing to hold.
+    if (event && event.pointerType !== "touch" && event.nativeEvent.relatedTarget !== null
+      && corner && restingRef.current && card
       && inFootCorner(card, event.clientX, event.clientY)) {
       hold(card);
       return;
