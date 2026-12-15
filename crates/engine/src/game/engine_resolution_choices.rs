@@ -8,8 +8,8 @@ use rand::seq::SliceRandom;
 use crate::types::ability::{
     AbilityCost, ChoiceType, ChosenAttribute, CostPaidObjectSnapshot, DigRestOrder,
     DigRestSplitScope, Effect, EffectKind, ForwardedResultContext, GuessOutcome, LibraryPosition,
-    ParentTargetMissingReason, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
-    ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
+    ParentTargetMissingReason, PendingDamageRiderChoices, QuantityExpr, QuantityRef,
+    ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
@@ -329,6 +329,19 @@ fn answer_prompt_for_departure(
         GameAction::SelectCards { cards },
         events,
     )?;
+    adopt_answer_after_departure(state, events, departure_triggers, event_start, outcome);
+    Ok(DepartureSettlement::Settled)
+}
+
+/// CR 603.2c + CR 603.10a: a concession has already collected its own
+/// departures. Collect only unclaimed events from the resumed instruction.
+fn adopt_answer_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+    event_start: usize,
+    outcome: ResolutionChoiceOutcome,
+) {
     if departure_triggers == DepartureTriggers::CollectedByDeparture
         && matches!(
             &outcome,
@@ -338,7 +351,6 @@ fn answer_prompt_for_departure(
         super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
     }
     adopt_departure_choice_outcome(state, events, outcome, event_start);
-    Ok(DepartureSettlement::Settled)
 }
 
 /// CR 800.4a + CR 400.7: after a player leaves, an open `DigChoice` whose
@@ -761,6 +773,33 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
     if state.pending_player_scope_sacrifice_choice.is_none() {
+        if matches!(
+            state.waiting_for,
+            WaitingFor::EffectZoneChoice {
+                effect_kind: EffectKind::Sacrifice,
+                zone: Zone::Battlefield,
+                is_cost_payment: false,
+                ..
+            }
+        ) {
+            if let Some(mut pending) = take_pending_damage_rider_choices(state)? {
+                effects::deal_damage::reconcile_damage_rider_choices(state, &mut pending);
+                if let Some(prompt) = effects::deal_damage::damage_rider_prompt(&pending) {
+                    park_damage_rider_prompt(state, pending, prompt);
+                    return Ok(DepartureSettlement::NotSettled);
+                }
+                let event_start = events.len();
+                let outcome = finish_damage_rider_choices(state, *pending, events)?;
+                adopt_answer_after_departure(
+                    state,
+                    events,
+                    departure_triggers,
+                    event_start,
+                    outcome,
+                );
+                return Ok(DepartureSettlement::Settled);
+            }
+        }
         return reconcile_direct_optional_sacrifice_after_departure(
             state,
             events,
@@ -790,23 +829,7 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
                 GameAction::SelectCards { cards },
                 events,
             )?;
-            if departure_triggers == DepartureTriggers::CollectedByDeparture
-                && matches!(
-                    &outcome,
-                    ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority { .. })
-                )
-            {
-                super::triggers::collect_unclaimed_triggers_into_deferred(
-                    state,
-                    events,
-                    event_start,
-                    None,
-                );
-            }
-            // CR 603.3d + CR 601.2c: a completed batch's observer drained by the
-            // answer can return its target prompt without writing it; adopt it as
-            // the answered route's reducer would.
-            adopt_departure_choice_outcome(state, events, outcome, event_start);
+            adopt_answer_after_departure(state, events, departure_triggers, event_start, outcome);
             Ok(DepartureSettlement::Settled)
         }
         effects::PlayerScopeSacrificeReconciliation::Resume { departed_chooser } => {
@@ -3494,147 +3517,73 @@ fn append_vote_ballot_and_advance(
     }
 }
 
-/// CR 101.4 + CR 614.6 + CR 608.2c: consume one answer from the parked
-/// damage-rider APNAP walk.  Until the final answer, this only latches the
-/// selected identities and advances the prompt; it never moves a permanent.
-fn handle_pending_damage_rider_choice(
+/// CR 101.4 + CR 614.6: both a submitted answer and a departure may
+/// advance only the walk that published the exact current prompt.
+fn take_pending_damage_rider_choices(
     state: &mut GameState,
-    player: crate::types::player::PlayerId,
-    cards: &[ObjectId],
-    source_id: ObjectId,
-    chosen: &[ObjectId],
-    events: &mut Vec<GameEvent>,
-) -> Result<Option<ResolutionChoiceOutcome>, EngineError> {
+) -> Result<Option<Box<PendingDamageRiderChoices>>, EngineError> {
     let Some(frame) = state.ability_continuation_at_top_or_parent() else {
         return Ok(None);
     };
-    let Some(parked) = frame.pending.chain.context.parked_damage_batch.as_deref() else {
-        return Ok(None);
-    };
-    let Some(pending) = parked.pending_rider_choices.as_deref() else {
-        return Ok(None);
-    };
-    let Some(entry) = pending
-        .entries
-        .iter()
-        .find(|entry| entry.selected.is_none())
-        .cloned()
+    let chain = &frame.pending.chain;
+    let Some(pending) = chain
+        .context
+        .parked_damage_batch
+        .as_ref()
+        .and_then(|parked| parked.pending_rider_choices.as_deref())
     else {
-        return Err(EngineError::InvalidAction(
-            "damage rider choice has no unanswered rider".to_string(),
-        ));
+        return Ok(None);
     };
-    let owner_matches = frame.pending.chain.context.damage_delivery_owner == Some(entry.owner);
-    let host_matches = state
-        .objects
-        .get(&entry.host.object_id)
-        .is_some_and(|object| {
-            object.incarnation == entry.host.incarnation && object.zone == Zone::Battlefield
-        });
-    if !owner_matches
-        || !host_matches
-        || entry.player != player
-        || entry.source != source_id
-        || entry.cards != cards
-        || entry.timing != crate::types::game_state::RiderTiming::WithEvent
+    if effects::deal_damage::damage_rider_prompt(pending).as_ref() != Some(&state.waiting_for)
+        || !effects::deal_damage::damage_rider_choices_bind(state, chain, pending)
     {
         return Err(EngineError::InvalidAction(
             "stale or mismatched damage rider choice".to_string(),
         ));
     }
-    if let Some(frame_id) = entry.frame {
-        let current_frame = state
-            .active_post_replacement_drains()
-            .and_then(|drains| drains.frame_id());
-        if current_frame != Some(frame_id) {
-            return Err(EngineError::InvalidAction(
-                "damage rider choice lost its replacement frame".to_string(),
-            ));
-        }
-    }
-    let public_answer = effects::public_zone_choices_for_selection(state, player, chosen);
-    let (next, completed_pending, prior_choices) = {
-        let frame = state
-            .ability_continuation_at_top_or_parent_mut()
-            .expect("the validated parked damage continuation remains active");
-        let parked = frame
-            .pending
-            .chain
-            .context
-            .parked_damage_batch
-            .as_mut()
-            .expect("the validated parked damage batch remains active");
-        let pending = parked
-            .pending_rider_choices
-            .as_mut()
-            .expect("the validated rider choice walk remains active");
-        let entry = pending
-            .entries
-            .iter_mut()
-            .find(|entry| entry.selected.is_none())
-            .expect("the validated rider remains unanswered");
-        entry.selected = Some(chosen.to_vec());
-        pending.prior_choices.extend(public_answer);
-        let prior_choices = pending.prior_choices.clone();
-        let next = pending
-            .entries
-            .iter()
-            .find(|entry| entry.selected.is_none())
-            .cloned();
-        let completed = next.is_none().then(|| {
-            parked
-                .pending_rider_choices
-                .take()
-                .expect("the final rider answer owns the parked choice walk")
-        });
-        (next, completed, prior_choices)
-    };
-    if let Some(next) = next {
-        effects::set_player_scope_sacrifice_waiting_for_with_prior(
-            state,
-            effects::PlayerScopeSacrificePrompt {
-                player: next.player,
-                cards: next.cards,
-                count: next.count,
-                min_count: next.min_count,
-                up_to: next.up_to,
-            },
-            next.source,
-            prior_choices,
-        );
-        return Ok(Some(ResolutionChoiceOutcome::WaitingFor(
-            state.waiting_for.clone(),
-        )));
-    }
+    Ok(parked_damage_rider_choices_mut(state).take())
+}
 
-    let pending = completed_pending.expect("the final rider answer completes the choice walk");
-    let source = pending
-        .entries
-        .first()
-        .map(|entry| entry.source)
-        .ok_or_else(|| EngineError::InvalidAction("empty damage rider choice walk".to_string()))?;
-    let selections = pending
-        .entries
-        .into_iter()
-        .map(|entry| (entry.player, entry.selected.unwrap_or_default()))
-        .filter(|(_, cards)| !cards.is_empty())
-        .collect();
-    let completion = PendingPlayerScopeSacrificeCompletion {
-        effect_kind: Some(EffectKind::Sacrifice),
-        propagate_parent_context: false,
-        publish_tracked_set: false,
-        ..Default::default()
-    };
-    let outcome = effects::perform_collected_player_scope_sacrifices_with_completion(
-        state,
-        source,
-        state
-            .objects
-            .get(&source)
-            .map_or(state.active_player, |object| object.controller),
-        selections,
-        completion,
-        events,
+fn parked_damage_rider_choices_mut(
+    state: &mut GameState,
+) -> &mut Option<Box<PendingDamageRiderChoices>> {
+    &mut state
+        .ability_continuation_at_top_or_parent_mut()
+        .expect("the validated damage continuation remains active")
+        .pending
+        .chain
+        .context
+        .parked_damage_batch
+        .as_mut()
+        .expect("the validated damage batch remains parked")
+        .pending_rider_choices
+}
+
+/// CR 101.4: republish the next unanswered choice without moving a permanent.
+fn park_damage_rider_prompt(
+    state: &mut GameState,
+    pending: Box<PendingDamageRiderChoices>,
+    prompt: WaitingFor,
+) {
+    *parked_damage_rider_choices_mut(state) = Some(pending);
+    public_state::sync_waiting_for(state, &prompt);
+}
+
+/// CR 614.6 + CR 608.2c: the parked instruction owns the collector even if
+/// every chooser has left. A nested replacement owns its own resumption.
+fn finish_damage_rider_choices(
+    state: &mut GameState,
+    pending: PendingDamageRiderChoices,
+    events: &mut Vec<GameEvent>,
+) -> Result<ResolutionChoiceOutcome, EngineError> {
+    let chain = &state
+        .ability_continuation_at_top_or_parent()
+        .expect("the validated damage continuation remains active")
+        .pending
+        .chain;
+    let (source, controller) = (chain.source_id, chain.controller);
+    let outcome = effects::deal_damage::perform_damage_rider_sacrifices(
+        state, source, controller, pending, events,
     )
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
     match outcome {
@@ -3643,33 +3592,16 @@ fn handle_pending_damage_rider_choice(
                 "damage rider collector opened an unexpected prompt".to_string(),
             ))
         }
-        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => Ok(Some(
-            action_result_outcome(events, state.waiting_for.clone()),
-        )),
-        effects::PendingPlayerScopeSacrificeOutcome::Completed {
-            events_before_sacrifice,
-            events_after_sacrifice,
-            sacrificed_count,
-        } => {
-            super::triggers::collect_sacrifice_answer_observers(
-                state,
-                events,
-                source,
-                events_before_sacrifice..events_after_sacrifice,
-            );
-            effects::stamp_active_player_action_completion(
-                state,
-                source,
-                crate::types::ability::EffectResolutionResult {
-                    cause: crate::types::ability::ThisWayCause::Sacrificed,
-                    count: sacrificed_count,
-                },
-            );
-            set_priority(state, player);
+        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
+            Ok(action_result_outcome(events, state.waiting_for.clone()))
+        }
+        effects::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {
+            // CR 117.3b + CR 800.4j: resume under a living priority seat.
+            set_priority(state, super::engine::living_priority_seat(state));
             resume_with_error_propagation(state, events)?;
-            Ok(Some(ResolutionChoiceOutcome::WaitingFor(
+            Ok(ResolutionChoiceOutcome::WaitingFor(
                 state.waiting_for.clone(),
-            )))
+            ))
         }
     }
 }
@@ -8404,7 +8336,6 @@ pub(super) fn handle_resolution_choice(
                 // The prompt-owned scope is retired by replacing
                 // `waiting_for`; the answer path does not read it.
                 privacy_zones: _,
-                ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -8558,10 +8489,25 @@ pub(super) fn handle_resolution_choice(
             // complete APNAP sacrifice walk.  Consume this answer before the
             // ordinary single-rider branch can move the selected permanents.
             if matches!(effect_kind, EffectKind::Sacrifice) {
-                if let Some(outcome) = handle_pending_damage_rider_choice(
-                    state, player, &cards, source_id, &chosen, events,
-                )? {
-                    return Ok(outcome);
+                if let Some(mut pending) = take_pending_damage_rider_choices(state)? {
+                    let entry = pending
+                        .entries
+                        .iter_mut()
+                        .find(|entry| entry.selected.is_none())
+                        .expect("the validated prompt has an unanswered rider");
+                    pending
+                        .prior_choices
+                        .extend(effects::public_zone_choices_for_selection(
+                            state, player, &chosen,
+                        ));
+                    entry.selected = Some(chosen);
+                    if let Some(prompt) = effects::deal_damage::damage_rider_prompt(&pending) {
+                        park_damage_rider_prompt(state, pending, prompt);
+                        return Ok(ResolutionChoiceOutcome::WaitingFor(
+                            state.waiting_for.clone(),
+                        ));
+                    }
+                    return finish_damage_rider_choices(state, *pending, events);
                 }
             }
 

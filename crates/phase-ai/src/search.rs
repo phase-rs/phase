@@ -17974,6 +17974,7 @@ mod tests {
         state.waiting_for = WaitingFor::EffectZoneChoice {
             performed_by: None,
             privacy_zones: None,
+            prior_choices: Default::default(),
             player: ai,
             cards,
             count,
@@ -19219,6 +19220,7 @@ mod tests {
             WaitingFor::EffectZoneChoice {
                 performed_by: None,
                 privacy_zones: None,
+                prior_choices: Default::default(),
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 count: 1,

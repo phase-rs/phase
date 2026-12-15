@@ -2928,23 +2928,8 @@ fn run_damage_batch_phases(
     // complete APNAP walk while every permanent remains on the battlefield;
     // the existing collector is called only after its last answer.
     if let Some(pending) = prepare_pending_damage_rider_choices(state, held.make_contiguous()) {
-        if let Some(first) = pending
-            .entries
-            .iter()
-            .find(|entry| entry.selected.is_none())
-        {
-            super::set_player_scope_sacrifice_waiting_for_with_prior(
-                state,
-                super::PlayerScopeSacrificePrompt {
-                    player: first.player,
-                    cards: first.cards.clone(),
-                    count: first.count,
-                    min_count: first.min_count,
-                    up_to: first.up_to,
-                },
-                first.source,
-                pending.prior_choices.clone(),
-            );
+        if let Some(prompt) = damage_rider_prompt(&pending) {
+            state.set_waiting_for(prompt);
             let outcomes = take_event_outcomes(state);
             let prevention_tally = take_batch_prevention_tally(state);
             return park_delivery(
@@ -2966,28 +2951,13 @@ fn run_damage_batch_phases(
         // actions are one collected sacrifice instruction.  Do not drain the
         // held riders one at a time: that would create one departure group per
         // rider instead of one cross-player simultaneous departure.
-        let selections = pending
-            .entries
-            .into_iter()
-            .map(|entry| (entry.player, entry.selected.unwrap_or_default()))
-            .filter(|(_, cards)| !cards.is_empty())
-            .collect();
-        let completion = PendingPlayerScopeSacrificeCompletion {
-            effect_kind: Some(EffectKind::Sacrifice),
-            propagate_parent_context: false,
-            publish_tracked_set: false,
-            ..Default::default()
-        };
-        match super::perform_collected_player_scope_sacrifices_with_completion(
+        match perform_damage_rider_sacrifices(
             state,
             ability.source_id,
             ability.controller,
-            selections,
-            completion,
+            *pending,
             events,
-        )
-        .map_err(|error| EffectError::InvalidParam(error.to_string()))?
-        {
+        )? {
             super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
                 unreachable!("an all-automatic damage rider cannot open a player choice")
             }
@@ -3006,25 +2976,7 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            super::PendingPlayerScopeSacrificeOutcome::Completed {
-                events_before_sacrifice,
-                events_after_sacrifice,
-                sacrificed_count,
-            } => {
-                crate::game::triggers::collect_sacrifice_answer_observers(
-                    state,
-                    events,
-                    ability.source_id,
-                    events_before_sacrifice..events_after_sacrifice,
-                );
-                super::stamp_active_player_action_completion(
-                    state,
-                    ability.source_id,
-                    crate::types::ability::EffectResolutionResult {
-                        cause: crate::types::ability::ThisWayCause::Sacrificed,
-                        count: sacrificed_count,
-                    },
-                );
+            super::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {
                 held.clear();
             }
         }
@@ -3669,12 +3621,64 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .unwrap_or_default()
 }
 
+/// CR 614.6: the loaded substitution owns its template and "that many"
+/// even after its host leaves. Never look up a fresh replacement.
+fn damage_rider_template(
+    rider: &HeldBatchRider,
+) -> Option<(&crate::types::ability::AbilityDefinition, u32)> {
+    if rider.timing != RiderTiming::WithEvent || rider.drain.event_source.is_none() {
+        return None;
+    }
+    let DrainStatus::Ready(PostReplacementContinuation::Template(definition)) = &rider.drain.status
+    else {
+        return None;
+    };
+    let Effect::Sacrifice {
+        count:
+            SacrificeSelection::Count(QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::EventContextAmount,
+            }),
+        ..
+    } = definition.effect.as_ref()
+    else {
+        return None;
+    };
+    Some((definition, rider.drain.event_amount?))
+}
+
+/// CR 101.4 + CR 701.21a: only the eligible population is live.
+fn damage_rider_sacrifice_step(
+    state: &GameState,
+    rider: &HeldBatchRider,
+) -> Option<super::PlayerScopeSacrificeStep> {
+    let (definition, amount) = damage_rider_template(rider)?;
+    let controller = rider.drain.controller.unwrap_or(rider.authority);
+    let mut ability = build_resolved_from_def_with_targets(
+        definition,
+        rider.drain.source?,
+        controller,
+        Vec::new(),
+    );
+    let Effect::Sacrifice { count, .. } = &mut ability.effect else {
+        return None;
+    };
+    *count = SacrificeSelection::Count(QuantityExpr::Fixed {
+        value: crate::game::arithmetic::u32_to_i32_saturating(amount),
+    });
+    Some(super::player_scope_sacrifice_step(
+        state,
+        &ability,
+        controller,
+        rider.authority,
+    ))
+}
+
 /// CR 101.4 + CR 614.6: open every population-sacrifice rider's
 /// choice before any selected permanent is delivered.  This is deliberately a
 /// preparation pass: the existing simultaneous sacrifice collector remains the
 /// only delivery authority.
 fn prepare_pending_damage_rider_choices(
-    state: &mut GameState,
+    state: &GameState,
     held: &[HeldBatchRider],
 ) -> Option<Box<PendingDamageRiderChoices>> {
     let owner = current_damage_delivery_owner()?;
@@ -3682,49 +3686,12 @@ fn prepare_pending_damage_rider_choices(
         .iter()
         .enumerate()
         .map(|(slot, rider)| {
-            if rider.timing != RiderTiming::WithEvent || rider.drain.event_source.is_none() {
-                return None;
-            }
             let source = rider.drain.source?;
             let host_incarnation = rider
                 .host_incarnation
                 .or_else(|| state.objects.get(&source).map(|object| object.incarnation))?;
-            let DrainStatus::Ready(PostReplacementContinuation::Template(definition)) =
-                &rider.drain.status
-            else {
-                return None;
-            };
-            let mut ability = build_resolved_from_def_with_targets(
-                definition,
-                source,
-                rider
-                    .drain
-                    .controller
-                    .or_else(|| state.objects.get(&source).map(|object| object.controller))?,
-                Vec::new(),
-            );
-            let Effect::Sacrifice {
-                count: SacrificeSelection::Count(count),
-                ..
-            } = &mut ability.effect
-            else {
-                return None;
-            };
-            let amount = rider.drain.event_amount?;
-            if matches!(
-                count,
-                QuantityExpr::Ref {
-                    qty: crate::types::ability::QuantityRef::EventContextAmount
-                }
-            ) {
-                *count = QuantityExpr::Fixed {
-                    value: crate::game::arithmetic::u32_to_i32_saturating(amount),
-                };
-            } else {
-                return None;
-            }
             let (player, cards, count, min_count, up_to, selected) =
-                match super::damage_rider_sacrifice_step(state, &ability, rider.authority) {
+                match damage_rider_sacrifice_step(state, rider)? {
                     super::PlayerScopeSacrificeStep::Noop => return None,
                     super::PlayerScopeSacrificeStep::Auto { player, cards } => {
                         let count = cards.len();
@@ -3763,6 +3730,151 @@ fn prepare_pending_damage_rider_choices(
         entries,
         prior_choices: Default::default(),
     }))
+}
+
+/// CR 101.4b: use the same public projection to open, validate and resume a choice.
+pub(in crate::game) fn damage_rider_prompt(
+    pending: &PendingDamageRiderChoices,
+) -> Option<WaitingFor> {
+    let entry = pending
+        .entries
+        .iter()
+        .find(|entry| entry.selected.is_none())?;
+    Some(super::player_scope_sacrifice_waiting_for(
+        super::PlayerScopeSacrificePrompt {
+            player: entry.player,
+            cards: entry.cards.clone(),
+            count: entry.count,
+            min_count: entry.min_count,
+            up_to: entry.up_to,
+        },
+        entry.source,
+        pending.prior_choices.clone(),
+    ))
+}
+
+/// CR 614.6 + CR 800.4a: validate the applied substitution, including the
+/// original slots (which can have gaps after departures). A host that left
+/// with its owner cannot cancel or reassign the affected player's action.
+pub(in crate::game) fn damage_rider_choices_bind(
+    state: &GameState,
+    chain: &ResolvedAbility,
+    pending: &PendingDamageRiderChoices,
+) -> bool {
+    let frame = state
+        .active_post_replacement_drains()
+        .and_then(|drains| drains.frame_id());
+    matches!(chain.effect, Effect::ResumeDamageBatch { .. })
+        && pending
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].ordinal < pair[1].ordinal)
+        && pending.entries.iter().all(|entry| {
+            let rider = &entry.rider;
+            chain.context.damage_delivery_owner == Some(entry.owner)
+                && entry.frame == frame
+                && entry.ordinal == entry.rider_slot
+                && entry.timing == rider.timing
+                && entry.player == rider.authority
+                && rider.drain.source == Some(entry.source)
+                && entry.host.object_id == entry.source
+                && rider
+                    .host_incarnation
+                    .is_none_or(|id| id == entry.host.incarnation)
+                && state.objects.get(&entry.source).is_none_or(|host| {
+                    !crate::game::players::is_alive(state, host.owner)
+                        || (host.zone == Zone::Battlefield
+                            && host.incarnation == entry.host.incarnation)
+                })
+                && damage_rider_template(rider).is_some()
+        })
+}
+
+/// CR 101.4 + CR 701.21a + CR 800.4a: keep the original APNAP order and
+/// public history. Only unanswered riders can acquire a new choice pool.
+pub(in crate::game) fn reconcile_damage_rider_choices(
+    state: &GameState,
+    pending: &mut PendingDamageRiderChoices,
+) {
+    pending.entries.retain_mut(|entry| {
+        if !crate::game::players::is_alive(state, entry.player) {
+            return false;
+        }
+        if let Some(cards) = &mut entry.selected {
+            super::retain_controlled_sacrifices(state, entry.player, cards);
+            return !cards.is_empty();
+        }
+        match damage_rider_sacrifice_step(state, &entry.rider)
+            .expect("the validated held rider carries its sacrifice template")
+        {
+            super::PlayerScopeSacrificeStep::Noop => return false,
+            super::PlayerScopeSacrificeStep::Auto { cards, .. } => {
+                entry.selected = Some(cards);
+            }
+            super::PlayerScopeSacrificeStep::Prompt(prompt) => {
+                entry.cards = prompt.cards;
+                entry.count = prompt.count;
+                entry.min_count = prompt.min_count;
+                entry.up_to = prompt.up_to;
+            }
+        }
+        true
+    });
+}
+
+/// CR 101.4 + CR 614.6: the damage instruction owns one simultaneous
+/// sacrifice, even if the last chooser left and no selections remain.
+pub(in crate::game) fn perform_damage_rider_sacrifices(
+    state: &mut GameState,
+    source: ObjectId,
+    controller: PlayerId,
+    pending: PendingDamageRiderChoices,
+    events: &mut Vec<GameEvent>,
+) -> Result<super::PendingPlayerScopeSacrificeOutcome, EffectError> {
+    let selections = pending
+        .entries
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.player,
+                entry
+                    .selected
+                    .expect("all damage rider choices are settled"),
+            )
+        })
+        .filter(|(_, cards)| !cards.is_empty())
+        .collect();
+    let completion = PendingPlayerScopeSacrificeCompletion {
+        effect_kind: Some(EffectKind::Sacrifice),
+        propagate_parent_context: false,
+        publish_tracked_set: false,
+        ..Default::default()
+    };
+    let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+        state, source, controller, selections, completion, events,
+    )?;
+    if let super::PendingPlayerScopeSacrificeOutcome::Completed {
+        events_before_sacrifice,
+        events_after_sacrifice,
+        sacrificed_count,
+    } = outcome
+    {
+        crate::game::triggers::collect_sacrifice_answer_observers(
+            state,
+            events,
+            source,
+            events_before_sacrifice..events_after_sacrifice,
+        );
+        super::stamp_active_player_action_completion(
+            state,
+            source,
+            crate::types::ability::EffectResolutionResult {
+                cause: crate::types::ability::ThisWayCause::Sacrificed,
+                count: sacrificed_count,
+            },
+        );
+    }
+    Ok(outcome)
 }
 
 /// CR 120.4a–b: partition original damage before proposing either leg for

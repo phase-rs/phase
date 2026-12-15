@@ -3458,6 +3458,7 @@ export type WaitingFor =
   | { type: "EffectZoneChoice"; data: {
       player: PlayerId;
       cards: ObjectId[];
+      prior_choices?: PublicZoneChoice[];
       count: number;
       min_count?: number;
       up_to?: boolean;

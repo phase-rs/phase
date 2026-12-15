@@ -7,12 +7,15 @@
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::resolution::{PublicZoneChoice, PublicZoneObject};
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
 
@@ -414,11 +417,18 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     let p1_dralnu = scenario
         .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
         .id();
-    let p0_lands: Vec<_> = (0..8)
-        .map(|_| scenario.add_basic_land(P0, engine::types::mana::ManaColor::Red))
-        .collect();
+    let p0_lands: Vec<_> = [
+        ManaColor::Red,
+        ManaColor::Blue,
+        ManaColor::Black,
+        ManaColor::Green,
+    ]
+    .into_iter()
+    .chain([ManaColor::Red; 4])
+    .map(|color| scenario.add_basic_land(P0, color))
+    .collect();
     let p1_lands: Vec<_> = (0..8)
-        .map(|_| scenario.add_basic_land(P1, engine::types::mana::ManaColor::Blue))
+        .map(|_| scenario.add_basic_land(P1, ManaColor::Blue))
         .collect();
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
@@ -456,7 +466,6 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
         count,
         min_count,
         up_to,
-        prior_choices,
         ..
     } = &runner.state().waiting_for
     else {
@@ -469,39 +478,62 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     assert_eq!(*count, 4);
     assert_eq!(*min_count, 0);
     assert!(!*up_to);
-    assert!(
-        !prior_choices.is_empty(),
-        "P1's public prompt must carry P0's public selection ledger"
-    );
-    let canonical_history = serde_json::to_value(prior_choices).expect("public history serializes");
-    let p1_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
-    let observer_view = engine::game::visibility::filter_state_for_unseated_viewer(runner.state());
-    for view in [&p1_view, &observer_view] {
-        let WaitingFor::EffectZoneChoice { prior_choices, .. } = &view.waiting_for else {
-            panic!("viewer projection must retain the public sacrifice prompt");
+    // CR 101.4b: P1 knows exactly which permanents P0 chose before answering.
+    let expected_history: Vec<_> = p0_lands[..4]
+        .iter()
+        .copied()
+        .zip(["Mountain", "Island", "Swamp", "Forest"])
+        .map(|(id, name)| PublicZoneChoice {
+            player: P0,
+            chosen: Some(PublicZoneObject {
+                id,
+                public_name: Some(name.to_owned()),
+            }),
+        })
+        .collect();
+    let p1_view = filter_state_for_viewer(runner.state(), P1);
+    let spectator_view = filter_state_for_unseated_viewer(runner.state());
+    for (viewer, waiting) in [
+        ("engine", &runner.state().waiting_for),
+        ("P1", &p1_view.waiting_for),
+        ("spectator", &spectator_view.waiting_for),
+    ] {
+        let WaitingFor::EffectZoneChoice {
+            player: P1,
+            prior_choices,
+            ..
+        } = waiting
+        else {
+            panic!("{viewer} must see P1's public sacrifice prompt, got {waiting:?}");
         };
+        let history: Vec<PublicZoneChoice> = serde_json::from_value(
+            serde_json::to_value(prior_choices).expect("public history serializes"),
+        )
+        .expect("public history decodes as choice rows");
         assert_eq!(
-            serde_json::to_value(prior_choices).expect("projected history serializes"),
-            canonical_history,
-            "all viewers must see the same prior public selections"
+            history, expected_history,
+            "{viewer} must see exactly P0's chosen permanents and their public names"
+        );
+        let restored: WaitingFor = serde_json::from_value(
+            serde_json::to_value(waiting).expect("public sacrifice prompt serializes"),
+        )
+        .expect("public sacrifice prompt restores");
+        assert_eq!(
+            &restored, waiting,
+            "{viewer}'s restored prompt must preserve P1's choice and P0's selections"
         );
     }
-    let reconnected_waiting: WaitingFor = serde_json::from_value(
-        serde_json::to_value(&p1_view.waiting_for).expect("reconnect prompt serializes"),
-    )
-    .expect("reconnect prompt restores its public history");
-    let WaitingFor::EffectZoneChoice { prior_choices, .. } = reconnected_waiting else {
-        panic!("reconnect must preserve the sacrifice prompt");
-    };
-    assert_eq!(
-        serde_json::to_value(prior_choices).expect("restored history serializes"),
-        canonical_history
-    );
-    for id in p0_lands.iter().chain(std::iter::once(&p0_dralnu)) {
+    let selected: Vec<_> = p0_lands[..4]
+        .iter()
+        .chain(p1_lands[..4].iter())
+        .copied()
+        .collect();
+    // CR 101.4: Both sets of permanents stay on the battlefield during P1's choice.
+    for id in &selected {
         assert_eq!(
             runner.state().objects[id].zone,
             Zone::Battlefield,
-            "P0's selected permanents must remain on the battlefield until the shared sacrifice resolves"
+            "permanent {id:?} must remain on the battlefield during P1's choice"
         );
     }
     runner
@@ -509,13 +541,13 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
             cards: p1_lands[..4].to_vec(),
         })
         .expect("P1 must choose four permanents after P0 answers");
-    runner.advance_until_stack_empty();
 
-    let selected: Vec<_> = p0_lands[..4]
-        .iter()
-        .chain(p1_lands[..4].iter())
-        .copied()
-        .collect();
+    assert!(runner.state().stack.is_empty());
+    // CR 117.3b: The active player receives priority after Homing Lightning resolves.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
     for id in &selected {
         assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
     }
@@ -702,6 +734,158 @@ fn oracle_text_homing_lightning_collects_automatic_three_player_dralnu_riders() 
 }
 
 #[test]
+fn oracle_text_homing_lightning_continues_dralnu_choices_after_concession() {
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p1_dralnu = scenario
+        .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p2_dralnu = scenario
+        .add_creature_from_oracle(P2, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p1_lands: Vec<_> = (0..4)
+        .map(|_| scenario.add_basic_land(P1, ManaColor::Blue))
+        .collect();
+    let p2_lands: Vec<_> = (0..4)
+        .map(|_| scenario.add_basic_land(P2, ManaColor::Green))
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(4));
+
+    let assert_sacrifice_prompt = |waiting: &WaitingFor, chooser, dralnu, lands: &[ObjectId]| {
+        let WaitingFor::EffectZoneChoice {
+            player,
+            cards,
+            count: 4,
+            up_to: false,
+            effect_kind: EffectKind::Sacrifice,
+            zone: Zone::Battlefield,
+            ..
+        } = waiting
+        else {
+            panic!("expected {chooser:?}'s four-permanent sacrifice prompt, got {waiting:?}");
+        };
+        assert_eq!(*player, chooser, "sacrifice prompt chooser");
+        assert_eq!(cards.len(), lands.len() + 1);
+        assert!(cards.contains(&dralnu));
+        assert!(lands.iter().all(|id| cards.contains(id)));
+    };
+
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(p2_dralnu).resolve();
+
+    // CR 101.4: P1 chooses before P2 even though P2's Dralnu is the target.
+    assert_sacrifice_prompt(&runner.state().waiting_for, P1, p1_dralnu, &p1_lands);
+    // CR 104.3a + CR 800.4a: P1 can concede during the prompt and their objects leave immediately.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 can concede while choosing permanents");
+
+    assert_sacrifice_prompt(&runner.state().waiting_for, P2, p2_dralnu, &p2_lands);
+    for id in p1_lands.iter().chain(std::iter::once(&p1_dralnu)) {
+        assert!(!runner.state().battlefield.contains(id));
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: p2_lands.clone(),
+        })
+        .expect("P2 can still choose four permanents after P1 concedes");
+
+    let state = runner.state();
+    // CR 608.2n + CR 117.3b: Homing Lightning finishes resolving before P0 receives priority.
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    // CR 614.6 + CR 701.21a: P2's sacrifices replace the damage to their Dralnu.
+    assert_eq!(state.objects[&p2_dralnu].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&p2_dralnu].damage_marked, 0);
+    for id in &p2_lands {
+        assert_eq!(state.objects[id].zone, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_dralnu = scenario.add_real_card(P0, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let p1_dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let observer = scenario.add_real_card(P2, "Poison-Tip Archer", Zone::Battlefield, db);
+    let mut selected = vec![scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db)];
+    selected.extend((0..3).map(|_| scenario.add_basic_land(P0, ManaColor::Red)));
+    for _ in 0..4 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let spell = scenario.add_real_card(P0, "Homing Lightning", Zone::Hand, db);
+    scenario.with_mana_pool(P0, red_mana(4));
+
+    let assert_prompt = |waiting: &WaitingFor, chooser| {
+        assert!(
+            matches!(waiting, WaitingFor::EffectZoneChoice {
+                player, count: 4, up_to: false, effect_kind: EffectKind::Sacrifice, ..
+            } if *player == chooser),
+            "expected {chooser:?}'s four-permanent sacrifice prompt, got {waiting:?}"
+        );
+    };
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(p0_dralnu).resolve();
+
+    // CR 101.4: P0's selections wait on the battlefield while P1 chooses.
+    assert_prompt(&runner.state().waiting_for, P0);
+    runner
+        .act(GameAction::SelectCards {
+            cards: selected.clone(),
+        })
+        .expect("P0 chooses the first four permanents");
+    assert_prompt(&runner.state().waiting_for, P1);
+    for id in &selected {
+        assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
+    }
+
+    // CR 104.3a + CR 800.4a: P1 and their Dralnu leave during P1's choice.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes before choosing permanents");
+
+    let state = runner.state();
+    assert!(!state.battlefield.contains(&p1_dralnu));
+    // CR 101.4 + CR 701.21a: P0's four selections are sacrificed together.
+    for id in &selected {
+        assert_eq!(state.objects[id].zone, Zone::Graveyard);
+        let record = state
+            .zone_changes_this_turn
+            .iter()
+            .find(|record| record.object_id == *id && record.from_zone == Some(Zone::Battlefield))
+            .expect("each of P0's selections must have a battlefield departure record");
+        assert_eq!(record.co_departed.len(), selected.len() - 1);
+        assert!(selected
+            .iter()
+            .filter(|other| *other != id)
+            .all(|other| record.co_departed.contains(other)));
+    }
+    // CR 614.6: P0's Dralnu takes no damage because the sacrifice replaced it.
+    assert_eq!(state.objects[&p0_dralnu].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&p0_dralnu].damage_marked, 0);
+    // CR 608.2n + CR 117.3b: The concession action finishes the spell and restores P0's priority.
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    // CR 603.2c + CR 603.3 + CR 700.4: Only Grizzly Bears died, so P2 has one trigger.
+    assert_eq!(state.stack.len(), 1);
+    let trigger = state
+        .stack
+        .back()
+        .expect("Poison-Tip Archer's death trigger");
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!((trigger.source_id, trigger.controller), (observer, P2));
+}
+
+#[test]
 fn oracle_text_furnace_and_dictate_commute_without_an_order_prompt() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -719,4 +903,108 @@ fn oracle_text_furnace_and_dictate_commute_without_an_order_prompt() {
     ));
     assert_eq!(runner.state().objects[&target].damage_marked, 4);
     assert_eq!(runner.state().objects[&same_name].damage_marked, 4);
+}
+
+/// CR 614.6 + CR 800.4a: P2 still owes four sacrifices after Dralnu leaves.
+/// CR 101.4b + CR 701.21a: P0's borrowed land stays in the public history only.
+#[test]
+fn oracle_text_homing_lightning_keeps_dralnu_chooser_after_owner_concedes() {
+    use engine::types::mana::ManaColor;
+
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dralnu = scenario
+        .add_creature_from_oracle(P0, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let borrowed_dralnu = scenario
+        .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .controlled_by(P2)
+        .id();
+    let borrowed_land = scenario.add_land(P1, "Mountain").controlled_by(P0).id();
+    let mountains = [(); 3].map(|()| scenario.add_basic_land(P0, ManaColor::Red));
+    let islands = [(); 5].map(|()| scenario.add_basic_land(P2, ManaColor::Blue));
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(4));
+
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(borrowed_dralnu).resolve();
+    let picks = [borrowed_land, mountains[0], mountains[1], mountains[2]];
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P0, count: 4, cards, .. }
+            if picks.iter().all(|id| cards.contains(id))
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: picks.to_vec(),
+        })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P2, count: 4, cards, .. }
+            if cards.contains(&borrowed_dralnu)
+    ));
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    let state = runner.state();
+    assert_eq!(state.objects[&borrowed_dralnu].zone, Zone::Exile);
+    assert_eq!(state.objects[&borrowed_land].zone, Zone::Exile);
+    let WaitingFor::EffectZoneChoice {
+        player: P2,
+        count: 4,
+        up_to: false,
+        cards,
+        prior_choices,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("P2 must still choose four permanents after P1 leaves");
+    };
+    assert_eq!(cards.len(), islands.len());
+    assert!(islands.iter().all(|id| cards.contains(id)));
+    let history = picks.map(
+        |id| serde_json::json!({"player": P0, "chosen": {"id": id, "public_name": "Mountain"}}),
+    );
+    assert_eq!(serde_json::json!(prior_choices), serde_json::json!(history));
+
+    // The collector skips absent objects, so check pruning before it runs.
+    let frame = state.ability_continuation_at_top_or_parent().unwrap();
+    let batch = frame
+        .pending
+        .chain
+        .context
+        .parked_damage_batch
+        .as_ref()
+        .unwrap();
+    let pending = batch.pending_rider_choices.as_ref().unwrap();
+    assert_eq!(pending.entries[0].player, P0);
+    assert_eq!(
+        pending.entries[0].selected.as_deref(),
+        Some(mountains.as_slice())
+    );
+    assert!(mountains
+        .iter()
+        .all(|id| state.objects[id].zone == Zone::Battlefield));
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: islands[1..].to_vec(),
+        })
+        .expect("P2 can answer without the borrowed Dralnu");
+    // CR 608.2n + CR 117.3b: the spell finishes and the active player gets priority.
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&borrowed_land].zone, Zone::Exile);
+    assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&islands[0]].zone, Zone::Battlefield);
+    for id in mountains.iter().chain(&islands[1..]) {
+        assert_eq!(state.objects[id].zone, Zone::Graveyard);
+    }
 }

@@ -27304,8 +27304,8 @@ pub(crate) struct PlayerScopeSacrificePrompt {
     pub(crate) up_to: bool,
 }
 
-/// CR 608.2d: turn a public-zone answer into the viewer-safe ledger carried by
-/// the next prompt. Hidden-zone identities are intentionally omitted.
+/// CR 101.4a + CR 101.4b + CR 400.2 + CR 708.2: snapshot public choices
+/// without disclosing hidden-zone identities or the face of a face-down card.
 pub(crate) fn public_zone_choices_for_selection(
     state: &GameState,
     player: PlayerId,
@@ -27318,33 +27318,23 @@ pub(crate) fn public_zone_choices_for_selection(
             chosen: None,
         });
     } else {
-        for card in cards {
-            let public_name = state
+        for &id in cards {
+            let Some(object) = state
                 .objects
-                .get(card)
-                .and_then(|object| object.zone.is_public().then(|| object.name.clone()));
+                .get(&id)
+                .filter(|object| object.zone.is_public())
+            else {
+                continue;
+            };
+            let public_name =
+                (!object.face_down && !object.name.is_empty()).then(|| object.name.clone());
             choices.push(crate::types::resolution::PublicZoneChoice {
                 player,
-                chosen: Some(crate::types::resolution::PublicZoneObject {
-                    id: *card,
-                    public_name,
-                }),
+                chosen: Some(crate::types::resolution::PublicZoneObject { id, public_name }),
             });
         }
     }
     choices
-}
-
-/// CR 101.4 + CR 701.21a: derive a damage replacement's sacrifice prompt
-/// without performing the sacrifice.  The joined damage collector uses this
-/// to expose every APNAP choice before it hands the selections to the existing
-/// simultaneous-sacrifice machinery.
-pub(crate) fn damage_rider_sacrifice_step(
-    state: &mut GameState,
-    template: &ResolvedAbility,
-    player: PlayerId,
-) -> PlayerScopeSacrificeStep {
-    player_scope_sacrifice_step(state, template, template.controller, player)
 }
 
 pub(crate) enum PlayerScopeSacrificeStep {
@@ -27388,7 +27378,7 @@ fn scoped_player_sacrifice_ability(
 }
 
 fn player_scope_sacrifice_step(
-    state: &mut GameState,
+    state: &GameState,
     template: &ResolvedAbility,
     original_controller: PlayerId,
     player: PlayerId,
@@ -27457,19 +27447,22 @@ pub(crate) fn set_player_scope_sacrifice_waiting_for(
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
-    set_player_scope_sacrifice_waiting_for_with_prior(state, prompt, source_id, Default::default());
+    state.set_waiting_for(player_scope_sacrifice_waiting_for(
+        prompt,
+        source_id,
+        Default::default(),
+    ));
 }
 
-/// CR 608.2d: install a public battlefield-choice prompt with the answers
+/// CR 608.2d: build a public battlefield-choice prompt with the answers
 /// already made by earlier APNAP choosers.  The ledger contains only public
 /// identities; the selected authoritative vector remains in its carrier.
-pub(crate) fn set_player_scope_sacrifice_waiting_for_with_prior(
-    state: &mut GameState,
+fn player_scope_sacrifice_waiting_for(
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
     prior_choices: crate::types::resolution::PublicZoneChoices,
-) {
-    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+) -> WaitingFor {
+    WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: prompt.player,
         cards: prompt.cards,
@@ -27500,7 +27493,7 @@ pub(crate) fn set_player_scope_sacrifice_waiting_for_with_prior(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    });
+    }
 }
 
 fn perform_player_scope_sacrifices(
@@ -28365,6 +28358,17 @@ pub(crate) fn prune_paused_player_scope_sacrifice(state: &mut GameState) {
     state.pending_player_scope_sacrifice_choice = Some(pending);
 }
 
+/// CR 701.21a + CR 800.4a: a selection is spent even if its owner leaves
+/// or control changes before the simultaneous sacrifices happen.
+fn retain_controlled_sacrifices(state: &GameState, player: PlayerId, cards: &mut Vec<ObjectId>) {
+    cards.retain(|card| {
+        state
+            .objects
+            .get(card)
+            .is_some_and(|object| object.zone == Zone::Battlefield && object.controller == player)
+    });
+}
+
 /// Prune a player-scope sacrifice carrier to the players and collected members
 /// still in the game after a departure.
 fn prune_player_scope_sacrifice_carrier(
@@ -28383,11 +28387,7 @@ fn prune_player_scope_sacrifice_carrier(
         if !crate::game::players::is_alive(state, *player) {
             return false;
         }
-        cards.retain(|card| {
-            state.objects.get(card).is_some_and(|object| {
-                object.zone == Zone::Battlefield && object.controller == *player
-            })
-        });
+        retain_controlled_sacrifices(state, *player, cards);
         !cards.is_empty()
     });
     pending

@@ -23,6 +23,7 @@ import { renderDescription } from "../../utils/description.ts";
 import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
 
 /** Ties the disclosure button to the panel it opens (`aria-controls`). */
 const DESCRIPTION_PANEL_ID = "targeting-description-panel";
@@ -772,6 +773,7 @@ export function TargetingOverlay({
                 )}
               </div>
             )}
+            <PriorZoneChoices choices={boardChoice?.priorChoices} />
           </div>
           {enginePrompt && descriptionExpanded && (
             // Its own scroll container, and the only part of the block besides
