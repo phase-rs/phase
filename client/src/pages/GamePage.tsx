@@ -1764,7 +1764,7 @@ function GamePageContent({
         // The class stays while a card is carried: the stack and the hand nudge find the board by it.
         // Only the clipping is lifted, so the carried card can leave the column. The layer stays
         // below DialogHost: a prompt can be up while a card is held or settling.
-        className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden contain-paint outline-none"
         data-corner-column=""
         data-card-carried={cardCarried || undefined}
         style={cardCarried
