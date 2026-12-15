@@ -9413,6 +9413,7 @@ impl LegacyReplacementTailsWire {
                         // The split-slot wire shape predates the CR 614.1a
                         // substitution amount; no damage substitution existed.
                         event_amount: None,
+                        damage_offered: None,
                         // The pre-fold split-slot wire shape predates the
                         // CR 109.5 controller slot; a migrated drain falls back
                         // to the affected object's controller, exactly as it did

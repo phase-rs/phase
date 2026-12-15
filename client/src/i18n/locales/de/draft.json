@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Pick-Timer",
+    "review": "Überprüfungszeit",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -416,6 +417,8 @@
     "guestPodInProgress": "Beigetretener Pod bereit zum Wiederverbinden",
     "podLabel": "{{kind}}-Pod",
     "guestPodLabel": "Draft-Pod",
+    "serverPodInProgress": "Server-Draft läuft",
+    "serverPodLabel": "Server-Pod",
     "seatCount_one": "{{count}} Platz",
     "seatCount_few": "{{count}} Plätze",
     "seatCount_many": "{{count}} Plätze",
@@ -676,6 +679,9 @@
     "incompatible": "Dieser Draft ist mit deiner Protokollversion nicht kompatibel.",
     "unreadable": "Dieser gespeicherte Draft kann nicht gelesen und daher nicht fortgesetzt werden.",
     "recoverySave": "Die Wiederherstellungsdaten des Drafts konnten nicht gespeichert werden",
+    "selectSetFirst": "Wähle zuerst ein Set aus.",
+    "displayNameRequired": "Gib einen Anzeigenamen ein.",
+    "roomCodeRequired": "Gib einen Raumcode ein.",
     "retry": "Erneut verbinden"
   },
   "winston": {

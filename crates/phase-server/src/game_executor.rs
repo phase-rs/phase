@@ -1267,6 +1267,9 @@ mod tests {
                         &spectators,
                         &identity,
                         std::time::Instant::now(),
+                        &Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                        &Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                        &Arc::new(engine::database::ComboTable::default()),
                     )
                     .await;
                     messages.recv().await.unwrap()
@@ -1648,6 +1651,9 @@ mod tests {
                         &spectators,
                         &identity,
                         std::time::Instant::now(),
+                        &Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                        &Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                        &Arc::new(engine::database::ComboTable::default()),
                     )
                     .await;
                 }

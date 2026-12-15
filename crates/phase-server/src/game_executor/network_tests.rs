@@ -1720,6 +1720,9 @@ fn queued_reconnect_before_departure_keeps_contest_presence_causal() {
                 &table.app.lobby,
                 &table.app.lobby_subscribers,
                 &table.app.tournament_hosting,
+                &table.app.draft_spectators,
+                &table.app.db,
+                &table.app.combos,
                 &table.key.game_code,
             )
             .await;
@@ -2913,7 +2916,8 @@ fn legitimate_forty_click_bursts_keep_plain_and_gzip_contests_running() {
                 crate::ensure_contest_driver(
                     &table.app.context.game_executor, &table.app.sessions, &table.app.connections,
                     &table.app.draft_sessions, &table.app.game_db, &table.app.game_spectators,
-                    &table.app.lobby, &table.app.lobby_subscribers, &table.app.tournament_hosting, &table.key.game_code,
+                    &table.app.lobby, &table.app.lobby_subscribers, &table.app.tournament_hosting,
+                    &table.app.draft_spectators, &table.app.db, &table.app.combos, &table.key.game_code,
                 ).await;
                 loop {
                     let lease = crate::lock_session(&table.app.sessions, &table.key.game_code).await.unwrap();
@@ -3036,6 +3040,9 @@ fn policy_compliant_click_refill_preserves_correlated_completion() {
                     &table.app.lobby,
                     &table.app.lobby_subscribers,
                     &table.app.tournament_hosting,
+                    &table.app.draft_spectators,
+                    &table.app.db,
+                    &table.app.combos,
                     &table.key.game_code,
                 )
                 .await;
@@ -7552,6 +7559,9 @@ mod oversized_publication {
                     &table.app.game_db,
                     &table.app.game_spectators,
                     &table.key.game_code,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
+                    &table.app.combos,
                 );
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let update = until_type(&mut p1, "StateUpdate").await;
@@ -7598,10 +7608,10 @@ mod oversized_publication {
                     let mut broker = table.app.lobby.lock().await;
                     broker.lobby_mut().unregister_game(&code);
                 }
-                crate::restore_active_full_sessions(
-                    &table.app.game_db,
+                crate::restore_full_sessions(
                     &table.app.sessions,
                     &table.app.lobby,
+                    &table.app.game_db,
                     &table.app.db,
                     &table.app.combos,
                     &table.app.context,
@@ -7609,6 +7619,8 @@ mod oversized_publication {
                     &table.app.tournament_hosting,
                     &table.app.connections,
                     &table.app.game_spectators,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
                 )
                 .await;
 
@@ -7754,6 +7766,9 @@ mod oversized_publication {
                     &table.app.game_db,
                     &table.app.game_spectators,
                     &table.key.game_code,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
+                    &table.app.combos,
                 );
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let _ = until_type(&mut p0, "StateUpdate").await;
@@ -7810,6 +7825,9 @@ mod oversized_publication {
                     &table.app.game_db,
                     &table.app.game_spectators,
                     &table.key.game_code,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
+                    &table.app.combos,
                 );
                 let outcome = tokio::time::timeout(Duration::from_secs(10), async {
                     let comp = completion(&mut p0, 42).await;
@@ -7865,6 +7883,9 @@ mod oversized_publication {
                     &table.app.game_db,
                     &table.app.game_spectators,
                     &table.key.game_code,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
+                    &table.app.combos,
                 );
 
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -8311,6 +8332,9 @@ mod oversized_publication {
                         &table.app.game_db,
                         &table.app.game_spectators,
                         &table.key.game_code,
+                        &table.app.draft_spectators,
+                        &table.app.lobby_subscribers,
+                        &table.app.combos,
                     )
                 };
                 let claims = {
@@ -8599,6 +8623,9 @@ mod oversized_publication {
                         &table.app.game_db,
                         &table.app.game_spectators,
                         &table.key.game_code,
+                        &table.app.draft_spectators,
+                        &table.app.lobby_subscribers,
+                        &table.app.combos,
                     )
                 };
                 let claim = {
@@ -8735,6 +8762,9 @@ mod oversized_publication {
                     &table.app.game_db,
                     &table.app.game_spectators,
                     &table.key.game_code,
+                    &table.app.draft_spectators,
+                    &table.app.lobby_subscribers,
+                    &table.app.combos,
                 );
 
                 // P1 (the controller) submits the first saying

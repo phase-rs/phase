@@ -62,6 +62,7 @@ import {
   commitFullTerminalDelivery,
   isValidFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "../services/fullTerminalResult";
 import {
   STATE_CODEC_PREPARATION_TIMEOUT_MS,
@@ -5062,8 +5063,10 @@ export class WebSocketAdapter implements EngineAdapter {
         // surfaced as `terminalUnavailable`.
         this.terminalCleanupPending = true;
         const terminalSession = this.currentSession();
+        // The delivery is retained for this seat's player token, read at admission.
+        const recipient: FullTerminalRecipient = { endpoint: this.serverUrl, playerToken: this.playerToken ?? "" };
         void (async () => {
-          if (!(await commitFullTerminalDelivery(delivery))) {
+          if (!(await commitFullTerminalDelivery(recipient, delivery))) {
             this.emit({
               type: "terminalUnavailable",
               message: "Failed to retain terminal delivery",

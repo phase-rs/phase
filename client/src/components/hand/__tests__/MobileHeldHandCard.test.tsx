@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import type { MobileHandGesture } from "../../../stores/uiStore.ts";
+import { useUiStore, type MobileHandGesture } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
@@ -75,6 +75,17 @@ describe("MobileHeldHandCard", () => {
     expect(layer()).toBe("");
     rerender(<MobileHeldHandCard gesture={returning} object={object} />);
     expect(layer()).toBe(String(GAME_Z.handReturn));
+  });
+
+  it("holds no settlement claim for a held card that stops being drawn", () => {
+    const claims = () => useUiStore.getState().cardCarrySettleOwners.size;
+    for (const next of [null, { ...gesture, phase: "preview" as const }]) {
+      const { rerender, unmount } = render(<MobileHeldHandCard gesture={gesture} object={object} />);
+      rerender(<MobileHeldHandCard gesture={next} object={object} />);
+      // A claim left behind suppresses the next card's inspection.
+      expect(claims()).toBe(0);
+      unmount();
+    }
   });
 
   it("keeps the rose edge whole, with no fade, while an unoffered card is merely held above the line", () => {
