@@ -116,7 +116,10 @@ describe("GameLogPanel", () => {
     act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(2, "Unread event")] }));
 
     expect(log.scrollTop).toBe(24);
-    expect(screen.getByRole("button", { name: "Jump to latest (1)" })).toBeInTheDocument();
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    // A sibling of the scrollport can take all its height on a short phone.
+    expect(log.parentElement).toHaveClass("overflow-y-auto");
+    expect(log.parentElement).toContainElement(jump);
     expect(requestFrame).toHaveBeenCalledOnce();
   });
 
