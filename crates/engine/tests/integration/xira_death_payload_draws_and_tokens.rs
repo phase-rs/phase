@@ -19,6 +19,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -358,13 +359,16 @@ fn xira_stripped_egg_death_triggers_nothing() {
                     })
                     .expect("pay black for the phyrexian shard");
             }
-            WaitingFor::RemoveCountersChoice { .. } => {
+            WaitingFor::RemoveCountersChoice { available, .. } => {
                 runner
                     .act(GameAction::ChooseCountersToRemove {
-                        selections: vec![engine::types::game_state::CounterRemoveChoice {
-                            counter_type: CounterType::Generic("egg".to_string()),
-                            count: 1,
-                        }],
+                        response: CounterRemovalResponse::Remove(vec![
+                            engine::types::game_state::CounterCostChoice {
+                                object_id: available[0].object_id,
+                                counter_type: CounterType::Generic("egg".to_string()),
+                                count: 1,
+                            },
+                        ]),
                     })
                     .expect("remove the egg counter");
             }

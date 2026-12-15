@@ -6,6 +6,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
+use engine::types::game_state::CounterRemovalResponse;
 use std::collections::BTreeMap;
 
 use crate::support::shared_card_db;
@@ -23,7 +24,7 @@ use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::counter::CounterType;
 use engine::types::events::{BoundActivationCost, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, CounterRemoveChoice, PayCostKind, PersistedGameState,
+    CastPaymentMode, CounterCostChoice, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, ShardChoice, ShardOptions, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -1949,22 +1950,23 @@ fn resolve_hex_removing_one(
         pass(runner);
     }
     let WaitingFor::RemoveCountersChoice {
-        source_id,
+        available,
         max_total,
         ..
     } = runner.state().waiting_for.clone()
     else {
         unreachable!()
     };
-    assert_eq!(source_id, chosen, "the declared target");
+    assert!(available.iter().all(|row| row.object_id == chosen));
     assert_eq!(max_total, Some(1), "up to X = 1 counter");
     act(
         runner,
         GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: chosen,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
-            }],
+            }]),
         },
     );
     let mut guard = 0;

@@ -74,7 +74,7 @@ pub fn resolve(
             continuation.target_choice_timing = TargetChoiceTiming::Resolution;
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: Default::default(),
                 player: controller,
                 cards: tied,
@@ -83,7 +83,7 @@ pub fn resolve(
                 constraint: None,
                 source_id,
                 reciprocal_role: None,
-            };
+            });
             Ok(())
         }
     }
@@ -112,7 +112,8 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
             Some((obj_id, obj.toughness.unwrap_or(0)))
         })
         .collect();
-    let Some(min_toughness) = creatures.iter().map(|(_, t)| *t).min() else {
+    let Some(min_toughness) = crate::game::extremum::least(creatures.iter().map(|(_, t)| *t))
+    else {
         return Vec::new();
     };
     creatures

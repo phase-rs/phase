@@ -1,5 +1,5 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { memo, useMemo, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PTColor } from "../../viewmodel/cardProps";
@@ -23,6 +23,8 @@ import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./c
 interface ArtCropCardProps {
   objectId: number;
   foilHidden?: boolean;
+  /** Drawn over the art and name bar and under the card's badges; the card is its own layer, so nothing outside it can sit between. */
+  overlay?: ReactNode;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -31,7 +33,7 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, overlay }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -123,6 +125,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
         <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
           <div className="w-full h-full rounded-[4.5px] bg-[#222] animate-pulse" />
         </div>
+        {/* The overlay says what the permanent is doing, which does not wait for its art. */}
+        {overlay}
       </div>
     );
   }
@@ -191,7 +195,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
           </div>
 
           {/* 4. ART AREA */}
-          <div className="flex-1 w-full px-[2px] pb-[2px] flex flex-col relative z-0">
+          <div className="flex-1 w-full px-[2px] pb-[2px] flex flex-col relative">
             <div className="w-full h-full relative rounded-[1.5px] overflow-hidden border border-black/80 shadow-[inset_0_1px_3px_rgba(0,0,0,0.6)] bg-black">
               {/* Issue #6156: a token with no official paper printing (Kibo,
                   Uktabi Prince's Banana) resolves to a null src, as does any
@@ -264,6 +268,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
           </div>
         </div>
       </div>
+
+      {overlay}
 
       {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
       {obj.class_level != null && (

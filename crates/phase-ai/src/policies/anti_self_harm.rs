@@ -4740,7 +4740,7 @@ mod tests {
             counter_type: Some(CounterType::Plus1Plus1),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::Any,
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         };
         assert_eq!(effect_polarity(&effect), EffectPolarity::Harmful);
     }
@@ -4751,7 +4751,7 @@ mod tests {
             counter_type: Some(CounterType::Minus1Minus1),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::Any,
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         };
         assert_eq!(effect_polarity(&effect), EffectPolarity::Beneficial);
     }
@@ -6380,7 +6380,6 @@ mod tests {
         source_object.materialize_base_trigger_definitions();
         let mut events = Vec::new();
         engine::game::turns::auto_advance(&mut state, &mut events);
-        engine::game::apply_as_current(&mut state, GameAction::PassPriority).unwrap();
 
         let WaitingFor::TriggerTargetSelection {
             target_slots,

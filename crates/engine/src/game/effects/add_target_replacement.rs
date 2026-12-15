@@ -470,6 +470,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
@@ -827,7 +828,7 @@ pub fn resolve(
                             *scope = DamageTargetPlayerScope::Specific(player);
                         }
                     }
-                    state.pending_damage_replacements.push(replacement);
+                    state.append_shield(replacement);
                     attached += 1;
                 }
             }

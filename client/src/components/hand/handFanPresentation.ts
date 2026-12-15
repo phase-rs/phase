@@ -1,6 +1,41 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 
+import { GAME_Z } from "../../constants/ui.ts";
+import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+
+export function useFanCardLayer(
+  { phase, refusing }: Pick<CardGestureBindings, "phase" | "refusing">,
+  { position, slimBar, expanded, active = false, instantHover = false }: {
+    position: number;
+    slimBar: boolean;
+    expanded: boolean;
+    active?: boolean;
+    instantHover?: boolean;
+  },
+) {
+  const [hovered, setHovered] = useState(false);
+  // A single writer owns z-index. Motion's hover and drag variants animate
+  // pose only; their priorities must not override the gesture's paint layer.
+  const resting = Math.min(
+    position + (slimBar && expanded ? GAME_Z.handLifted : 0),
+    GAME_Z.handReturn - 1,
+  );
+  // Once let go the card is on its way, into play or home: neither paints over the slim bar.
+  const letGo = refusing || phase === "Cancelled" || phase === "Releasing";
+  const lifted = active || (instantHover && hovered);
+  const gestureLayer = slimBar ? (letGo ? GAME_Z.handReturn : GAME_Z.handDrag) : 9999;
+
+  return {
+    zIndex: phase === "Idle" ? (lifted ? GAME_Z.handActive : resting) : gestureLayer,
+    // Tracked in every layout, so a hover that ends while the slim bar is up
+    // does not come back when the layout changes.
+    hoverHandlers: {
+      onHoverStart: () => setHovered(true),
+      onHoverEnd: () => setHovered(false),
+    },
+  };
+}
 
 /** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
  *  desktop, where `--hand-fan-width-budget` is the viewport minus the corner

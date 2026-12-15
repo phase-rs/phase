@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Distribua as repetições entre os alvos:",
+    "allocationTitleDefender": "Distribua as declarações de ataque do atalho entre os defensores:",
     "allocationAria": "Repetições para {{subject}}",
     "allocationDecreaseAria": "Diminuir as repetições para {{subject}}",
     "allocationIncreaseAria": "Aumentar as repetições para {{subject}}",
@@ -239,6 +240,8 @@
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "pass": "Passar turno",
     "stopPassing": "Parar de passar",
+    "passHint": "Passar prioridade",
+    "spaceKey": "Espaço",
     "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
     "autoPassing": "Passando Automaticamente até a Etapa Final...",
     "resolvingStack": "Resolvendo a Pilha..."
@@ -617,10 +620,6 @@
     "pendingCheaper": "A próxima mágica custa {{amount}} a menos",
     "companion": "Companheiro",
     "unboundedTooltip": "{{resource}} ilimitado (∞)",
-    "unboundedConditionalTooltip": "{{resource}} ilimitado (∞) — colapso pendente; isto pode continuar ilimitado",
-    "unboundedConditionalYouTooltip": "{{resource}} ilimitado (∞) — colapso pendente; isto pode continuar ilimitado e, caso contrário, você indicará a quantidade",
-    "unboundedMixedTooltip": "{{resource}} ilimitado (∞) — parte deste grupo tem um colapso pendente; parte continua ilimitada",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} de um ciclo detectado, com um máximo de {{bound}} repetições",
     "unboundedManaPoolMarker": "Mana ilimitada (∞)",
@@ -686,6 +685,11 @@
     "signatureSpell": "Magia assinatura",
     "signatureSpellTitle": "Magia assinatura: {{name}}",
     "signatureSpellTitleTax": "Magia assinatura: {{name}} (Taxa: +{{tax}})",
+    "releaseToCast": "Solte para conjurar",
+    "cannotCastNow": "Não é possível conjurar agora",
+    "dragUpToCast": "Arraste para cima para conjurar",
+    "withCommanderTax": "com taxa de comandante",
+    "withCommandTax": "com taxa de comando",
     "castSignatureSpell": "Conjure {{name}} — clique duas vezes ou arraste para jogar",
     "castSignatureSpellTax": "Conjure {{name}} (Taxa: +{{tax}}) — clique duas vezes ou arraste para jogar",
     "tax": "Taxa: +{{tax}}",
@@ -753,15 +757,6 @@
     "resourceMana": "mana",
     "resourceCounters": "marcadores",
     "resourceSpeed": "velocidade",
-    "loopCollapseTitleTokens": "Escolha quantas fichas criar",
-    "loopCollapseTitleCounters": "Escolha quantas vezes adicionar marcadores",
-    "loopCollapseTitleLife": "Escolha quantas vezes ganhar vida",
-    "loopCollapseTitleMixed": "Escolha quantas vezes repetir o ciclo",
-    "loopCollapseAmountTokens_one": "Criar {{count}} ficha",
-    "loopCollapseAmountTokens_other": "Criar {{count}} fichas",
-    "loopCollapseAmountCounters": "Adicionar marcadores {{value}}×",
-    "loopCollapseAmountLife": "Ganhar vida {{value}}×",
-    "loopCollapseAmountMixed": "Repetir o ciclo {{value}}×",
     "manualMana": "Manual",
     "manualManaTooltip": "Mana manual — apenas esta partida. Vire suas próprias terras e mana para pagar.",
     "spendHint": "Clique no seu mana para gastá-lo neste custo",
@@ -2826,9 +2821,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Remover marcadores",
+    "remaining": "Restantes: {{remaining}}",
+    "decline": "Recusar",
+    "removeLabel": "Remover"
   },
   "coinFlip": {
     "keep": {
@@ -2928,6 +2924,7 @@
     "close": "Fechar sobreposição da decisão da IA"
   },
   "status": {
+    "chooseAttackers": "Escolha atacantes",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

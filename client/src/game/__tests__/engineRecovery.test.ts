@@ -456,13 +456,13 @@ describe("recovery gate", () => {
     expect(useGameStore.getState().gameState?.turn_number).toBe(5);
   });
 
-  it("resumes the saved game's automation even when a live choice freezes preferences", async () => {
+  it("installs preferences and resumes the saved game's automation while a shortcut offer is open", async () => {
     const trusted = buildGameState({ waiting_for: PRIORITY, turn_number: 3 });
     save("frozen", trusted);
     usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
     const frozenLegal = {
       ...LEGAL,
-      viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen: true } },
+      viewerInteraction: { waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" } },
     } as unknown as LegalActionsResult;
     const resume = vi.fn(async () => ({
       snapshot: { state: trusted, legalResult: frozenLegal, seq: nextSnapshotSeq() },
@@ -476,8 +476,10 @@ describe("recovery gate", () => {
 
     await expect(attemptStateRehydrate()).resolves.toBe(true);
 
-    // No preference action is sent into a frozen prompt, but the resume runs.
-    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(adapter.submitAction).toHaveBeenCalledWith(
+      { type: "SetPriorityPassingMode", data: { mode: "SkipLowUseWindows" } },
+      expect.anything(),
+    );
     expect(resume).toHaveBeenCalledOnce();
   });
 
