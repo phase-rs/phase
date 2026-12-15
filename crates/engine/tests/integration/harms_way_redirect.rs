@@ -3617,6 +3617,44 @@ mod finite_allocation {
         prevention_done(&r, &events, source, &[(Player(P0), 1)]);
     }
 
+    // CR 608.2f + CR 614.9 + CR 616.1f. P1 redirects A's and C's points
+    // before Torbran applies. Under CR 700.1 + CR 614.5, Staticaster now deals
+    // three to B in one event, so Torbran adds two only once.
+    #[test]
+    fn torbran_adds_once_to_original_and_redirected_staticaster_damage() {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let torbran = card(&mut s, P0, "Torbran, Thane of Red Fell", Zone::Battlefield);
+        let ids = [(); 3].map(|_| card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield));
+        let [a, b, c] = ids;
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        activate(&mut r, source, a);
+        protect(&mut r, way, Object(b), source);
+
+        let mut events = paused(&mut r, source, &ids, &[2]);
+        for id in ids {
+            static_operation(r.state(), P1, torbran, id);
+        }
+        let index = redirect(r.state(), Object(b));
+        events.extend(order(&mut r, index));
+        r = reload_redirect(&r);
+        original_rows(r.state(), Object(b), source, &ids, 1);
+        assert_eq!(budgets(r.state()), [2]);
+        events.extend(allocate(&mut r, Object(b), |row| {
+            u32::from(row.recipient == Object(a) || row.recipient == Object(c))
+        }));
+
+        // CR 120.3e + CR 704.5g. Five damage leaves the 6/6 alive.
+        settled(&r, &events, source, &[(Object(b), 5)]);
+        prevention_done(&r, &events, source, &[]);
+        assert_eq!([r.life(P0), r.life(P1)], [20, 20]);
+        assert_eq!(ids.map(|id| damage_marked(&r, id)), [0, 5, 0]);
+        for id in ids {
+            assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+        }
+    }
+
     // CR 614.3 + CR 614.4 + CR 614.9. No allocation when the whole wave fits.
     #[test]
     fn forced_allocations_spend_only_the_positive_damage() {

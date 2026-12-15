@@ -428,6 +428,244 @@ fn oracle_text_joined_damage_shares_reflect_damage_across_fanout() {
     assert_eq!(later.damage_marked(same_name), 1);
 }
 
+mod reflect_damage {
+    use super::*;
+    use engine::types::ability::TargetRef::{Object, Player};
+    use engine::types::game_state::{CastPaymentMode, PersistedGameState, ReplacementChoiceKind};
+
+    fn board() -> (GameScenario, ObjectId, [ObjectId; 2]) {
+        let db = shared_card_db().expect("printed card fixture");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears =
+            [(); 2].map(|()| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+        let reflect = scenario.add_real_card(P1, "Reflect Damage", Zone::Hand, db);
+        let mut mana = red_mana(4);
+        mana.push(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
+        scenario.with_mana_pool(P1, mana);
+        (scenario, reflect, bears)
+    }
+
+    // CR 609.7a + CR 117.4. Choose the permanent or stack spell on resolution,
+    // then pass explicitly so the scenario driver cannot answer a damage choice.
+    fn reflect(runner: &mut GameRunner, spell: ObjectId, source: ObjectId) -> Vec<GameEvent> {
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.act(GameAction::PassPriority).unwrap();
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+        let cast = runner.cast(spell).resolve();
+        assert!(matches!(cast.final_waiting_for(),
+            WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
+        ));
+        runner
+            .act(GameAction::ChooseDamageSource { source })
+            .unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().stack.len(), 1);
+        let mut events = Vec::new();
+        for player in [P0, P1] {
+            assert_eq!(runner.state().waiting_for, WaitingFor::Priority { player });
+            events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+        }
+        events
+    }
+
+    // CR 120.4b + CR 615.13 + CR 117.3b. Check the prevention event
+    // independently of the life change and require completed resolution.
+    fn finish_and_assert(
+        mut runner: GameRunner,
+        mut events: Vec<GameEvent>,
+        source: ObjectId,
+        bears: [ObjectId; 2],
+        life: i32,
+        prevented: u32,
+    ) {
+        // CR 616.1f. A remaining mandatory redirect may already have run.
+        // Accept at most one confirmation, never a division or a second order.
+        if let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::DamageBatch | ReplacementChoiceKind::Order,
+            candidate_count: 1,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        {
+            assert_eq!(candidates.len(), 1);
+            let redirect = &candidates[0];
+            if let Some(op) = &redirect.damage {
+                assert_eq!(op.destination, Some(Player(P0)));
+                assert_eq!(op.rows.len(), 2);
+            } else {
+                assert_eq!(redirect.description, "One-shot damage replacement");
+            }
+            events.extend(
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .unwrap()
+                    .events,
+            );
+        }
+        assert_eq!(runner.life(P0), life);
+        let prevention: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    source_id,
+                    target,
+                    amount,
+                } => Some((*source_id, target.clone(), *amount)),
+                _ => None,
+            })
+            .collect();
+        if prevented == 0 {
+            assert!(prevention.is_empty(), "{prevention:?}");
+        } else {
+            assert_eq!(prevention, [(source, Player(P0), prevented)]);
+        }
+        let state = runner.state();
+        for bear in bears {
+            assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&bear].damage_marked, 0);
+        }
+        assert!(state.stack.is_empty());
+        assert!(state.resolution_stack.is_empty());
+        assert!(state.pending_replacement.is_none());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+
+    fn staticaster(mut scenario: GameScenario, target: ObjectId) -> (GameRunner, ObjectId) {
+        let source = scenario.add_real_card(
+            P0,
+            "Izzet Staticaster",
+            Zone::Battlefield,
+            shared_card_db().unwrap(),
+        );
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![Object(target)],
+            })
+            .unwrap();
+        (runner, source)
+    }
+
+    // CR 616.1 + CR 616.1f + CR 615.10. P1 can double either Bear's hit
+    // before redirecting. Gisela rounds up once on the resulting 2, 3 or 4.
+    #[test]
+    fn gisela_rounds_once_after_each_order_of_staticaster_damage() {
+        for (doubles, life, prevented) in [(0, 19, 1), (1, 19, 2), (2, 18, 2)] {
+            let (mut scenario, spell, bears) = board();
+            let gisela = scenario.add_real_card(
+                P0,
+                "Gisela, Blade of Goldnight",
+                Zone::Battlefield,
+                shared_card_db().unwrap(),
+            );
+            let (mut runner, source) = staticaster(scenario, bears[0]);
+            let mut events = reflect(&mut runner, spell, source);
+            for (i, bear) in bears.into_iter().enumerate() {
+                assert_eq!(runner.life(P0), 20);
+                let prompt = runner.state().waiting_for.clone();
+                let saved =
+                    serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+                        .unwrap();
+                let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
+                runner = GameRunner::from_state(restored.into_game_state().unwrap());
+                assert_eq!(runner.state().waiting_for, prompt);
+                let WaitingFor::ReplacementChoice {
+                    player: P1,
+                    kind: ReplacementChoiceKind::DamageBatch,
+                    candidate_count,
+                    candidates,
+                    ..
+                } = &runner.state().waiting_for
+                else {
+                    panic!("expected P1 to order Gisela and Reflect Damage, got {prompt:?}");
+                };
+                assert_eq!(*candidate_count, 3 - i);
+                assert_eq!(candidates.len(), *candidate_count);
+                let redirect = candidates
+                    .iter()
+                    .position(|candidate| {
+                        candidate
+                            .damage
+                            .as_ref()
+                            .is_some_and(|op| op.destination == Some(Player(P0)))
+                    })
+                    .expect("one whole redirect to Staticaster's controller");
+                let rows = &candidates[redirect].damage.as_ref().unwrap().rows;
+                assert_eq!(rows.len(), 2);
+                let mut index = redirect;
+                for (j, id) in bears.into_iter().enumerate() {
+                    let row = rows.iter().find(|row| row.recipient == Object(id)).unwrap();
+                    assert_eq!(row.source, Some(source));
+                    assert_eq!(row.incoming, if j < i { 2 } else { 1 });
+                    if j < i {
+                        continue;
+                    }
+                    let double = candidates.iter().position(|candidate| {
+                        candidate.source_id == gisela && candidate.damage.as_ref().is_some_and(|op| {
+                            matches!(op.rows.as_slice(), [hit] if hit.occurrence == row.occurrence)
+                        })
+                    }).expect("each undoubled Bear must have its own Gisela option");
+                    if i < doubles && id == bear {
+                        index = double;
+                    }
+                }
+                events.extend(
+                    runner
+                        .act(GameAction::ChooseReplacement { index })
+                        .unwrap()
+                        .events,
+                );
+                if index == redirect {
+                    break;
+                }
+            }
+            finish_and_assert(runner, events, source, bears, life, prevented);
+        }
+    }
+
+    // CR 614.9 + CR 615.10. A forced whole redirect brings both points
+    // to P0. Armor prevents one point from that source, once.
+    #[test]
+    fn forced_staticaster_redirect_with_and_without_urzas_armor() {
+        for (armor, life, prevented) in [(None, 18, 0), (Some("Urza's Armor"), 19, 1)] {
+            let (mut scenario, spell, bears) = board();
+            if let Some(name) = armor {
+                scenario.add_real_card(P0, name, Zone::Battlefield, shared_card_db().unwrap());
+            }
+            let (mut runner, source) = staticaster(scenario, bears[0]);
+            let events = reflect(&mut runner, spell, source);
+            finish_and_assert(runner, events, source, bears, life, prevented);
+        }
+    }
+
+    // CR 700.1 + CR 616.2 + CR 614.1a. Neither two-point hit qualifies
+    // until both reach P0. Setting four to three prevents no damage.
+    #[test]
+    fn divine_presence_checks_the_combined_pyroclasm_damage() {
+        let (mut scenario, spell, bears) = board();
+        let db = shared_card_db().unwrap();
+        scenario.add_real_card(P0, "Divine Presence", Zone::Battlefield, db);
+        let pyroclasm = scenario.add_real_card(P0, "Pyroclasm", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(2));
+        let mut runner = scenario.build();
+        runner.cast(pyroclasm).commit();
+        let events = reflect(&mut runner, spell, pyroclasm);
+        finish_and_assert(runner, events, pyroclasm, bears, 17, 0);
+    }
+}
+
 #[test]
 fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
     let mut scenario = GameScenario::new();

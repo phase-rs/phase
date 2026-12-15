@@ -4369,12 +4369,16 @@ fn damage_instruction_schedule(
     } else {
         DamagePauseObservers::None
     };
-    (pause_observers == DamagePauseObservers::All || replacement::damage_may_split(state))
-        .then_some(DamageBatchSchedule {
-            origin: DamageBatchOrigin::IndividualDamageInstruction,
-            pause_observers,
-            ..DamageBatchSchedule::default()
-        })
+    // CR 614.9 + CR 616.2: whole redirects can bring multiple hits
+    // together before an amount-dependent replacement becomes applicable.
+    (pause_observers == DamagePauseObservers::All
+        || replacement::damage_may_split(state)
+        || (!legacy_damage_portion(ability) && replacement::damage_may_require_allocation(state)))
+    .then_some(DamageBatchSchedule {
+        origin: DamageBatchOrigin::IndividualDamageInstruction,
+        pause_observers,
+        ..DamageBatchSchedule::default()
+    })
 }
 
 fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
