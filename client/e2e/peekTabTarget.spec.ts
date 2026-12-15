@@ -691,6 +691,15 @@ for (const height of [375, 498]) {
 
 test.describe("short stacked log resize", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+  test("square Restore keeps a 44px touch area below the default root size", async ({ page }) => {
+    await load(page, discard(2));
+    await page.getByLabel(PEEK).tap();
+    await page.addStyleTag({ content: "html { font-size: 14px }" });
+    await expect.poll(async () => (await probe(page, RESTORE)).reach.w).toBeGreaterThanOrEqual(43.5);
+    expect((await probe(page, RESTORE)).tall).toBeGreaterThanOrEqual(43);
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+  });
   test("Restore stays reachable across the log slot threshold", async ({ page }) => {
     await load(page, discard(2));
     await page.getByLabel(PEEK).tap();
@@ -700,6 +709,9 @@ test.describe("short stacked log resize", () => {
       await expect.poll(async () => (await probe(page, RESTORE)).tall).toBeGreaterThanOrEqual(43);
       const tab = await probe(page, RESTORE);
       expect(tab.reach.w).toBeGreaterThanOrEqual(43);
+      const logTop = (await log.boundingBox())!.y;
+      if (height >= 212) expect(tab.drawn.top).toBeGreaterThanOrEqual(logTop);
+      else expect(tab.drawn.bottom).toBeLessThanOrEqual(logTop);
       expect(tab.stolen).toEqual([]);
     }
     await page.getByLabel(RESTORE).tap();
@@ -719,6 +731,9 @@ test.describe("mulligan Restore beside Game Menu", () => {
     await load(page, { ...discard(2), save: JSON.stringify(save), open: async (p) => {
       await expect(p.getByRole("button", { name: "Keep Hand" })).toBeVisible();
     } });
+    const open = await probe(page, PEEK);
+    expect(open.area.right).toBeLessThanOrEqual(812);
+    expect(open.reach.w).toBeGreaterThanOrEqual(43.5);
     await page.getByLabel(PEEK).tap();
     await openLog(page);
     await page.addStyleTag({ content: "html { font-size: 40px }" });
