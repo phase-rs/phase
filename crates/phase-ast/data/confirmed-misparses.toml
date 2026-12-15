@@ -1438,8 +1438,6 @@ face = [
   { key = "nightshade seer", class = "dropped_qualifier", clauses = ["Reveal any number of black cards in your hand."] },
   { key = "nightsky mimic", class = "dropped_qualifier", clauses = ["Whenever you cast a spell that's both white and black, this creature has base power and toughness 4/4 until end of turn and gains flying until end of turn."] },
   { key = "nihiloor", class = "target_wrong", clauses = ["When you do, gain control of target creature that player controls with power less than or equal to the tapped creature's power for as long as you control Nihiloor.", "Whenever you attack with a creature an opponent owns, you gain 2 life and that player loses 2 life."] },
-  { key = "niko aris", class = "wrong_object", clauses = ["When Niko Aris enters, create X Shard tokens.", "[−1]: Create a Shard token."] },
-  { key = "niko, light of hope", class = "wrong_object", clauses = ["When Niko enters, create two Shard tokens."] },
   { key = "nim deathmantle", class = "missing_effect", clauses = ["Equipped creature gets +2/+2, has intimidate, and is a black Zombie."] },
   { key = "nimbleclaw adept", class = "wrong_count", clauses = ["Bigby's Hand — {T}: Untap two other target permanents."] },
   { key = "ninja's blades", class = "wrong_object", clauses = ["That player loses life equal to the discarded card's mana value.\""] },
