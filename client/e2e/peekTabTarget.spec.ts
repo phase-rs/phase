@@ -740,6 +740,29 @@ test.describe("short stacked log resize", () => {
     await expect(log).toBeVisible();
   });
 
+  test("a narrow safe row keeps Diagnostics, Un-actions and Restore independent", async ({ page }) => {
+    await load(page, withGesture(discard(2)));
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 21, left: 44, right: 44 } });
+    await page.setViewportSize({ width: 320, height: 254 });
+    const diagnostics = log.getByRole("button", { name: "Diagnostics", exact: true });
+    await diagnostics.tap();
+    await expect(diagnostics).toHaveAttribute("aria-pressed", "true");
+    await launcherOf(page).tap();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    const tab = await probe(page, RESTORE);
+    expect(tab.reach.left).toBeGreaterThanOrEqual(44);
+    expect(tab.reach.right).toBeLessThanOrEqual(276);
+    expect(tab.reach.w).toBeGreaterThanOrEqual(44);
+    expect(tab.tall).toBeGreaterThanOrEqual(44);
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+  });
+
   test("Restore stays reachable across the log slot threshold", async ({ page }) => {
     await load(page, discard(2));
     await page.getByLabel(PEEK).tap();
@@ -1702,14 +1725,14 @@ async function openLog(page: Page) {
 
 // With the log open the board is the top half of a short screen, and a grouped pile's count sits in
 // its outer column.
-for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0]] as const) {
+for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0], [568, 254, 0]] as const) {
   test.describe(`coarse ${width}x${height} land pile under a moved-aside dialog, game log open, side inset ${side}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
     test("a touch on the pile's count expands it, and the dialog stays moved aside", async ({ page, context }) => {
       const panics = await load(page, width === 568 ? withGesture(abradeModes) : abradeModes);
       const cdp = await context.newCDPSession(page);
-      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: side ? 21 : 0 } });
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: height === 254 ? 22 : side ? 21 : 0 } });
       await page.getByLabel(PEEK).tap();
       await openLog(page);
       const tab = await probe(page, RESTORE);
@@ -1733,7 +1756,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
-  for (const inset of [0, 21]) test(`Jump to latest reveals an arriving play hidden by expanded Filters, bottom inset ${inset}`, async ({ page }) => {
+  for (const [height, inset] of [[320, 0], [254, 21], [160, 34], [120, 21]] as const) test(`Jump to latest reveals an arriving play hidden by expanded Filters at 568x${height}, bottom inset ${inset}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const state = JSON.parse(abradeModes.save);
     // Seed a populated Timeline in the inset case. The next play arrives
@@ -1789,7 +1812,7 @@ test.describe("log filter space", () => {
     const jump = log.getByRole("button", { name: "Jump to latest (1)" });
     if (inset) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: inset, right: 59 } });
-      await page.setViewportSize({ width: 568, height: 254 });
+      await page.setViewportSize({ width: 568, height });
       await expect.poll(async () => {
         const box = (await jump.boundingBox())!;
         return box.x + box.width;
@@ -1800,8 +1823,9 @@ test.describe("log filter space", () => {
     await expect(play.last()).toBeInViewport({ ratio: 0.9 });
     const row = (await play.last().boundingBox())!;
     expect(row.y + row.height).toBeLessThanOrEqual(page.viewportSize()!.height - inset);
+    if (height < 254) expect(row.x).toBeGreaterThanOrEqual(56);
     await expect(jump).toHaveCount(0);
-    if (inset) {
+    if (height === 254) {
       const timeline = log.getByRole("button", { name: "Timeline", exact: true });
       await expect(timeline).toBeInViewport({ ratio: 1 });
       const tab = (await timeline.boundingBox())!;
@@ -1811,9 +1835,14 @@ test.describe("log filter space", () => {
         const r = button.getBoundingClientRect();
         return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
       })).toBe(true);
+    }
+    if (inset) {
       await play.first().evaluate((entry) => { entry.parentElement!.scrollTop = 0; });
       await expect(play.first()).toBeInViewport({ ratio: 0.9 });
+      // The full hand is needed for another play on the shortest boards.
+      if (height < 254) await page.setViewportSize({ width: 568, height: 254 });
       await lift(313);
+      if (height < 254) await page.setViewportSize({ width: 568, height });
       await expect(play).toHaveCount(4);
       await expect(jump).toBeInViewport({ ratio: 1 });
       await jump.tap();

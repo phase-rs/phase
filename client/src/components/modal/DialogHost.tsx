@@ -267,22 +267,39 @@ export function PeekRestoreTab({
   useLayoutEffect(() => {
     if (!stacked || !logOpen) return;
     const panel = document.querySelector<HTMLElement>("[data-game-log-panel]");
-    if (!panel) return;
+    const header = panel?.querySelector<HTMLElement>("[data-log-header]");
+    if (!panel || !header) return;
     // The short log needs 61px for its header and 44px for the view row.
     // The content box excludes both the top border and bottom safe padding.
-    const observer = new ResizeObserver(([entry]) => setRoomInLog(entry.contentRect.height >= 105));
+    // The header's content width already excludes the launcher and safe
+    // edges. Leave three 44px views, two gaps, Jump and the Restore slot.
+    let height = 0;
+    let width = 0;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === panel) height = entry.contentRect.height;
+        else width = entry.contentRect.width;
+      }
+      setRoomInLog(height >= 105 && (height >= 159 || width >= 244));
+    });
     observer.observe(panel);
+    observer.observe(header);
     return () => observer.disconnect();
   }, [logOpen, stacked]);
   const square = logOpen && stacked ? roomInLog : direction === "bottom";
+  // On a very short board the land pile occupies the left edge directly
+  // below Game Menu. Keep the fallback beside the menu, above that pile.
+  const besideMenu = logOpen && stacked && !square;
   const positionClass =
-    !square
-      ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
-      : `left-3 pointer-coarse:left-[max(12px,0.75rem,env(safe-area-inset-left,0px)_+_12px)] top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
+    besideMenu
+      ? "pointer-events-auto left-[calc(max(50px,3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] pointer-coarse:before:content-[''] [body:has([data-peek-yields])_&]:invisible"
+      : !square
+        ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
+        : `left-3 pointer-coarse:left-[max(12px,0.75rem,env(safe-area-inset-left,0px)_+_12px)] top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
 
-  const tab = (
+  return (
     <motion.button
       type="button"
       data-peek-restore=""
@@ -322,15 +339,6 @@ export function PeekRestoreTab({
         />
       </svg>
     </motion.button>
-  );
-  // Both DialogHost and MulliganPanel render outside the board column.
-  // Supply the space above the stacked log for the beside-menu fallback.
-  return (
-    <div className={logOpen && !square
-      ? `pointer-events-none fixed inset-x-0 top-0 ${GAME_Z_LAYER.floatingOverlay} [container:restore-board/size] h-[calc(50dvh_-_env(safe-area-inset-top,0px)_-_var(--game-top-overlay-offset,0px))] lg:contents`
-      : "contents"}>
-      {tab}
-    </div>
   );
 }
 
