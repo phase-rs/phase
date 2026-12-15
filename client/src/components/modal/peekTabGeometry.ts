@@ -68,6 +68,8 @@ export const PEEK_SQUARE_LOG_OPEN = [
   "max-lg:[body:has([data-log-open])_&]:left-auto",
   "max-lg:[body:has([data-log-open])_&]:right-[calc(12px_+_env(safe-area-inset-right,0px))]",
   "max-lg:[body:has([data-log-open])_&]:top-[calc(100dvh_-_min(50dvh,28rem)_+_90px)]",
+  // The short log omits the 6px padding above and below the view buttons.
+  "max-lg:[body:has([data-log-open])_&]:[@media(max-height:380px)]:top-[calc(100dvh_-_min(50dvh,28rem)_+_84px)]",
 ].join(" ");
 /** Keep the log controls on the same spacing scale as Restore. The moved-aside
  * dialog still paints its top 64px at the foot of the viewport (DialogHost). */

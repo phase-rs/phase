@@ -264,7 +264,7 @@ export function GameLogPanel() {
             </div>
           </div>
 
-          <div role="group" className={`flex gap-1 border-b border-gray-800 px-3 py-1.5 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
+          <div role="group" className={`flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
             {VIEWS.map((candidate) => (
               <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
             ))}
@@ -272,7 +272,9 @@ export function GameLogPanel() {
           </div>
           {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
-          <div className="overflow-y-auto border-b border-gray-800 px-3 py-2">
+          {/* Keep the collapsed button whole. When expanded, let the form scroll
+              independently and leave room for matching events below it. */}
+          <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "overflow-y-auto max-h-[45%]" : "shrink-0"}`}>
             <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
             {filtersOpen && (
               <div className="space-y-2 pt-2">
