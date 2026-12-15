@@ -420,6 +420,18 @@ describe("useCardGesture", () => {
     expect(commitPlay).toHaveBeenCalledOnce();
   });
 
+  it("lets a compatibility mouse click through beside a held finger", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+  });
+
   it("owns a mouse pan after cancelling a finger press on the same card", () => {
     const { result, commitPlay } = setup();
     const offset = pan({ x: 0, y: -90 });
