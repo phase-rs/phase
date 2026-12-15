@@ -792,6 +792,38 @@ test.describe("desktop fan hit areas", () => {
     expect(face).toBe(String(shown[6]));
   });
 
+  test("the middle hold patch leaves the tilted neighbour's exposed strip reachable", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 1024 });
+    await loadHand(page, 2, Array<string>(9).fill("counterspell"));
+    const shown = await shownHand(page);
+    const middle = page.locator(`[data-hand-card][data-object-id="${shown[4]}"]`);
+    const box = await restingBox(page, shown[4]);
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    const x = box.x + box.width * 0.2;
+    const y = Math.ceil(box.y);
+    const points = await page.evaluate(({ x, y, bottom, neighbour }) => {
+      const owner = (px: number, py: number) => document.elementFromPoint(px, py)?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+      const samples = [];
+      for (let py = Math.floor(bottom) - 4; py > bottom - 24; py -= 4) {
+        let px = Math.ceil(x);
+        while (px < innerWidth && owner(px, py) !== neighbour) px++;
+        if (px < innerWidth && owner(px + 2, py) === neighbour) samples.push({ x: px + 2, y: py });
+      }
+      return { start: owner(x, y), samples };
+    }, { x, y, bottom: bar.y, neighbour: String(shown[5]) });
+    expect(points.start).toBe(String(shown[4]));
+    expect(points.samples.length).toBeGreaterThan(0);
+    await page.mouse.move(x, y);
+    await expect(middle.locator("..").locator("[data-hand-hold-patch]")).toHaveCount(1);
+    const lifted = await restingBox(page, shown[4]);
+    const exposed = points.samples.filter((p) => p.y > lifted.y + lifted.height + 1);
+    expect(exposed.length).toBeGreaterThan(0);
+    const hits = await page.evaluate((samples) => samples.map(({ x, y }) =>
+      document.elementFromPoint(x, y)?.closest("[data-hand-card]")?.getAttribute("data-object-id")
+    ), exposed);
+    expect(hits).toEqual(exposed.map(() => String(shown[5])));
+  });
+
   test("a straightened card holds its original strip and leaves the adjacent strip clickable", async ({ page }) => {
     await loadHand(page, 2, Array<string>(7).fill("counterspell"));
     const shown = await shownHand(page);
