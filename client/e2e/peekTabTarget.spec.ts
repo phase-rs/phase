@@ -516,6 +516,32 @@ const withGesture = (scene: Scene): Scene => {
 const gotcha = withGesture(named4);
 const launcherOf = (page: Page) => page.getByRole("button", { name: "Open Un-actions menu", exact: true });
 
+test.describe("square Restore with Un-actions and the open log", () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true });
+  for (const size of [16, 40]) test(`the launcher leaves the log controls clear at ${size}px`, async ({ page }) => {
+    await load(page, withGesture(aura));
+    await page.addStyleTag({ content: `html { font-size: ${size}px }` });
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    const launcher = launcherOf(page);
+    const button = (await launcher.boundingBox())!;
+    expect(button.y + button.height).toBeLessThanOrEqual((await log.boundingBox())!.y);
+    await launcher.tap();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.getByRole("button", { name: "Close Un-actions menu" }).tap();
+    for (const name of ["Details", "Timeline"]) {
+      const view = log.getByRole("button", { name, exact: true });
+      await view.tap();
+      await expect(view).toHaveAttribute("aria-pressed", "true");
+    }
+    await log.getByRole("button", { name: "Close game log" }).tap();
+    await expect(log).toHaveCount(0);
+    const restore = page.getByLabel(RESTORE);
+    await restore.tap();
+    await expect(restore).toHaveCount(0);
+  });
+});
+
 for (const { width, height, rootFont, log } of [
   { width: 640, height: 224, rootFont: 16, log: false },
   { width: 812, height: 300, rootFont: 20, log: true },
