@@ -647,40 +647,53 @@ impl ActionIds<'_> {
         reference_label(self.state, self.viewer, reference)
     }
 
+    /// CR 109.5 + CR 616.1: the controller of a static ability's host can
+    /// decide whether to prevent damage. Virtual and redacted sources have
+    /// no visible host to name.
+    fn damage_host(&self, id: ObjectId) -> Option<ObjectId> {
+        let object = self.state.objects.get(&id)?;
+        (id != ObjectId(0) && object.display_visible_to_viewer).then_some(id)
+    }
+
     /// Number otherwise identical objects once across the whole prompt,
-    /// so an origin, recipient or destination keeps its name in every option.
+    /// so a host, origin, recipient or destination keeps its name in every option.
     fn damage_names(&self) -> DeclarationNames<'_> {
         let mut objects = BTreeSet::new();
-        let mut include = |rows: &[DamageRow], destination: Option<&TargetRef>| {
-            if let Some(TargetRef::Object(id)) = destination {
-                objects.insert(*id);
-            }
-            for row in rows {
-                objects.extend(row.source);
-                objects.extend(row.via.iter().copied());
-                for target in [&row.origin, &row.recipient]
-                    .into_iter()
-                    .chain(&row.additional_origins)
-                {
-                    if let TargetRef::Object(id) = target {
-                        objects.insert(*id);
+        let mut include =
+            |host: Option<ObjectId>, rows: &[DamageRow], destination: Option<&TargetRef>| {
+                objects.extend(host);
+                if let Some(TargetRef::Object(id)) = destination {
+                    objects.insert(*id);
+                }
+                for row in rows {
+                    objects.extend(row.source);
+                    objects.extend(row.via.iter().copied());
+                    for target in [&row.origin, &row.recipient]
+                        .into_iter()
+                        .chain(&row.additional_origins)
+                    {
+                        if let TargetRef::Object(id) = target {
+                            objects.insert(*id);
+                        }
                     }
                 }
-            }
-        };
+            };
         match &self.state.waiting_for {
             WaitingFor::ReplacementChoice { candidates, .. } => {
-                for option in candidates
-                    .iter()
-                    .filter_map(|candidate| candidate.damage.as_deref())
-                {
-                    include(&option.rows, option.destination.as_ref());
+                for candidate in candidates {
+                    if let Some(option) = &candidate.damage {
+                        include(
+                            self.damage_host(candidate.source_id),
+                            &option.rows,
+                            option.destination.as_ref(),
+                        );
+                    }
                 }
             }
             WaitingFor::DistributeAmong {
                 scope: DistributionScope::DamageReplacement { rows, destination },
                 ..
-            } => include(rows, Some(destination)),
+            } => include(None, rows, Some(destination)),
             _ => {}
         }
         DeclarationNames::new(
@@ -693,12 +706,11 @@ impl ActionIds<'_> {
     /// CR 615.7 + CR 616.1: one shield can offer several operations.
     /// Keep the incoming sources and routes attached to the issued index.
     fn damage_option(
-        &self,
+        names: &DeclarationNames<'_>,
         rows: &[DamageRow],
         destination: Option<&TargetRef>,
         shares: Option<&[(TargetRef, u32)]>,
     ) -> String {
-        let names = self.damage_names();
         let object = |id| names.name(TargetRef::Object(id));
         let mut parts = Vec::new();
         for (index, row) in rows.iter().enumerate() {
@@ -1040,11 +1052,19 @@ impl IdNames for ActionIds<'_> {
                     return None;
                 };
                 let candidate = candidates.get(index()?)?;
-                let effect = sourced_text(&candidate.source_name, &candidate.description);
                 let Some(damage) = &candidate.damage else {
-                    return effect;
+                    return sourced_text(&candidate.source_name, &candidate.description);
                 };
-                let detail = self.damage_option(&damage.rows, damage.destination.as_ref(), None);
+                let names = self.damage_names();
+                let host = self
+                    .damage_host(candidate.source_id)
+                    .map(|id| names.name(TargetRef::Object(id)));
+                let effect = sourced_text(
+                    host.as_deref().unwrap_or(&candidate.source_name),
+                    &candidate.description,
+                );
+                let detail =
+                    Self::damage_option(&names, &damage.rows, damage.destination.as_ref(), None);
                 Some(match effect {
                     Some(effect) => format!("{effect}, {detail}"),
                     None => detail,
@@ -1067,9 +1087,16 @@ impl IdNames for ActionIds<'_> {
                     .map(|(target, _)| target)
                     .eq(rows.iter().map(|row| &row.recipient))
                 {
-                    return None;
+                    // Never fall back to walking the unfiltered action's
+                    // recipients when the projection withheld the rows.
+                    return Some("allocation unavailable".to_string());
                 }
-                Some(self.damage_option(rows, Some(destination), Some(distribution)))
+                Some(Self::damage_option(
+                    &self.damage_names(),
+                    rows,
+                    Some(destination),
+                    Some(distribution),
+                ))
             }
             FieldIds::LifeRedistribution => {
                 let WaitingFor::RedistributeLifeTotals { options, .. } = &self.state.waiting_for
