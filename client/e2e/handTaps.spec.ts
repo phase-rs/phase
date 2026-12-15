@@ -421,14 +421,32 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
     test("enabled rail buttons and tooltip groups yield to the reconnect gate", async ({ page }) => {
       await loadBoard(page, 7);
       const grid = page.locator("[data-board-grid]");
-      const controls = grid.locator('[data-flex-zone="actionRail"] :is(button:enabled, .group):visible');
-      const interactive = () => controls.evaluateAll((nodes) => nodes.filter((node) =>
-        getComputedStyle(node).pointerEvents !== "none").length);
-      await expect.poll(interactive).toBeGreaterThan(0);
+      const rail = grid.locator('[data-flex-zone="actionRail"]');
+      const triggers = [
+        rail.getByRole("button", { name: /^Begin Combat/ }),
+        rail.getByRole("button", { name: "Pass turn", exact: true }),
+        rail.getByTestId("turn-status-line"),
+        rail.getByRole("button", { name: /^View full hand/ }),
+        ...(touch ? [rail.getByTestId("bar-mode-chip"), rail.getByTestId("bar-manual")] : []),
+      ];
+      // A hint that still works cannot stand in for a missing priority
+      // button. Check the named controls and every other live trigger.
+      const checkGate = async (gated: boolean) => {
+        for (const trigger of triggers) {
+          await expect(trigger).toBeVisible();
+          if (gated) await expect(trigger).toHaveCSS("pointer-events", "none");
+          else await expect(trigger).not.toHaveCSS("pointer-events", "none");
+        }
+        const mismatches = await rail.locator(":is(button:enabled, .group):visible").evaluateAll((nodes, blocked) =>
+          nodes.filter((node) => (getComputedStyle(node).pointerEvents === "none") !== blocked)
+            .map((node) => node.getAttribute("aria-label") ?? node.textContent), gated);
+        expect(mismatches).toEqual([]);
+      };
+      await checkGate(false);
       await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
-      expect(await interactive()).toBe(0);
+      await checkGate(true);
       await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
-      await expect.poll(interactive).toBeGreaterThan(0);
+      await checkGate(false);
     });
 
     test("an opponent's card and the hand take nothing while gated, and work again after", async ({ page }) => {

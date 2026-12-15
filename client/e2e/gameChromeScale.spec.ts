@@ -2112,6 +2112,52 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
   await expect(panel).toBeVisible();
 });
 
+test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
+  // Leave height for the Customize toolbar without pushing the Battle
+  // under the stack. Only the player bar should change the placement.
+  await page.setViewportSize({ width: 1920, height: 1440 });
+  await loadBoard(page, {
+    seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed",
+    dismissedHints: ["flow", "sandbox", "report"],
+  });
+  const panel = page.getByTestId("stack-panel");
+  const board = page.locator('[data-flex-zone="battlefield"]');
+  const hud = page.locator('[data-flex-zone="playerHud"]');
+  await expect(panel).toBeVisible();
+  await openCustomizeLayout(page);
+  const boardWidth = async () => (await board.boundingBox())!.width;
+  await expect.poll(boardWidth).toBe(1920);
+  await hud.hover({ trial: true });
+  const home = (await hud.boundingBox())!;
+  const floating = (await panel.boundingBox())!;
+  const drag = async (dx: number, dy: number) => {
+    const b = (await hud.boundingBox())!;
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 16 });
+    await page.mouse.up();
+  };
+  const checkClear = async () => {
+    const h = (await hud.boundingBox())!;
+    const p = (await panel.boundingBox())!;
+    expect(h.x + h.width <= p.x || h.y >= p.y + p.height).toBe(true);
+    await hud.hover({ trial: true });
+    await panel.getByRole("button", { name: "Collapse stack panel", exact: true }).click({ trial: true });
+  };
+  const dx = floating.x + 60 - (home.x + home.width);
+  const dy = floating.y + floating.height / 2 - (home.y + home.height / 2);
+  await drag(dx, dy);
+  await expect.poll(boardWidth).toBeLessThan(1920);
+  expect((await hud.boundingBox())!.x + home.width).toBeGreaterThan(floating.x + 50);
+  await checkClear();
+  await drag(-dx, -dy);
+  await expect.poll(boardWidth).toBe(1920);
+  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
+  await checkClear();
+});
+
 test("filtering the hand releases and reclaims space beside the same live stack", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   const state = boardState(2, false, "stack");
