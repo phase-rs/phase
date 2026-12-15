@@ -707,6 +707,13 @@ test.describe("mulligan Restore beside Game Menu", () => {
     await menu.tap();
     await expect(page.locator(".game-menu-scroll")).toBeVisible();
     await menu.tap();
+    await page.setViewportSize({ width: 812, height: 600 });
+    await page.addStyleTag({ content: "html { font-size: 16px }" });
+    const close = page.getByRole("button", { name: "Close game log" });
+    const edge = (await close.boundingBox())!;
+    await page.touchscreen.tap(edge.x + edge.width - 3, edge.y + edge.height / 2);
+    await expect(close).toHaveCount(0);
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
     await page.getByLabel(RESTORE).tap();
     await expect(page.getByRole("button", { name: "Keep Hand" })).toBeVisible();
   });
@@ -1003,6 +1010,33 @@ function withStack(scene: Scene): Scene {
   state.stack = [{ id: 500, source_id: 500, controller: 1, kind: { type: "Spell", data: { card_id: 500, actual_mana_spent: 1 } } }];
   return { ...scene, save: JSON.stringify(state) };
 }
+
+test.describe("stacked log Restore clear of the board", () => {
+  test.use({ hasTouch: true });
+  test("the right stack toggle expands independently at 812x800", async ({ page }) => {
+    await page.setViewportSize({ width: 812, height: 800 });
+    await load(page, withStack(discard(2)));
+    await page.getByLabel(PEEK).tap();
+    await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+    await openLog(page);
+    const toggle = page.getByTestId("stack-collapsed-tab");
+    const box = (await toggle.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true })).toBeVisible();
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+  });
+  test("the graveyard center opens its viewer at 932x430 without insets", async ({ page }) => {
+    await page.setViewportSize({ width: 932, height: 430 });
+    await load(page, gotcha);
+    await page.getByLabel(PEEK).tap();
+    await openLog(page);
+    await page.addStyleTag({ content: "html { font-size: 40px }" });
+    const pile = (await page.locator('[data-graveyard-pile="0"]').boundingBox())!;
+    await page.touchscreen.tap(pile.x + pile.width / 2, pile.y + pile.height / 2);
+    await expect(page.getByRole("dialog").filter({ hasText: /Graveyard/i })).toBeVisible();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(1);
+  });
+});
 
 // The collapsed stack's tab keeps the right edge; the restore tab is across the board from it.
 for (const inset of [0, 44]) {
