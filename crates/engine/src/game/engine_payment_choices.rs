@@ -1092,7 +1092,7 @@ pub(super) fn handle_unless_payment_choose_cost(
                 repeat: None,
             };
             if timed {
-                state.waiting_for = next;
+                state.set_waiting_for(next);
                 return Ok(action_result(events, state.waiting_for.clone()));
             }
             handle_unless_payment(state, next, true, events)
@@ -1704,7 +1704,7 @@ pub(super) fn handle_unless_payment(
                         PaymentOutcome::Paid => {
                             let owed = repetitions.max(1);
                             if owed > 1 {
-                                state.waiting_for = WaitingFor::UnlessPayment {
+                                state.set_waiting_for(WaitingFor::UnlessPayment {
                                     player,
                                     cost: AbilityCost::SayPhrase {
                                         phrase,
@@ -1717,7 +1717,7 @@ pub(super) fn handle_unless_payment(
                                     effect_description: effect_description.clone(),
                                     remaining: remaining.clone(),
                                     affected_object: None,
-                                };
+                                });
                                 return Ok(action_result(events, state.waiting_for.clone()));
                             }
                         }
@@ -2561,7 +2561,7 @@ pub(super) fn handle_say_phrase(
     if still_owed > 0 {
         // Ask for exactly the sayings still owed, carrying the same instance so
         // its identity, progress and deadline survive the round trip.
-        state.waiting_for = WaitingFor::UnlessPayment {
+        state.set_waiting_for(WaitingFor::UnlessPayment {
             player,
             cost: AbilityCost::SayPhrase {
                 phrase,
@@ -2574,7 +2574,7 @@ pub(super) fn handle_say_phrase(
             remaining,
             affected_object,
             repeat,
-        };
+        });
         return Ok(action_result(events, state.waiting_for.clone()));
     }
 
