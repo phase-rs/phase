@@ -589,7 +589,7 @@ describe("GameProvider P2P host lifecycle", () => {
   it("keeps a valid host published between metadata and gameplay reads", async () => {
     const locale = createInstance();
     await locale.init({ lng: "de", defaultNS: "game", resources: { de: { game: germanGame } } });
-    art.translate = (key) => locale.t(key);
+    art.translate = (key) => locale.t(key, { defaultValue: key });
     const session = { gameStarted: true, roomCode: "ABCDE", sessionKey: "published", hostDeckData: retainedHost };
     const state = { state: { turn_number: 6 } };
     loadP2PHostSession.mockResolvedValueOnce(null);
