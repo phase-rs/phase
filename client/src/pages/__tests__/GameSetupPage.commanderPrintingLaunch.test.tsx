@@ -167,12 +167,14 @@ it.each([
   const start = await screen.findByRole("button", { name: /Start Match/i });
   await waitFor(() => expect(start).toBeEnabled());
   await userEvent.setup().click(start);
-  const route = await screen.findByTestId("game-route");
+  // A failed checkpoint read can briefly mount the game route and return
+  // to setup. Check that the engine actually accepted the launch first.
+  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+  const route = screen.getByTestId("game-route");
   const run = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!);
   expect(route).toHaveTextContent(`/game/${run.id}?`);
   expect(route).toHaveTextContent("mode=ai");
   expect(run.formatConfig.format).toBe("Commander");
-  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
   expect(adapter.initialize).toHaveBeenCalled();
   expect(adapter.initializeGame).toHaveBeenCalledWith(
     expect.objectContaining({ player: expect.objectContaining({ commander: [card] }) }),
