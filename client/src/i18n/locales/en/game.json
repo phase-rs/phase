@@ -1455,6 +1455,9 @@
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
       "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "hostCheckpointMismatch": "The hosted game and its checkpoint do not match. Try reopening the game.",
+      "turnHistoryUnavailable": "Could not read the saved turn history. Try reopening the game.",
+      "concedeDiscardFailed": "Could not discard the conceded game. Try leaving again.",
       "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {

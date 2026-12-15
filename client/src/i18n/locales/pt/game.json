@@ -1414,6 +1414,9 @@
       "connectionFailed": "Falha na conexão. Tente novamente ou altere o servidor nas Configurações.",
       "eliminatedSpectating": "Você foi eliminado. Agora está assistindo.",
       "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final",
+      "hostCheckpointMismatch": "A partida hospedada e o ponto de controle não correspondem. Tente reabrir a partida.",
+      "turnHistoryUnavailable": "Não foi possível ler o histórico de turnos salvo. Tente reabrir a partida.",
+      "concedeDiscardFailed": "Não foi possível excluir a partida abandonada. Tente sair novamente.",
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {

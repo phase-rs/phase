@@ -1455,6 +1455,9 @@
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
       "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "hostCheckpointMismatch": "主催しているゲームと保存データが一致しません。ゲームを開き直してください。",
+      "turnHistoryUnavailable": "保存したターン履歴を読み込めませんでした。ゲームを開き直してください。",
+      "concedeDiscardFailed": "投了したゲームの保存データを削除できませんでした。もう一度退出してください。",
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {

@@ -847,7 +847,7 @@ export async function loadCheckpoints(gameId: string): Promise<PersistedGameStat
     const checkpoints = await read().catch(read);
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch (cause) {
-    throw new CheckpointHistoryUnavailable("Could not read the saved turn checkpoints.", { cause });
+    throw new CheckpointHistoryUnavailable(undefined, { cause });
   }
 }
 

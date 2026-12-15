@@ -1274,7 +1274,7 @@ export function GameProvider({
             if (!isNativeResume && (savedState !== null) !== (savedSession !== null)) {
               // These reads can straddle another tab publishing a valid pair.
               // Neither deletion nor fresh initialization is safe on a mismatch.
-              throw new Error("The hosted game and its checkpoint do not match. Try reopening the game.");
+              throw new Error(tRef.current("gameProvider.toasts.hostCheckpointMismatch"));
             }
             if (!isResume) activateOwnGameSleeve(gameId, 0, selection.localSleeve);
 
@@ -1921,8 +1921,10 @@ export function GameProvider({
       const adapter = getSharedAdapter();
       const soloDraft = source === "draft" && !!draftId;
       const draftDeckKey = `phase:draft-deck:${gameId}`;
-      const reportDraftError = (error: unknown) => {
-        if (!cancelled) onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
+      const reportLocalSetupError = (error: unknown) => {
+        if (!cancelled) onNoDeckRef.current?.(error instanceof CheckpointHistoryUnavailable
+          ? tRef.current("gameProvider.toasts.turnHistoryUnavailable")
+          : error instanceof Error ? error.message : String(error));
       };
       const unavailableDraftStage = () => new Error(tRef.current("draft:run.resumeUnavailable"));
       const loadExactDraftRun = async (): Promise<DraftRunState> => {
@@ -1976,7 +1978,7 @@ export function GameProvider({
           audioManager.setContext("battlefield");
         } catch (error) {
           console.error("Draft deck validation failed:", error);
-          reportDraftError(error);
+          reportLocalSetupError(error);
           return;
         }
         try {
@@ -2007,7 +2009,7 @@ export function GameProvider({
           if (!cancelled) audioManager.setContext("battlefield");
         } catch (error) {
           console.error("Draft IDB deck fallback failed:", error);
-          reportDraftError(error);
+          reportLocalSetupError(error);
         }
       };
       let draftDeckRaw: string | null = null;
@@ -2016,7 +2018,7 @@ export function GameProvider({
         savedState = verifiedSave ?? await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId));
       } catch (error) {
         if (cancelled) return;
-        reportDraftError(error);
+        reportLocalSetupError(error);
         return;
       }
       if (cancelled) return;
@@ -2036,7 +2038,7 @@ export function GameProvider({
           draftDeckRaw = sessionStorage.getItem(draftDeckKey);
         } catch (error) {
           if (!savedState) {
-            reportDraftError(error);
+            reportLocalSetupError(error);
             return;
           }
           console.warn("Could not read draft deck handoff during saved-game restore:", error);
@@ -2053,7 +2055,7 @@ export function GameProvider({
           await loadExactDraftRun();
           if (cancelled) return;
         } catch (error) {
-          reportDraftError(error);
+          reportLocalSetupError(error);
           return;
         }
         try {
@@ -2062,7 +2064,7 @@ export function GameProvider({
         } catch (error) {
           if (cancelled) return;
           console.warn("Failed to resume saved draft game:", error);
-          reportDraftError(error);
+          reportLocalSetupError(error);
           return;
         }
         if (cancelled) return;
@@ -2077,7 +2079,7 @@ export function GameProvider({
           if (cancelled) return;
           audioManager.setContext("battlefield");
         } catch (error) {
-          reportDraftError(error);
+          reportLocalSetupError(error);
           return;
         }
         if (draftDeckRaw !== null) {
@@ -2110,10 +2112,12 @@ export function GameProvider({
           controller.start();
           audioManager.setContext("battlefield");
         } catch (err) {
-          // Unreadable history and occupancy say nothing about save compatibility. Other failures
-          // retain the existing fresh-game fallback below.
           if (cancelled) return;
-          if (err instanceof CheckpointHistoryUnavailable || (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED)) {
+          if (err instanceof CheckpointHistoryUnavailable) {
+            reportLocalSetupError(err);
+            return;
+          }
+          if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
             // An occupied engine has not inspected the save. Keep it and its
             // checkpoints intact so the same URL can resume after host exit.
             onNoDeckRef.current?.(err.message);
@@ -2177,7 +2181,7 @@ export function GameProvider({
         try {
           draftDeckRaw = sessionStorage.getItem(draftDeckKey);
         } catch (error) {
-          reportDraftError(error);
+          reportLocalSetupError(error);
           return;
         }
       }

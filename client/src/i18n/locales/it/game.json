@@ -1414,6 +1414,9 @@
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
       "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "hostCheckpointMismatch": "La partita ospitata e il suo salvataggio non corrispondono. Prova a riaprire la partita.",
+      "turnHistoryUnavailable": "Impossibile leggere la cronologia dei turni salvata. Prova a riaprire la partita.",
+      "concedeDiscardFailed": "Impossibile eliminare la partita abbandonata. Prova di nuovo a uscire.",
       "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
