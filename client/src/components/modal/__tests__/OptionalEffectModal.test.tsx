@@ -232,6 +232,40 @@ describe("OptionalEffectModalContent", () => {
     expect(screen.getByLabelText(rememberLabel)).not.toBeChecked();
   });
 
+  it("resets both legacy choices between triggers from the same source", () => {
+    const dispatch = vi.fn();
+    const prompt = (index: number, available: boolean) => (
+      <OptionalEffectModalContent
+        waitingFor={optionalWaitingFor({
+          player: 0,
+          source_id: 100,
+          origin: { type: "Printed", trigger_index: index },
+        }, available)}
+        dispatch={dispatch}
+      />
+    );
+    const { rerender } = render(prompt(0, true));
+    const sameCard = "Use this choice for every copy of this card this game";
+    const remember = "Don't ask again this game";
+    fireEvent.click(screen.getByLabelText(sameCard));
+    expect(screen.getByLabelText(remember)).toBeChecked();
+
+    rerender(prompt(1, true));
+    expect(screen.getByLabelText(remember)).not.toBeChecked();
+    expect(screen.getByLabelText(sameCard)).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText(sameCard));
+
+    rerender(prompt(2, false));
+    expect(screen.queryByLabelText(sameCard)).toBeNull();
+    expect(screen.getByLabelText(remember)).not.toBeChecked();
+    fireEvent.click(screen.getByLabelText(remember));
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "DecideOptionalEffectAndRemember",
+      data: { choice: { type: "Accept" }, scope: { type: "ExactInstance" } },
+    });
+  });
+
   it("substitutes the source name for the engine's self-reference in the description", () => {
     const solemn = gameObjectFactory
       .creature(2, 2)

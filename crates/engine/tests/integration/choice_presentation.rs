@@ -97,7 +97,17 @@ fn arrange(r: &mut GameRunner) -> Vec<ObjectId> {
     cards
 }
 fn ponder(n: usize, suppressed: bool) -> (GameRunner, Vec<ObjectId>) {
+    ponder_with_graveyard(n, suppressed, &[])
+}
+fn ponder_with_graveyard(
+    n: usize,
+    suppressed: bool,
+    graveyard: &[&str],
+) -> (GameRunner, Vec<ObjectId>) {
     let mut s = GameScenario::new();
+    for name in graveyard {
+        card(&mut s, P0, name, Zone::Graveyard);
+    }
     s.at_phase(Phase::PreCombatMain);
     let spell = card(&mut s, P0, "Ponder", Zone::Hand);
     for name in ["Forest", "Island", "Mountain", "Plains"]
@@ -602,4 +612,137 @@ fn identical_consecutive_draw_decisions_have_distinct_interactions() {
     assert_eq!(first["question"], second["question"]);
     assert!(first["interaction_id"].is_string() && second["interaction_id"].is_string());
     assert_ne!(first["interaction_id"], second["interaction_id"]);
+}
+
+#[test]
+fn shuffle_invalidates_only_on_execution_before_the_draw_decision() {
+    for suppressed in [false, true] {
+        // CR 702.52a: Dakmor Salvage offers dredge 2 in place of Ponder's draw.
+        let (mut r, _) = ponder_with_graveyard(4, suppressed, &["Dakmor Salvage"]);
+        assert!(r
+            .state()
+            .arranged_libraries_this_resolution
+            .get()
+            .contains(&P0));
+        let events = decide(&mut r, true);
+        assert_eq!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )),
+            !suppressed
+        );
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!(
+                "expected dredge before Ponder finishes: {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            candidates.iter().all(|c| c.source_name == "Dakmor Salvage"),
+            "{candidates:?}"
+        );
+        assert_eq!(
+            r.state()
+                .arranged_libraries_this_resolution
+                .get()
+                .contains(&P0),
+            suppressed
+        );
+    }
+}
+
+#[test]
+fn remembered_draw_applies_to_each_new_target() {
+    use engine::types::TargetRef;
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    card(&mut s, P0, "Dire Undercurrents", Zone::Battlefield);
+    let first = card(&mut s, P0, "Merfolk of the Pearl Trident", Zone::Hand);
+    let second = card(&mut s, P0, "Merfolk of the Pearl Trident", Zone::Hand);
+    let island = card(&mut s, P0, "Island", Zone::Library);
+    let forest = card(&mut s, P1, "Forest", Zone::Library);
+    mana(&mut s, ManaType::Blue, 2);
+    let mut r = build(s);
+    for (spell, target) in [(first, P1), (second, P0)] {
+        r.cast(spell).commit();
+        r.advance_until_stack_empty();
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { .. }
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(target)),
+        })
+        .unwrap();
+        r.advance_until_stack_empty();
+        if spell == first {
+            let view = choice(&r, P0);
+            assert_eq!(
+                view["question"],
+                json!({"type":"DrawCards","player":{"type":"Player","id":1},"count":1})
+            );
+            assert_eq!(
+                view["outcomes"][0]["remembered_label"],
+                json!({"type":"AlwaysAccept"})
+            );
+            assert_eq!(
+                view["outcomes"][1]["remembered_label"],
+                json!({"type":"AlwaysDecline"})
+            );
+            r.act(GameAction::DecideOptionalEffectAndRemember {
+                choice: AutoMayChoice::Accept,
+                scope: MayTriggerAutoChoiceScope::ExactInstance,
+            })
+            .unwrap();
+            assert!(r.state().players[1].hand.contains(&forest));
+        }
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert!(r.state().stack.is_empty());
+    }
+    assert!(r.state().players[0].hand.contains(&island));
+}
+
+#[test]
+fn partially_redacted_reveal_preserves_the_public_count() {
+    let mut r = bident();
+    let hidden = r.state().library_of(P0)[0];
+    let visible = r.state().battlefield[0];
+    let frame = r.state_mut().active_optional_effect_frame_mut().unwrap();
+    // The reveal matcher currently emits EffectResolved. Exercise the display
+    // boundary with a mixed batch on a real suspended trigger.
+    frame.trigger_events = vec![
+        frame.trigger_event.clone().unwrap(),
+        GameEvent::CardsRevealed {
+            player: P0,
+            card_ids: vec![hidden, visible],
+            card_names: vec!["Island".into(), "Bident of Thassa".into()],
+            occurrences: vec![],
+        },
+    ];
+    let view = choice(&r, P0);
+    let events = view["trigger_events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events[1]["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("revealed 2 cards"),
+        "{events:?}"
+    );
+    assert_eq!(events[1]["object_id"], json!(visible));
 }

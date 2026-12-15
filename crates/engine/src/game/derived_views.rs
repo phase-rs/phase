@@ -983,14 +983,20 @@ fn typed_choice(
                 _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
             });
             let count = u32::try_from(*value).ok()?;
+            // CR 603.3d + CR 601.2c: each firing chooses its own targets.
+            // Remember the answer, without promising a future recipient.
+            let (always, never) = match target {
+                TargetFilter::Controller => (Label::AlwaysDraw { player, count }, Label::NeverDraw),
+                _ => (Label::AlwaysAccept, Label::AlwaysDecline),
+            };
             Some((
                 ChoiceQuestion::DrawCards { player, count },
                 neutral_outcomes(
                     remember,
                     Label::DrawCards { player, count },
-                    Label::AlwaysDraw { player, count },
+                    always,
                     Label::DontDraw,
-                    Label::NeverDraw,
+                    never,
                 ),
             ))
         }
@@ -4210,24 +4216,24 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             player: Some(*player_id),
         }),
         GameEvent::CardsRevealed {
-            player, card_ids, ..
-        } => Some(TriggerContextDisplay {
-            label: if card_ids.len() == 1 {
-                format!(
-                    "{} revealed {}",
-                    player_label(state, *player),
-                    target_label(state, &TargetRef::Object(card_ids[0]))
-                )
-            } else {
-                format!(
-                    "{} revealed {} cards",
-                    player_label(state, *player),
-                    card_ids.len()
-                )
-            },
-            object_id: card_ids.first().copied(),
-            player: Some(*player),
-        }),
+            player,
+            card_ids,
+            card_names,
+            ..
+        } => {
+            // The viewer filter retains public names but strips hidden library IDs.
+            let who = player_label(state, *player);
+            let label = match card_names.as_slice() {
+                [] => return None,
+                [name] => format!("{who} revealed {name}"),
+                names => format!("{who} revealed {} cards", names.len()),
+            };
+            Some(TriggerContextDisplay {
+                label,
+                object_id: card_ids.first().copied(),
+                player: Some(*player),
+            })
+        }
         GameEvent::SpellCast {
             object_id,
             controller,

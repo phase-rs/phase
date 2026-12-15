@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
@@ -22,12 +22,13 @@ interface OptionalEffectModalProps {
 }
 
 export function OptionalEffectModalContent(props: OptionalEffectModalProps) {
-  const occurrence = props.presentation?.interaction_id ?? props.promptIdentity ?? props.waitingFor.data.source_id;
+  const occurrence = props.presentation?.interaction_id ?? props.promptIdentity;
   return <OptionalEffectPrompt key={occurrence} {...props} />;
 }
 
 function OptionalEffectPrompt({
   presentation,
+  promptIdentity,
   waitingFor,
   objects,
   dispatch,
@@ -36,6 +37,14 @@ function OptionalEffectPrompt({
   const isShortLandscape = useMediaQuery(SHORT_LANDSCAPE_QUERY);
   const [remember, setRemember] = useState(false);
   const [sameCard, setSameCard] = useState(false);
+
+  // Legacy prompts have no occurrence ID. A single source can fire several
+  // different triggers, so start each new waitingFor with both boxes clear.
+  const legacyPrompt = (presentation?.interaction_id ?? promptIdentity) == null ? waitingFor : undefined;
+  useEffect(() => {
+    setRemember(false);
+    setSameCard(false);
+  }, [legacyPrompt]);
 
   const sourceId = presentation ? presentation.source?.object_id : waitingFor.data.source_id;
   const sourceObj = sourceId == null ? undefined : objects?.[sourceId];
@@ -148,7 +157,7 @@ function OptionalEffectPrompt({
             type: "DecideOptionalEffectAndRemember",
             data: {
               choice: { type: accept ? "Accept" : "Decline" },
-              scope: { type: sameCard ? "SameCard" : "ExactInstance" },
+              scope: { type: sameCardAvailable && sameCard ? "SameCard" : "ExactInstance" },
             },
           });
           return;
