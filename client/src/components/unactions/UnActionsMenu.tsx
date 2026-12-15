@@ -60,8 +60,9 @@ export function UnActionsMenu() {
   };
 
   return (
-    // The wrapper takes no touches: beside a shifted button it can lie over a restore tab.
-    <div className="pointer-events-none fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto">
+    // With square Restore on the log's right, park the launcher above the
+    // log on the left. The transparent wrapper must not intercept taps.
+    <div className="pointer-events-none fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto [body:has([data-log-open]):has([data-peek-tab=square])_&]:bottom-[calc(min(50dvh,28rem)_+_4px)]">
       <AnimatePresence>
         {open && (
           <motion.div
@@ -139,11 +140,16 @@ export function UnActionsMenu() {
           setSpeaking(null);
           setText("");
         }}
-        // On a short screen a moved-aside dialog's restore tab is on the left edge, and on a narrow one the
-        // square tab is. Either can reach this button, so it stands clear: 4px past the furthest a tab
+        // Shift only beside the left-side Restore placements (short side tab
+        // or square with log closed). Stand 4px past the furthest a tab
         // reaches (5.25rem and 8px, past a left-docked stack's tab) at any root font size. The offset is the
         // button's alone, past the wrapper's 12px, so the menu above keeps its place on screen.
-        className={gameButtonClass({ tone: "indigo", size: "md", className: "relative text-xl [body:has([data-peek-tab])_&]:[@media(max-height:499px)]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))] [body:has([data-peek-tab=square])_&]:[@media_not_all_and_(min-width:640px)]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]" })}
+        className={gameButtonClass({ tone: "indigo", size: "md", className: [
+          "relative text-xl",
+          "[body:has([data-peek-tab]:not([data-peek-tab=square]))_&]:[@media(max-height:499px)]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
+          "[body:has([data-peek-tab=square]):not(:has([data-log-open]))_&]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
+          "[body:has([data-peek-tab=square]):has([data-log-open])_&]:left-[env(safe-area-inset-left,0px)]",
+        ].join(" ") })}
       >
         {"\u{1F3AD}"}
       </button>
