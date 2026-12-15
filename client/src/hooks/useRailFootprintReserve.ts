@@ -323,7 +323,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (box.bottom <= top || box.top >= bottom || row.dataset.railPadded === undefined) return 0;
         return ((Number.parseFloat(row.style.paddingRight) || 0) - (Number.parseFloat(row.style.paddingLeft) || 0)) / 2;
       }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
-      if (shift === 0) return;
+      // The portrait dock takes height instead of width. A short board
+      // above an open log can still put the plate over a creature.
+      if (shift === 0 && !dock?.hasAttribute("data-portrait-dock")) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
       const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;

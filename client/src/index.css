@@ -2330,6 +2330,12 @@ select.select-dark option {
 /* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
    keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
    The split's ratio still applies wherever both fit. */
+/* Leave at least one land face beside the support cell. If both cells
+   cannot fit, the middle-row fit pass needs to see the full overflow. */
+[data-rail-padded] [data-flex-zone="lands-col"] {
+  min-width: min-content;
+}
+
 [data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
   min-width: fit-content;
 }

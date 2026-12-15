@@ -179,7 +179,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over: there the strip takes no
   // presses (its cards still do). A board choice that disables the hand keeps it disabled.
   const flexEditMode = useUiStore((s) => s.flexEditMode);
-  const stripTapThrough = slimBar && flexEditMode && !interactionDisabled;
   const handCardIds = useMemo(
     () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
     [player?.hand, objects, pendingObjectId],
@@ -642,6 +641,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   const handSize = handObjects.length;
   const exileCount = exileCards.length;
   const totalFanCards = exileCount + handSize + graveyardCards.length + companionCount;
+  // The empty strip still has a minimum height. It must not intercept
+  // presses on a battlefield card visible through it. The organizer and
+  // any cards retained for an exit keep their own pointer behavior.
+  const stripTapThrough = slimBar && (flexEditMode || totalFanCards === 0) && !interactionDisabled;
   const verticalMetrics = handFanVerticalMetrics(isCompactHeight);
   const fanSections = [exileCount, handSize, graveyardCards.length, companionCount]
     .filter((count) => count > 0).length;
