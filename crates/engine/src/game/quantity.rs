@@ -11232,6 +11232,18 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
     greatest(permutations.iter().map(count_under)).unwrap_or(0)
 }
 
+/// CR 608.2i + CR 201.2a: the same damage-time evidence determines
+/// both resolution and which lifetime answers distinguish loop frames.
+pub(crate) fn lifetime_source_matches(
+    record: &crate::types::game_state::PlayerDamageHistoryEntry,
+    kind: crate::types::ability::DamageKindFilter,
+    name: &str,
+) -> bool {
+    damage_kind_matches(record.is_combat(), kind)
+        && record.source_core_types.contains(&CoreType::Creature)
+        && crate::game::filter::card_names_match(&record.source_name, name)
+}
+
 /// CR 120.1 + CR 510.1 + CR 120.9 + CR 608.2i + CR 120.2a/120.2b: Single
 /// authority for `PlayerFilter::OpponentDealtDamage` matching. `player` (in
 /// `relation` to `controller`) was dealt damage in the selected window when a
@@ -11274,10 +11286,7 @@ pub(crate) fn opponent_dealt_damage_matches(
         };
         return crate::game::players::matches_relation(state, player, controller, relation)
             && state.player_damage_history.iter().any(|record| {
-                record.recipient == player
-                    && damage_kind_matches(record.is_combat(), kind)
-                    && record.source_core_types.contains(&CoreType::Creature)
-                    && crate::game::filter::card_names_match(&record.source_name, name)
+                record.recipient == player && lifetime_source_matches(record, kind, name)
             });
     }
 

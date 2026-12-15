@@ -10577,6 +10577,125 @@ fn offered_board(make: &dyn Fn(LoopDetectionMode) -> HandBoard) -> GameState {
     board.runner.state().clone()
 }
 
+/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
+/// occurrence already wrote the fact. The earlier combat hit must survive.
+#[test]
+fn ballista_take_preserves_gollums_combat_recipient() {
+    use engine::types::mana::parse_mtgjson_mana_cost;
+    let db = shared_card_db().expect("card db");
+    let stalker_db = CardDatabase::from_mtgjson(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/player_damage/gollum.json"),
+    )
+    .unwrap();
+    let mut board = GameScenario::new_n_player(3, 331);
+    board.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        board.with_life(player, 20);
+        board.with_library_top(player, &["Island"; 6]);
+    }
+    let stalker = board.add_real_card(
+        P0,
+        "Gollum, Obsessed Stalker",
+        Zone::Battlefield,
+        &stalker_db,
+    );
+    let ballista = board.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    board.with_counter(ballista, CounterType::Plus1Plus1, 8);
+    for _ in 0..2 {
+        board.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let gain = board
+        .add_spell_to_hand_from_oracle(P0, "Sacred Nectar", false, "You gain 4 life.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+        .id();
+    let mut runner = board.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..40 {
+        if runner.state().phase == Phase::PostCombatMain {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[(stalker, AttackTarget::Player(P2))])
+                    .unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert_eq!(runner.life(P2), 19);
+    assert_eq!(runner.state().player_damage_history.len(), 1);
+    let combat = runner.state().player_damage_history[0].clone();
+    assert_eq!(
+        (combat.source_id, combat.recipient, combat.is_combat()),
+        (stalker, P2, true)
+    );
+
+    let before_pings = runner.state().clone();
+    let index = ping_ability(runner.state(), ballista);
+    let made = std::cell::Cell::new(0);
+    in_step_activation(&mut runner, ballista, index, &made);
+    let offer = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &offer.waiting_for else {
+        panic!(
+            "expected the offer after one ping, got {:?}",
+            offer.waiting_for
+        );
+    };
+    assert_eq!(schema.deliverable_capacity, 7);
+    assert_eq!(offer.players[1].life, 19);
+    let (taken, batch) = take_both_ways(offer, 5);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, 14);
+    assert_eq!(taken.players[2].life, 19);
+    assert_eq!(taken.damage_dealt_this_turn.len(), 7);
+    for (i, row) in taken.damage_dealt_this_turn.iter().enumerate() {
+        let (source, target) = if i == 0 {
+            (stalker, P2)
+        } else {
+            (ballista, P1)
+        };
+        assert_eq!(
+            (row.source_id, &row.target, row.is_combat, row.amount),
+            (source, &TargetRef::Player(target), i == 0, 1)
+        );
+    }
+    assert_eq!(taken.player_damage_history.len(), 2);
+    assert_eq!(taken.player_damage_history[0], combat);
+    let ping = &taken.player_damage_history[1];
+    assert_eq!(
+        (ping.source_id, ping.recipient, ping.is_combat()),
+        (ballista, P1, false)
+    );
+
+    // The offer alone compares later repetitions, after the first ping
+    // already entered history. Compare across that first hit as well.
+    assert!(
+        loop_states_equal_modulo_resources(&before_pings, &taken),
+        "the pings changed no lifetime answer available to Gollum"
+    );
+
+    let mut runner = GameRunner::from_state(taken);
+    let before = (runner.life(P0), runner.life(P1), runner.life(P2));
+    runner.cast(gain).resolve();
+    assert_eq!(runner.life(P0), before.0 + 4);
+    runner.advance_to_end_step();
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == stalker));
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
+}
+
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its

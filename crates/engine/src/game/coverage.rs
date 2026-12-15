@@ -5085,6 +5085,10 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     if let Some(dur) = &def.duration {
         d.push(("duration".into(), fmt_duration(dur)));
     }
+    // Limit this receipt change to damage-history scopes in either window.
+    if let Some(scope @ PlayerFilter::OpponentDealtDamage { .. }) = &def.player_scope {
+        d.push(("player_scope".into(), fmt_player_filter(scope)));
+    }
     // CR 608.2c: a lifted "[once] for each ⟨set⟩" repeat multiplier is an
     // `AbilityDefinition` field. Surface it in the per-card parse-diff signature ONLY
     // for the shapes THIS PR's lift produces — a fieldless `Effect::Investigate` whose
@@ -18673,6 +18677,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_history_scope_reaches_the_phase_trigger_receipt() {
+        use crate::types::ability::{HistoryWindow, PlayerFilter};
+
+        let db = crate::test_support::gollum_db();
+        let name = "Gollum, Obsessed Stalker";
+        let mut face = db.get_face_by_name(name).unwrap().clone();
+        let scope = |face: &CardFace| {
+            let items = build_parse_details_for_face(face);
+            let trigger = items
+                .iter()
+                .find(|item| item.category == ParseCategory::Trigger && item.label == "Phase")
+                .unwrap();
+            let loss = trigger
+                .children
+                .iter()
+                .find(|item| item.label == "LoseLife")
+                .unwrap();
+            let scopes: Vec<_> = loss
+                .details
+                .iter()
+                .filter(|(key, _)| key == "player_scope")
+                .collect();
+            assert_eq!(scopes.len(), 1);
+            scopes[0].1.clone()
+        };
+        let lifetime = scope(&face);
+        assert!(
+            lifetime.starts_with("each opponent who was dealt combat damage from "),
+            "{lifetime}"
+        );
+        assert!(
+            lifetime.contains("creature") && lifetime.contains(&format!("named \"{name}\"")),
+            "{lifetime}"
+        );
+        assert!(lifetime.ends_with(" this game"), "{lifetime}");
+
+        // Change only the window on the parsed instruction.
+        let Some(PlayerFilter::OpponentDealtDamage { window, .. }) =
+            &mut face.triggers[0].execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *window = HistoryWindow::ThisTurn;
+        assert_eq!(scope(&face), lifetime.replace("this game", "this turn"));
+    }
+
     /// The coverage receipt exists so a reviewer can see a parser/semantic
     /// change at card granularity. A formatter that drops a behavior-bearing
     /// field silently defeats that: two predicates the runtime treats
@@ -18727,16 +18778,6 @@ mod tests {
             ("3 distinct sources", &three_distinct),
             ("combat only", &combat_only),
         ]);
-
-        let lifetime = PlayerFilter::OpponentDealtDamage {
-            window: crate::types::ability::HistoryWindow::ThisGame,
-            kind: DamageKindFilter::CombatOnly,
-            source: Some(Box::new(typed(TypeFilter::Creature))),
-            min_sources: 1,
-            relation: PlayerRelation::Opponent,
-        };
-        assert!(fmt_player_filter(&lifetime).ends_with(" this game"));
-        assert!(fmt_player_filter(&combat_only).ends_with(" this turn"));
 
         // `AllExcept` is a recursive carrier: different exclusions must differ.
         assert_all_distinct(&[

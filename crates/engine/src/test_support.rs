@@ -185,6 +185,16 @@ pub(crate) fn shared_card_db() -> &'static CardDatabase {
     })
 }
 
+pub(crate) fn gollum_db() -> std::sync::Arc<CardDatabase> {
+    std::sync::Arc::new(
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/player_damage/gollum.json"),
+        )
+        .unwrap(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use crate::types::ability::{Effect, PlayerFilter, QuantityExpr, TargetFilter};

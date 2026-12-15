@@ -6904,7 +6904,8 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
         // event-context, sibling, or projected-growth resource — so it carries no
         // axis; only the optional `source` sub-filter contributes.
         PlayerFilter::OpponentDealtDamage {
-            // The lifetime name/type facts are preserved by resource projection.
+            // Resource projection retains each reachable lifetime predicate's
+            // answer per recipient. Only turn rows are projected away here.
             window,
             kind: _,
             source,

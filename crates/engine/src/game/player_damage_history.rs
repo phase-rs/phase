@@ -235,22 +235,13 @@ mod tests {
     use crate::game::deck_loading::DeckEntry;
     use crate::game::scenario::{GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::test_support::gollum_db;
     use crate::types::game_state::{PersistedGameState, PersistedRestoreError, PlayerDeckPool};
     use crate::types::phase::Phase;
     use crate::types::zones::Zone;
     use std::sync::Arc;
 
     const NAME: &str = "Gollum, Obsessed Stalker";
-
-    fn database() -> Arc<CardDatabase> {
-        Arc::new(
-            CardDatabase::from_mtgjson(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/player_damage/gollum.json"),
-            )
-            .unwrap(),
-        )
-    }
 
     fn assert_reader(state: &GameState) {
         assert_eq!(
@@ -264,7 +255,7 @@ mod tests {
 
     #[test]
     fn reachable_faces_include_stale_current_pool_but_not_registered_lists_or_database() {
-        let db = database();
+        let db = gollum_db();
         let mut state = GameState::new_two_player(1);
         crate::game::install_card_db(&mut state, db.clone());
         let mut stale = DeckEntry::from_resolved_face(&db, db.get_face_by_name(NAME).unwrap(), 1);
@@ -284,7 +275,7 @@ mod tests {
 
     #[test]
     fn raw_restore_distinguishes_missing_malformed_and_empty_with_a_hidden_reader() {
-        let db = database();
+        let db = gollum_db();
         let mut scenario = GameScenario::new();
         scenario.add_real_card(P0, NAME, Zone::Library, &db);
         let runner = scenario.build();
@@ -308,7 +299,7 @@ mod tests {
 
     #[test]
     fn stacked_reader_survives_removing_its_definition_source() {
-        let db = database();
+        let db = gollum_db();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PostCombatMain);
         let source = scenario.add_real_card(P0, NAME, Zone::Battlefield, &db);

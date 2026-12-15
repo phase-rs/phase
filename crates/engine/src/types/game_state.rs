@@ -4484,7 +4484,7 @@ impl PlayerDamageHistoryEntry {
     }
 }
 
-/// Canonical observation shared by loop recurrence and AI cache keys.
+/// Canonical damage fact. AI keys keep the full set of damage-time types.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PlayerDamageFact {
     recipient: PlayerId,
@@ -4494,6 +4494,16 @@ pub(crate) struct PlayerDamageFact {
 }
 
 impl PlayerDamageFact {
+    /// Representative of one positive named-creature answer in a loop frame.
+    pub(crate) fn named_creature(recipient: PlayerId, name: &str, is_combat: bool) -> Self {
+        Self {
+            recipient,
+            kind: DamageKind::from_combat_flag(is_combat),
+            source_name: name.to_lowercase(),
+            source_core_types: vec![CoreType::Creature],
+        }
+    }
+
     // Projected loop frames use the ordinary GameState equality machinery.
     pub(crate) fn into_projected_record(self) -> PlayerDamageHistoryEntry {
         PlayerDamageHistoryEntry {
