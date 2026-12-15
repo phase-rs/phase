@@ -429,7 +429,7 @@ export function AttackTargetPicker({
   return createPortal(
     <>
       <motion.div
-        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)]`}
+        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[calc(env(safe-area-inset-left,0px)_+_0.75rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.75rem)]`}
         style={{ ...SCREEN_ZOOM, pointerEvents: peeked ? "none" : undefined }}
         animate={slideTransform}
         transition={

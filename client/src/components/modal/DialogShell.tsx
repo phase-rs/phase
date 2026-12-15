@@ -61,8 +61,8 @@ interface DialogShellProps {
 // dialog would otherwise rest under it.
 const OVERLAY_CLASS = [
   "fixed inset-0 z-50 flex py-2 lg:py-6",
-  "pl-[max(env(safe-area-inset-left),0.5rem)] pr-[max(env(safe-area-inset-right),0.5rem)]",
-  "lg:pl-[max(env(safe-area-inset-left),1rem)] lg:pr-[max(env(safe-area-inset-right),1rem)]",
+  "pl-[calc(env(safe-area-inset-left,0px)_+_0.5rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.5rem)]",
+  "lg:pl-[calc(env(safe-area-inset-left,0px)_+_1rem)] lg:pr-[calc(env(safe-area-inset-right,0px)_+_1rem)]",
 ].join(" ");
 
 const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {

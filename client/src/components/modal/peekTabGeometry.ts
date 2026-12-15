@@ -92,8 +92,8 @@ const HIT_INWARD =
 /** Where the open tab sits against its dialog, by the gutter beside the dialog:
  *  - `centred`: the dialog leaves room at its side (a small centred panel); the
  *    tab hangs 12px, a third of its width.
- *  - `dialog`: `DialogShell`'s overlay leaves `max(safe-area inset, 8px)` on each
- *    side below `lg` and 16px from `lg`, and the card is centred in what is
+ *  - `dialog`: `DialogShell`'s overlay leaves `the safe-area inset plus 0.5rem` on each
+ *    side below `lg` and the inset plus 1rem from `lg`, and the card is centred in what is
  *    left. Below `lg` the tab's `right` is the larger of -12px and the negative
  *    of the card's right gutter, so it hangs 12px where that gutter holds the
  *    hang and the whole gutter where it does not. The coarse form's `+ 4px`
@@ -112,7 +112,7 @@ const HIT_INWARD =
  *  - `tight`: the attack picker's card is `max-w-[420px]` (Attack All) or
  *    `max-w-[760px]` (Distribute), centred in an overlay on the board column
  *    that paints nothing past its own edge. The overlay is a size container
- *    padded by `max(safe-area inset, 0.75rem)`, so the gutter to its right edge
+ *    padded by `the safe-area inset plus 0.75rem`, so the gutter to its right edge
  *    is that padding plus `(100cqw - card) / 2`: wide on a tablet, 12px where
  *    the card fills the padded width. `100cqw`, unlike `100vw`, follows the
  *    column beside a docked game log and the column's zoom. Its `right` is the
@@ -128,22 +128,22 @@ export type PeekTabPlacement = "centred" | "dialog" | "choice" | "tight";
 // intrusion as well. Padding percentages use the inner width (two borders
 // less than the wrapper used by the tab).
 export const PEEK_OPTION_CLEARANCE =
-  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(2.25rem_+_max(-8px,calc((100%_+_2px_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2_+_8px)))]";
+  "[@media(min-width:640px)]:pointer-coarse:pr-[calc(2.25rem_+_max(-8px,calc((100%_+_2px_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_8px)))]";
 
 export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,
   // `100%` is the card's width and `100vw` the screen, so the calc is exactly
-  // the negative of the card's right gutter, whatever the two safe-area insets
-  // are. Only the coarse form's `+ 4px` hands the outer touch band its screen
+  // the negative of the gutter inside the safe right edge. Both insets
+  // reduce the usable width. Only the coarse form's `+ 4px` hands the outer touch band its screen
   // room; a mouse has no band and keeps the calc without it. From `lg` the
   // stacked `lg:pointer-coarse:right-0` overrides the coarse form by holding
   // both variant bits, so it outranks it whatever order the bits have.
-  dialog: `right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2))] pointer-coarse:right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2_+_4px))] lg:right-0 lg:pointer-coarse:right-0 lg:translate-x-1/3 ${HIT_BOTH_SIDES}`,
+  dialog: `right-[max(-12px,calc((100%_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2))] pointer-coarse:right-[max(-12px,calc((100%_+_env(safe-area-inset-left,0px)_+_env(safe-area-inset-right,0px)_-_100vw)/2_+_4px))] lg:right-0 lg:pointer-coarse:right-0 lg:translate-x-1/3 ${HIT_BOTH_SIDES}`,
   choice: `right-[max(-12px,calc(100%_-_100vw_+_env(safe-area-inset-right,0px)))] lg:right-0 lg:translate-x-1/3 ${HIT_INWARD} lg:pointer-coarse:before:-left-[5px] lg:pointer-coarse:before:-right-[5px]`,
   // `100%` is the card's width and `100cqw` the overlay's content box. No `lg`
   // override is needed: the calc reaches its -12px cap once the gutter is 16px
   // or more.
-  tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
+  tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_0.75rem))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_0.75rem_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
 /** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
