@@ -2211,6 +2211,10 @@ pub struct PendingDamageRiderChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PendingDamageRiderChoices {
     pub entries: Vec<PendingDamageRiderChoice>,
+    /// CR 614.6 + CR 603.10: delivery events held across result choices
+    /// until observers can see the board after the chosen sacrifices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_events: Vec<crate::types::events::GameEvent>,
     /// CR 608.2d: public answers already made for this APNAP walk.  The
     /// authoritative selected ids remain in `entries`; this ledger is the
     /// viewer/reconnect projection for public-zone choices only.

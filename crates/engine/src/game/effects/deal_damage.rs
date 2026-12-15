@@ -2788,8 +2788,15 @@ fn run_damage_batch_phases(
     let delivery_events_start = events.len();
     let park_delivery = |state: &mut GameState,
                          remainder: &[(DamageContext, ProposedEvent)],
-                         parked: ParkedDamageBatch,
+                         mut parked: ParkedDamageBatch,
                          events: &mut Vec<GameEvent>| {
+        // CR 614.6 + CR 603.10: a result choice can split delivery across
+        // actions while the chosen sacrifices are still part of this event.
+        if let Some(pending) = &mut parked.pending_rider_choices {
+            pending
+                .deferred_events
+                .extend(events.drain(delivery_events_start..));
+        }
         let observers = parked.schedule.pause_observers;
         let result = park_damage_batch(
             state,
@@ -2815,7 +2822,7 @@ fn run_damage_batch_phases(
     // delivering any damage. A prompt ends the action's observer scan, but
     // the damage and the chosen departures must share one post-event board.
     held.sort_by_key(|rider| (rider.timing, player_rank(&order, rider.authority)));
-    let pending_rider_choices =
+    let mut pending_rider_choices =
         pending_rider_choices.or_else(|| prepare_pending_damage_rider_choices(state, &mut held));
     if let Some(prompt) = pending_rider_choices
         .as_deref()
@@ -2838,6 +2845,11 @@ fn run_damage_batch_phases(
             },
             events,
         );
+    }
+    // CR 603.2c + CR 614.6: restore the earlier deliveries inside this
+    // span so another pause transfers them to the next owner exactly once.
+    if let Some(pending) = &mut pending_rider_choices {
+        events.append(&mut pending.deferred_events);
     }
     let legacy_credit = match &mut schedule.origin {
         DamageBatchOrigin::InternalDamage { lifelink_credit } => lifelink_credit.take(),
@@ -3748,7 +3760,7 @@ fn prepare_pending_damage_rider_choices(
     }
     (!entries.is_empty()).then_some(Box::new(PendingDamageRiderChoices {
         entries,
-        prior_choices: Default::default(),
+        ..Default::default()
     }))
 }
 

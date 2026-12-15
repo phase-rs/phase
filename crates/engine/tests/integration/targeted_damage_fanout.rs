@@ -586,74 +586,128 @@ fn assert_sacrificed_together(runner: &GameRunner, selected: &[ObjectId]) {
 /// battlefield immediately after the damage and Dralnu's sacrifices to trigger.
 #[test]
 fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
-    let db = shared_card_db().expect("printed card fixture");
-    for sacrifice_ghoul in [false, true] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let ghoul = scenario.add_real_card(P1, "Nested Ghoul", Zone::Battlefield, db);
-        let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
-        let lands = [(); 3].map(|()| scenario.add_basic_land(P1, ManaColor::Blue));
-        let spell = scenario.add_real_card(P0, "Coward", Zone::Hand, db);
-        scenario.with_mana_pool(P0, red_mana(4));
-        let mut runner = scenario.build();
-        runner.state_mut().all_creature_types = ["Phyrexian", "Zombie", "Warrior", "Wizard"]
-            .map(String::from)
-            .into();
-        let cast = runner
-            .cast(spell)
-            .modal_back_face(true)
-            .target_object(ghoul)
-            .resolve();
+    use engine::types::ability::TargetRef;
 
-        let options = sacrifice_options(&runner, P1, 3);
-        assert!(options.contains(&ghoul) && lands.iter().all(|id| options.contains(id)));
-        let selected = if sacrifice_ghoul {
-            [ghoul, lands[0], lands[1]]
-        } else {
-            lands
-        };
-        let answer = runner
-            .act(GameAction::SelectCards {
-                cards: selected.to_vec(),
-            })
-            .unwrap();
-        assert!(cast.events().iter().chain(&answer.events).any(|event| matches!(event,
-            GameEvent::DamageDealt { source_id, target: engine::types::ability::TargetRef::Object(id), amount: 3, .. }
-                if *source_id == spell && *id == ghoul
-        )));
-        let state = runner.state();
-        assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&dralnu].damage_marked, 0);
-        // CR 704.5g + CR 603.3: the spared Ghoul dies to lethal damage before
-        // its trigger goes on the stack. Only the sacrifices leave together.
-        assert_eq!(state.objects[&ghoul].zone, Zone::Graveyard);
-        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
-        let expected = usize::from(!sacrifice_ghoul);
-        assert_eq!(
-            state.stack.len(),
-            expected,
-            "sacrifice_ghoul={sacrifice_ghoul}"
-        );
-        if !sacrifice_ghoul {
-            let trigger = state.stack.back().expect("Nested Ghoul's damage trigger");
-            assert!(matches!(
-                trigger.kind,
-                StackEntryKind::TriggeredAbility { .. }
-            ));
-            assert_eq!((trigger.source_id, trigger.controller), (ghoul, P1));
-            runner.resolve_top();
+    let db = shared_card_db().expect("printed card fixture");
+    for lifelink in [false, true] {
+        for sacrifice_ghoul in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let gain_sources = lifelink.then(|| {
+                scenario.add_real_card(P0, "Heartflame Duelist", Zone::Battlefield, db);
+                let boon = scenario.add_real_card(P0, "Boon Reflection", Zone::Battlefield, db);
+                let heron = scenario.add_real_card(P0, "Heron of Hope", Zone::Battlefield, db);
+                (boon, heron)
+            });
+            let ghoul = scenario.add_real_card(P1, "Nested Ghoul", Zone::Battlefield, db);
+            let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+            let lands = [(); 3].map(|()| scenario.add_basic_land(P1, ManaColor::Blue));
+            let spell = scenario.add_real_card(P0, "Coward", Zone::Hand, db);
+            scenario.with_mana_pool(P0, red_mana(4));
+            let mut runner = scenario.build();
+            runner.state_mut().all_creature_types = ["Phyrexian", "Zombie", "Warrior", "Wizard"]
+                .map(String::from)
+                .into();
+            let initial_life = runner.life(P0);
+            let cast = runner
+                .cast(spell)
+                .modal_back_face(true)
+                .target_object(ghoul)
+                .resolve();
+
+            let options = sacrifice_options(&runner, P1, 3);
+            assert!(options.contains(&ghoul) && lands.iter().all(|id| options.contains(id)));
+            let selected = if sacrifice_ghoul {
+                [ghoul, lands[0], lands[1]]
+            } else {
+                lands
+            };
+            let mut choice_events = runner
+                .act(GameAction::SelectCards {
+                    cards: selected.to_vec(),
+                })
+                .unwrap()
+                .events;
+            // CR 120.4c + CR 616.1: P0 orders the replacements for Killer's lifelink gain.
+            if let Some((boon, heron)) = gain_sources {
+                let WaitingFor::ReplacementChoice {
+                    player: P0,
+                    candidates,
+                    ..
+                } = &runner.state().waiting_for
+                else {
+                    panic!(
+                        "expected P0's lifelink choice, got {:?}",
+                        runner.state().waiting_for
+                    );
+                };
+                assert_eq!(candidates.len(), 2);
+                assert!(candidates.iter().any(|c| c.source_id == heron));
+                let index = candidates
+                    .iter()
+                    .position(|c| c.source_id == boon)
+                    .expect("Boon Reflection must be offered alongside Heron of Hope");
+                let answer = runner.act(GameAction::ChooseReplacement { index }).unwrap();
+                choice_events.extend(answer.events);
+            }
+            // CR 120.4b + CR 614.6: across all answers, only the Ghoul takes damage, once.
+            let damage: Vec<_> = cast
+                .events()
+                .iter()
+                .chain(&choice_events)
+                .filter_map(|event| match event {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target,
+                        amount,
+                        ..
+                    } => Some((*source_id, target, *amount)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(damage, [(spell, &TargetRef::Object(ghoul), 3)]);
+            // CR 702.15b + CR 616.1f: Boon doubles three before Heron adds one.
+            assert_eq!(runner.life(P0) - initial_life, if lifelink { 7 } else { 0 });
+            let state = runner.state();
+            assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&dralnu].damage_marked, 0);
+            // CR 704.5g + CR 117.5: the spared Ghoul dies to lethal damage before
+            // its trigger goes on the stack. Only the sacrifices leave together.
+            assert_eq!(state.objects[&ghoul].zone, Zone::Graveyard);
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            let expected = usize::from(!sacrifice_ghoul);
+            assert_eq!(
+                state.stack.len(),
+                expected,
+                "lifelink={lifelink}, sacrifice_ghoul={sacrifice_ghoul}"
+            );
+            if !sacrifice_ghoul {
+                // CR 113.7 + CR 603.3a: the Ghoul is the source and P1 controlled it
+                // when it triggered, before lethal damage destroyed it.
+                let trigger = state.stack.back().expect("Nested Ghoul's damage trigger");
+                assert!(matches!(
+                    trigger.kind,
+                    StackEntryKind::TriggeredAbility { .. }
+                ));
+                assert_eq!((trigger.source_id, trigger.controller), (ghoul, P1));
+                runner.resolve_top();
+            }
+            assert_sacrificed_together(&runner, &selected);
+            // CR 111.2 + CR 111.3: only a spared Ghoul creates a token for P1.
+            let tokens: Vec<_> = runner
+                .state()
+                .objects
+                .values()
+                .filter(|object| object.is_token && object.zone == Zone::Battlefield)
+                .collect();
+            assert_eq!(tokens.len(), expected);
+            for token in tokens {
+                assert_eq!((token.owner, token.controller), (P1, P1));
+                assert_eq!(token.card_types.subtypes, ["Phyrexian", "Zombie"]);
+                assert_eq!(token.color, [ManaColor::Black]);
+                assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+            }
         }
-        assert_sacrificed_together(&runner, &selected);
-        // CR 111.2: only the control produces a token for P1.
-        let tokens = runner
-            .state()
-            .objects
-            .values()
-            .filter(|object| {
-                object.is_token && object.zone == Zone::Battlefield && object.controller == P1
-            })
-            .count();
-        assert_eq!(tokens, expected);
     }
 }
 
