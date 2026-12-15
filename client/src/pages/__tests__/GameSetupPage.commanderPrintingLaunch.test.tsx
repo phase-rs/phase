@@ -10,6 +10,9 @@ import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DeckBuilder } from "../../components/deck-builder/DeckBuilder";
 import { installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks } from "../../test/helpers/webLocks";
+import * as persistence from "../../services/gamePersistence";
+import * as native from "../../services/nativeEngine";
+import { buildGameState } from "../../test/factories/gameStateFactory";
 import { GamePage } from "../GamePage";
 import { GameSetupPage } from "../GameSetupPage";
 
@@ -37,6 +40,17 @@ const adapter = vi.hoisted(() => ({
   resolveDeckPrintingFinishes: vi.fn(async () => [{ foil: "standard" }]),
 }));
 
+const startNative = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("../../adapter/ws-adapter", async (original) => ({
+  ...await original<typeof import("../../adapter/ws-adapter")>(),
+  WebSocketAdapter: class {
+    initialize = vi.fn();
+    initializeGame = startNative;
+    getSnapshot = adapter.getSnapshot;
+    onEvent = () => () => {};
+    dispose = vi.fn();
+  },
+}));
 vi.mock("../../adapter/wasm-adapter", async (original) => ({
   ...await original<typeof import("../../adapter/wasm-adapter")>(),
   getSharedAdapter: () => adapter,
@@ -91,6 +105,8 @@ beforeEach(resetSavedDeckLibraryForTests);
 afterEach(() => {
   cleanup();
   uninstallWebLocks();
+  vi.restoreAllMocks();
+  startNative.mockClear();
   adapter.initializeGame.mockClear();
   localStorage.clear();
   useGameStore.setState({ adapter: null, gameId: null });
@@ -189,4 +205,45 @@ it.each([
     section: "commander", name: card, count: 1,
     printing: { set_code: set, collector_number: collector, finish: { foil: "standard" } },
   }]);
+});
+
+it("starts a fresh native match with unreadable checkpoints but protects the same URL on reload", async () => {
+  usePreferencesStore.setState({ nativeEngineEnabled: true, artOverrides: {}, artChain: [], cedhMode: false });
+  vi.spyOn(native, "canAttemptNativeEngine").mockReturnValue(true);
+  vi.spyOn(native, "nativeEngineKeyForCurrentOrigin").mockReturnValue({ release: { version: "test" } });
+  const ready = vi.spyOn(native, "ensureNativeEngine").mockResolvedValue({ port: 9375 });
+  const read = vi.spyOn(persistence, "loadGameStrict").mockRejectedValue(new Error("Database unavailable"));
+  const title = "Fresh native";
+  const deck = detectAndParseDeck(`[Commander]\n1 ${name} (FIN) 403 *F*\n[Main]\n50 Forest\n49 Island`);
+  localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({ ...deck, format: "Commander" }));
+  localStorage.setItem(ACTIVE_DECK_KEY, title);
+  adapter.getCardFaceData.mockImplementation(async (query: string) => query === name
+    ? { name, round_trip_name: name, scryfall_oracle_id: oracleId } : null);
+  const routes = <Routes>
+    <Route path="/setup" element={<GameSetupPage />} />
+    <Route path="/game/:id" element={<GameDestination />} />
+  </Routes>;
+  const first = render(<MemoryRouter initialEntries={["/setup?format=commander"]}>{routes}</MemoryRouter>);
+  const start = await screen.findByRole("button", { name: /Start Match/i });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.setup().click(start);
+  await waitFor(() => expect(startNative).toHaveBeenCalledOnce());
+  expect(ready).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+  expect(adapter.initializeGame).not.toHaveBeenCalled();
+  const url = new URL(screen.getByTestId("game-route").textContent!, window.location.href);
+  const id = url.pathname.split("/").at(-1)!;
+  first.unmount();
+
+  // Browser history retains router state across reload, but the navigation is POP.
+  const saved = buildGameState({ turn_number: 6 });
+  await persistence.saveResumableGameStrict(id, saved);
+  render(<MemoryRouter initialEntries={[{
+    pathname: url.pathname, search: url.search, state: { freshAiGameId: id },
+  }]}>{routes}</MemoryRouter>);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(startNative).toHaveBeenCalledOnce();
+  expect(ready).toHaveBeenCalledOnce();
+  read.mockRestore();
+  expect(await persistence.loadGameStrict(id)).toEqual(saved);
 });
