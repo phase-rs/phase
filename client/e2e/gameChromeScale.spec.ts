@@ -2700,6 +2700,34 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   await expectRailInDock(page);
 });
 
+test("a portrait HUD drag starts from the spot that clears the creature", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 740 });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", display: "art_crop", logPanelLastChoice: "open" });
+  const plate = page.locator("[data-player-hud-anchor]");
+  const hud = plate.locator("[data-flex-zone=playerHud]");
+  await expect(hud).toBeVisible();
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await hud.scrollIntoViewIfNeeded();
+  await expect.poll(() => plate.evaluate((el) =>
+    Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
+  await hud.hover({ trial: true });
+  const from = (await hud.boundingBox())!;
+  const x = from.x + from.width / 2;
+  const y = from.y + from.height / 2;
+  const dx = from.x > 300 ? -80 : 80;
+  const moved = async () => Math.round((await hud.boundingBox())!.x - from.x);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y, { steps: 14 });
+  await expect.poll(moved).toBe(dx);
+  await page.mouse.up();
+  await expect.poll(moved).toBe(dx);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeHidden();
+  await expect.poll(moved).toBe(dx);
+});
+
 test("a docked first-run hint yields to opponent rows and returns across orientation changes", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1300 });
   await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", logPanelLastChoice: "open" });
