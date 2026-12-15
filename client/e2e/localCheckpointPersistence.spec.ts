@@ -292,7 +292,9 @@ for (const refusals of [1, 2]) {
       await expect(page.locator("body")).toHaveAttribute("data-cleanup-refused", "2");
       await expect(page).toHaveURL(gameUrl);
       expect(await readSave(page, key)).toBeDefined();
-      await page.getByRole("button", { name: "Return to Menu", exact: true }).click();
+      const leave = page.getByRole("button", { name: "Return to Menu", exact: true });
+      await expect(leave).toBeVisible();
+      await leave.click();
     }
     await expect(page).toHaveURL(new URL("/", gameUrl).href);
     await expect(page.locator("body")).toHaveAttribute("data-cleanup-refused", String(refusals));

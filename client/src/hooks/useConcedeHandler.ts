@@ -178,8 +178,12 @@ export function useConcedeHandler({
         console.error("[useConcedeHandler] concede dispatch failed:", err);
       })
       .then(async () => {
-        clearPromptOverlayState();
-        releaseCommanderPodState();
+        if (current && !current.signal.aborted) {
+          // Clearing waitingFor also unmounts the result screen. Keep its
+          // retry exits until discard succeeds and the provider unmounts.
+          if (useGameStore.getState().waitingFor?.type !== "GameOver") clearPromptOverlayState();
+          releaseCommanderPodState();
+        }
         try {
           await clearGameStrict(gameId);
         } catch (error) {
