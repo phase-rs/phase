@@ -845,6 +845,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         named_card_name_this_resolution,
         placed_sticker_this_resolution,
         noted_numbers_this_resolution,
+        arranged_libraries_this_resolution: _, // Presentation only.
         last_chosen_damage_source,
         all_creature_types,
         all_card_names,

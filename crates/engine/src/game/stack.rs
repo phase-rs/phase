@@ -96,6 +96,7 @@ pub(super) fn finish_resolving_stack_entry(
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
     let entry = state.resolving_stack_entry.take();
+    state.arranged_libraries_this_resolution = Default::default();
     let firing = state.resolving_trigger_firing.take();
     // CR 608.2n: an owed final part belongs to this carrier and ends with it.
     state.resolving_spell_final_part = None;

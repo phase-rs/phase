@@ -1,7 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { InteractionId } from "../../../adapter/generated/interaction";
+import { CONFIRM_ACTIVATION_GUARD_MS } from "../../../constants/game.ts";
+import type { ChoicePresentation, GameAction, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
   opponentMayChoiceWaitingForFactory,
@@ -485,5 +488,125 @@ describe("OptionalEffectModalContent on a short landscape screen", () => {
     expect(screen.getByRole("button", { name: "Yes" })).toBe(yes);
     expect(artImage()).toBe(art);
     expect(yes).toHaveFocus();
+  });
+});
+
+describe("choice presentation", () => {
+  const you = { type: "You" } as const;
+  const ponder: ChoicePresentation = {
+    interaction_id: "test.1" as InteractionId,
+    source: { name: "Ponder", object_id: 100 },
+    trigger_events: [],
+    question: { type: "ShuffleLibrary", library: you },
+    default_answer: { type: "Decline" },
+    outcomes: [
+      { answer: { type: "Decline" }, label: { type: "KeepLibraryOrder" }, remembered_label: null, tone: "safe" },
+      { answer: { type: "Accept" }, label: { type: "ShuffleLibrary", library: you }, remembered_label: null, tone: "discards" },
+    ],
+  };
+  const bident: ChoicePresentation = {
+    interaction_id: "test.2" as InteractionId,
+    source: { name: "Bident of Thassa", object_id: 100 },
+    trigger_events: [{ label: "Bears dealt 2 combat damage to Player 1" }],
+    question: { type: "DrawCards", player: you, count: 1 },
+    default_answer: { type: "Accept" },
+    outcomes: [
+      { answer: { type: "Accept" }, label: { type: "DrawCards", player: you, count: 1 },
+        remembered_label: { type: "AlwaysDraw", player: you, count: 1 }, tone: "neutral" },
+      { answer: { type: "Decline" }, label: { type: "DontDraw" },
+        remembered_label: { type: "NeverDraw" }, tone: "neutral" },
+    ],
+  };
+  function keyed() {
+    return optionalWaitingFor({ player: 0, source_id: 100, origin: { type: "Printed", trigger_index: 0 } }, true);
+  }
+
+  it("formats a delegated plural draw for the named seat", () => {
+    const question = { type: "DrawCards", player: { type: "Player", id: 1 }, count: 2 } as const;
+    const presentation = {
+      ...bident, question,
+      outcomes: [{ ...bident.outcomes[0], label: question }, bident.outcomes[1]],
+    };
+    render(<OptionalEffectModalContent presentation={presentation} waitingFor={keyed()} dispatch={vi.fn()} />);
+    expect(screen.getByRole("dialog", { name: "Have Seat 2 draw 2 cards?" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Have Seat 2 draw 2 cards" })).toHaveFocus();
+  });
+
+  it("uses prompt identity for unbound sessions", () => {
+    const prompt = (identity: string) => (
+      <OptionalEffectModalContent
+        presentation={{ ...bident, interaction_id: undefined }}
+        promptIdentity={identity}
+        waitingFor={keyed()}
+        dispatch={vi.fn()}
+      />
+    );
+    const { rerender } = render(prompt("first"));
+    fireEvent.click(screen.getByLabelText("Don't ask again this game"));
+    rerender(prompt("first"));
+    expect(screen.getByLabelText("Don't ask again this game")).toBeChecked();
+    rerender(prompt("second"));
+    expect(screen.getByLabelText("Don't ask again this game")).not.toBeChecked();
+  });
+
+  it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {
+    const dispatch = vi.fn();
+    render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalWaitingFor()} dispatch={dispatch} />);
+    expect(screen.getByRole("dialog", { name: "Shuffle your library?" })).toBeInTheDocument();
+    expect(screen.getByText("Ponder")).toBeInTheDocument();
+    const keep = screen.getByRole("button", { name: "Keep this order" });
+    expect(keep).toHaveFocus();
+    expect(keep.nextElementSibling).toHaveTextContent("Shuffle library");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    expect(dispatch).toHaveBeenCalledWith({ type: "DecideOptionalEffect", data: { accept: false } });
+  });
+
+  it.each([
+    ["Don't ask again this game", "Never draw", "Decline", "ExactInstance"],
+    ["Use this choice for every copy of this card this game", "Always draw", "Accept", "SameCard"],
+  ])("saves the answer on the %s button", (checkbox, label, type, scope) => {
+    const dispatch = vi.fn();
+    render(<OptionalEffectModalContent presentation={bident} waitingFor={keyed()} dispatch={dispatch} />);
+    expect(screen.getByRole("dialog", { name: "Draw a card?" })).toBeInTheDocument();
+    expect(screen.getByText(/Bears dealt 2 combat damage/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText(checkbox));
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "DecideOptionalEffectAndRemember", data: { choice: { type }, scope: { type: scope } },
+    });
+  });
+
+  it("keeps remember state across duplicate delivery and resets on a new interaction", () => {
+    const dispatch = vi.fn();
+    const prompt = (presentation: ChoicePresentation) => (
+      <OptionalEffectModalContent presentation={presentation} waitingFor={keyed()} dispatch={dispatch} />
+    );
+    const { rerender } = render(prompt(bident));
+    fireEvent.click(screen.getByLabelText("Don't ask again this game"));
+    rerender(prompt({ ...bident }));
+    expect(screen.getByRole("button", { name: "Never draw" })).toBeInTheDocument();
+    rerender(prompt({ ...bident, interaction_id: "test.3" as InteractionId }));
+    const draw = screen.getByRole("button", { name: "Draw a card" });
+    expect(draw).toHaveFocus();
+    fireEvent.click(draw);
+    expect(dispatch).toHaveBeenCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+  });
+
+  it("keeps the original pointer deadline across delivery and restarts it for a new id", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const dispatch = vi.fn();
+    const prompt = (presentation: ChoicePresentation) => (
+      <OptionalEffectModalContent presentation={presentation} waitingFor={optionalWaitingFor()} dispatch={dispatch} />
+    );
+    const { rerender } = render(prompt(ponder));
+    clock.mockReturnValue(CONFIRM_ACTIVATION_GUARD_MS);
+    rerender(prompt({ ...ponder }));
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle library" }), { detail: 1 });
+    expect(dispatch).toHaveBeenCalledWith({ type: "DecideOptionalEffect", data: { accept: true } });
+    rerender(prompt({ ...ponder, interaction_id: "test.4" as InteractionId }));
+    fireEvent.click(screen.getByRole("button", { name: "Shuffle library" }), { detail: 1 });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    clock.mockRestore();
   });
 });

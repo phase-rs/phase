@@ -48,7 +48,7 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
+    AutoMayChoice, CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
     StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
@@ -721,12 +721,291 @@ pub struct TurnView {
     pub owner: Option<TurnOwner>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoicePresentation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<InteractionId>,
+    pub source: Option<ChoiceSourceView>,
+    pub trigger_events: Vec<TriggerContextDisplay>,
+    pub question: ChoiceQuestion,
+    pub outcomes: Vec<ChoiceOutcomeView>,
+    pub default_answer: AutoMayChoice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceSourceView {
+    pub object_id: Option<ObjectId>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceOutcomeView {
+    pub answer: AutoMayChoice,
+    pub label: ChoiceOutcomeLabel,
+    pub remembered_label: Option<ChoiceOutcomeLabel>,
+    pub tone: ChoiceOutcomeTone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChoiceOutcomeTone {
+    Safe,
+    Neutral,
+    Discards,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id")]
+pub enum PlayerRef {
+    You,
+    Player(PlayerId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ChoiceQuestion {
+    /// CR 701.24a: randomize a library.
+    ShuffleLibrary {
+        library: PlayerRef,
+    },
+    /// CR 121.1: draw the indicated number of cards.
+    DrawCards {
+        player: PlayerRef,
+        count: u32,
+    },
+    Generic {
+        description: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ChoiceOutcomeLabel {
+    KeepLibraryOrder,
+    ShuffleLibrary { library: PlayerRef },
+    AlwaysShuffleLibrary { library: PlayerRef },
+    NeverShuffle,
+    DrawCards { player: PlayerRef, count: u32 },
+    DontDraw,
+    AlwaysDraw { player: PlayerRef, count: u32 },
+    NeverDraw,
+    Accept,
+    Decline,
+    AlwaysAccept,
+    AlwaysDecline,
+}
+
+fn choice_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    use crate::types::resolution::OptionalEffectPromptOwner;
+
+    let (player, source_id, name, description, remember) = match &filtered.waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            source_display_name,
+            description,
+            may_trigger_key,
+            ..
+        } => (
+            *player,
+            *source_id,
+            source_display_name.get(),
+            description,
+            may_trigger_key.is_some(),
+        ),
+        WaitingFor::OpponentMayChoice {
+            player,
+            source_id,
+            source_display_name,
+            description,
+            ..
+        } => (
+            *player,
+            *source_id,
+            source_display_name.get(),
+            description,
+            false,
+        ),
+        _ => return None,
+    };
+    let object = filtered
+        .objects
+        .get(&source_id)
+        .filter(|_| super::visibility::interaction_object_identity_is_visible(filtered, source_id));
+    let source = name
+        .as_ref()
+        .or_else(|| object.map(|obj| &obj.name))
+        .map(|name| ChoiceSourceView {
+            object_id: object.map(|_| source_id),
+            name: name.clone(),
+        });
+    // Repeated payments, scoped searches and modal trigger construction have
+    // no live OptionalEffect owner. Never search their parent frames.
+    let frame = state.active_optional_effect_frame().filter(|frame| {
+        frame.parked_poll.is_none()
+            && frame.prompt_owner == OptionalEffectPromptOwner::Frame
+            && frame.ability.source_id == source_id
+    });
+    let trigger_events = frame
+        .map(|frame| {
+            let events = if frame.trigger_events.is_empty() {
+                frame.trigger_event.as_slice()
+            } else {
+                &frame.trigger_events
+            };
+            let visible = super::visibility::filter_events_for_viewer(events, state, viewer);
+            if visible.len() != events.len() {
+                return Vec::new();
+            }
+            visible
+                .iter()
+                .map(|event| trigger_event_display(filtered, event))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let (question, outcomes) = frame
+        .and_then(|frame| typed_choice(state, frame, viewer, remember))
+        .unwrap_or_else(|| {
+            use ChoiceOutcomeLabel as Label;
+            (
+                ChoiceQuestion::Generic {
+                    description: description.clone(),
+                },
+                neutral_outcomes(
+                    remember,
+                    Label::Accept,
+                    Label::AlwaysAccept,
+                    Label::Decline,
+                    Label::AlwaysDecline,
+                ),
+            )
+        });
+    let default_answer = outcomes
+        .iter()
+        .find(|o| o.tone == ChoiceOutcomeTone::Safe)
+        .unwrap_or(&outcomes[0])
+        .answer;
+    Some(ChoicePresentation {
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
+        source,
+        trigger_events,
+        question,
+        outcomes: outcomes.into(),
+        default_answer,
+    })
+}
+
+fn neutral_outcomes(
+    remember: bool,
+    accept: ChoiceOutcomeLabel,
+    always: ChoiceOutcomeLabel,
+    decline: ChoiceOutcomeLabel,
+    never: ChoiceOutcomeLabel,
+) -> [ChoiceOutcomeView; 2] {
+    [
+        (AutoMayChoice::Accept, accept, always),
+        (AutoMayChoice::Decline, decline, never),
+    ]
+    .map(|(answer, label, remembered)| ChoiceOutcomeView {
+        answer,
+        label,
+        remembered_label: remember.then_some(remembered),
+        tone: ChoiceOutcomeTone::Neutral,
+    })
+}
+
+fn typed_choice(
+    state: &GameState,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    viewer: PlayerId,
+    remember: bool,
+) -> Option<(ChoiceQuestion, [ChoiceOutcomeView; 2])> {
+    use crate::types::ability::QuantityExpr;
+    use ChoiceOutcomeLabel as Label;
+    let ability = &frame.ability;
+    let relative = |seat| {
+        if seat == viewer {
+            PlayerRef::You
+        } else {
+            PlayerRef::Player(seat)
+        }
+    };
+    match &ability.effect {
+        Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
+            let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
+            let library = relative(holder);
+            let [mut accept, mut decline] = neutral_outcomes(
+                remember,
+                Label::ShuffleLibrary { library },
+                Label::AlwaysShuffleLibrary { library },
+                Label::KeepLibraryOrder,
+                Label::NeverShuffle,
+            );
+            // CR 701.24a + CR 701.24e: a shuffle of fewer than two cards
+            // still happens but cannot discard a chosen order.
+            let storage = state.zone_storage_seat(Zone::Library, holder);
+            if state
+                .arranged_libraries_this_resolution
+                .get()
+                .contains(&storage)
+                && !super::effects::shuffle::library_shuffle_is_suppressed(state, holder)
+                && state.library_of(holder).len() >= 2
+            {
+                accept.tone = ChoiceOutcomeTone::Discards;
+                decline.tone = ChoiceOutcomeTone::Safe;
+            }
+            Some((
+                ChoiceQuestion::ShuffleLibrary { library },
+                [decline, accept],
+            ))
+        }
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value },
+            target,
+        } if matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+            && ability.sub_ability.is_none()
+            && ability.else_ability.is_none()
+            && ability.unless_pay.is_none()
+            && state.ability_continuation_at_top_or_parent().is_none() =>
+        {
+            // CR 608.2: the response handler restores the suspended firing's
+            // event before resolving a draw addressed to the triggering player.
+            let player = relative(match target {
+                TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
+                    frame.trigger_event.as_ref()?,
+                    state,
+                )?,
+                _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
+            });
+            let count = u32::try_from(*value).ok()?;
+            Some((
+                ChoiceQuestion::DrawCards { player, count },
+                neutral_outcomes(
+                    remember,
+                    Label::DrawCards { player, count },
+                    Label::AlwaysDraw { player, count },
+                    Label::DontDraw,
+                    Label::NeverDraw,
+                ),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_presentation: Option<ChoicePresentation>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -2682,6 +2961,9 @@ pub fn derive_filtered_views(
     // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
     // from the pre-filter state or a viewer would see it before the first turn.
     views.turn = turn_view(authoritative_state);
+    views.choice_presentation = viewer
+        .filter(|seat| Some(*seat) == views.unique_authorized_submitter)
+        .and_then(|seat| choice_presentation(authoritative_state, filtered_state, seat));
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
@@ -3872,6 +4154,26 @@ fn stack_trigger_context(state: &GameState, entry: &StackEntry) -> Vec<TriggerCo
 fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
     match event {
         GameEvent::HiddenSearchViewed { .. } => None,
+        // CR 120.1: identify the source and recipient using only viewer-visible labels.
+        GameEvent::DamageDealt {
+            source_id,
+            target,
+            amount,
+            is_combat,
+            ..
+        } => Some(TriggerContextDisplay {
+            label: format!(
+                "{} dealt {amount} {}damage to {}",
+                target_label(state, &TargetRef::Object(*source_id)),
+                if *is_combat { "combat " } else { "" },
+                target_label(state, target)
+            ),
+            object_id: Some(*source_id),
+            player: match target {
+                TargetRef::Player(player) => Some(*player),
+                TargetRef::Object(_) => None,
+            },
+        }),
         GameEvent::ZoneChanged {
             object_id,
             record,

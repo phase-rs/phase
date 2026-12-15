@@ -2670,6 +2670,38 @@ export type StackPaidFactView =
   | { type: "CastVariant"; data: { variant: string } }
   | { type: "Convoked"; data: { count: number } };
 
+export type PlayerRef = { type: "You" } | { type: "Player"; id: PlayerId };
+export type ChoiceQuestion =
+  | { type: "ShuffleLibrary"; library: PlayerRef }
+  | { type: "DrawCards"; player: PlayerRef; count: number }
+  | { type: "Generic"; description: string | null };
+
+export type ChoiceOutcomeLabel =
+  | { type: "ShuffleLibrary" | "AlwaysShuffleLibrary"; library: PlayerRef }
+  | { type: "DrawCards" | "AlwaysDraw"; player: PlayerRef; count: number }
+  | { type: "KeepLibraryOrder" | "NeverShuffle" | "DontDraw" | "NeverDraw"
+      | "Accept" | "Decline" | "AlwaysAccept" | "AlwaysDecline" };
+
+export type ChoiceOutcomeTone = "safe" | "neutral" | "discards";
+export interface ChoiceOutcomeView {
+  answer: AutoMayChoice;
+  label: ChoiceOutcomeLabel;
+  remembered_label: ChoiceOutcomeLabel | null;
+  tone: ChoiceOutcomeTone;
+}
+export interface ChoiceSourceView {
+  object_id: ObjectId | null;
+  name: string;
+}
+export interface ChoicePresentation {
+  interaction_id?: InteractionId;
+  source: ChoiceSourceView | null;
+  trigger_events: TriggerContextDisplay[];
+  question: ChoiceQuestion;
+  outcomes: ChoiceOutcomeView[];
+  default_answer: AutoMayChoice;
+}
+
 export interface TriggerContextDisplay {
   label: string;
   object_id?: ObjectId;
@@ -4898,6 +4930,7 @@ export interface TurnView {
 export type StackRunPause = "FullControl";
 
 export interface DerivedViews {
+  choice_presentation?: ChoicePresentation;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

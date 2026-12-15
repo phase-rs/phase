@@ -1,0 +1,605 @@
+//! Optional prompts as delivered to each seat, including the suspended resolution.
+use crate::support::shared_card_db;
+use engine::game::combat::AttackTarget;
+use engine::game::derived_views::ClientGameStateRef;
+use engine::game::interaction::bind_interaction_authority;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{ControllerRef, StaticDefinition, TargetFilter, TypedFilter};
+use engine::types::actions::GameAction;
+use engine::types::display_only::rules_projection;
+use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::{
+    ActivePlayerControl, AutoMayChoice, GameState, MayTriggerAutoChoiceScope, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
+use engine::types::interaction::InteractionSessionId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::statics::StaticMode;
+use engine::types::zones::Zone;
+use serde_json::{json, Value};
+
+fn card(s: &mut GameScenario, p: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    s.add_real_card(p, name, zone, shared_card_db().unwrap())
+}
+fn mana(s: &mut GameScenario, color: ManaType, n: usize) {
+    s.with_mana_pool(
+        P0,
+        (0..n)
+            .map(|_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+}
+fn build(s: GameScenario) -> GameRunner {
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), shared_card_db().unwrap());
+    r
+}
+fn wire(state: &GameState, viewer: Option<PlayerId>) -> Value {
+    let envelope = serde_json::to_value(ClientGameStateRef::wrap(state, viewer)).unwrap();
+    assert!(envelope["state"]
+        .get("arranged_libraries_this_resolution")
+        .is_none());
+    envelope
+}
+fn choice(r: &GameRunner, seat: PlayerId) -> Value {
+    let state = r.state();
+    let other = if seat == P0 { P1 } else { P0 };
+    for viewer in [None, Some(other)] {
+        assert!(wire(state, viewer)["derived"]
+            .get("choice_presentation")
+            .is_none());
+    }
+    let envelope = wire(state, Some(seat));
+    let view = &envelope["derived"]["choice_presentation"];
+    assert!(
+        view.is_object(),
+        "expected presentation for {seat:?} at {:?}",
+        state.waiting_for
+    );
+    view.clone()
+}
+fn generic(r: &GameRunner, seat: PlayerId) {
+    let view = choice(r, seat);
+    let description = match &r.state().waiting_for {
+        WaitingFor::OptionalEffectChoice { description, .. }
+        | WaitingFor::OpponentMayChoice { description, .. } => description,
+        other => panic!("expected optional prompt, got {other:?}"),
+    };
+    assert_eq!(
+        view["question"],
+        json!({"type":"Generic","description":description})
+    );
+    assert_eq!(view["outcomes"][0]["label"]["type"], "Accept");
+    assert_eq!(view["outcomes"][1]["label"]["type"], "Decline");
+}
+fn decide(r: &mut GameRunner, accept: bool) -> Vec<GameEvent> {
+    r.act(GameAction::DecideOptionalEffect { accept })
+        .unwrap()
+        .events
+}
+fn arrange(r: &mut GameRunner) -> Vec<ObjectId> {
+    let WaitingFor::DigChoice { cards, .. } = &r.state().waiting_for else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    let mut cards = cards.clone();
+    cards.reverse();
+    r.act(GameAction::SelectCards {
+        cards: cards.clone(),
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { .. }
+    ));
+    cards
+}
+fn ponder(n: usize, suppressed: bool) -> (GameRunner, Vec<ObjectId>) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = card(&mut s, P0, "Ponder", Zone::Hand);
+    for name in ["Forest", "Island", "Mountain", "Plains"]
+        .into_iter()
+        .take(n)
+    {
+        card(&mut s, P0, name, Zone::Library);
+    }
+    if suppressed {
+        // No printed fixture has this static. Install it on a permanent before casting.
+        s.add_creature(P0, "Shuffle prohibition", 1, 1)
+            .with_static_definition(
+                StaticDefinition::new(StaticMode::Other("CantShuffle".into())).affected(
+                    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                ),
+            );
+    }
+    mana(&mut s, ManaType::Blue, 1);
+    let mut r = build(s);
+    r.cast(spell).commit();
+    r.advance_until_stack_empty();
+    let cards = arrange(&mut r);
+    (r, cards)
+}
+fn shuffle(view: &Value, library: Value, tones: [&str; 2]) {
+    assert_eq!(
+        view["question"],
+        json!({"type":"ShuffleLibrary","library":library})
+    );
+    assert_eq!(view["default_answer"], json!({"type":"Decline"}));
+    assert_eq!(
+        view["outcomes"],
+        json!([
+            {"answer":{"type":"Decline"},"label":{"type":"KeepLibraryOrder"},"tone":tones[0],"remembered_label":null},
+            {"answer":{"type":"Accept"},"label":{"type":"ShuffleLibrary","library":library},"tone":tones[1],"remembered_label":null}
+        ])
+    );
+}
+#[test]
+fn ponder_decline_preserves_the_selected_order() {
+    let (mut r, cards) = ponder(4, false);
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("ponder".into())).unwrap();
+    let view = choice(&r, P0);
+    assert_eq!(view["source"]["name"], "Ponder");
+    assert!(view["interaction_id"].is_string());
+    assert_eq!(view, choice(&r, P0));
+    shuffle(&view, json!({"type":"You"}), ["safe", "discards"]);
+    decide(&mut r, false);
+    assert!(r.state().players[0].hand.contains(&cards[0]));
+    assert_eq!(
+        r.state()
+            .library_of(P0)
+            .iter()
+            .take(2)
+            .copied()
+            .collect::<Vec<_>>(),
+        cards[1..]
+    );
+    assert!(r.state().arranged_libraries_this_resolution.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+#[test]
+fn arranged_library_survives_save_but_never_changes_rules_identity() {
+    let (r, _) = ponder(4, false);
+    let state = r.state();
+    assert!(state.arranged_libraries_this_resolution.get().contains(&P0));
+    let mut restored: GameState =
+        serde_json::from_slice(&serde_json::to_vec(state).unwrap()).unwrap();
+    assert!(restored
+        .arranged_libraries_this_resolution
+        .get()
+        .contains(&P0));
+    let mut plain = state.clone();
+    plain.arranged_libraries_this_resolution = Default::default();
+    assert_eq!(state, &plain);
+    assert_eq!(
+        state.loop_fingerprint_for_test(),
+        plain.loop_fingerprint_for_test()
+    );
+    assert_eq!(
+        rules_projection(state).unwrap(),
+        rules_projection(&plain).unwrap()
+    );
+    engine::game::rehydrate_game_from_card_db(&mut restored, shared_card_db().unwrap());
+    let mut resumed = GameRunner::from_state(restored);
+    shuffle(
+        &choice(&resumed, P0),
+        json!({"type":"You"}),
+        ["safe", "discards"],
+    );
+    let events = decide(&mut resumed, true);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::ShuffledLibrary,
+            player_id: P0,
+            ..
+        }
+    )));
+    assert!(resumed
+        .state()
+        .arranged_libraries_this_resolution
+        .is_empty());
+}
+#[test]
+fn short_and_suppressed_libraries_are_neutral() {
+    for (n, suppressed) in [(1, false), (4, true)] {
+        let (mut r, cards) = ponder(n, suppressed);
+        shuffle(&choice(&r, P0), json!({"type":"You"}), ["neutral"; 2]);
+        assert_eq!(
+            r.state()
+                .arranged_libraries_this_resolution
+                .get()
+                .contains(&P0),
+            suppressed
+        );
+        if suppressed {
+            let events = decide(&mut r, true);
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::PlayerPerformedAction {
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )));
+            assert!(r.state().players[0].hand.contains(&cards[0]));
+        }
+    }
+}
+#[test]
+fn targeted_order_expires_before_the_next_look_only_spell() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let order = card(&mut s, P0, "Natural Selection", Zone::Hand);
+    let look = card(&mut s, P0, "Visions", Zone::Hand);
+    s.with_library_top(P1, &["Forest", "Island", "Mountain", "Swamp", "Plains"]);
+    mana(&mut s, ManaType::Green, 1);
+    mana(&mut s, ManaType::White, 5);
+    let mut r = build(s);
+    r.cast(order).target_player(P1).commit();
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    let library = json!({"type":"Player","id":1});
+    shuffle(&choice(&r, P0), library.clone(), ["safe", "discards"]);
+    decide(&mut r, false);
+    assert!(r.state().arranged_libraries_this_resolution.is_empty());
+    r.cast(look).target_player(P1).commit();
+    r.advance_until_stack_empty();
+    shuffle(&choice(&r, P0), library, ["neutral"; 2]);
+    assert!(r.state().arranged_libraries_this_resolution.is_empty());
+}
+fn control_turn(r: &mut GameRunner) {
+    let state = r.state_mut();
+    state.turn_decision_controller = Some(P1);
+    state.turn_decision_control_timestamp = Some(1);
+    state.active_full_turn_control = Some(ActivePlayerControl {
+        controller: P1,
+        timestamp: 1,
+    });
+}
+#[test]
+fn turn_control_names_the_library_relative_to_the_submitter() {
+    let (mut r, _) = ponder(4, false);
+    control_turn(&mut r);
+    shuffle(
+        &choice(&r, P1),
+        json!({"type":"Player","id":0}),
+        ["safe", "discards"],
+    );
+}
+#[test]
+fn phelddagrif_target_is_the_drawer_and_cannot_see_the_returned_source() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P1, &["Island"]);
+    let source = card(&mut s, P0, "Phelddagrif", Zone::Battlefield);
+    mana(&mut s, ManaType::Blue, 1);
+    let mut r = build(s);
+    r.activate(source, 2)
+        .target_player(P1)
+        .stop_at_optional()
+        .resolve();
+    let view = choice(&r, P1);
+    assert_eq!(
+        view["question"],
+        json!({"type":"DrawCards","player":{"type":"You"},"count":1})
+    );
+    assert!(r.state().players[0].hand.contains(&source));
+    assert!(
+        wire(r.state(), Some(P1))["state"]["waiting_for"]["data"]["source_display_name"].is_null()
+    );
+    assert!(view["source"].is_null());
+    decide(&mut r, true);
+    assert_eq!(r.state().players[1].hand.len(), 1);
+}
+
+fn bident() -> GameRunner {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island", "Forest", "Plains"]);
+    card(&mut s, P0, "Bident of Thassa", Zone::Battlefield);
+    let a = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let b = card(&mut s, P0, "Memnite", Zone::Battlefield);
+    let mut r = build(s);
+    r.advance_to_combat();
+    r.declare_attackers(&[(a, AttackTarget::Player(P1)), (b, AttackTarget::Player(P1))])
+        .unwrap();
+    r.advance_to_phase(Phase::DeclareBlockers);
+    if matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { .. }) {
+        r.declare_blockers(&[]).unwrap();
+    }
+    r.combat_damage();
+    r.advance_until_stack_empty();
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice {
+                may_trigger_key: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(r.state().stack.len(), 1);
+    r
+}
+
+#[test]
+fn bident_damage_and_remembered_answers_apply_to_the_next_firing() {
+    for (answer, scope, drawn) in [
+        (
+            AutoMayChoice::Decline,
+            MayTriggerAutoChoiceScope::ExactInstance,
+            0,
+        ),
+        (
+            AutoMayChoice::Accept,
+            MayTriggerAutoChoiceScope::SameCard,
+            2,
+        ),
+    ] {
+        let mut r = bident();
+        let view = choice(&r, P0);
+        assert_eq!(
+            view["question"],
+            json!({"type":"DrawCards","player":{"type":"You"},"count":1})
+        );
+        assert_eq!(view["trigger_events"].as_array().unwrap().len(), 1);
+        let event = &view["trigger_events"][0];
+        assert_eq!(event["player"], 1);
+        assert!(event["label"].as_str().unwrap().contains("combat damage"));
+        assert_eq!(
+            view["outcomes"][0]["remembered_label"],
+            json!({"type":"AlwaysDraw","player":{"type":"You"},"count":1})
+        );
+        assert_eq!(view["outcomes"][1]["remembered_label"]["type"], "NeverDraw");
+        assert!(view["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["tone"] == "neutral"));
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice {
+                same_card_may_trigger_choice_available: true,
+                ..
+            }
+        ));
+        r.act(GameAction::DecideOptionalEffectAndRemember {
+            choice: answer,
+            scope,
+        })
+        .unwrap();
+        r.advance_until_stack_empty();
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert!(r.state().stack.is_empty());
+        assert_eq!(r.state().players[0].hand.len(), drawn);
+    }
+}
+#[test]
+fn controlled_draw_names_the_actual_drawer() {
+    let mut r = bident();
+    control_turn(&mut r);
+    let view = choice(&r, P1);
+    assert_eq!(
+        view["question"],
+        json!({"type":"DrawCards","player":{"type":"Player","id":0},"count":1})
+    );
+    assert_eq!(view["outcomes"][0]["label"], view["question"]);
+}
+
+#[test]
+fn child_unless_and_up_to_draws_keep_the_prompt_description() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::Upkeep)
+        .with_library_top(P0, &["Forest", "Island", "Mountain", "Plains"]);
+    card(&mut s, P0, "Sylvan Library", Zone::Battlefield);
+    let mut r = build(s);
+    r.advance_to_phase(Phase::Draw);
+    r.advance_until_stack_empty();
+    generic(&r, P0);
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P1, &["Plains"]);
+    card(&mut s, P1, "Rhystic Study", Zone::Battlefield);
+    let spell = card(&mut s, P0, "Memnite", Zone::Hand);
+    let mut r = build(s);
+    r.cast(spell).commit();
+    r.advance_until_stack_empty();
+    generic(&r, P1);
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::End)
+        .with_library_top(P0, &["Forest", "Island", "Plains", "Mountain"]);
+    let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
+    let denial = card(&mut s, P0, "Arcane Denial", Zone::Hand);
+    mana(&mut s, ManaType::Blue, 2);
+    mana(&mut s, ManaType::Red, 1);
+    let mut r = build(s);
+    r.cast(bolt).target_player(P1).commit();
+    let target = r.state().stack.back().unwrap().id;
+    r.cast(denial).target_object(target).commit();
+    r.advance_until_stack_empty();
+    r.advance_to_upkeep();
+    r.advance_until_stack_empty();
+    generic(&r, P0);
+}
+#[test]
+fn repeated_payment_has_no_ordinary_owner() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let hawkeye = card(&mut s, P0, "Hawkeye, Master Marksman", Zone::Battlefield);
+    card(&mut s, P0, "Island", Zone::Battlefield);
+    let mut r = build(s);
+    r.advance_to_combat();
+    r.declare_attackers(&[(hawkeye, AttackTarget::Player(P1))])
+        .unwrap();
+    r.advance_until_stack_empty();
+    assert!(r.state().active_repeated_optional_payment_frame().is_some());
+    generic(&r, P0);
+}
+#[test]
+fn optional_modal_trigger_precedes_mode_selection() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    card(&mut s, P0, "Shadrix Silverquill", Zone::Battlefield);
+    let mut r = build(s);
+    r.advance_to_combat();
+    assert!(r.state().pending_trigger.is_some());
+    generic(&r, P0);
+}
+#[test]
+fn optional_scoped_search_moves_to_the_next_participant() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = card(&mut s, P0, "Natural Balance", Zone::Hand);
+    for p in [P0, P1] {
+        card(&mut s, p, "Forest", Zone::Library);
+    }
+    mana(&mut s, ManaType::Green, 4);
+    let mut r = build(s);
+    r.cast(spell).commit();
+    r.advance_until_stack_empty();
+    assert!(r.state().pending_scoped_library_search.is_some());
+    generic(&r, P0);
+    decide(&mut r, false);
+    generic(&r, P1);
+}
+#[test]
+fn opponent_poll_reoffer_changes_the_only_authorized_viewer() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = card(&mut s, P0, "Temporal Extortion", Zone::Hand);
+    mana(&mut s, ManaType::Black, 4);
+    let mut r = build(s);
+    r.cast(spell).commit();
+    r.advance_until_stack_empty();
+    for seat in [P0, P1] {
+        assert!(
+            matches!(r.state().waiting_for,WaitingFor::OpponentMayChoice{player,..} if player==seat)
+        );
+        generic(&r, seat);
+        decide(&mut r, false);
+    }
+}
+#[test]
+fn departed_token_retains_its_captured_source_name() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island"]);
+    let solemn = card(&mut s, P0, "Solemn Simulacrum", Zone::Battlefield);
+    let copy = card(&mut s, P0, "Cackling Counterpart", Zone::Hand);
+    let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
+    mana(&mut s, ManaType::Blue, 3);
+    mana(&mut s, ManaType::Red, 1);
+    let mut r = build(s);
+    r.cast(copy)
+        .target_object(solemn)
+        .decline_optional()
+        .resolve();
+    let token = *r
+        .state()
+        .battlefield
+        .iter()
+        .find(|&&id| id != solemn)
+        .unwrap();
+    r.cast(bolt).target_object(token).commit();
+    r.advance_until_stack_empty();
+    assert!(!r.state().objects.contains_key(&token));
+    let view = choice(&r, P0);
+    assert_eq!(
+        view["source"],
+        json!({"name":"Solemn Simulacrum","object_id":null})
+    );
+    assert_eq!(
+        view["source"]["name"],
+        wire(r.state(), Some(P0))["state"]["waiting_for"]["data"]["source_display_name"]
+    );
+}
+#[test]
+fn suspended_batch_does_not_borrow_another_firing_from_the_same_source() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island"]);
+    let ajani = card(&mut s, P0, "Ajani, Nacatl Pariah", Zone::Battlefield);
+    let cats = ["First Cat", "Second Cat", "Third Cat"].map(|name| {
+        s.add_creature(P0, name, 1, 1)
+            .with_subtypes(vec!["Cat"])
+            .id()
+    });
+    let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
+    let shake = card(&mut s, P0, "Shake the Foundations", Zone::Hand);
+    mana(&mut s, ManaType::Red, 4);
+    let mut r = build(s);
+    r.cast(bolt).target_object(cats[0]).commit();
+    for _ in 0..8 {
+        if r.state().stack.iter().any(|e| e.source_id == ajani) {
+            break;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(r.state().stack.iter().any(|e| e.source_id == ajani));
+    r.cast(shake).commit();
+    r.advance_until_stack_empty();
+    let view = choice(&r, P0);
+    assert!(r.state().stack.iter().any(|e| e.source_id == ajani));
+    let mut ids: Vec<ObjectId> = view["trigger_events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| serde_json::from_value(e["object_id"].clone()).unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, cats[1..]);
+}
+
+#[test]
+fn shared_library_uses_storage_for_evidence_but_names_the_target() {
+    let mut s = GameScenario::new_with_format(engine::types::format::FormatConfig::dandan(), 2, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let order = card(&mut s, P0, "Natural Selection", Zone::Hand);
+    for name in ["Forest", "Island", "Mountain"] {
+        card(&mut s, P0, name, Zone::Library);
+    }
+    mana(&mut s, ManaType::Green, 1);
+    let mut r = build(s);
+    r.cast(order).target_player(P1).commit();
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    let evidence = r.state().arranged_libraries_this_resolution.get();
+    assert!(evidence.contains(&P0));
+    assert!(!evidence.contains(&P1));
+    shuffle(
+        &choice(&r, P0),
+        json!({"type":"Player","id":1}),
+        ["safe", "discards"],
+    );
+}
+
+#[test]
+fn abandoning_the_resolution_retires_the_arrangement() {
+    let (mut r, _) = ponder(4, false);
+    shuffle(&choice(&r, P0), json!({"type":"You"}), ["safe", "discards"]);
+    r.act(GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(r.state().game_end.is_some());
+    assert!(r.state().arranged_libraries_this_resolution.is_empty());
+    assert!(wire(r.state(), Some(P0))["derived"]
+        .get("choice_presentation")
+        .is_none());
+}
+
+#[test]
+fn identical_consecutive_draw_decisions_have_distinct_interactions() {
+    let mut r = bident();
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("bident".into())).unwrap();
+    let first = choice(&r, P0);
+    decide(&mut r, false);
+    r.advance_until_stack_empty();
+    let second = choice(&r, P0);
+    assert_eq!(first["question"], second["question"]);
+    assert!(first["interaction_id"].is_string() && second["interaction_id"].is_string());
+    assert_ne!(first["interaction_id"], second["interaction_id"]);
+}

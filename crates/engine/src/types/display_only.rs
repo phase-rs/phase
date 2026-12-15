@@ -116,6 +116,20 @@ impl<T> DisplayOnly<T> {
     }
 }
 
+impl<T: Ord> DisplayOnly<std::collections::BTreeSet<T>> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn insert(&mut self, value: T) {
+        self.0.insert(value);
+    }
+
+    pub(crate) fn remove(&mut self, value: &T) {
+        self.0.remove(value);
+    }
+}
+
 impl<T> DisplayOnly<Option<T>> {
     /// The absent-when-empty predicate for `skip_serializing_if` on a carrier field.
     pub fn is_none(&self) -> bool {
