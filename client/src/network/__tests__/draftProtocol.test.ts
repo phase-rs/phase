@@ -851,6 +851,71 @@ describe("draftProtocol", () => {
       })).toThrow(/Invalid draft message/);
     });
 
+    // A peer's view names the deck workspace's additions, which the engine's
+    // policy and analysis read in full: a guest bounds the lists and every name.
+    describe("the deck workspace's addition lists", () => {
+      const repoFile = (path: string) => readFileSync(
+        resolve(dirname(fileURLToPath(import.meta.url)), "../../../../", path),
+        "utf8",
+      );
+      const name = (length: number) => "N".repeat(length);
+      const grant = (card_name: string, max_copies = 2) => ({ card_name, max_copies });
+      const viewWith = (overrides: Record<string, unknown>) => validateDraftMessage({
+        type: "draft_state_update",
+        view: { ...validDraftView, ...overrides },
+      }) as Extract<DraftP2PMessage, { type: "draft_state_update" }>;
+
+      it("keeps lists at their caps, and an absent list absent", () => {
+        const addable = Array.from({ length: 1011 }, (_, index) => `Card ${index}`);
+        const grants = Array.from({ length: 16 }, (_, index) => grant(`Filler ${index}`));
+        const accepted = viewWith({
+          addable_cards: [...addable.slice(0, 1010), name(256)],
+          grantable_commander_fillers: grants,
+        });
+        expect(accepted.view.addable_cards).toHaveLength(1011);
+        expect(accepted.view.addable_cards.at(-1)).toHaveLength(256);
+        expect(accepted.view.grantable_commander_fillers).toEqual(grants);
+        expect(viewWith({ grantable_commander_fillers: null }).view.grantable_commander_fillers).toBeNull();
+        const bare = viewWith({}).view;
+        expect("addable_cards" in bare).toBe(false);
+        expect("grantable_commander_fillers" in bare).toBe(false);
+      });
+
+      it.each([
+        ["more addable names than any view carries", {
+          addable_cards: Array.from({ length: 1012 }, (_, index) => `Card ${index}`),
+        }],
+        ["an addable name longer than any card name", { addable_cards: ["Island", name(257)] }],
+        ["an empty addable name", { addable_cards: [""] }],
+        ["a non-string addable name", { addable_cards: [7] }],
+        ["addable cards that are not an array", { addable_cards: "Island" }],
+        ["more grants than any view carries", {
+          grantable_commander_fillers: Array.from({ length: 17 }, (_, index) => grant(`Filler ${index}`)),
+        }],
+        ["a granted name longer than any card name", { grantable_commander_fillers: [grant(name(257))] }],
+        ["a grant without a cap", { grantable_commander_fillers: [{ card_name: "Faceless One" }] }],
+        ["a grant with a negative cap", { grantable_commander_fillers: [grant("Faceless One", -1)] }],
+        ["a grant that is not an object", { grantable_commander_fillers: ["Faceless One"] }],
+      ])("rejects %s", (_label, overrides) => {
+        expect(() => viewWith(overrides)).toThrow(/Invalid draft message/);
+      });
+
+      it("matches the engine's caps", () => {
+        const types = repoFile("crates/draft-core/src/types.rs");
+        const custom = Number(/pub const MAX_CUSTOM_ADDABLE_CARDS: usize = (\d+);/.exec(types)?.[1]);
+        expect(/pub const MAX_VIEW_ADDABLE_CARDS: usize = STANDARD_BASIC_LANDS\.len\(\) \+ MAX_CUSTOM_ADDABLE_CARDS;/
+          .test(types)).toBe(true);
+        const basics = /pub const STANDARD_BASIC_LANDS: &\[&str\] = &\[([^\]]*)\];/
+          .exec(repoFile("crates/draft-core/src/validation.rs"))?.[1].match(/"[^"]+"/g)?.length;
+        // The accepted list above holds exactly this many names, and one more is refused.
+        expect(custom + Number(basics)).toBe(1011);
+        expect(Number(/pub const MAX_VIEW_GRANTABLE_COMMANDER_FILLERS: usize = (\d+);/
+          .exec(repoFile("crates/draft-core/src/view.rs"))?.[1])).toBe(16);
+        expect(Number(/pub const MAX_DECK_CARD_NAME_LEN: usize = (\d+);/
+          .exec(repoFile("crates/engine/src/types/card_printing.rs"))?.[1])).toBe(256);
+      });
+    });
+
     it.each([
       ["a shared stack that is not an object", { shared_stack: 7 }],
       ["shared-stack piles that are not an array", {

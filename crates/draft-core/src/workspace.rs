@@ -88,14 +88,17 @@ pub struct DraftWorkspacePolicy {
     pub remove_virtual_ids: Vec<String>,
 }
 
-/// CR 903.13e: the grant naming `name`, if the event grants one. Checked BEFORE
-/// the unlimited `addable_cards`, as submission does, so a name listed by both
-/// authorities keeps its cap.
-fn grant_for<'a>(
-    grants: &'a [GrantableCommanderFiller],
-    name: &str,
-) -> Option<&'a GrantableCommanderFiller> {
-    grants.iter().find(|grant| grant.card_name == name)
+/// CR 903.13e: the event's grants by card name. A name's grant is checked
+/// BEFORE the unlimited `addable_cards`, as submission does, so a name listed
+/// by both authorities keeps its cap. Where several grants name one card, the
+/// first applies. Indexed once, so every per-name lookup below is constant
+/// time: the lists arrive from a peer, and no lookup may scan them.
+fn grants_by_name(grants: &[GrantableCommanderFiller]) -> HashMap<&str, &GrantableCommanderFiller> {
+    let mut by_name = HashMap::with_capacity(grants.len());
+    for grant in grants {
+        by_name.entry(grant.card_name.as_str()).or_insert(grant);
+    }
+    by_name
 }
 
 /// CR 903.13e: "each player may add up to two cards named The Prismatic Piper
@@ -104,13 +107,15 @@ fn grant_for<'a>(
 /// commander is a card of the deck, so a virtual filler copy cannot occupy the
 /// Pool: a saved one found there is removed. A drafted twin of the same name
 /// is an ordinary pool card and never reaches this input.
-fn repair_removals(request: &DraftWorkspacePolicyRequest) -> HashSet<&str> {
+fn repair_removals<'a>(
+    request: &'a DraftWorkspacePolicyRequest,
+    grants: &HashMap<&str, &GrantableCommanderFiller>,
+) -> HashSet<&'a str> {
     request
         .virtual_copies
         .iter()
         .filter(|copy| {
-            copy.zone == DraftWorkspaceZone::Pool
-                && grant_for(&request.grantable_commander_fillers, &copy.name).is_some()
+            copy.zone == DraftWorkspaceZone::Pool && grants.contains_key(copy.name.as_str())
         })
         .map(|copy| copy.instance_id.as_str())
         .collect()
@@ -122,8 +127,13 @@ fn count_u32(count: usize) -> u32 {
 
 /// The workspace's addition capabilities and the repair a saved workspace
 /// needs, resolved together so capacity is measured on the repaired workspace.
+///
+/// Linear in the request's sizes (expected, by hashing): the addable names,
+/// grants and virtual copies come from a peer's view, so nothing here scans
+/// one list per item of another.
 pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftWorkspacePolicy {
-    let removed = repair_removals(request);
+    let grants = grants_by_name(&request.grantable_commander_fillers);
+    let removed = repair_removals(request, &grants);
     let retained: Vec<&DraftWorkspaceVirtualCopy> = request
         .virtual_copies
         .iter()
@@ -131,24 +141,32 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
         .collect();
     let remaining_materialization =
         MAX_MATERIALIZED_VIRTUAL_ADDITIONS.saturating_sub(count_u32(retained.len()));
-
-    let mut names: Vec<&str> = Vec::new();
-    for name in request.addable_cards.iter().chain(
-        request
-            .grantable_commander_fillers
-            .iter()
-            .map(|grant| &grant.card_name),
-    ) {
-        if !names.contains(&name.as_str()) {
-            names.push(name);
-        }
+    // Retained copies per name, counted once for every granted name's cap.
+    let mut retained_by_name: HashMap<&str, usize> = HashMap::new();
+    for copy in &retained {
+        *retained_by_name.entry(copy.name.as_str()).or_insert(0) += 1;
     }
+
+    // Every authorized name once, in authorization order.
+    let mut seen: HashSet<&str> = HashSet::new();
+    let names: Vec<&str> = request
+        .addable_cards
+        .iter()
+        .chain(
+            request
+                .grantable_commander_fillers
+                .iter()
+                .map(|grant| &grant.card_name),
+        )
+        .map(String::as_str)
+        .filter(|name| seen.insert(name))
+        .collect();
     let addable = names
         .into_iter()
         .map(|name| {
-            let per_name = match grant_for(&request.grantable_commander_fillers, name) {
+            let per_name = match grants.get(name) {
                 Some(grant) => {
-                    let added = count_u32(retained.iter().filter(|copy| copy.name == name).count());
+                    let added = count_u32(retained_by_name.get(name).copied().unwrap_or(0));
                     // An over-cap saved workspace has nothing left to add; the
                     // deck itself is refused at submission by the same seam.
                     remaining_grant_copies(grant, added).unwrap_or(0)
@@ -167,7 +185,7 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
         remaining_materialization,
         virtual_deck_only_ids: retained
             .iter()
-            .filter(|copy| grant_for(&request.grantable_commander_fillers, &copy.name).is_some())
+            .filter(|copy| grants.contains_key(copy.name.as_str()))
             .map(|copy| copy.instance_id.clone())
             .collect(),
         remove_virtual_ids: request
@@ -226,6 +244,11 @@ pub fn plan_workspace_suggestion(
 ) -> DraftWorkspaceSuggestionPlan {
     let policy = &request.policy;
     let mut removed: Vec<String> = resolve_workspace_policy(policy).remove_virtual_ids;
+    // Membership by hashing: the policy's lists arrive from a peer. `removed_ids`
+    // mirrors `removed` (which keeps its order) as copies join it.
+    let mut removed_ids: HashSet<String> = removed.iter().cloned().collect();
+    let addable: HashSet<&str> = policy.addable_cards.iter().map(String::as_str).collect();
+    let grants = grants_by_name(&policy.grantable_commander_fillers);
     let in_scope = |name: &str| match request.mode {
         DraftWorkspaceSuggestionMode::FullDeck => true,
         DraftWorkspaceSuggestionMode::AutoLands => STANDARD_BASIC_LANDS.contains(&name),
@@ -234,9 +257,7 @@ pub fn plan_workspace_suggestion(
         .requested
         .iter()
         .filter(|(name, _)| {
-            in_scope(name)
-                && policy.addable_cards.iter().any(|addable| addable == *name)
-                && grant_for(&policy.grantable_commander_fillers, name).is_none()
+            in_scope(name) && addable.contains(name.as_str()) && !grants.contains_key(name.as_str())
         })
         .map(|(name, count)| (name.as_str(), *count))
         .collect();
@@ -244,7 +265,7 @@ pub fn plan_workspace_suggestion(
     let mut kept: HashMap<&str, u32> = HashMap::new();
     let mut retained = 0u32;
     for copy in &policy.virtual_copies {
-        if removed.contains(&copy.instance_id) {
+        if removed_ids.contains(&copy.instance_id) {
             continue;
         }
         if !in_scope(&copy.name) {
@@ -260,6 +281,7 @@ pub fn plan_workspace_suggestion(
             *kept.entry(copy.name.as_str()).or_insert(0) += 1;
             retained += 1;
         } else {
+            removed_ids.insert(copy.instance_id.clone());
             removed.push(copy.instance_id.clone());
         }
     }
@@ -595,6 +617,87 @@ mod tests {
             .iter()
             .find(|entry| entry.name == name)
             .map(|entry| entry.remaining)
+    }
+
+    /// A peer-sized request: `count` distinct addable names, as many grants
+    /// (every other one naming an addable card, the rest new names), and a
+    /// full workspace of virtual copies spread over the granted names.
+    fn peer_sized_request(count: usize) -> DraftWorkspacePolicyRequest {
+        let addable_cards: Vec<String> =
+            (0..count).map(|index| format!("Card {index:06}")).collect();
+        let grantable_commander_fillers = (0..count)
+            .map(|index| {
+                let name = if index % 2 == 0 {
+                    format!("Card {index:06}")
+                } else {
+                    format!("Granted {index:06}")
+                };
+                grant(&name, 2)
+            })
+            .collect();
+        let virtual_copies = (0..MAX_MATERIALIZED_VIRTUAL_ADDITIONS as usize)
+            .map(|index| {
+                let zone = if index % 10 == 0 {
+                    DraftWorkspaceZone::Pool
+                } else {
+                    DraftWorkspaceZone::Deck
+                };
+                copy(
+                    &format!("v{index}"),
+                    &format!("Card {:06}", (index * 2) % count),
+                    zone,
+                )
+            })
+            .collect();
+        DraftWorkspacePolicyRequest {
+            addable_cards,
+            grantable_commander_fillers,
+            virtual_copies,
+        }
+    }
+
+    // A P2P host supplies `addable_cards`, the grants and the saved copies, so
+    // the policy, the suggestion plan and the analysis' name index must stay
+    // near-linear in them: 60,000 distinct names and 60,000 grants would take
+    // the old pairwise dedup and per-name grant scans billions of comparisons
+    // (minutes); hashing answers in well under a second even unoptimized.
+    #[test]
+    fn policy_and_suggestion_stay_near_linear_in_peer_supplied_lists() {
+        const COUNT: usize = 60_000;
+        let request = peer_sized_request(COUNT);
+        let started = std::time::Instant::now();
+
+        let policy = resolve_workspace_policy(&request);
+        // Every distinct name once: the addable names, then the granted names
+        // not among them.
+        assert_eq!(policy.addable.len(), COUNT + COUNT / 2);
+        assert_eq!(policy.addable[0].name, "Card 000000");
+        assert_eq!(policy.addable[COUNT].name, "Granted 000001");
+        // CR 903.13e: the Pool copies of granted names are repaired away; the
+        // Deck copies stay Deck-only.
+        assert_eq!(policy.remove_virtual_ids.len(), 100);
+        assert_eq!(policy.virtual_deck_only_ids.len(), 900);
+        // "Card 000002" is granted (cap 2) and holds one retained Deck copy.
+        assert_eq!(capacity(&policy, "Card 000002"), Some(1));
+
+        let plan = plan_workspace_suggestion(&DraftWorkspaceSuggestionRequest {
+            policy: request,
+            mode: DraftWorkspaceSuggestionMode::FullDeck,
+            requested: (0..COUNT)
+                .map(|index| (format!("Card {index:06}"), 1))
+                .collect(),
+        });
+        // Only the ungranted addable names are suggestible.
+        assert!(plan
+            .additions
+            .iter()
+            .all(|addition| addition.name.ends_with(['1', '3', '5', '7', '9'])));
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "peer-sized policy and suggestion took {elapsed:?}"
+        );
     }
 
     /// Mixed-grant fixture: a Commander Draft that contained both granting sets.

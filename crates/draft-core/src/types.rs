@@ -1204,6 +1204,19 @@ impl Default for DraftSource {
     }
 }
 
+/// The most custom names a cube's deck addables may list. Cube import refuses
+/// a longer list (`CubeImportError::TooManyAddableCards`), so no view's
+/// `addable_cards` holds more than [`MAX_VIEW_ADDABLE_CARDS`] names; a P2P guest
+/// refuses a view that does (`draftProtocol.ts`), so a peer cannot hand the
+/// deck workspace an unbounded list. One per materializable addition
+/// (`workspace::MAX_MATERIALIZED_VIRTUAL_ADDITIONS`): a longer list authorizes
+/// nothing a player could add.
+pub const MAX_CUSTOM_ADDABLE_CARDS: usize = 1000;
+
+/// The most names a view's `addable_cards` holds: the standard basic lands
+/// plus a cube's custom list.
+pub const MAX_VIEW_ADDABLE_CARDS: usize = STANDARD_BASIC_LANDS.len() + MAX_CUSTOM_ADDABLE_CARDS;
+
 /// Which non-drafted cards are available in unlimited quantity while building
 /// a Limited deck.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

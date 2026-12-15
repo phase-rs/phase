@@ -8,7 +8,10 @@ use engine::types::card_type::CoreType;
 use engine::types::mana::ManaColor;
 
 use crate::pack_source::PackSource;
-use crate::types::{DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack};
+use crate::types::{
+    DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack,
+    MAX_CUSTOM_ADDABLE_CARDS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CubeListEntry {
@@ -28,6 +31,8 @@ pub enum CubeImportError {
     InvalidLine { line: usize },
     #[error("card not found: {name}")]
     UnknownCard { name: String },
+    #[error("too many custom addable cards: {count} (at most {max})")]
+    TooManyAddableCards { count: usize, max: usize },
 }
 
 pub fn parse_cube_list(text: &str) -> Result<Vec<CubeListEntry>, Vec<CubeImportError>> {
@@ -143,6 +148,13 @@ pub fn resolve_addable_cards(
 
     custom.sort();
     custom.dedup();
+    // The bound every view's `addable_cards` (and so every P2P guest) relies on.
+    if custom.len() > MAX_CUSTOM_ADDABLE_CARDS {
+        errors.push(CubeImportError::TooManyAddableCards {
+            count: custom.len(),
+            max: MAX_CUSTOM_ADDABLE_CARDS,
+        });
+    }
     resolved.custom = custom;
 
     if errors.is_empty() {
@@ -427,6 +439,54 @@ mod tests {
             &errors[0],
             CubeImportError::UnknownCard { name } if name == "Not A Card"
         ));
+    }
+
+    /// A database of `count` distinct vanilla creatures, "Card 0000" onward.
+    fn database_of(count: usize) -> CardDatabase {
+        let map: serde_json::Map<String, serde_json::Value> = (0..count)
+            .map(|index| {
+                let name = format!("Card {index:04}");
+                (
+                    name.to_lowercase(),
+                    serde_json::json!({
+                        "name": name,
+                        "mana_cost": { "type": "NoCost" },
+                        "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+                        "power": null, "toughness": null, "loyalty": null, "defense": null,
+                        "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                        "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                        "color_override": null, "legalities": {}
+                    }),
+                )
+            })
+            .collect();
+        CardDatabase::from_json_str(&serde_json::Value::Object(map).to_string()).unwrap()
+    }
+
+    // The bound a P2P guest relies on: no cube may authorize more custom
+    // addable names than `MAX_CUSTOM_ADDABLE_CARDS`; exactly that many import.
+    #[test]
+    fn resolve_addable_cards_refuses_more_custom_names_than_the_cap() {
+        let db = database_of(MAX_CUSTOM_ADDABLE_CARDS + 1);
+        let addable = |count: usize| DeckAddableCards {
+            policy: crate::types::DeckAddableCardPolicy::CustomOnly,
+            custom: (0..count).map(|index| format!("Card {index:04}")).collect(),
+        };
+        let resolved = resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS), &db).unwrap();
+        assert_eq!(resolved.custom.len(), MAX_CUSTOM_ADDABLE_CARDS);
+        let errors =
+            resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS + 1), &db).unwrap_err();
+        assert_eq!(
+            errors,
+            vec![CubeImportError::TooManyAddableCards {
+                count: MAX_CUSTOM_ADDABLE_CARDS + 1,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            }]
+        );
+        // The same name listed twice counts once.
+        let mut repeated = addable(MAX_CUSTOM_ADDABLE_CARDS);
+        repeated.custom.push("Card 0000".to_string());
+        assert!(resolve_addable_cards(&repeated, &db).is_ok());
     }
 
     #[test]
