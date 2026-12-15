@@ -537,7 +537,7 @@ for (const [width, height] of [[568, 320], [844, 390]] as const) {
 
 for (const [name, width, height, options] of [
   ["a saved 2× rail on a short landscape screen", 844, 390, { railScale: 2 }],
-  ["a crowded support row", 1024, 768, { crowded: 20, collapseSupport: "off" }],
+  ["a crowded support row", 1024, 768, { crowded: 20, collapseSupport: "off", railScale: 1.5 }],
 ] as const) {
   test(`${name}: nothing in the action rail covers the player's cards`, async ({ page }) => {
     await page.setViewportSize({ width, height });
@@ -665,11 +665,12 @@ for (const [width, height] of [[640, 360], [667, 375]] as const) {
 async function checkDockedCorner(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const field = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+    const grid = document.querySelector("[data-board-grid]")!.getBoundingClientRect();
     const board = document.querySelector("[data-game-board-column]")!;
     const dock = document.querySelector("[data-action-dock]")!.getBoundingClientRect();
     const reserve = parseFloat(getComputedStyle(board).getPropertyValue("--corner-hand-reserve"));
     return {
-      fullWidth: Math.abs(field.right - board.getBoundingClientRect().right) < 1,
+      fullWidth: Math.abs(field.left - grid.left) < 1 && Math.abs(field.right - grid.right) < 1,
       corner: reserve > 0 && Math.abs(reserve - dock.width) < 1,
     };
   })).toEqual({ fullWidth: true, corner: true });
@@ -887,7 +888,9 @@ test("scrolling a rail in a fixed pane releases and restores the rows' clearance
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
-  await loadBoard(page, 2, "art_crop", { supportLeft: true });
+  // The resting fan lifts this row above the default rail. Enlarge the
+  // rail so its painted controls overlap the row's vertical range.
+  await loadBoard(page, 2, "art_crop", { supportLeft: true, railScale: 1.5 });
   await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
   const commander = page.locator("[data-command-dock='player'] [data-object-id]");
   await expect(commander).toBeVisible();
