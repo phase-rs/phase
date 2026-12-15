@@ -1119,7 +1119,7 @@ const HandCard = memo(function HandCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? () => onMouseLeave(objectId) : undefined);
+  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
 
   // One gesture, owned here: the release decision comes from the pointer, the
@@ -1409,7 +1409,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  }, slimBar ? () => onMouseLeave(objectId) : undefined);
+  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.

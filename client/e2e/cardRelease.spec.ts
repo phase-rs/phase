@@ -826,6 +826,10 @@ test.describe("desktop fan hit areas", () => {
     // Back on the face, its preview is open.
     await page.mouse.move(face.x, lifted.y + lifted.height * 0.4);
     await expect(page.locator("[data-card-preview]")).toBeVisible();
+    // Coming back does not stretch the strip over the player bar.
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    const strip = (await skirt.boundingBox())!;
+    expect(strip.y + strip.height).toBeLessThanOrEqual(bar.y + 1);
     await page.mouse.move(corner.x, corner.y);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
       document.body.dataset.pressed = (event.target as Element).closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";

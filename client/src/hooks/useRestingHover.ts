@@ -30,11 +30,14 @@ let cornerHolder: Element | null = null;
  *  mouse or pen is over the element, `visited` that one ever was; touch is left
  *  to its own gestures.
  *
- *  With `onRelease`, a rested element also stays `resting` while the pointer
- *  sits in the foot corner its tilt leaves bare. Nothing is drawn there, so a
- *  press reaches whatever shows; `holding` says the leave is deferred, and
- *  `onRelease` runs when the pointer goes. */
-export function useRestingHover(onRest: (element: Element) => void, onRelease?: () => void) {
+ *  With `corner`, a rested element also stays `resting` while the pointer sits
+ *  in the foot corner its tilt leaves bare. Nothing is drawn there, so a press
+ *  reaches whatever shows; `holding` says the leave is deferred, `release` runs
+ *  when the pointer goes and `back` when it returns to the element. */
+export function useRestingHover(
+  onRest: (element: Element) => void,
+  corner?: { readonly release: () => void; readonly back: () => void },
+) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
   const pointing = useRef(false);
@@ -64,8 +67,9 @@ export function useRestingHover(onRest: (element: Element) => void, onRelease?: 
     unhold.current?.();
     pointing.current = true;
     visited.current = true;
-    // Anything that closed while the pointer was off the face opens again.
-    if (returned) onRest(event.currentTarget);
+    // Anything that closed while the pointer was off the face opens again. Not
+    // `onRest`: it measures the element where it rests, and this one is lifted.
+    if (returned) corner?.back();
     if (restingRef.current) return;
     window.clearTimeout(timer.current);
     if (event.buttons !== 0) return;
@@ -93,19 +97,25 @@ export function useRestingHover(onRest: (element: Element) => void, onRelease?: 
     unhold.current?.();
     const end = () => {
       window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerout", gone, true);
       if (cornerHolder === card) cornerHolder = null;
       holding.current = false;
       unhold.current = null;
     };
-    const move = (event: PointerEvent) => {
-      const onCard = event.target instanceof Node && card.contains(event.target);
-      if (onCard || inFootCorner(card, event.clientX, event.clientY)) return;
+    const drop = () => {
       end();
       reset();
-      onRelease?.();
+      corner?.release();
     };
+    const move = (event: PointerEvent) => {
+      const onCard = event.target instanceof Node && card.contains(event.target);
+      if (!onCard && !inFootCorner(card, event.clientX, event.clientY)) drop();
+    };
+    // Out of the window, or a pen lifted out of range: no move will follow.
+    const gone = (event: PointerEvent) => { if (event.relatedTarget === null) drop(); };
     // Capture, so this card lets go before the card now under the pointer asks to rest.
     window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerout", gone, true);
     cornerHolder = card;
     holding.current = true;
     unhold.current = end;
@@ -114,7 +124,7 @@ export function useRestingHover(onRest: (element: Element) => void, onRelease?: 
   const leave = (event?: ReactPointerEvent) => {
     window.clearTimeout(timer.current);
     const card = element.current;
-    if (event && event.pointerType !== "touch" && onRelease && restingRef.current && card
+    if (event && event.pointerType !== "touch" && corner && restingRef.current && card
       && inFootCorner(card, event.clientX, event.clientY)) {
       hold(card);
       return;

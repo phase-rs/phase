@@ -53,8 +53,8 @@ describe("useRestingHover", () => {
     const added = vi.spyOn(window, "addEventListener");
     const removed = vi.spyOn(window, "removeEventListener");
     const moves = (spy: typeof added) => spy.mock.calls.filter(([type]) => type === "pointermove").length;
-    const onRelease = vi.fn();
-    const Held = () => <div data-testid="held" {...useRestingHover(() => {}, onRelease).handlers} />;
+    const corner_ = { release: vi.fn(), back: vi.fn() };
+    const Held = () => <div data-testid="held" {...useRestingHover(() => {}, corner_).handlers} />;
     const held = render(<Held />).getByTestId("held");
     held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
     const corner = { clientX: 4, clientY: 136 };
@@ -67,5 +67,31 @@ describe("useRestingHover", () => {
     expect(moves(removed)).toBe(moves(added));
     added.mockRestore();
     removed.mockRestore();
+  });
+
+  it("measures once, and lets go of a pen lifted out of range over the bare corner", () => {
+    vi.useFakeTimers();
+    const onRest = vi.fn();
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(onRest, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const rest = () => {
+      fireEvent.pointerEnter(held, { pointerType: "pen", buttons: 0 });
+      act(() => vi.advanceTimersByTime(200));
+    };
+    const toCorner = () => fireEvent.pointerLeave(held, { pointerType: "pen", clientX: 4, clientY: 136 });
+    rest();
+    toCorner();
+    rest();
+    expect(hand.back).toHaveBeenCalledTimes(1);
+    expect(onRest).toHaveBeenCalledTimes(1);
+    toCorner();
+    fireEvent.pointerOut(document.body, { pointerType: "pen", relatedTarget: null });
+    expect(hand.release).toHaveBeenCalledTimes(1);
+    expect(held.dataset.resting).toBe("false");
   });
 });
