@@ -1118,8 +1118,8 @@ pub enum InteractionResponseSpec {
     /// order-only one, and one whose segments cannot be read back
     /// against the announced-target decision's own published ids and total. A declaration whose
     /// partition IS stated and whose magnitudes are not — a proposal carrying no per-period
-    /// signature, or one whose per-slot life charge resolves to a seat the declaration never
-    /// announces (CR 119.3) — is published with its allocation and an EMPTY entry list: segment
+    /// signature, or one whose announced seats do not carry the period's life charge (CR 119.3)
+    /// — is published with its allocation and an EMPTY entry list: segment
     /// lengths are not magnitudes, and a responder judging accept-or-shorten against half the
     /// proposal is the partial statement this projection rules out. See
     /// `game::interaction::declared_sequence_preview`.
@@ -1330,12 +1330,9 @@ pub struct InteractionShortcutPreview {
     /// per-seat life magnitudes are then each seat's RESOLVING announcements multiplied by that
     /// rate (CR 603.3d: its part, plus the trigger already in flight when that aims at it, less
     /// the last announcement, which never resolves), and they still total the period. On every
-    /// other offer a non-empty allocation still ships beside entries folded from the raw period,
-    /// because the allocation states the declaration and the entries state what the engine can
-    /// attribute. On the RESPOND side that separation goes one step further: a declaration whose
-    /// partition is stated and whose magnitudes are not ships this allocation beside an EMPTY
-    /// `entries`, rather than withholding the whole element
-    /// (`game::interaction::declared_sequence_preview`).
+    /// other offer the published list ships it beside entries folded from the raw period, and a
+    /// declared element (`declared_shortcut_preview`, `declared_sequence_preview`) ships it beside
+    /// an EMPTY `entries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocation: Vec<AmountAssignment>,
 }

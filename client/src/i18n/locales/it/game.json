@@ -49,6 +49,8 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "periodTitle": "Una ripetizione:",
+    "periodTitleSuggested": "Una ripetizione, per i bersagli suggeriti:",
+    "periodTitleSuggestedDefender": "Una ripetizione, per i difensori suggeriti:",
     "periodNoChange": "Nessuna variazione netta.",
     "periodDamageMarked": "{{name}}: {{amount}} danni segnati",
     "periodCounters_one": "{{name}}: {{count}} segnalino {{counter}}",

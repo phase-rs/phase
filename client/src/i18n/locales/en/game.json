@@ -49,6 +49,8 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "periodTitle": "One repetition:",
+    "periodTitleSuggested": "One repetition, for the suggested targets:",
+    "periodTitleSuggestedDefender": "One repetition, for the suggested defenders:",
     "periodNoChange": "No net change.",
     "periodDamageMarked": "{{name}}: {{amount}} damage marked",
     "periodCounters_one": "{{name}}: {{count}} {{counter}} counter",

@@ -4841,40 +4841,10 @@ fn declared_amounts(element: &InteractionShortcutPreview) -> Vec<u32> {
         .collect()
 }
 
-/// **CR 119.3 — the attribution guard fires on ONE board and on no other.**
-///
-/// `victim_charge` refuses for FOUR reasons; only one of them is about this
-/// call site's narrower seat domain. The guard therefore re-asks that same rule over the period's
-/// own life-map keys and withholds the MAGNITUDES only when the charge it resolves names a seat
-/// the declaration does NOT announce — because folding it without a split would key the whole
-/// drain on the seat the period was measured on, which is the number the responder decides on.
-///
-/// Leg 1b is the same class on a period whose announced charge is DECOUPLED from that seat's own
-/// loss — the shape a sign-mixed period now mints. The reader resolves on it, so the guard is
-/// what withholds it.
-///
-/// # What the guard withholds is the MAGNITUDES, never the partition
-///
-/// Segment lengths are not magnitudes, so the declaration's own partition is published on the
-/// board the guard fires on too — only its entry list is empty there.
-///
-/// # All four legs run in ONE invocation, so each is the others' positive control
-///
-/// Leg 1 is the board the guard exists for; legs 2, 3 and 4 each falsify exactly one conjunct.
-/// Every leg asserts a POSITIVE fact — a published point set, a present element carrying the
-/// declaration's own two distinct segments — so "the projection published nothing" cannot satisfy
-/// any of them.
-///
-/// REVERT-PROBES: delete the guard ⇒ legs 1 and 1b's empty-entries assertions flip (the
-/// responder is handed the whole drain attributed to a seat the declaration never names);
-/// restore the cancel conjunct between the announced charge and the seat's loss ⇒ leg 1b's
-/// assertion flips instead, since the reader would refuse and both sides would fold alike;
-/// delete the `!announced.contains(..)` conjunct ⇒ leg 2 fails; take the charge probe without the
-/// `basis.seats` wrapper ⇒ leg 4 fails; use `basis.charge.is_none()` as the probe ⇒ leg 3 fails
-/// on its first assertion; refuse the whole element on the magnitude leg instead of emptying its
-/// entries ⇒ leg 1's partition assertion fails.
+/// CR 119.3: a responder's declared element states magnitudes only where a `VictimSplit`
+/// attributes the period's charge over the declared allocation, and its partition on every board.
 #[test]
-fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the_declaration() {
+fn a_responders_declared_magnitudes_are_stated_only_where_a_split_resolves() {
     const COUNT: u32 = 6;
     const STARTS: [u32; 2] = [0, 2];
     let slot = preview_slot(ChoicePoint::AnnouncedTarget, 0);
@@ -5001,9 +4971,7 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
          so a producer that re-attributed uniformly fails here"
     );
 
-    // ── LEG 3 — the probe conjunct, over the whole class of remaining refusals. On each board
-    //    the charged seat is unannounced AND `victim_charge` refuses over the period's own keys
-    //    too, so BOTH sides fold the period unsplit and publishing is correct. ──
+    // ── LEG 3 — boards on which no charge resolves over the announced seats. ──
     for (why, period) in [
         (
             "no victim_slot entry for this point's slot",
@@ -5014,18 +4982,6 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             respond_period(&[(P0, -12), (R_DRAINED, -36)], vec![(slot.clone(), 36)]),
         ),
     ] {
-        let expected: Vec<InteractionShortcutPreviewEntry> = period
-            .delta
-            .life
-            .iter()
-            .map(|(seat, amount)| {
-                preview_entry(
-                    InteractionShortcutPreviewFamily::Life,
-                    Some(seat.0),
-                    (*amount * i64::from(COUNT)) as i32,
-                )
-            })
-            .collect();
         let state = respond_window(
             IterationCount::Fixed(COUNT),
             Some(period),
@@ -5036,29 +4992,23 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
             )],
         );
         let reply = respond_reply_of(&state);
-        let element = reply.declared.as_ref().unwrap_or_else(|| {
-            panic!("the guard must NOT fire on the board where {why}: both sides refuse alike")
-        });
+        let element = reply
+            .declared
+            .as_ref()
+            .unwrap_or_else(|| panic!("the partition is published on the board where {why}"));
         assert_eq!(
             declared_amounts(element),
             vec![2, 4],
             "the responder still sees the partition on the {why} board"
         );
         assert!(
-            !element.entries.is_empty(),
-            "reach-guard: the {why} board really states magnitudes, so the equality below is \
-             not two empty lists"
-        );
-        assert_eq!(
-            element.entries, expected,
-            "CR 732.2a: with no resolvable charge over its own domain the element folds the \
-             PERIOD's own seat keys, unsplit — which is what the offer's element does on the \
-             identical period ({why})"
+            element.entries.is_empty(),
+            "CR 119.3: no split attributes the period on the {why} board. got {:?}",
+            element.entries
         );
     }
 
-    // ── LEG 4 — the seat-domain conjunct. A declaration announcing OBJECTS has no seat domain
-    //    at all, so nothing narrowed and the offer's own fold is right for it too. ──
+    // ── LEG 4 — a declaration announcing OBJECTS has no seat domain to split over. ──
     let objects = respond_window(
         IterationCount::Fixed(COUNT),
         Some(respond_period(
@@ -5075,32 +5025,27 @@ fn the_declared_magnitudes_are_withheld_only_when_the_periods_charge_escapes_the
         )],
     );
     let reply = respond_reply_of(&objects);
-    let element = reply.declared.as_ref().expect(
-        "a declaration whose announced subjects are OBJECTS narrows no seat domain, so the \
-         attribution guard has nothing to fire on",
-    );
+    let element = reply
+        .declared
+        .as_ref()
+        .expect("the partition of a declaration announcing objects is published");
     assert!(
         reply.points[0]
             .candidate_ids
             .iter()
             .all(|id| respond_seat_of(&reply, id).is_none()),
         "reach-guard: this board really publishes OBJECT subjects — if either resolved to a \
-         seat, `allocated_seats` would answer `Some` and this leg would be leg 2 again"
+         seat, this leg would be leg 2 again"
     );
     assert_eq!(
         declared_amounts(element),
         vec![2, 4],
         "the partition is still the declaration's own"
     );
-    assert_eq!(
-        element.entries,
-        vec![preview_entry(
-            InteractionShortcutPreviewFamily::Life,
-            Some(R_DRAINED.0),
-            -72
-        )],
-        "CR 732.2a: the period's own seat key, times the declared count — the offer's fold, \
-         reached unchanged"
+    assert!(
+        element.entries.is_empty(),
+        "CR 119.3: no seat split attributes the period over objects. got {:?}",
+        element.entries
     );
 }
 

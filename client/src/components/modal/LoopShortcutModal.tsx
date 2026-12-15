@@ -318,13 +318,16 @@ function objectLabel(surface: InteractionPresentationSurface): string {
  * offer states no per-repetition signature), the objects it changes and the cards whose abilities
  * make it up.
  */
-function PeriodLines({ period }: { period: InteractionShortcutPeriod }) {
+type PeriodTitle =
+  | "comboShortcut.periodTitle"
+  | "comboShortcut.periodTitleSuggested"
+  | "comboShortcut.periodTitleSuggestedDefender";
+
+function PeriodLines({ period, title }: { period: InteractionShortcutPeriod; title: PeriodTitle }) {
   const { t } = useTranslation("game");
   return (
     <div className="flex flex-col gap-1 rounded-lg bg-white/5 px-3 py-2">
-      <p className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
-        {t("comboShortcut.periodTitle")}
-      </p>
+      <p className="text-xs font-semibold tracking-wide text-slate-400 uppercase">{t(title)}</p>
       {period.entries?.map((entry, index) => (
         <EntryLine key={`${entry.family}-${entry.player ?? "all"}-${index}`} entry={entry} />
       ))}
@@ -693,6 +696,15 @@ function DeclareShortcutOffer({
     previewed === undefined &&
     authored?.count !== chosen;
 
+  // The offer's statement is its suggested allocation's, so a split the player authored away
+  // from it is labelled.
+  const authoredSplit = custom && !unsampled;
+  const periodTitle: PeriodTitle = !authoredSplit
+    ? "comboShortcut.periodTitle"
+    : targetsControl?.point.kind === "defender"
+      ? "comboShortcut.periodTitleSuggestedDefender"
+      : "comboShortcut.periodTitleSuggested";
+
   // The player's OWN entries at the chosen count. NOT the effective split: the rows now derive
   // that from the answer, so a key reading it would move the moment an answer landed and issue a
   // second request for the same settled state.
@@ -882,11 +894,13 @@ function DeclareShortcutOffer({
           (authoredPreview?.entries.length ? (
             <PreviewLines preview={authoredPreview} />
           ) : (
-            <p className="text-sm text-slate-300">{t("comboShortcut.customDistribution")}</p>
+            authoredSplit && (
+              <p className="text-sm text-slate-300">{t("comboShortcut.customDistribution")}</p>
+            )
           ))}
         {/* Outside the `showPreviewLines` and `custom` gates: these state one repetition, not the
             picked count. */}
-        {spec?.period && <PeriodLines period={spec.period} />}
+        {spec?.period && <PeriodLines period={spec.period} title={periodTitle} />}
         <ManaColorLines points={points} candidates={candidates} />
         {/* Outside the `showPreviewLines` gate deliberately: the invariant families state a family
             and no magnitude, so they survive a custom distribution. */}

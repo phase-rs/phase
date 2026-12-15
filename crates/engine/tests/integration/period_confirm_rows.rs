@@ -17620,3 +17620,315 @@ fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
         );
     }
 }
+
+/// The proposer's draft declaration of `count` at the offer a state stands on: the first targets
+/// or defender point allocating `(candidate index, amount)` pairs, naming nothing when there are
+/// none, and every other open point its first candidate.
+pub(super) struct Draft {
+    proposer: PlayerId,
+    bound: GameState,
+    submission: InteractionSubmission,
+    /// The allocated point's candidate ids, in published order.
+    pub(super) ids: Vec<engine::types::interaction::InteractionChoiceId>,
+    pub(super) published: Vec<engine::types::interaction::InteractionShortcutPreview>,
+    pub(super) period: Option<engine::types::interaction::InteractionShortcutPeriod>,
+    pub(super) answer: engine::types::interaction::InteractionPreview,
+}
+
+impl Draft {
+    pub(super) fn at(state: &GameState, count: u32, allocation: &[(usize, u32)]) -> Self {
+        use engine::game::interaction::preview_interaction;
+        use engine::types::interaction::{
+            AmountAssignment, InteractionPreviewRequest, PreviewRequestId,
+        };
+        let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
+            panic!("reach: an offer, got {:?}", state.waiting_for);
+        };
+        let mut bound = state.clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("draft".into()))
+            .expect("valid interaction authority binding");
+        let filtered = filter_state_for_viewer(&bound, proposer);
+        let view = derive_viewer_interaction(&bound, &filtered, proposer);
+        let (interaction_id, points, published, period) = view
+            .opportunities
+            .iter()
+            .find_map(|opportunity| match &opportunity.response {
+                InteractionOpportunityResponse::Schema {
+                    spec:
+                        InteractionResponseSpec::Shortcut {
+                            points,
+                            preview,
+                            period,
+                            ..
+                        },
+                    ..
+                } => Some((
+                    opportunity.interaction_id.clone(),
+                    points.clone(),
+                    preview.clone(),
+                    period.clone(),
+                )),
+                _ => None,
+            })
+            .expect("reach: the offer publishes a shortcut schema");
+        let allocated = points
+            .iter()
+            .find(|point| {
+                matches!(
+                    point.kind,
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+                )
+            })
+            .expect("reach: the offer publishes an allocation point");
+        let pins = (points.iter().filter(|point| !point.read_only))
+            .map(|point| {
+                if point.group != allocated.group {
+                    return InteractionShortcutPin {
+                        group: point.group,
+                        choice_ids: point.candidate_ids.first().cloned().into_iter().collect(),
+                        amounts: Vec::new(),
+                    };
+                }
+                let amounts: Vec<AmountAssignment> = allocation
+                    .iter()
+                    .map(|&(at, amount)| AmountAssignment {
+                        choice_id: point.candidate_ids[at].clone(),
+                        amount,
+                    })
+                    .collect();
+                InteractionShortcutPin {
+                    group: point.group,
+                    choice_ids: amounts.iter().map(|a| a.choice_id.clone()).collect(),
+                    amounts,
+                }
+            })
+            .collect();
+        let submission = InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Shortcut {
+                decision: InteractionShortcutDecision::Fixed { iterations: count },
+                pins,
+            },
+        };
+        let answer = preview_interaction(
+            &bound,
+            proposer,
+            &InteractionPreviewRequest {
+                request_id: PreviewRequestId("draft".into()),
+                interaction_id: submission.interaction_id.clone(),
+                response: submission.response.clone(),
+            },
+        );
+        Self {
+            proposer,
+            ids: allocated.candidate_ids.clone(),
+            bound,
+            submission,
+            published,
+            period,
+            answer,
+        }
+    }
+
+    /// The element the proposer's confirmable preview states.
+    pub(super) fn element(&self) -> &engine::types::interaction::InteractionShortcutPreview {
+        assert_eq!(
+            self.answer.status,
+            engine::types::interaction::InteractionPreviewStatus::Confirmable
+        );
+        (self.answer.shortcut_preview.as_ref()).expect("a confirmable draft states its element")
+    }
+
+    pub(super) fn published_at(
+        &self,
+        count: u32,
+    ) -> &engine::types::interaction::InteractionShortcutPreview {
+        (self.published.iter().find(|element| element.count == count))
+            .expect("reach: the count is published")
+    }
+
+    /// The draft submitted: the first responder, the element it is shown, and the state once
+    /// every responder accepts.
+    pub(super) fn take(
+        &self,
+    ) -> (
+        PlayerId,
+        Option<engine::types::interaction::InteractionShortcutPreview>,
+        GameState,
+    ) {
+        let mut state = self.bound.clone();
+        submit_interaction(&mut state, self.proposer, self.submission.clone())
+            .expect("the draft is admitted");
+        let mut reply = None;
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+            if reply.is_none() {
+                let filtered = filter_state_for_viewer(&state, player);
+                let view = derive_viewer_interaction(&state, &filtered, player);
+                let declared = (view.opportunities.iter())
+                    .find_map(|opportunity| match &opportunity.response {
+                        InteractionOpportunityResponse::Schema {
+                            spec: InteractionResponseSpec::ShortcutReply { declared, .. },
+                            ..
+                        } => Some(declared.clone()),
+                        _ => None,
+                    })
+                    .expect("reach: the responder is shown the proposal");
+                reply = Some((player, declared));
+            }
+            let mut runner = GameRunner::from_state(state);
+            act(
+                &mut runner,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            );
+            state = runner.state().clone();
+        }
+        let (responder, declared) = reply.expect("reach: a responder window opens");
+        (responder, declared, state)
+    }
+}
+
+pub(super) fn life_entry(
+    seat: PlayerId,
+    amount: i32,
+) -> engine::types::interaction::InteractionShortcutPreviewEntry {
+    engine::types::interaction::InteractionShortcutPreviewEntry {
+        family: InteractionShortcutPreviewFamily::Life,
+        player: Some(seat.0),
+        amount,
+    }
+}
+
+fn damage_on(state: &GameState, name: &str) -> u32 {
+    (state.battlefield.iter())
+        .map(|id| &state.objects[id])
+        .find(|object| object.name == name)
+        .unwrap_or_else(|| panic!("{name} on the battlefield"))
+        .damage_marked
+}
+
+/// CR 601.2c + CR 119.3: on the Devil board the candidates include objects, so no seat split
+/// attributes Mayhem Devil's 1 damage over a declaration: a draft naming an object or the
+/// controller states its partition alone, beside the published statement for the suggested P1.
+#[test]
+fn a_declaration_no_split_attributes_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    // Candidates: P0, P1, Walking Corpse, Mayhem Devil.
+    for (label, at, after, corpse_damage) in [
+        // CR 120.3e: damage to a creature is marked on it.
+        ("Walking Corpse", 2, vec![20, 19], 1),
+        // CR 120.3a: damage to a player costs that player life.
+        ("P0", 0, vec![19, 19], 0),
+    ] {
+        let draft = Draft::at(&offer, 1, &[(at, 1)]);
+        let element = draft.element();
+        assert_eq!(element.entries, vec![], "{label}");
+        assert_eq!(element.allocation[0].choice_id, draft.ids[at], "{label}");
+        assert_eq!(
+            draft
+                .period
+                .as_ref()
+                .and_then(|period| period.entries.clone()),
+            Some(vec![life_entry(P1, -1)]),
+            "{label}: the statement is still published"
+        );
+        let (responder, reply, taken) = draft.take();
+        assert_eq!(responder, P1, "{label}");
+        assert_eq!(
+            reply.expect("the reply states the partition").entries,
+            vec![],
+            "{label}"
+        );
+        assert_eq!(lives(&taken), after, "{label}");
+        assert_eq!(
+            damage_on(&taken, "Walking Corpse"),
+            corpse_damage,
+            "{label}"
+        );
+    }
+
+    // The proposer's domain holds objects; P1's reply's announced subjects are seats alone.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    assert_eq!(draft.element().entries, vec![]);
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+}
+
+/// CR 508.1b + CR 510.1b: Hellkite Charger already attacks P1, so moving the count's one defender
+/// to P2 is stated as its partition alone, and the statement stays the suggested P1's.
+#[test]
+fn a_defender_split_with_no_charge_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 192, 200, 200]);
+
+    // Candidates: P1, P2, P3.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    let element = draft.element();
+    assert_eq!(element.entries, vec![]);
+    assert_eq!(element.allocation[0].choice_id, draft.ids[1]);
+    let suggested = draft.published_at(1);
+    assert_eq!(suggested.allocation[0].choice_id, draft.ids[0]);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(suggested.entries.clone())
+    );
+    assert!(suggested.entries.contains(&life_entry(P1, -9)));
+
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the partition").entries,
+        vec![]
+    );
+    // 9 = Hellkite Charger's 5, Bear Umbra's +2 and Moraug's +2 for its second attack.
+    assert_eq!(lives(&taken), vec![20, 183, 200, 200]);
+}
+
+/// CR 732.2a: the Devil board's suggestion is a one-seat `Constant` on P1 (the recorded
+/// declaration, through `ShortcutDecisionSchema::suggestion`), and no split resolves, so the
+/// default declaration aims Mayhem Devil at P1.
+#[test]
+fn the_default_declaration_on_a_constant_suggestion_is_the_suggested_seats() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    let draft = Draft::at(&offer, 1, &[]);
+    let p1 = draft.ids[1].clone();
+    let published = draft.published_at(1);
+    assert_eq!(published.entries, vec![life_entry(P1, -1)]);
+    assert_eq!(published.allocation[0].choice_id, p1);
+    assert_eq!(draft.element().allocation[0].choice_id, p1);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(vec![life_entry(P1, -1)])
+    );
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+
+    let (_, _, taken) = Draft::at(&offer, 2, &[]).take();
+    assert_eq!(lives(&taken), vec![20, 17]);
+}

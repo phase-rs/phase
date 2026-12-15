@@ -3220,3 +3220,50 @@ fn a_shield_made_by_a_departed_token_keeps_the_period_refused() {
         [refused.clone(), refused, covered.clone(), covered]
     );
 }
+
+/// CR 732.2a: at a count the offer published no element for, a draft naming nothing is completed
+/// with Smaug as its one subject, and with no seat to split over it states that partition alone.
+#[test]
+fn an_unsampled_smaug_draft_states_its_partition_only() {
+    use crate::period_confirm_rows::Draft;
+
+    let db = shared_card_db().expect("the card fixture");
+    let (scenario, smaug) = smaug_scenario(db);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
+    };
+    let mut live = in_mode(&built(scenario, 1), LoopDetectionMode::Interactive);
+    treasure_cycle(&mut live, &answers);
+    let mana = |amount| InteractionShortcutPreviewEntry {
+        family: InteractionShortcutPreviewFamily::Mana,
+        player: None,
+        amount,
+    };
+    let (_, published, _) = p0_shortcut(&live);
+    assert!(published.iter().all(|element| element.count != 2));
+    let one = published.iter().find(|element| element.count == 1);
+    assert_eq!(
+        one.map(|element| element.entries.clone()),
+        Some(vec![mana(1)])
+    );
+
+    let draft = Draft::at(&live, 2, &[]);
+    let element = draft.element();
+    assert_eq!(element.entries, vec![]);
+    assert_eq!(
+        element
+            .allocation
+            .iter()
+            .map(|assignment| (&assignment.choice_id, assignment.amount))
+            .collect::<Vec<_>>(),
+        vec![(&draft.ids[0], 2)]
+    );
+    assert_eq!(draft.ids.len(), 1);
+    assert_eq!(
+        p0_period(&live).and_then(|period| period.entries),
+        Some(vec![mana(1)])
+    );
+}

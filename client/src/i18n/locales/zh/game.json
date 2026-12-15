@@ -1259,6 +1259,8 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} —— {{player}}",
     "periodTitle": "一次重复：",
+    "periodTitleSuggested": "一次重复（按建议的目标）：",
+    "periodTitleSuggestedDefender": "一次重复（按建议的防御者）：",
     "periodNoChange": "无净变化。",
     "periodDamageMarked": "{{name}}：标记{{amount}}点伤害",
     "periodCounters_one": "{{name}}：{{count}}个{{counter}}指示物",

@@ -2979,26 +2979,99 @@ describe("LoopShortcutModal period statement", () => {
     expect(screen.queryByText("Mana color:")).toBeNull();
   });
 
-  it("keeps the statement under a custom distribution", () => {
+  // The drain's count-one statement for its suggested seat, k4.
+  const drainPeriod: InteractionShortcutPeriod = {
+    entries: [
+      { family: "life", player: 0, amount: 2 },
+      { family: "life", player: 1, amount: -2 },
+    ],
+    changes: [],
+    sources: [],
+  };
+  const SUGGESTED_TARGETS = "One repetition, for the suggested targets:";
+
+  function renderCountOne(kind: InteractionShortcutPoint["kind"]) {
     seed(
-      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 7 } } }),
       {},
       shortcutInteraction(
         {
-          count: fixedCount(1, 5, 5),
-          points: [targetsPoint(2, ["k4", "k5"])],
-          preview: [element(5, [amt("k4", 4), amt("k5", 1)], [{ family: "life", player: 1, amount: -2 }])],
-          period: statement,
+          count: fixedCount(1, 7, 1),
+          points: [targetsPoint(2, ["k4", "k5"], { kind })],
+          preview: [element(1, [amt("k4", 1)], drainPeriod.entries ?? [])],
+          period: drainPeriod,
         },
         "session.0.1",
         [seatCandidate("k4", 1), seatCandidate("k5", 2)],
       ),
     );
     render(<DeclareShortcutModal />);
-    fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
-    fireEvent.change(allocationRow("P3"), { target: { value: "2" } });
-    expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
+  }
+
+  function moveTheRepetitionToP3() {
+    fireEvent.change(allocationRow("P2"), { target: { value: "0" } });
+    fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+  }
+
+  it("labels the statement for the suggested targets once the split departs from them", () => {
+    renderCountOne("targets");
+    expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "1");
+    expect(allocationRow("P3")).toHaveAttribute("aria-valuenow", "0");
     expect(screen.getByText("One repetition:")).toBeInTheDocument();
-    expect(screen.getByText("Smaug the Impenetrable: 1 damage marked")).toBeInTheDocument();
+    expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+
+    moveTheRepetitionToP3();
+    expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
+    expect(screen.queryByText("One repetition:")).toBeNull();
+    expect(screen.getByText("2 life — P1")).toBeInTheDocument();
+    expect(screen.getByText("-2 life — P2")).toBeInTheDocument();
+  });
+
+  it("labels a defender split for the suggested defenders", () => {
+    renderCountOne("defender");
+    moveTheRepetitionToP3();
+    expect(screen.getByText("One repetition, for the suggested defenders:")).toBeInTheDocument();
+    expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+  });
+
+  it("leaves the engine's completion at an unsampled count unlabelled until the player edits it", async () => {
+    for (const entries of [[{ family: "life", player: 2, amount: -8 }], []] as const) {
+      cleanup();
+      const previewInteraction = vi.fn((request: InteractionPreviewRequest) =>
+        Promise.resolve({
+          ...answerWith(request, -8),
+          shortcutPreview: element(4, [amt("k4", 2), amt("k5", 2)], [...entries]),
+        } as InteractionPreview),
+      );
+      seedPreviewOffer({
+        adapter: { ...bareAdapter(), previewInteraction } as EngineAdapter,
+        viewerInteraction: shortcutInteraction(
+          {
+            count: fixedCount(1, 5, 5),
+            points: [targetsPoint(2, ["k4", "k5"])],
+            preview: [element(5, [amt("k4", 3), amt("k5", 2)], [{ family: "life", player: 1, amount: -2 }])],
+            period: drainPeriod,
+          },
+          "session.0.1",
+          [seatCandidate("k4", 1), seatCandidate("k5", 2)],
+        ),
+      } as StoreOverrides);
+      render(<DeclareShortcutModal />);
+
+      fireEvent.change(countBox(), { target: { value: "4" } });
+      await waitFor(() => expect(allocationRow("P2")).toHaveAttribute("aria-valuenow", "2"));
+      expect(previewInteraction).toHaveBeenCalledOnce();
+      expect(screen.queryAllByText("-8 life — P3")).toHaveLength(entries.length);
+      expect(screen.getByText("One repetition:")).toBeInTheDocument();
+      expect(screen.queryByText(SUGGESTED_TARGETS)).toBeNull();
+      expect(screen.queryByText(/custom distribution/i)).toBeNull();
+
+      fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
+      fireEvent.change(allocationRow("P3"), { target: { value: "1" } });
+      expect(screen.getByText(SUGGESTED_TARGETS)).toBeInTheDocument();
+      if (entries.length === 0) {
+        expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
+      }
+    }
   });
 });

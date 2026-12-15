@@ -120,12 +120,9 @@ export type InteractionShortcutPreview = { count: number, entries: Array<Interac
  * per-seat life magnitudes are then each seat's RESOLVING announcements multiplied by that
  * rate (CR 603.3d: its part, plus the trigger already in flight when that aims at it, less
  * the last announcement, which never resolves), and they still total the period. On every
- * other offer a non-empty allocation still ships beside entries folded from the raw period,
- * because the allocation states the declaration and the entries state what the engine can
- * attribute. On the RESPOND side that separation goes one step further: a declaration whose
- * partition is stated and whose magnitudes are not ships this allocation beside an EMPTY
- * `entries`, rather than withholding the whole element
- * (`game::interaction::declared_sequence_preview`).
+ * other offer the published list ships it beside entries folded from the raw period, and a
+ * declared element (`declared_shortcut_preview`, `declared_sequence_preview`) ships it beside
+ * an EMPTY `entries`.
  */
 allocation?: Array<AmountAssignment>, };
 

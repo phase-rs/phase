@@ -7729,19 +7729,16 @@ fn try_offer_object_growth_shortcut(
         return Some((parts, confirmation.period));
     }
     let [s_n1, s_n2] = *confirmation.frames;
-    let mut certificate = crate::analysis::loop_check::LoopCertificate {
-        per_cycle: confirmation.signature,
-        ..build_cert(
-            &s_n1,
-            &s_n2,
-            &confirmation.delta,
-            caster,
-            confirmation
-                .departure
-                .as_ref()
-                .map(|certified| &certified.per_victim),
-        )
-    };
+    let mut certificate = build_cert(
+        &s_n1,
+        &s_n2,
+        &confirmation.delta,
+        caster,
+        confirmation
+            .departure
+            .as_ref()
+            .map(|certified| &certified.per_victim),
+    );
     // CR 732.2a: an UNBOUNDED object-growth offer is not repeated a CR 704-limited number of
     // times, so it MEASURES no repetition threshold and passes the absence, leaving the
     // constructor to derive a capacity at the engine's own budget.
@@ -7772,6 +7769,11 @@ fn try_offer_object_growth_shortcut(
         None,
         budget,
     );
+    // CR 707.2 + CR 732.2a: a multiplying period states no fixed per-repetition signature.
+    certificate.per_cycle = confirmation
+        .multiplying
+        .is_none()
+        .then(|| confirmation.stated.signature(state));
     certificate.period_objects = confirmation
         .stated
         .objects(state, certificate.per_cycle.as_ref());

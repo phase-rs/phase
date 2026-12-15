@@ -49,6 +49,8 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "periodTitle": "Uma repetição:",
+    "periodTitleSuggested": "Uma repetição, para os alvos sugeridos:",
+    "periodTitleSuggestedDefender": "Uma repetição, para os defensores sugeridos:",
     "periodNoChange": "Nenhuma mudança líquida.",
     "periodDamageMarked": "{{name}}: {{amount}} de dano marcado",
     "periodCounters_one": "{{name}}: {{count}} marcador {{counter}}",

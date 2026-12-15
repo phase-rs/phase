@@ -49,6 +49,8 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "periodTitle": "1回の繰り返し:",
+    "periodTitleSuggested": "1回の繰り返し（提案された対象）:",
+    "periodTitleSuggestedDefender": "1回の繰り返し（提案された防御側）:",
     "periodNoChange": "正味の変化なし。",
     "periodDamageMarked": "{{name}}: ダメージ{{amount}}点",
     "periodCounters_one": "{{name}}: {{counter}}カウンター{{count}}個",
