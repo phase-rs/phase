@@ -187,9 +187,10 @@ function CommanderCard({
   const tightCost = wrapCost && cardSize === "small";
   // Keep long localized labels inside the raised dock's gutter. Give up
   // padding first on narrow faces. Keep the tax amount outside the ellipsis.
-  // Adjacent leaders share the gap, so keep their labels on their own faces.
+  // Partners share the gap. A single label can extend into the widget's
+  // 0.25rem padding on each side, which does not grow with chrome zoom.
   const ribbon = fitCard
-    ? `w-max truncate px-[clamp(1px,50%_-_23px,6px)] ${paired ? "max-w-full" : "max-w-[calc(100%_+_8px)]"}`
+    ? `w-max truncate px-[clamp(1px,50%_-_23px,6px)] ${paired ? "max-w-full" : "max-w-[calc(100%_+_min(8px,0.5rem)/var(--screen-scale,1))]"}`
     : "px-1.5";
   const taxLabel = t("zone.tax", { tax });
   const amount = `+${tax}`;

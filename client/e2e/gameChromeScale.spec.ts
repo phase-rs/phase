@@ -4522,8 +4522,9 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   }
 });
 
-for (const signature of [false, true]) test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow`, async ({ page }) => {
-  await page.setViewportSize(signature ? { width: 1024, height: 520 } : { width: 3840, height: 4320 });
+for (const [signature, width, height] of [[false, 3840, 4320], [true, 1024, 520], [true, 3840, 2160]] as const)
+test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow at ${width}x${height}`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
   await page.addInitScript((polish) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
       language: polish ? "pl" : "en", cardSize: "small", opponentHudDensity: "compact", multiplayerBoardLayout: "focused",
@@ -4547,6 +4548,9 @@ for (const signature of [false, true]) test(`opponent command dock keeps the ${s
   await expect(ribbon).toBeVisible();
   await expect(follow).toBeVisible();
   await expect(ribbon).toHaveText(signature ? "Zaklęcie sygnaturowe" : "Commander");
+  const column = (await page.locator("[data-corner-column]").boundingBox())!;
+  const label = (await ribbon.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
   await expect.poll(async () => {
     const badge = (await ribbon.boundingBox())!;
     const box = (await follow.boundingBox())!;
