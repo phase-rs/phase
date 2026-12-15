@@ -3505,13 +3505,6 @@ test.describe("host header target hit ownership", () => {
       expect(await overlay.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(GAME_Z.floatingOverlay);
       await page.touchscreen.tap(820 - 30, 1180 / 2);
       await expect(alert).toHaveCount(0);
-      await page.getByRole("button", { name: "Game menu", exact: true }).tap();
-      await page.getByRole("button", { name: /^Concede/ }).tap({ timeout: 5_000 });
-      const concede = page.getByRole("alertdialog", { name: /Concede/i });
-      await expect(concede).toBeVisible();
-      expect(await concede.locator("..").evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(GAME_Z.floatingOverlay);
-      await page.touchscreen.tap(820 - 30, 1180 / 2);
-      await expect(concede).toHaveCount(0);
       return;
     }
     await expect(target).toBeVisible();

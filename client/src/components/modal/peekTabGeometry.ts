@@ -171,8 +171,10 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
-  // Keep the 36×44 tab inside the board when the log halves its height.
-  "max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:[--spacing:4px]",
+  // A viewport tab otherwise straddles the log header at half-screen.
+  // The picker is already centered within the board column.
+  "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
+  "max-lg:[body:has([data-log-open])_&[data-peek-restore]]:[@media(min-height:500px)]:top-[calc((100dvh_-_min(50dvh,28rem))/2)]",
   `[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
