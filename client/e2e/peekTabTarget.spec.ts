@@ -683,11 +683,38 @@ for (const height of [375, 498]) {
   });
 }
 
+test.describe("mulligan Restore beside Game Menu", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+  test("the direct Restore caller also clears the menu with the log open", async ({ page }) => {
+    const save = JSON.parse(discardState(7, 2));
+    save.turn_number = 0;
+    save.waiting_for = { type: "MulliganDecision", data: {
+      pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }], free_first_mulligan: false,
+    } };
+    await load(page, { ...discard(2), save: JSON.stringify(save), open: async (p) => {
+      await expect(p.getByRole("button", { name: "Keep Hand" })).toBeVisible();
+    } });
+    await page.getByLabel(PEEK).tap();
+    await openLog(page);
+    await page.addStyleTag({ content: "html { font-size: 40px }" });
+    await page.setViewportSize({ width: 812, height: 240 });
+    const menu = page.getByRole("button", { name: "Game menu", exact: true });
+    const r = (await menu.boundingBox())!;
+    const tab = await probe(page, RESTORE);
+    expect(tab.area.left >= r.x + r.width || tab.drawn.top >= r.y + r.height).toBe(true);
+    await menu.tap();
+    await expect(page.locator(".game-menu-scroll")).toBeVisible();
+    await menu.tap();
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByRole("button", { name: "Keep Hand" })).toBeVisible();
+  });
+});
+
 // The attack picker draws its restore tab inside the board column, which the open log cuts to half
 // the screen and which clips what hangs below it.
 // On the shorter screen the column cannot hold the tab under the Game Menu button: it stands beside it.
 for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, { height: 160, rootFont: 20, top: 0 },
-  { height: 240, rootFont: 20, top: 32 }, { height: 375, rootFont: 16, top: 32 }]) {
+  { height: 232, rootFont: 10, top: 56 }, { height: 240, rootFont: 20, top: 32 }, { height: 375, rootFont: 16, top: 32 }]) {
   test.describe(`coarse 812x${height} attack picker moved aside with the game log open, top inset ${top}`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
