@@ -1299,7 +1299,12 @@ function GamePageContent({
     multiplayerBoardLayout === "focused" &&
     !untapForcedSplit &&
     !multiplayerSplitLayoutNudgeDismissed;
-  const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight);
+  // Hoisted above the hook call (its own declaration below this point reuses
+  // it) - the resolver must reserve this before the battlefield frame is laid
+  // out, not after (Sol-adjacent regression: this PR dropped the `paddingTop`
+  // main used for the same reservation; see `topOverlay` on `gameLayout.ts`).
+  const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
+  const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight, topOverlayOffsetPx);
   const { plan } = layout;
   usePublishBoardInsets(layout.battlefield, overlayRootRef, plan.gridTemplateColumns);
   const { gridTemplateRows, gridTemplateColumns, stack, rail } = plan;
@@ -1617,7 +1622,6 @@ function GamePageContent({
 
 
   const isReconnecting = reconnectState.status !== "idle";
-  const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
     "--game-top-overlay-offset": `${topOverlayOffsetPx}px`,
     "--game-split-safe-top": "0px",
@@ -1645,7 +1649,11 @@ function GamePageContent({
     // can float over the hand (Howard's rule); once the player drags it off its dock, main
     // gives the hand its full width back, so this must too, or the hand keeps a phantom
     // reserved hole where the rail no longer is (Astra F2, 2026-12-14).
-    "--corner-hand-reserve": plan.railDocked ? `${rail.width}px` : "0px",
+    // In portrait the rail is a full-width bottom bar (rail.width === the whole
+    // viewport, gameLayout.ts's own railWidth), not a side column beside the
+    // hand - reserving that here would shift the HUD by a space the hand never
+    // gives up (Sol review finding 1).
+    "--corner-hand-reserve": plan.railDocked && !plan.portrait ? `${rail.width}px` : "0px",
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }

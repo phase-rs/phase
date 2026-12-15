@@ -30,7 +30,12 @@ describe("game column reservations", () => {
           const path = { ...rail, y: rail.y - railRunway, height: rail.height + railRunway };
           expect(battlefield.height).toBeGreaterThan(96);
           expect(battlefield.width).toBeGreaterThanOrEqual(320);
-          expect(intersects(battlefield, path)).toBe(false);
+          // The rail is a bottom-right corner widget, not a side dock: main
+          // never narrows the board above it, only the player's own hand row
+          // beside it (2026-12-14, column-width trace). The battlefield (which
+          // holds the middle row, well above the rail's footprint) may
+          // legitimately extend behind the rail's path now; only the hand -
+          // the row actually sharing the rail's band - must clear it.
           expect(intersects(hand, path)).toBe(false);
           expect(intersects(hand, battlefield)).toBe(false);
           if (stackWidth) {
@@ -134,6 +139,69 @@ describe("game column reservations", () => {
     expect(side.sideDock).toBe(true);
     expect(side.railInline).toBe(bottom.railInline);
     expect(side.fanWidth).toBe(bottom.fanWidth);
-    expect(side.battlefield.width).toBeLessThan(bottom.battlefield.width);
+    // Side-docked or not, the rail never narrows the battlefield above it
+    // (2026-12-14, column-width trace: main never narrows the board for the
+    // rail, only the player's own hand row that actually shares its corner).
+    expect(side.battlefield.width).toBe(bottom.battlefield.width);
+  });
+
+  // Howard, 2026-12-14: the resolver must not re-inflate the row it grants the
+  // fan just because the fan's own rendered cards grew - that loop is what let
+  // the hand (and its card size) balloon past main's in the first place.
+  it("holds the fan anchor fixed when the hand's own card size changes", () => {
+    const base = inputs(1024, 768);
+    const small = resolveGameLayout({ ...base, hand: { ...base.hand, cardHeight: 70, reach: 40 } });
+    const large = resolveGameLayout({ ...base, hand: { ...base.hand, cardHeight: 220, reach: 300 } });
+    expect(large.fanAnchor).toBe(small.fanAnchor);
+  });
+
+  it.each([[1024, 768], [1366, 1024], [1920, 1080], [3840, 2160]])(
+    "matches main's `--game-player-row-height` fan anchor at %i × %i (index.css:405)",
+    (width, height) => {
+      const plan = resolveGameLayout(inputs(width, height));
+      expect(plan.fanAnchor).toBe(Math.ceil(Math.min(height * 0.18, 150 * 1)));
+    },
+  );
+
+  it("matches main's portrait `--game-player-row-height` fan anchor (index.css:1008)", () => {
+    const plan = resolveGameLayout(inputs(375, 812));
+    expect(plan.fanAnchor).toBe(Math.ceil(Math.min(812 * 0.24, 190)));
+  });
+
+  // Main reserved the reconnect banner's height with a `paddingTop` on the
+  // board grid; this PR's restructure dropped it with no replacement. The
+  // frame must start exactly `topOverlay` px lower, battlefield included,
+  // whether or not the band is split.
+  it("reserves the top overlay (reconnect banner) above the battlefield, split or not", () => {
+    for (const split of [false, true]) {
+      const base = { ...inputs(1366, 1024), split };
+      const plain = resolveGameLayout(base);
+      const withOverlay = resolveGameLayout({ ...base, topOverlay: 56 });
+      expect(withOverlay.battlefield.y).toBe(plain.battlefield.y + 56);
+      expect(withOverlay.battlefield.height).toBe(plain.battlefield.height - 56);
+    }
+  });
+
+  // 2026-12-14, column-width trace: this PR's rail-docking rework must not
+  // narrow the board above the rail - only main's own corner (the hand row)
+  // ever loses width to it. `width` here is already the log-narrowed frame
+  // width (the log is a grid sibling, not an inset - see useGameLayout.ts),
+  // so "the log is open" is simply the width this resolver receives.
+  it("keeps the middle row at the full frame width with the log open, rail docked", () => {
+    const frameWidth = 1366 - 320; // 1366px viewport, 20rem log panel open
+    // A rail tall enough to force the side track, so this covers the case
+    // the column-width trace actually found (sideDock true).
+    const plan = resolveGameLayout({ ...inputs(frameWidth, 1024), railHeight: 410 });
+    expect(plan.sideDock).toBe(true);
+    expect(plan.railDocked).toBe(true);
+    expect(plan.battlefield.width).toBe(frameWidth);
+  });
+
+  it("still keeps a card in the rail's own band clear of the rail", () => {
+    const frameWidth = 1366 - 320;
+    const plan = resolveGameLayout(inputs(frameWidth, 1024));
+    const { hand, rail, railRunway } = plan;
+    const path = { ...rail, y: rail.y - railRunway, height: rail.height + railRunway };
+    expect(intersects(hand, path)).toBe(false);
   });
 });

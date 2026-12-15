@@ -51,6 +51,27 @@ const MIN_WRAPPED_ROW_ZOOM = 0.5;
 /** Longer than the cards' layout and tap springs take to settle. */
 const ROW_SETTLE_MS = 900;
 
+/** Below this much overflow (as a fraction of the row's unscaled width), the
+ *  middle row is treated as fitting - noise this small (sub-pixel rounding, a
+ *  non-scaling fixed element) must never trigger a shrink the eye could not
+ *  perceive. */
+const MIDDLE_ROW_FIT_TOLERANCE = 0.01;
+
+/** The middle row's next fit, measured fresh against its unscaled (fit=1)
+ *  content width every call - never compounding the previous fit into the
+ *  next measurement. `clientWidth`/`scrollWidth` are the row's CURRENT,
+ *  already-`prevFit`-scaled box; dividing `scrollWidth` by `prevFit` recovers
+ *  the natural width so a persistent near-1 ratio (measurement noise, not a
+ *  real overflow) can never decay one-way toward `MIN_ZONE_SCALE` with no way
+ *  back (the same lesson as the board-shrink emergency, #12153). */
+export function nextMiddleRowFit(clientWidth: number, scrollWidth: number, prevFit: number): number {
+  if (clientWidth <= 0 || scrollWidth <= 0 || prevFit <= 0) return prevFit;
+  const naturalScrollWidth = scrollWidth / prevFit;
+  const overflow = (naturalScrollWidth - clientWidth) / naturalScrollWidth;
+  const idealFit = overflow > MIDDLE_ROW_FIT_TOLERANCE ? clientWidth / naturalScrollWidth : 1;
+  return Math.min(1, Math.max(MIN_ZONE_SCALE, idealFit));
+}
+
 /** Compute dynamic scale that shrinks as group count increases */
 function zoneScale(baseScale: number, groupCount: number): number {
   if (groupCount <= 3) return baseScale;
@@ -457,11 +478,10 @@ export function PlayerArea({
   // rule) or growing the column past its own bounds. Shrink lands, support
   // and command TOGETHER, only by the amount their own overflow needs, only
   // when `middle.scrollWidth` exceeds its own `clientWidth` - never when the
-  // row already fits (item 3, 2026-12-14). Converges by repeatedly
-  // multiplying the current fit by (clientWidth / scrollWidth) measured at
-  // that fit, a contraction mapping for this row's mostly-fixed-gap layout
-  // (settles in a handful of renders - verified empirically, not just
-  // asserted). Read and updated through middleRowFitRef/the functional
+  // row already fits (item 3, 2026-12-14). Computed fresh each measurement
+  // via `nextMiddleRowFit` - never compounded - with a tolerance band below
+  // which no shrink applies (see its doc comment). Read and updated through
+  // middleRowFitRef/the functional
   // setState form rather than the effect's own dependency array: depending
   // on middleRowFit itself would tear down and recreate the ResizeObserver
   // below on every fit change, and re-observing a node fires its callback
@@ -509,13 +529,10 @@ export function PlayerArea({
         creatures: inlineGroupCapacity(contentWidth(lane), lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX),
       };
       setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
-      if (middle.clientWidth > 0 && middle.scrollWidth > 0) {
-        const ratio = middle.clientWidth / middle.scrollWidth;
-        const nextFit = Math.min(1, Math.max(MIN_ZONE_SCALE, middleRowFitRef.current * ratio));
-        if (Math.abs(nextFit - middleRowFitRef.current) > 0.002) {
-          middleRowFitRef.current = nextFit;
-          setMiddleRowFit(nextFit);
-        }
+      const nextFit = nextMiddleRowFit(middle.clientWidth, middle.scrollWidth, middleRowFitRef.current);
+      if (Math.abs(nextFit - middleRowFitRef.current) > 0.002) {
+        middleRowFitRef.current = nextFit;
+        setMiddleRowFit(nextFit);
       }
     };
     measure();

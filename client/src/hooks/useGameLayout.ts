@@ -6,7 +6,7 @@ import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 
 /** The frame is sized only by its parent. The three observed children have
  * intrinsic block sizes; never observe the tracks that consume those sizes. */
-export function useGameLayout(split: boolean, mobile: boolean, compact: boolean) {
+export function useGameLayout(split: boolean, mobile: boolean, compact: boolean, topOverlay = 0) {
   const root = useRef<HTMLDivElement>(null);
   const battlefield = useRef<HTMLDivElement>(null);
   const bands = usePreferencesStore((s) => s.flexLayout.gridBands);
@@ -21,6 +21,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     width: window.innerWidth, height: window.innerHeight, scale: screenScale(),
     portrait: window.innerWidth <= window.innerHeight,
     railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0,
+    viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
   }));
   useLayoutEffect(() => {
     const frame = root.current;
@@ -34,6 +35,11 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         portrait: window.innerWidth <= window.innerHeight, scale: screenScale(),
         railHeight: rail?.offsetHeight ?? 0, barHeight: bar?.offsetHeight ?? 0,
         pileWidth: piles?.offsetWidth ?? 0, pileHeight: piles?.offsetHeight ?? 0,
+        // The frame's own width/height already exclude the log column and any
+        // top overlay (they are siblings in the grid, not an inset). The fan's
+        // viewport-unit reservations (main's index.css, ported in gameLayout.ts)
+        // are relative to the true window, same as the CSS vw/vh they replace.
+        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
       };
       setSizes((prev) => (Object.keys(next) as (keyof typeof next)[]).every((key) => prev[key] === next[key]) ? prev : next);
     };
@@ -50,8 +56,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const [previousSideDock, setPreviousSideDock] = useState(false);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, railDocked,
-    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale,
-  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked]);
+    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, topOverlay,
+  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked, topOverlay]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.
   useLayoutEffect(() => {

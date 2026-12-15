@@ -1,0 +1,49 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { trackSeatActivations } from "../seatActivation.ts";
+
+function makeSeat(id: string) {
+  const seat = document.createElement("div");
+  seat.dataset.playSurface = id;
+  const content = document.createElement("div");
+  const control = document.createElement("button");
+  content.appendChild(control);
+  seat.appendChild(content);
+  document.body.appendChild(seat);
+  return { seat, content, control };
+}
+
+const disposers: Array<() => void> = [];
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  document.body.innerHTML = "";
+});
+
+describe("seatActivation compatibility-click scoping", () => {
+  // Sol review finding 3: a touch release stays "pending" (its compatibility
+  // click, which carries no pointerId, may still arrive) for up to a second.
+  // A keyboard Enter/Space activation elsewhere fires a plain `click` with no
+  // pointerId too, so the old code's `uniqueRelease` match could consume an
+  // utterly unrelated seat's keyboard click and preventDefault/reject it.
+  it("does not consume an unrelated seat's keyboard click while another seat's touch release is pending", () => {
+    const a = makeSeat("seat-a");
+    const b = makeSeat("seat-b");
+    disposers.push(trackSeatActivations(a.content).dispose, trackSeatActivations(b.content).dispose);
+
+    a.control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 7, pointerType: "touch" }));
+    a.control.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 7, pointerType: "touch" }));
+
+    // A synthetic, pointerId-less click on seat B's own control - exactly what
+    // a keyboard activation produces.
+    const keyboardClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    b.control.dispatchEvent(keyboardClick);
+
+    expect(keyboardClick.defaultPrevented).toBe(false);
+
+    // Seat A's own compatibility click (the real one the touch release was
+    // waiting for) must still be honored afterwards - proof the mismatch
+    // didn't quietly reject or forget it.
+    const realCompatClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    a.control.dispatchEvent(realCompatClick);
+    expect(realCompatClick.defaultPrevented).toBe(false);
+  });
+});

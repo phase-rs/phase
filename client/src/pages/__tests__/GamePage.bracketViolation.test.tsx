@@ -610,6 +610,48 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     expect(dock()).not.toHaveAttribute("inert");
   });
 
+  // Main reserved the reconnect banner's 56px with a `paddingTop` on this
+  // same element; this PR's restructure dropped it (found scanning for
+  // unapproved diffs vs main, with no replacement). The battlefield row
+  // (gridTemplateRows' first track) must grow by exactly that amount while
+  // reconnecting, and shrink back once reconnected - otherwise the banner
+  // paints over the top of the board instead of pushing it down.
+  it("reserves the reconnect banner's height above the battlefield row", () => {
+    renderGamePage();
+    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    const topTrack = () => Number(grid().style.gridTemplateRows.split(" ")[0].replace("px", ""));
+    const before = topTrack();
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(topTrack()).toBe(before + 56);
+
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(topTrack()).toBe(before);
+  });
+
+  // Sol review finding 1: in portrait the rail is a full-width bottom bar, not
+  // a side column beside the hand - `rail.width` there is the WHOLE viewport
+  // width (gameLayout.ts's own `railWidth = portrait ? width : ...`, a
+  // correct number for the rail's own box). `--corner-hand-reserve` reusing
+  // that number regardless of portrait fed PlayerArea's HUD-centering clamp a
+  // reserve the hand never actually gives up in portrait.
+  it("does not reserve a side corner for the docked rail in portrait", () => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    mockIsMobile.mockReturnValue(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    try {
+      renderGamePage();
+      const column = document.querySelector<HTMLElement>("[data-corner-column]")!;
+      expect(column.style.getPropertyValue("--corner-hand-reserve")).toBe("0px");
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    }
+  });
+
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
     renderGamePage("/game/test-game-123?format=TwoHeadedGiant&players=4");
 
