@@ -74,6 +74,7 @@ fn dig_rest_pile_not_stranded_when_kept_aura_pauses_on_attachment_choice() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner

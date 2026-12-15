@@ -1296,8 +1296,9 @@ fn exile_return_fires_returned_creatures_etb_trigger() {
 #[test]
 fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind, Effect,
-        QuantityExpr, ResolvedAbility, TargetFilter, TriggerDefinition,
+        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind,
+        DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+        TriggerDefinition,
     };
     use crate::types::game_state::DelayedTrigger;
 
@@ -1381,6 +1382,7 @@ fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     state.delayed_triggers.push(DelayedTrigger {
         condition: DelayedTriggerCondition::WhenEntersBattlefield {
             filter: TargetFilter::Any,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         ability: Box::new(ResolvedAbility::new(
             *gain_life_definition("Delayed watcher gains 1 life").effect,

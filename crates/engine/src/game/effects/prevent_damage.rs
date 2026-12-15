@@ -105,10 +105,14 @@ pub(crate) fn resolve_source_filter(
             }
         }
         TargetFilter::Typed(tf) => {
-            let has_chosen_ref = tf
-                .properties
-                .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor));
+            let has_chosen_ref = tf.properties.iter().any(|p| {
+                matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if !has_chosen_ref {
                 return filter.clone();
             }
@@ -122,9 +126,14 @@ pub(crate) fn resolve_source_filter(
                 .get(&source_id)
                 .and_then(|obj| obj.current_chosen_color());
             let mut resolved = tf.clone();
-            resolved
-                .properties
-                .retain(|p| !matches!(p, FilterProp::IsChosenColor));
+            resolved.properties.retain(|p| {
+                !matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if let Some(color) = chosen_color {
                 resolved.properties.push(FilterProp::HasColor { color });
             }
@@ -552,11 +561,11 @@ pub fn resolve(
                         Box::new(ability.clone()),
                         state,
                     ));
-                    state.waiting_for = WaitingFor::DamageSourceChoice {
+                    state.set_waiting_for(WaitingFor::DamageSourceChoice {
                         player: ability.controller,
                         source_filter: prompt_filter,
                         options,
-                    };
+                    });
                     events.push(GameEvent::EffectResolved {
                         kind: EffectKind::PreventDamage,
                         source_id: ability.source_id,

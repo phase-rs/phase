@@ -77,6 +77,7 @@ pub(super) fn tap_untap_target_ids(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
         } => state
@@ -214,8 +215,9 @@ fn resolve_single(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         };
     }
@@ -355,6 +357,24 @@ fn prompt_resolution_tap_untap_choice(
         .iter()
         .copied()
         .filter(|id| crate::game::filter::matches_target_filter(state, *id, target, &ctx))
+        // CR 701.26a + CR 701.26b: only an untapped permanent can be tapped and
+        // only a tapped permanent can be untapped. CR 608.2d: a player can't
+        // choose an option the instruction can't carry out, so the offered
+        // pool (and the bounds derived from it) excludes permanents already in
+        // the requested tap state. Controller is deliberately not part of the
+        // test: "You untap up to six lands" (Time Spiral) is open to any
+        // player's tapped lands. CR 101.2: a permanent that can't become
+        // untapped (Blossombind) is no legal untap pick either, so it is left
+        // out of the pool and the bounds alike.
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| match effect_kind {
+                EffectKind::Untap => {
+                    obj.tapped && !crate::game::replacement::untap_would_be_prevented(state, *id)
+                }
+                EffectKind::Tap => !obj.tapped,
+                _ => true,
+            })
+        })
         .collect();
     let bounds = match crate::game::ability_utils::resolve_multi_target_bounds(
         state,
@@ -405,7 +425,7 @@ fn prompt_resolution_tap_untap_choice(
         return true;
     }
 
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: ability.controller,
         cards: eligible,
@@ -438,7 +458,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
-    };
+    });
     true
 }
 
@@ -501,7 +521,7 @@ fn resolve_all(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
@@ -1250,6 +1270,15 @@ mod tests {
             "Forest".to_string(),
             Zone::Battlefield,
         );
+        // CR 701.26b: only tapped lands are legal untap picks; this untapped
+        // land must be left out of the prompt and out of the bounds.
+        let untapped_land = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Plains".to_string(),
+            Zone::Battlefield,
+        );
         let creature = create_object(
             &mut state,
             CardId(3),
@@ -1257,6 +1286,16 @@ mod tests {
             "Bear".to_string(),
             Zone::Battlefield,
         );
+        for id in [land_a, land_b] {
+            state.objects.get_mut(&id).unwrap().tapped = true;
+        }
+        state
+            .objects
+            .get_mut(&untapped_land)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
         state
             .objects
             .get_mut(&land_a)
@@ -1319,6 +1358,7 @@ mod tests {
                 assert!(cards.contains(&land_a));
                 assert!(cards.contains(&land_b));
                 assert!(!cards.contains(&creature));
+                assert!(!cards.contains(&untapped_land));
             }
             other => panic!("expected EffectZoneChoice, got {other:?}"),
         }

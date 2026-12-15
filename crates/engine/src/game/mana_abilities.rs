@@ -652,6 +652,11 @@ pub(super) fn prepare_mana_ability_excluding(
         ability_index,
         rules_execution_node,
         ability_snapshot: Some(ability_def.clone()),
+        granted_activation_payment: super::casting::snapshot_granted_activation_payment(
+            state,
+            source_id,
+            ability_def,
+        ),
         announced_source_incarnation,
         // CR 602.2a + CR 602.5c: same announcement capture as the manual
         // path above — the resolved def is live here, before any cost.
@@ -725,9 +730,9 @@ pub(super) fn execute_prepared_mana_ability(
     // payment that activated it; only a cost move paused on a prompt replaces
     // the caller's root.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = waiting_before;
+        state.set_waiting_for(waiting_before);
     } else {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
     }
     Ok(())
 }
@@ -1030,9 +1035,12 @@ fn with_bound_mana_activation<R>(
     // way" amount when it picks the production (CR 608.2c), as the stack route's
     // resolution does.
     let outer_last_effect_amount = cost_removed_counters.map(|n| {
-        state
-            .last_effect_amount
-            .replace(super::arithmetic::u32_to_i32_saturating(n))
+        let outer = state.last_effect_amount;
+        super::effects::set_last_effect_amount(
+            state,
+            Some(super::arithmetic::u32_to_i32_saturating(n)),
+        );
+        outer
     });
     // CR 117.1 + CR 202.3: Build a transient `ResolvedAbility` carrying the
     // cost-paid object snapshot so quantity resolution sees it. Reused for
@@ -1050,7 +1058,7 @@ fn with_bound_mana_activation<R>(
     resolved.context.cost_removed_counter_amount = cost_removed_counters;
     let result = body(state, &resolved);
     if let Some(outer) = outer_last_effect_amount {
-        state.last_effect_amount = outer;
+        super::effects::set_last_effect_amount(state, outer);
     }
     result
 }
@@ -1613,6 +1621,8 @@ fn begin_mana_ability_activation(
     // before the inline sub-chain resolves; the source-subject condition gate
     // must read this epoch's exit last-known information instead.
     let announced_source_incarnation = Some(source.incarnation);
+    let granted_activation_payment =
+        super::casting::snapshot_granted_activation_payment(state, source_id, ability_def);
     let rules_execution_node = Some(state.begin_activated_mana_journal_node(source_id));
     advance_mana_ability_activation(
         state,
@@ -1622,6 +1632,7 @@ fn begin_mana_ability_activation(
             ability_index: Some(ability_index),
             rules_execution_node,
             ability_snapshot: Some(ability_def.clone()),
+            granted_activation_payment,
             announced_source_incarnation,
             // CR 602.2a + CR 602.5c: capture the usage key at this same
             // announcement — the resolved def is live here, before any cost
@@ -2982,6 +2993,7 @@ fn mana_ability_x_announcement(
                 PayableResource::Mana {
                     base_cost: mana_leg.clone(),
                     composition: ManaAmountComposition::ConcretizeX,
+                    turn_face_up: None,
                 },
                 mana_leg_x_cap(state, pending, mana_leg),
             ),
@@ -3363,19 +3375,10 @@ pub(super) fn advance_mana_ability_activation(
                     pending_mana_ability: Box::new(pending),
                 });
             }
-            let activation_context = super::casting::activation_payment_context(
-                state,
-                pending.source_id,
-                pending.ability_index,
-            );
+            let activation_context =
+                super::casting::pending_mana_ability_payment_context(state, &pending);
             let activation_ctx = activation_context.as_payment_context();
-            let pool = &state.players[pending.player.0 as usize].mana_pool;
-            let plans = enumerate_hybrid_payment_plans(
-                pool,
-                sub_cost,
-                &activation_ctx,
-                &pending.pinned_pool_units,
-            );
+            let plans = enumerate_hybrid_payment_plans(state, &pending, sub_cost, &activation_ctx);
             match plans.len() {
                 0 if {
                     // CR 605.3c: auto-tap may not pay with a source suspended beneath this one.
@@ -3383,12 +3386,12 @@ pub(super) fn advance_mana_ability_activation(
                         .suspended_chain()
                         .map(|begun| begun.source_id)
                         .collect();
-                    !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-                        state,
+                    !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
+                        state.clone(),
                         pending.player,
-                        pending.source_id,
-                        pending.ability_index,
+                        Some(pending.source_id),
                         sub_cost,
+                        Some(&activation_ctx),
                         &excluded_sources,
                     )
                 } =>
@@ -3483,13 +3486,12 @@ pub(crate) fn confirm_manual_mana_ability_payment(
     let sub_cost = pending_mana_sub_cost(state, &pending)?.ok_or_else(|| {
         EngineError::InvalidAction("This mana ability has no mana cost to pay".to_string())
     })?;
-    let activation_context =
-        super::casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_context = super::casting::pending_mana_ability_payment_context(state, &pending);
     let plans = enumerate_hybrid_payment_plans(
-        &state.players[pending.player.0 as usize].mana_pool,
+        state,
+        &pending,
         &sub_cost,
         &activation_context.as_payment_context(),
-        &pending.pinned_pool_units,
     );
     if plans.is_empty() {
         return Err(EngineError::ActionNotAllowed(
@@ -5246,7 +5248,7 @@ pub(crate) fn restore_optional_effect_offer(
         ManaAbilityResume::OptionalEffectPayment { .. }
     ));
     let wait = resume_waiting_for(mana_source_controller, resume);
-    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame);
+    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame, &wait);
     wait
 }
 
@@ -6089,8 +6091,10 @@ fn mill_for_mana_cost(
         // library still pays the cost (milling zero cards is legal).
         super::replacement::ReplacementResult::Prevented => {}
         super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choosing_player, state);
+            state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                choosing_player,
+                state,
+            ));
         }
     }
     Ok(())
@@ -6295,22 +6299,36 @@ fn batch_eligible_siblings(
 /// when the pool cannot cover. Callers short-circuit the single-plan case
 /// into auto-pay.
 fn enumerate_hybrid_payment_plans(
-    pool: &ManaPool,
+    state: &GameState,
+    pending: &PendingManaAbility,
     cost: &ManaCost,
     ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
 ) -> Vec<Vec<ManaType>> {
+    let pool = &state.players[pending.player.0 as usize].mana_pool;
+    // CR 609.4b: Use the same concession for preview and final debit.
+    let permission = super::casting::player_mana_spend_permission_for_payment(
+        state,
+        pending.player,
+        Some(pending.source_id),
+        Some(ctx),
+    );
     let hybrid_pairs = hybrid_shard_pairs(cost);
     let mut plans = Vec::new();
-    enumerate_plans_rec(
-        pool,
-        cost,
-        ctx,
-        pins,
-        &hybrid_pairs,
-        &mut Vec::new(),
-        &mut plans,
-    );
+    enumerate_plans_rec(&hybrid_pairs, &mut Vec::new(), &mut |plan| {
+        if select_cost_with_plan(
+            pool,
+            cost,
+            plan,
+            ctx,
+            permission,
+            None,
+            &pending.pinned_pool_units,
+        )
+        .is_ok()
+        {
+            plans.push(plan.to_vec());
+        }
+    });
     plans
 }
 
@@ -6333,50 +6351,22 @@ fn hybrid_shard_pairs(cost: &ManaCost) -> Vec<(ManaType, ManaType)> {
 }
 
 fn enumerate_plans_rec(
-    pool: &ManaPool,
-    cost: &ManaCost,
-    ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
     hybrid_pairs: &[(ManaType, ManaType)],
     chosen: &mut Vec<ManaType>,
-    out: &mut Vec<Vec<ManaType>>,
+    visit: &mut impl FnMut(&[ManaType]),
 ) {
-    if chosen.len() == hybrid_pairs.len() {
-        if try_pay_with_hybrid_plan(pool, cost, chosen, ctx, pins).is_some() {
-            out.push(chosen.clone());
-        }
+    let Some((&(first, second), remaining)) = hybrid_pairs.split_first() else {
+        visit(chosen);
         return;
-    }
-    let (a, b) = hybrid_pairs[chosen.len()];
-    chosen.push(a);
-    enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
+    };
+    chosen.push(first);
+    enumerate_plans_rec(remaining, chosen, visit);
     chosen.pop();
-    if a != b {
-        chosen.push(b);
-        enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
+    if first != second {
+        chosen.push(second);
+        enumerate_plans_rec(remaining, chosen, visit);
         chosen.pop();
     }
-}
-
-/// CR 107.4e: Simulate paying `cost` from a clone of `pool` with hybrid
-/// shards pinned to the colors in `plan`. Returns `Some(())` when the pool
-/// covers the cost, `None` otherwise. Deterministic — uses the same
-/// auto-pay rules as `pay_cost` except hybrid shards defer to `plan`.
-fn try_pay_with_hybrid_plan(
-    pool: &ManaPool,
-    cost: &ManaCost,
-    plan: &[ManaType],
-    ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
-) -> Option<()> {
-    // CR 106.6: Plan publication and auto-selection must use the same
-    // activation context as the authoritative real debit. Otherwise the
-    // engine can offer a restricted mana unit that execution then rejects.
-    // The simulated spent units are discarded; provenance is recorded only
-    // at the real payment site.
-    select_cost_with_plan(pool, cost, plan, Some(ctx), pins)
-        .ok()
-        .map(|_| ())
 }
 
 /// CR 107.4e + CR 601.2h: Select the exact units that pay `cost` using `plan` for hybrid
@@ -6392,7 +6382,9 @@ fn select_cost_with_plan(
     pool: &ManaPool,
     cost: &ManaCost,
     plan: &[ManaType],
-    ctx: Option<&PaymentContext<'_>>,
+    ctx: &PaymentContext<'_>,
+    permission: Option<crate::types::mana::ManaSpendPolicy>,
+    demand: Option<&mana_payment::ColorDemand>,
     pins: &[ManaPipId],
 ) -> Result<Vec<crate::types::mana::ManaUnit>, mana_payment::PaymentError> {
     use crate::types::mana::ManaCostShard;
@@ -6424,9 +6416,9 @@ fn select_cost_with_plan(
     mana_payment::select_mana_payment(
         pool,
         &scratch_cost,
-        None,
-        ctx,
-        None,
+        demand,
+        Some(ctx),
+        permission,
         None,
         crate::types::mana::LifePaymentColors::EMPTY,
         // CR 118.3a: pool units the player directed in the manual window are spent first.
@@ -6532,15 +6524,26 @@ fn pay_mana_sub_cost(
     // pool's restriction-blind `pay_cost`. Without this, activation-only
     // mana (e.g. Heart of Ramos) would silently pay through for the {R} half
     // of a hypothetical "{R}: Add {G}{G}" mana ability.
-    let activation_context =
-        super::casting::activation_payment_context(state, source_id, ability_index);
+    let activation_context = match parent {
+        Some(parent) => {
+            super::casting::pending_mana_ability_payment_context(state, &parent.pending)
+        }
+        None => super::casting::activation_payment_context(state, source_id, ability_index),
+    };
     let ctx = activation_context.as_payment_context();
     state.restamp_pool_pip_ids(player);
     let spent = select_cost_with_plan(
         &state.players[player.0 as usize].mana_pool,
         cost,
         hybrid_plan,
-        Some(&ctx),
+        &ctx,
+        super::casting::player_mana_spend_permission_for_payment(
+            state,
+            player,
+            Some(source_id),
+            Some(&ctx),
+        ),
+        sub_cost_demand,
         pins,
     )
     .map_err(|_| {
@@ -9101,6 +9104,7 @@ mod tests {
                 source,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             }
         }
         fn change_zone(origin: Option<Zone>, destination: Zone, target: TargetFilter) -> Effect {
@@ -10353,6 +10357,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &non_elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         let mut pool_clone2 = pool.clone();
@@ -10368,6 +10373,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         assert!(
@@ -14171,6 +14177,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -14277,6 +14284,7 @@ mod tests {
             player: PlayerId(0),
             source_id: source,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -14496,6 +14504,7 @@ mod tests {
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -14735,6 +14744,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -14847,6 +14857,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -15991,6 +16002,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -16920,6 +16932,7 @@ mod tests {
             player,
             source_id: land,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -17375,6 +17388,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -17946,6 +17960,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -18025,6 +18040,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Black)),
@@ -18162,6 +18178,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),
@@ -18234,6 +18251,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Red)),
@@ -18400,6 +18418,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),

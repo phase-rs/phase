@@ -119,3 +119,31 @@ export function useBannerTitleFit(text: string, minimumRem: number) {
 
   return setTitle;
 }
+
+/**
+ * The largest scale, up to `maxScale` and never below 1, at which a title's text
+ * still fits its line, as laid out now: the line's width over the width of the
+ * text set on one line (so a title that wraps, or fills its line, gets 1). A
+ * title that is not laid out (zero width) gets `maxScale`, as if it had room.
+ * Measure it after the title has been fitted (`useBannerTitleFit`, which runs
+ * first when called earlier in the same component), since that sets the size.
+ *
+ * The turn banner's headline punches in from this scale instead of a fixed
+ * one, so a long name's punch-in starts smaller and never leaves its line.
+ */
+export function fitScaleFor(title: HTMLElement, maxScale: number): number {
+  const { position, width } = title.style;
+  title.style.width = "100%";
+  const lineWidth = title.offsetWidth;
+  title.style.position = "absolute";
+  title.style.width = "max-content";
+  const oneLineWidth = title.offsetWidth;
+  title.style.position = position;
+  title.style.width = width;
+  if (!lineWidth || !oneLineWidth) {
+    return maxScale;
+  }
+  // Rounded down to the hundredth, so rounding never carries the text past the line.
+  const room = Math.floor((lineWidth / oneLineWidth) * 100) / 100;
+  return Math.min(maxScale, Math.max(1, room));
+}

@@ -19,7 +19,7 @@
 #
 # family=constructor     `ReplacementDefinition::new(ReplacementEvent::Draw)`
 # family=event-decode    `=> ReplacementEvent::Draw` / `=> Ok(ReplacementEvent::Draw)`
-#                        (from_str; the Forge importer). Mints a definition
+#                        (from_str / Result-returning decoders). Mints a definition
 #                        without calling the constructor.
 # family=struct-literal  `ReplacementDefinition { .. event: ReplacementEvent::Draw .. }`
 #
@@ -42,7 +42,6 @@
 # This is an exact-match gate, not a ratchet: adding or removing a producer
 # fails until a human reviews it and re-freezes.
 #
-crates/engine/src/database/forge/replacement.rs	translate_replacement_event	event-decode	1
 crates/engine/src/database/synthesis.rs	dredge_replacement_definition	constructor	1
 crates/engine/src/game/effects/create_draw_replacement.rs	resolve	constructor	1
 crates/phase-ai/src/policies/tests/draw_payoff.rs	add_draw_replacement	constructor	1

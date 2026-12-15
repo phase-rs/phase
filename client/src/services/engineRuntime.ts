@@ -25,6 +25,13 @@ import {
  */
 const engine = () => getSharedAdapter();
 
+export function getAmountAssignmentControls(
+  rows: [max: number, amount: number][],
+  maxTotal?: number,
+) {
+  return engine().query("amountAssignmentControls", rows, maxTotal);
+}
+
 export async function getCardFaceData(cardName: string) {
   return engine().getCardFaceData(cardName);
 }

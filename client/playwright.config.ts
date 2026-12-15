@@ -29,7 +29,11 @@ export default defineConfig({
     serviceWorkers: "block",
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    // The native draft spec needs a phase-server: it runs only under
+    // playwright.native.config.ts, never under this configuration.
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /nativeDraft\.spec\.ts$/ },
+  ],
   webServer: [
     {
       command: "pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",

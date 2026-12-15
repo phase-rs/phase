@@ -17,11 +17,12 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AttachSelection, AttachmentReferent, ChoiceType,
     CoinFlipResult, CoinFlipRun, Comparator, ControllerRef, CopyRetargetPermission,
-    CostPaidObjectSnapshot, DelayedTriggerCondition, Effect, EffectError, EffectKind, FilterProp,
-    MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope, PreventionAmount, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, StackAbilityKind, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetRef, TargetSelectionMode, TriggerDefinition, TypeFilter, TypedFilter, VoterScope,
+    CostPaidObjectSnapshot, DelayedTriggerCondition, DelayedTriggerLifetime, Effect, EffectError,
+    EffectKind, FilterProp, MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope,
+    PreventionAmount, PtStat, PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, StackAbilityKind, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TriggerDefinition,
+    TypeFilter, TypedFilter, VoterScope,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -54,7 +55,6 @@ fn pin_outcomes(runner: &mut GameRunner, outcomes: &[bool]) {
         .expect("bounded seed search finds the requested outcome sequence");
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -1031,7 +1031,6 @@ fn installed_coin_replacements_round_trip_and_execute_the_selected_bound_branch(
                     .expect("seed pins planar symbol followed by coin outcome");
                 let state = runner.state_mut();
                 state.rng_seed = seed;
-                state.rng_word_pos = 0;
                 state.rng = GameRng::seed_from_u64(seed);
                 events.extend(
                     runner
@@ -1451,6 +1450,7 @@ fn delayed_death_condition_never_widens_an_unavailable_announcement() {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(AbilityDefinition::new(
                     AbilityKind::Spell,
@@ -7942,7 +7942,7 @@ fn choose_then_flip_outcome_reads_the_published_choice() {
         counted: TargetFilter::Typed(
             TypedFilter::creature()
                 .controller(ControllerRef::You)
-                .properties(vec![FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         board: vec![
             ("Chosen type A", vec!["Wolf"]),

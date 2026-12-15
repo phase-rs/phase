@@ -183,7 +183,7 @@ afterEach(() => {
 describe("PermanentCard tap edges", () => {
   it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {
     usePreferencesStore.setState({ tapRotation });
-    const angle = tapRotation === "classic" ? 90 : 17;
+    const angle = tapRotation === "classic" ? 90 : 8;
     const overshoot = Math.min(5, reservedOvershoot(angle));
     const { container } = render(<PermanentCard objectId={7} />);
     expect(container.querySelector("[data-tap-flash]")).toBeNull();
@@ -336,6 +336,25 @@ describe("PermanentCard tap edges", () => {
     expect(representative?.getAttribute("data-grouped-ids")).toBe("7 8 9 10 11 12");
     expect(representative?.querySelector("[data-tap-flash]") !== null).toBe(age <= 1000);
     expect(representative?.getAttribute("data-test-rotate")).toBe(age <= 1000 ? JSON.stringify([0, 95, 90]) : "90");
+  });
+
+  it.each([100, 101])("replays a tap for a card that remounts only within the 100 ms window, age=%s ms", (age) => {
+    const island = useGameStore.getState().gameState!.objects[7];
+    const card = { ...island, id: 12, tapped: false };
+    publish([card], []);
+    // The card paints once (so its last seen state is known) and leaves the board view.
+    render(<PermanentCard objectId={12} />).unmount();
+
+    act(() => publish([{ ...card, tapped: true }], [{ type: "PermanentTapped", data: { object_id: 12 } }]));
+    act(() => vi.advanceTimersByTime(age));
+    const { container } = render(<PermanentCard objectId={12} />);
+
+    // A fresh mount takes the short window, not the 1,000 ms one a mounted card gets.
+    // The card itself is still on screen when the window has passed, so an empty
+    // container cannot satisfy the "no replay" side.
+    expect(container.querySelector('[data-permanent-card="12"]')).not.toBeNull();
+    expect(container.querySelector("[data-tap-flash]") !== null).toBe(age <= 100);
+    expect(drawn.turns.length > 0).toBe(age <= 100);
   });
 
   it("does not animate a tap and untap before a single React commit", () => {
@@ -847,8 +866,8 @@ describe("PermanentCard tap edges", () => {
   });
 
   it.each([
-    { rotation: "mtga", compact: false, angle: 17 },
-    { rotation: "mtga", compact: true, angle: 12 },
+    { rotation: "mtga", compact: false, angle: 8 },
+    { rotation: "mtga", compact: true, angle: 8 },
     { rotation: "classic", compact: true, angle: 12 },
     { rotation: "classic", compact: false, angle: 90 },
   ] as const)("keeps the $rotation compact=$compact peak inside existing clearance", ({ rotation, compact, angle }) => {

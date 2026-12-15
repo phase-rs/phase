@@ -1307,6 +1307,7 @@ fn draft_full_bootstrap_precedes_a_concurrent_full_action() {
                 draft_code: draft_code.clone(),
                 player_token: draft_token.clone(),
                 request_id: draft_request_id(id),
+                pending_command: None,
             };
             send_test_message(&mut draft_player, &reconnect(501), false).await;
             // The bootstrap's match frames precede the reconnect's own result.

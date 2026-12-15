@@ -12,7 +12,9 @@ import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
 import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
-import { ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
+import { useIsCompactHeight } from "../../../hooks/useIsCompactHeight.ts";
+import { useMediaQuery } from "../../../hooks/useMediaQuery.ts";
+import { ChoiceHeaderConfirm, ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
 import { CHOICE_CARD_IMAGE_CLASS, useReorderCards } from "./shared";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
@@ -151,9 +153,13 @@ export function ReorderableTopChoice({
   keepTone: "emerald" | "blue";
   exactKeepCount?: number;
 }) {
+  const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
+  const compactHeight = useIsCompactHeight(375);
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const isCompactHeight = compactHeight && coarsePointer;
   const { order, setOrder, move, canMove } = useReorderCards(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
@@ -218,12 +224,20 @@ export function ReorderableTopChoice({
   const keepBadge = keepTone === "emerald" ? "bg-emerald-500/90" : "bg-blue-500/90";
   const keepOrder = order.filter((id) => !restSet.has(id));
 
+  // On a touch screen under 375px tall the footer pushes the cards and their move buttons off
+  // screen: one header line carries the instruction and the confirm, as the
+  // other card choices do on a short screen. From 375px they fit as they are.
+  const overlayChrome = isCompactHeight
+    ? {
+        title: t("choiceOverlay.titleWithInstruction", { title, instruction: subtitle }),
+        headerActions: <ChoiceHeaderConfirm onClick={handleConfirm} />,
+      }
+    : { title, subtitle, footer: <ConfirmButton onClick={handleConfirm} /> };
+
   return (
     <ChoiceOverlay
-      title={title}
-      subtitle={subtitle}
+      {...overlayChrome}
       maxWidthClassName={overlayWidthClassName}
-      footer={<ConfirmButton onClick={handleConfirm} />}
     >
       <div ref={scrollRef} className="flex min-h-0 flex-1 overflow-x-auto">
         <Reorder.Group
@@ -817,11 +831,24 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         ? t("cardChoice.dig.destinationBattlefield")
         : t("cardChoice.dig.destinationHand");
 
+  // The engine validates the kept set's total mana value on submission; the
+  // modal only shows the printed budget.
+  const budget =
+    data.constraint?.type === "TotalManaValue" && data.constraint.comparator === "LE"
+      ? data.constraint.value
+      : null;
+
   const title = isReorderOnly ? t("cardChoice.dig.titleReorder") : t("cardChoice.dig.title");
   const subtitle = isReorderOnly
     ? t("cardChoice.dig.subtitleReorder", { count: data.cards.length })
     : isUpTo
-      ? t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+      ? budget != null
+        ? t("cardChoice.dig.subtitleManaValueUpTo", {
+          count: data.keep_count,
+          value: budget,
+          destination: destLabel,
+        })
+        : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
       : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = isReorderOnly
     ? t("cardChoice.buttons.confirmOrder", { selected: selected.size, count: data.keep_count })

@@ -94,6 +94,35 @@ for (const { width, height } of SIZES) {
   }
 }
 
+// The roll's band is `game-board-x`, which falls back to the whole window where
+// no board edges are published (a page that does not publish them). GamePage
+// always publishes, so this takes the two variables away from the live page.
+test("the starting-player roll's band spans the whole window when no board edges are published", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await openContest(page, "open");
+  await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+  const band = () => page.evaluate(() => {
+    const box = document.querySelector("[data-testid=dice-roll-board-box]");
+    if (!box) return null;
+    const sides = box.getBoundingClientRect();
+    const style = getComputedStyle(box);
+    return {
+      left: Math.round(sides.left), right: Math.round(sides.right), viewport: window.innerWidth,
+      published: style.getPropertyValue("--game-board-left") !== "" || style.getPropertyValue("--game-board-right") !== "",
+    };
+  });
+  // Published: the band ends where the docked log begins, so taking the variables away changes it.
+  await expect.poll(band).toMatchObject({ left: 0, published: true });
+  expect((await band())!.right).toBeLessThan(1920 - 300);
+  // Unpublished: neither variable is set anywhere above the band, which then spans the viewport.
+  await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>("[style*='--game-board-left']")!;
+    root.style.removeProperty("--game-board-left");
+    root.style.removeProperty("--game-board-right");
+  });
+  await expect.poll(band).toEqual({ left: 0, right: 1920, viewport: 1920, published: false });
+});
+
 /** The dismiss button's box, rounded, and whether it is what a tap in the
  *  middle of the docked log lands on. */
 const dismissCoverage = (page: Page) => page.evaluate(() => {

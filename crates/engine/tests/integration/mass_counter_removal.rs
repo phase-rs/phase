@@ -1,4 +1,4 @@
-//! Mass counter removal (`Effect::RemoveCounter { scope: EffectScope::All }`,
+//! Mass counter removal (`Effect::RemoveCounter { scope: engine::types::ability::CounterRemovalScope::All }`,
 //! phase-rs/phase#9899): "remove all counters from all permanents" (Aether
 //! Snap), "remove all fate counters from all permanents" (Oblivion Stone),
 //! "remove all gold counters from all creatures" (Aurification), "remove two

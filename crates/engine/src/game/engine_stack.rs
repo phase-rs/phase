@@ -219,7 +219,7 @@ fn place_trigger_targets(
 
 /// CR 706.2 + CR 603.12: Re-stamp the pending trigger's carried die-roll
 /// result into resolution scope before computing or validating targets, so a
-/// dynamic `TargetSelectionConstraint::TotalManaValue` cap whose value is
+/// dynamic `TargetSelectionConstraint::Total` cap whose value is
 /// `EventContextAmount` ("where X is the result") resolves against the rolled
 /// number during the legality check or the step-by-step choose walk. The next
 /// `apply()` clears `die_result_this_resolution`, so this cannot leak.
@@ -570,7 +570,7 @@ pub(super) fn handle_multi_target_selection(
     let mut ability = pending_ability;
     ability.set_unpinned_targets(selected.iter().map(|&id| TargetRef::Object(id)).collect());
 
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     let events_before = events.len();
     let _ = effects::resolve_ability_chain(state, &ability, events, 0);
@@ -582,9 +582,9 @@ pub(super) fn handle_multi_target_selection(
         && !effects::mandatory_parent_effect_performed(&ability.effect, &events[events_before..])
     {
         if let Some(acceptor) = ability.context.accepting_player {
-            state
-                .player_actions_this_way
-                .remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect));
+            crate::game::effects::edit_player_actions_this_way(state, |set| {
+                set.remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect))
+            });
             if let Some(frame) = state
                 .active_ability_continuation_frame_mut()
                 .filter(|frame| frame.pending.chain.context.accepting_player == Some(acceptor))

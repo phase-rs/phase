@@ -282,7 +282,6 @@ fn seed_for_face(face: u8) -> u64 {
 fn force_next_roll(state: &mut GameState, face: u8) {
     let seed = seed_for_face(face);
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 

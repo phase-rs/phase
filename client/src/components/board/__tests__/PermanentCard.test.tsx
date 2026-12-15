@@ -1031,7 +1031,7 @@ describe("PermanentCard", () => {
 
     it("never touches the host through its keyword badges, on either pointer route", async () => {
       // Vile Bile (1) is touchable and has keyword badges (e.g. Trample from Rancor).
-      // When tapped, the card rotates by 17° (default MTGA tap rotation) around its center.
+      // When tapped, the card rotates by 8° (default MTGA tap rotation) around its center.
       // The badge straddles the card's top-left edge; after rotation, the overhanging
       // portion lies outside the transformed card face even while remaining inside the
       // axis-aligned bounding box. It must not register as a touch on the host.
@@ -1049,14 +1049,14 @@ describe("PermanentCard", () => {
       const badge = container.querySelector('[data-keyword-badge]') as HTMLElement;
       expect(badge).toBeInTheDocument();
       expect(host.contains(badge)).toBe(true);
-      expect(host.getAttribute("data-tap-angle")).toBe("17");
+      expect(host.getAttribute("data-tap-angle")).toBe("8");
 
       // Drive the real measureSurface with fractional computed dimensions, integer offsetWidth/Height,
-      // and the rendered 17° rotation. This ensures the hit test uses the actual measured geometry.
+      // and the rendered 8° rotation. This ensures the hit test uses the actual measured geometry.
       const { measureSurface } = await import("../../../components/animation/cardVfx/cardAnchors.ts");
       const cardW = 120 * (5 / 7); // 85.71428571428571
       const cardH = 120;
-      const angleDeg = 17;
+      const angleDeg = 8;
       const rad = (angleDeg * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
@@ -1079,7 +1079,7 @@ describe("PermanentCard", () => {
       host.style.width = `${cardW}px`;
       host.style.height = `${cardH}px`;
       host.style.boxSizing = "border-box";
-      // Apply the 17° rotation via CSS transform (jsdom getComputedStyle reads transform, not rotate).
+      // Apply the 8° rotation via CSS transform (jsdom getComputedStyle reads transform, not rotate).
       host.style.transform = `rotate(${angleDeg}deg)`;
 
       // Mock integer-rounded offsetWidth/offsetHeight (fallback in measureSurface).
@@ -2566,6 +2566,24 @@ describe("PermanentCard", () => {
     useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
     const selected = renderPermanent();
     expect(selected.container.querySelector("[data-attack-arrow]")?.getAttribute("data-attack-arrow")).toBe("up");
+    expect(selected.container.querySelector("[data-attack-arrow] svg")?.getAttribute("class")).not.toContain("rotate-180");
+  });
+
+  it.each(["full_card", "art_crop"] as const)("keeps the %s attack arrow in the face's own layer, under the badges, turned by its drawing", (display) => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: display });
+    const gameState = makeState();
+    gameState.objects[1] = { ...gameState.objects[1], controller: 1 };
+    useGameStore.setState({ gameState });
+    useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
+
+    const { container } = renderPermanent();
+    const arrow = container.querySelector<HTMLElement>('[data-attack-arrow="down"]')!;
+
+    // A turned box would pivot on the edge it grows from and land mid-card: only the drawing turns.
+    expect(arrow.className).not.toContain("rotate-180");
+    expect(arrow.querySelector("svg")?.getAttribute("class")).toContain("rotate-180");
+    if (display === "art_crop") expect(arrow.parentElement?.style.height).toBe("var(--art-crop-h)");
+    else expect(arrow.parentElement?.className).toContain("z-10");
   });
 
   it("does not render a selected attacker as tapped until the engine marks it tapped", () => {

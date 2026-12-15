@@ -12,6 +12,7 @@ use crate::types::game_state::{
     PendingMulliganAction, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
@@ -941,18 +942,29 @@ fn queue_begin_game_abilities(state: &mut GameState) {
 
 /// CR 103.6: Drain beginning-of-game abilities after mulligans, prompting for
 /// optional abilities before the first turn receives priority.
+/// This is the single continuation for the queue, including after choice answers.
 pub fn resume_begin_game_abilities(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> WaitingFor {
     while let Some(pending) = state.pending_begin_game_abilities.pop() {
+        // CR 103.6a + CR 103.6b: The queued card must still be in that player's
+        // opening hand to enter the battlefield or be revealed (e.g. Devourer of
+        // Destiny may have been exiled by Gemstone Caverns' follow-up choice).
+        let source = state.objects.get(&pending.ability.source_id);
+        if !source.is_some_and(|card| {
+            state.object_in_players_zone(card, Zone::Hand, pending.ability.controller)
+        }) {
+            continue;
+        }
+
         // CR 103.6: Beginning-game abilities resolve after mulligans and
         // before the first turn receives priority. Seed a priority sentinel so
         // skipped or noninteractive abilities cannot leave the stale
         // MulliganDecision state as the apparent pause point.
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: pending.ability.controller,
-        };
+        });
         let _ = resolve_ability_chain(state, &pending.ability, events, 0);
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return state.waiting_for.clone();
@@ -964,9 +976,15 @@ pub fn resume_begin_game_abilities(
     // The pregame conversation is complete before the phase driver crosses the
     // first turn boundary. Install its settled sentinel explicitly, including
     // the common case where there were no beginning-of-game abilities to drain.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.priority_player,
-    };
+    });
+    // Ends an AutoPass chosen during a beginning-of-game prompt, as the first
+    // turn (CR 103.8) is about to begin. The guard keeps a mid-game re-entry of
+    // this function from ending a live one.
+    if state.turn_number == 1 && state.phase == Phase::Untap {
+        super::priority::expire_standing_auto_pass_for_turn(state);
+    }
     turns::auto_advance(state, events)
 }
 
@@ -997,6 +1015,16 @@ pub(crate) fn pregame_in_progress(state: &GameState) -> bool {
 
 /// All players have kept. Start the game properly.
 fn finish_mulligans(state: &mut GameState, events: &mut Vec<GameEvent>) -> WaitingFor {
+    // Product rule for the AutoPass preference (CR 103.6 opening-hand actions
+    // and CR 103.8 the first turn follow the mulligans): the starting side's mode
+    // ends here (another seat's ends at its own first turn), ahead of any
+    // beginning-of-game prompt. A pick made
+    // during such a prompt ends when `resume_begin_game_abilities` finishes the
+    // drain (an answer that opens a follow-up prompt leaves the drain paused
+    // until that prompt is answered), so this call and that one are two points
+    // of one rule. Opening-hand actions are decisions, not priority windows, so
+    // ending it a step early changes no pass.
+    super::priority::expire_standing_auto_pass_for_turn(state);
     queue_begin_game_abilities(state);
     state.resolving_begin_game_abilities = true;
     resume_begin_game_abilities(state, events)
@@ -1081,6 +1109,7 @@ pub(crate) fn deal_sequence(state: &GameState, deals: &[(PlayerId, usize)]) -> V
             .flat_map(|&(player, count)| std::iter::repeat_n(player, count))
             .collect(),
         DealOrder::Interleaved => {
+            #[expect(clippy::disallowed_methods, reason = "deal round count")]
             let rounds = ordered.iter().map(|&(_, count)| count).max().unwrap_or(0);
             (0..rounds)
                 .flat_map(|round| {
