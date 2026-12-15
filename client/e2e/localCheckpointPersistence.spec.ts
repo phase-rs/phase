@@ -25,7 +25,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 declare global {
   interface Window {
     checkpointProbe: {
-      key: string | null; starting: boolean; captures: string[]; parses: number; puts: number; resumed?: unknown;
+      key: string | null; starting: boolean; captures: string[]; parses: number; puts: number; resumed?: unknown; resumeCapture?: string;
     };
   }
 }
@@ -74,6 +74,9 @@ async function instrument(page: Page) {
         if (writer) probe.starting = true;
         this.addEventListener("message", ({ data }) => {
           if (writer && data.type === "ready") probe.starting = false;
+          if (data.type === "result" && data.data?.persistence?.kind === "captured") {
+            probe.resumeCapture = data.data.persistence.captured.json;
+          }
           if (probe.key && data.type === "result" && data.data?.kind === "captured") {
             probe.captures.push(data.data.json);
           }
@@ -196,14 +199,20 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   expect(next.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
   expect(next).not.toEqual(completed);
   await expect.poll(() => readSave(other, key)).toEqual(next);
+  // The resume reply already contains its own capture. Hold later capture
+  // requests so an ordinary autosave cannot stand in for the resume write.
+  await other.addInitScript(() => {
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
+      if (args[0]?.type !== "captureLocalCheckpoint") Reflect.apply(send, this, args);
+    };
+  });
   await other.reload();
   await expect(other.getByTestId("player-area-0")).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(next);
-  // Resume re-saves with fresh interaction IDs. Its gameplay must still match.
-  await expect.poll(async () => {
-    const id = (await readSave(other, key) as typeof next)?.state?.interaction_session_id;
-    return typeof id === "string" && id !== next.state.interaction_session_id;
-  }).toBe(true);
+  const restored = JSON.parse(await other.evaluate(() => window.checkpointProbe.resumeCapture!));
+  expect(restored.state.interaction_session_id).not.toEqual(next.state.interaction_session_id);
+  await expect.poll(() => readSave(other, key)).toEqual(restored);
   const stored = await readSave(other, key) as typeof next;
   expect(stored.state.waiting_for).toEqual(next.state.waiting_for);
   expect(stored.state.players).toEqual(next.state.players);
