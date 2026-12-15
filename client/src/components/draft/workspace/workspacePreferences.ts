@@ -4,7 +4,7 @@ import { DRAFT_WORKSPACE_COLUMN_MAX, DRAFT_WORKSPACE_COLUMN_MIN } from "./types"
 
 export { DRAFT_WORKSPACE_COLUMN_MAX, DRAFT_WORKSPACE_COLUMN_MIN };
 
-export const DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION = 3 as const;
+export const DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION = 4 as const;
 export const DRAFT_WORKSPACE_BOARD_BREAKPOINT_PX = 1024;
 export const DRAFT_WORKSPACE_PACK_SCALE_DEFAULT = 1.65;
 export const DRAFT_WORKSPACE_PACK_SCALE_MIN = 0.4;
@@ -40,11 +40,31 @@ export type ResponsiveDraftLayout =
   | "tablet-landscape"
   | "desktop";
 export type DraftBoardSort = "cmc" | "color" | "rarity" | "type";
+/** The secondary key that orders cards inside their group; "none" keeps the layout's own order. */
+export type DraftBoardOrder = DraftBoardSort | "name" | "none";
+export type DraftBoardOrdering = Pick<DraftBoardPreferences, "sort" | "order">;
+
+export const DEFAULT_BOARD_ORDERING = { sort: "color", order: "cmc" } as const satisfies DraftBoardOrdering;
+
+/**
+ * The grouping and order a board can show: a pool without rarity groups (Cube)
+ * falls back to the default on either axis, and the two axes never share a key.
+ */
+export function resolveBoardOrdering(
+  ordering: DraftBoardOrdering,
+  hasRarity: boolean,
+): DraftBoardOrdering {
+  const sort = !hasRarity && ordering.sort === "rarity" ? DEFAULT_BOARD_ORDERING.sort : ordering.sort;
+  const order = !hasRarity && ordering.order === "rarity" ? DEFAULT_BOARD_ORDERING.order : ordering.order;
+  return { sort, order: sort === order ? (sort === "cmc" ? "color" : "cmc") : order };
+}
+
 export type DraftBoardRows = "one" | "two";
 export type DraftCardPreviewMode = "none" | CardPreviewMode;
 
 export interface DraftBoardPreferences {
   sort: DraftBoardSort;
+  order: DraftBoardOrder;
   columnCount: number;
   rows: DraftBoardRows;
   showHeaders: boolean;
@@ -76,14 +96,14 @@ export interface DraftWorkspacePreferences {
 }
 
 const DECK_DEFAULTS: Readonly<DraftBoardPreferences> = {
-  sort: "cmc",
+  ...DEFAULT_BOARD_ORDERING,
   columnCount: 7,
   rows: "one",
   showHeaders: true,
 };
 
 const SIDEBOARD_DEFAULTS: Readonly<DraftBoardPreferences> = {
-  sort: "cmc",
+  ...DEFAULT_BOARD_ORDERING,
   columnCount: 6,
   rows: "one",
   showHeaders: true,
@@ -115,6 +135,10 @@ function isDraftBoardSort(value: unknown): value is DraftBoardSort {
   return value === "cmc" || value === "color" || value === "rarity" || value === "type";
 }
 
+function isDraftBoardOrder(value: unknown): value is DraftBoardOrder {
+  return isDraftBoardSort(value) || value === "name" || value === "none";
+}
+
 function isDraftBoardRows(value: unknown): value is DraftBoardRows {
   return value === "one" || value === "two";
 }
@@ -141,10 +165,7 @@ export function repairDraftWorkspacePackScale(value: unknown): number {
  * The pile-scale half of the same repair, and the reason the schema version did
  * NOT move for this field: every stored-shape branch below runs this, and it is
  * total — a preferences blob written before `pileScale` existed has `undefined`
- * here and gets the default, which is exactly the migration the field needs. A
- * version bump would instead send every existing v3 blob down the
- * unknown-version arm and discard the player's pack scale, columns and sort
- * along with it.
+ * here and gets the default, which is exactly the migration the field needs.
  */
 export function repairDraftWorkspacePileScale(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -157,13 +178,23 @@ export function repairDraftWorkspacePileScale(value: unknown): number {
   ) / 100;
 }
 
+/**
+ * Repairs one board's settings. A board saved before schema v4 (`legacy`) had
+ * no secondary order and grouped by mana value by default: it keeps its
+ * grouping and gets the default order that differs from it.
+ */
 function repairBoardPreferences(
   value: unknown,
   defaults: Readonly<DraftBoardPreferences>,
+  legacy: boolean,
 ): DraftBoardPreferences {
-  if (!isRecord(value)) return { ...defaults };
+  if (!isRecord(value)) return legacy ? { ...defaults, sort: "cmc", order: "color" } : { ...defaults };
+  const sort = isDraftBoardSort(value.sort) ? value.sort : legacy ? "cmc" : defaults.sort;
+  const order = !legacy && isDraftBoardOrder(value.order)
+    ? value.order
+    : sort === "cmc" ? "color" : "cmc";
   return {
-    sort: isDraftBoardSort(value.sort) ? value.sort : defaults.sort,
+    ...resolveBoardOrdering({ sort, order }, true),
     columnCount: clampColumnCount(value.columnCount, defaults.columnCount),
     rows: isDraftBoardRows(value.rows) ? value.rows : defaults.rows,
     showHeaders: typeof value.showHeaders === "boolean" ? value.showHeaders : defaults.showHeaders,
@@ -215,8 +246,8 @@ function repairSchemaV1Preferences(value: Record<string, unknown>): DraftWorkspa
     builderPhoneSideboardCollapsed: true,
     phoneDeckVisualColumnCaps: { ...PHONE_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
     tabletDeckVisualColumnCaps: { ...TABLET_DECK_VISUAL_COLUMN_CAPS_DEFAULTS },
-    deck: repairBoardPreferences(value.deck, DECK_DEFAULTS),
-    sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS),
+    deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
+    sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
   };
 }
 
@@ -259,13 +290,15 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
         : true,
       phoneDeckVisualColumnCaps,
       tabletDeckVisualColumnCaps: { ...phoneDeckVisualColumnCaps },
-      deck: repairBoardPreferences(value.deck, DECK_DEFAULTS),
-      sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS),
+      deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, true),
+      sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, true),
     };
   }
-  if (value.schemaVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION) {
+  // Schema v3 has the current shape without the boards' secondary order.
+  if (value.schemaVersion !== 3 && value.schemaVersion !== DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION) {
     return createDefaultDraftWorkspacePreferences();
   }
+  const legacyBoards = value.schemaVersion === 3;
 
   return {
     schemaVersion: DRAFT_WORKSPACE_PREFERENCES_SCHEMA_VERSION,
@@ -283,8 +316,8 @@ export function repairDraftWorkspacePreferences(value: unknown): DraftWorkspaceP
       : true,
     phoneDeckVisualColumnCaps: repairPhoneDeckVisualColumnCaps(value.phoneDeckVisualColumnCaps),
     tabletDeckVisualColumnCaps: repairTabletDeckVisualColumnCaps(value.tabletDeckVisualColumnCaps),
-    deck: repairBoardPreferences(value.deck, DECK_DEFAULTS),
-    sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS),
+    deck: repairBoardPreferences(value.deck, DECK_DEFAULTS, legacyBoards),
+    sideboard: repairBoardPreferences(value.sideboard, SIDEBOARD_DEFAULTS, legacyBoards),
   };
 }
 

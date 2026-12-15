@@ -30,6 +30,8 @@ interface CompactSideboardProps {
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
   poolGroups: DraftPoolGroups;
+  /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
+  visiblePoolIds?: ReadonlySet<string>;
   workspace: DraftWorkspaceState;
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>;
   interactionLocked?: boolean;
@@ -71,6 +73,7 @@ export function CompactSideboard({
   pool,
   deckOnlyIds,
   poolGroups,
+  visiblePoolIds,
   workspace,
   preferences,
   interactionLocked = false,
@@ -100,8 +103,11 @@ export function CompactSideboard({
     workspace,
     preferences.sideboard,
   );
+  const matchesFilter = (card: WorkspaceCardEntryModel) => (
+    card.isVirtualBasic || visiblePoolIds === undefined || visiblePoolIds.has(card.instanceId)
+  );
   const cards = sideboard.columns.flatMap((column) => (
-    column.rows.flatMap((row) => row.cards)
+    column.rows.flatMap((row) => row.cards.filter(matchesFilter))
   ));
   const builderPhoneLayout = responsiveContext === "builder"
     && (responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape");
@@ -138,7 +144,7 @@ export function CompactSideboard({
     let index = 0;
     for (const column of sideboard.columns) {
       for (const row of column.rows) {
-        index += row.cards.length;
+        index += row.cards.filter(matchesFilter).length;
         if (column.column === dropPlaceholder.column && row.row === dropPlaceholder.row) return index;
       }
     }

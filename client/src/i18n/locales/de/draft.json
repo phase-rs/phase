@@ -297,7 +297,25 @@
     "compact": { "sideboardRegion": "Kompakter Kartenpool" },
     "toolbar": { "label": "Board-Layout" },
     "layout": { "label": "Layout", "columns": "Spalten", "maxPerRow": "Maximale Spalten pro Reihe", "decreaseMaxPerRow": "Maximale Spalten pro Reihe verringern", "increaseMaxPerRow": "Maximale Spalten pro Reihe erhöhen" },
-    "sort": { "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ" },
+    "filters": {
+      "label": "Filter",
+      "search": "Kartennamen suchen",
+      "colors": "Farben",
+      "types": "Typen",
+      "rarities": "Seltenheiten",
+      "min": "Minimaler Manawert",
+      "max": "Maximaler Manawert",
+      "showing": "{{shown}} von {{total}} angezeigt",
+      "reset": "Zurücksetzen",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Dann sortieren nach",
+      "swap": "Gruppierung und Sortierung tauschen",
+      "name": "Name",
+      "none": "Keine",
+      "label": "Gruppieren nach", "group": "Gruppieren", "cmc": "Manawert", "color": "Farbe", "rarity": "Seltenheit", "type": "Typ"
+    },
     "rows": { "label": "Board-Reihen", "one": "Eine Reihe", "two": "Zwei Reihen" },
     "rowHeaders": { "creatures": "Kreaturen", "nonCreatures": "Nichtkreaturen" },
     "columns": { "label": "Board-Spalten", "add": "Spalte hinzufügen", "removeFinal": "Letzte Spalte entfernen", "removeHeader": "Spalte {{column}} entfernen" },

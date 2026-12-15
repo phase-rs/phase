@@ -847,7 +847,23 @@
       "expand_one": "显示牌池（{{count}} 张牌）",
       "expand_other": "显示牌池（{{count}} 张牌）"
     },
+    "filters": {
+      "label": "筛选",
+      "search": "搜索卡牌名称",
+      "colors": "颜色",
+      "types": "类别",
+      "rarities": "稀有度",
+      "min": "最低法术力值",
+      "max": "最高法术力值",
+      "showing": "显示 {{shown}} / {{total}}",
+      "reset": "重置",
+      "sevenPlus": "7+"
+    },
     "sort": {
+      "thenOrderBy": "然后排序依据",
+      "swap": "交换分组和排序",
+      "name": "名称",
+      "none": "无",
       "cmc": "法术力值",
       "color": "颜色",
       "group": "分组方式",

@@ -297,7 +297,25 @@
     "compact": { "sideboardRegion": "Compact pool" },
     "toolbar": { "label": "Board layout" },
     "layout": { "label": "Layout", "columns": "Columns", "maxPerRow": "Max columns per row", "decreaseMaxPerRow": "Decrease max columns per row", "increaseMaxPerRow": "Increase max columns per row" },
-    "sort": { "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type" },
+    "filters": {
+      "label": "Filters",
+      "search": "Search card names",
+      "colors": "Colors",
+      "types": "Types",
+      "rarities": "Rarities",
+      "min": "Minimum mana value",
+      "max": "Maximum mana value",
+      "showing": "Showing {{shown}} of {{total}}",
+      "reset": "Reset",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Then order by",
+      "swap": "Swap grouping and order",
+      "name": "Name",
+      "none": "None",
+      "label": "Group by", "group": "Group by", "cmc": "Mana value", "color": "Color", "rarity": "Rarity", "type": "Type"
+    },
     "rows": { "label": "Board rows", "one": "One row", "two": "Two rows" },
     "rowHeaders": { "creatures": "Creatures", "nonCreatures": "Non-Creatures" },
     "columns": { "label": "Board columns", "add": "Add column", "removeFinal": "Remove final column", "removeHeader": "Remove column {{column}}" },

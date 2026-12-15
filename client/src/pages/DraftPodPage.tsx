@@ -56,6 +56,7 @@ import {
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
+import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
@@ -106,6 +107,19 @@ import { useEffectiveOffline } from "../stores/connectivityStore";
 // ── Setup Mode ────────────────────────────────────────────────────────
 
 type SetupMode = "choose" | "host" | "join";
+
+/** The pod store's workspace when a pending re-sort is ready to commit. */
+function readLatestWorkspace(): WorkspaceOrderingSnapshot | undefined {
+  const { view, workspaceState, pickInteractionLocked, paused } = useMultiplayerDraftStore.getState();
+  if (!view || !workspaceState) return undefined;
+  return {
+    workspace: workspaceState,
+    pool: view.pool,
+    groups: view.pool_groups,
+    locked: paused || pickInteractionLocked || draftViewPresentation(view).isReadOnly,
+    baseline: { view, workspace: workspaceState },
+  };
+}
 
 function readPickInteraction(): DraftPickInteractionSnapshot {
   const state = useMultiplayerDraftStore.getState();
@@ -1082,6 +1096,20 @@ function BetweenGamesView({
 
   // Sideboard editing (reuse deck from submitted or current mainDeck)
   if (sideboardPrompt && view && intergameWorkspace) {
+    const promptKey = intergamePromptKey({ sideboardPrompt, playDrawPrompt });
+    // A re-sort resolves against this prompt's workspace only: once the prompt
+    // ends or the sideboard is submitted, its result is discarded.
+    const readIntergameWorkspace = (): WorkspaceOrderingSnapshot | undefined => {
+      const state = useMultiplayerDraftStore.getState();
+      if (draftPodScreen(state) !== "betweenGames" || intergamePromptKey(state) !== promptKey
+        || state.sideboardSubmitted || !state.view || !state.intergameWorkspaceState) return undefined;
+      return {
+        pool: state.view.pool,
+        groups: state.view.pool_groups,
+        workspace: state.intergameWorkspaceState,
+        locked: false,
+      };
+    };
     const timerSec = timerRemainingMs != null ? Math.ceil(timerRemainingMs / 1000) : null;
 
     return (
@@ -1105,12 +1133,14 @@ function BetweenGamesView({
         </p>
         <div className={tabletLayout ? "min-h-0 flex-1 overflow-hidden" : undefined}>
           <LimitedDeckBuilder
+            key={promptKey}
             local={{
               view,
               workspace: intergameWorkspace,
               preferences: workspacePreferences,
               interactionLocked: false,
               capabilities: { kind: "fixed-pool" },
+              readLatestWorkspace: readIntergameWorkspace,
               onWorkspaceChange: setIntergameWorkspaceState,
               onPreferencesChange: handlePreferencesChange,
               onSubmitDeck: (_commanders) => {
@@ -1455,7 +1485,8 @@ function DraftingPhaseContent({
               // Grants are never offered while drafting: the drafting phase's workspace
               // holds no Deck-only addition, so the capability is explicitly empty.
               deckOnlyIds={NO_DECK_ONLY_IDS}
-              onWorkspaceChange={(next) => useMultiplayerDraftStore.getState().setWorkspaceState(next)}
+              readLatestWorkspace={readLatestWorkspace}
+              onWorkspaceChange={(next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)}
               onPreferencesChange={handlePreferencesChange}
               onCardHover={setHoveredCard}
               responsiveLayout={responsiveLayout}
@@ -1575,6 +1606,7 @@ function PodDeckBuilder({
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
           registrationRoute: podDeckRegistrationRoute(nativeSession, view),
+          readLatestWorkspace,
           onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
           onWorkspaceTransaction: (next, baseline) => (useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)
             ? useMultiplayerDraftStore.getState().workspaceState

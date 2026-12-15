@@ -36,6 +36,7 @@ import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
+import type { WorkspaceOrderingSnapshot } from "./workspace/usePoolOrdering";
 import { useDraftWorkspaceDrag } from "./workspace/useDraftWorkspaceDrag";
 import { workspaceStatesEqual, type DraftWorkspaceState, type WorkspaceEditBaseline } from "./workspace/types";
 import {
@@ -737,6 +738,8 @@ interface WorkspaceDeckBuilderControllerBase {
   workspace: DraftWorkspaceState;
   preferences: DraftWorkspacePreferences;
   interactionLocked: boolean;
+  /** The owner's current workspace, read before a re-sort commits its layout. */
+  readLatestWorkspace?(): WorkspaceOrderingSnapshot | undefined;
   onWorkspaceChange: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => void | boolean;
   onPreferencesChange: (next: DraftWorkspacePreferences) => void;
   onSubmitDeck: (commanders?: string[], companion?: string | null) => void | Promise<void>;
@@ -863,8 +866,9 @@ function WorkspaceDeckBuilder({
     if (clearEntry !== null && !clearAccepted) setClearEntry(null);
   }, [clearAccepted, clearEntry]);
 
-  const handleWorkspaceChange = (next: DraftWorkspaceState) => {
-    const accepted = onWorkspaceChange(next, { view, workspace });
+  // A re-sort rebuilt from the store's latest state brings that state's identity.
+  const handleWorkspaceChange = (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => {
+    const accepted = onWorkspaceChange(next, baseline ?? { view, workspace });
     if (accepted !== false && next !== workspace) setClearEntry(null);
     return accepted;
   };
@@ -1510,6 +1514,7 @@ function WorkspaceDeckBuilder({
         {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />}
         {!tabletLayout && desktopSubmitControl}
       </>}
+      readLatestWorkspace={controller.readLatestWorkspace}
       onWorkspaceChange={handleWorkspaceChange}
       onPreferencesChange={onPreferencesChange}
       onCardHover={handleHover}

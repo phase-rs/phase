@@ -73,8 +73,8 @@ function groups(): DraftPoolGroups {
 
 function boardPreferences(): Record<DraftZone, DraftBoardPreferences> {
   return {
-    deck: { sort: "cmc", columnCount: 6, rows: "two", showHeaders: true },
-    sideboard: { sort: "cmc", columnCount: 6, rows: "two", showHeaders: true },
+    deck: { sort: "cmc", order: "none", columnCount: 6, rows: "two", showHeaders: true },
+    sideboard: { sort: "cmc", order: "none", columnCount: 6, rows: "two", showHeaders: true },
   };
 }
 
@@ -103,7 +103,7 @@ describe("workspace placement", () => {
         "sideboard",
         pool,
         { ...groups(), color_groups: colorGroups },
-        { sort: "color", columnCount, rows: "one", showHeaders: true },
+        { sort: "color", order: "none", columnCount, rows: "one", showHeaders: true },
       );
       return Object.fromEntries(
         COLOR_KINDS.map((kind) => [kind, rebuilt.placements[kind].column]),
@@ -136,7 +136,7 @@ describe("workspace placement", () => {
       const poolGroups = sort === "color"
         ? { ...groups(), color_groups: axis }
         : { ...groups(), type_groups: axis };
-      const preferences: DraftBoardPreferences = { sort, columnCount, rows: "one", showHeaders: true };
+      const preferences: DraftBoardPreferences = { sort, order: "none", columnCount, rows: "one", showHeaders: true };
       const state: DraftWorkspaceState = {
         ...createDraftWorkspaceState(),
         placements: Object.fromEntries(
@@ -199,7 +199,7 @@ describe("workspace placement", () => {
     ) {
       const pool = kinds.map((kind) => ({ ...card(kind, kind), ...traits[kind] }));
       const poolGroups = groupsFor(sort, pool, kinds);
-      const preferences: DraftBoardPreferences = { sort, columnCount, rows: "one", showHeaders: true };
+      const preferences: DraftBoardPreferences = { sort, order: "none", columnCount, rows: "one", showHeaders: true };
       const state: DraftWorkspaceState = {
         ...createDraftWorkspaceState(),
         placements: Object.fromEntries(
@@ -335,6 +335,7 @@ describe("workspace placement", () => {
         })),
       };
       const preferences: DraftBoardPreferences = {
+        order: "none",
         sort: "color", columnCount, rows: "one", showHeaders: true,
       };
       let state: DraftWorkspaceState = {
@@ -970,5 +971,152 @@ describe("the engine-resolved deck registration", () => {
     policyEngine.register.mockReturnValue(null);
     expect(projectWorkspaceRegistration(workspace, pool, "names")).toBeNull();
     expect(registeredWorkspace(workspace, pool, "names")).toBeNull();
+  });
+});
+
+describe("secondary workspace order", () => {
+  const six = { ...card("six"), cmc: 6 };
+  const seven = { ...card("seven"), cmc: 7 };
+  const eight = { ...card("eight"), cmc: 8 };
+  const two = { ...card("two"), cmc: 2 };
+  const pool = [eight, six, seven, two];
+  const poolGroups = {
+    ...groups(),
+    cmc_groups: [
+      { kind: "mana_value2" as const, total: 1, cards: [{ card: two, count: 1, instance_ids: ["two"] }] },
+      { kind: "mana_value6_plus" as const, total: 3, cards: [{ card: six, count: 3, instance_ids: ["six", "seven", "eight"] }] },
+    ],
+  };
+  const initial: DraftWorkspaceState = {
+    ...createDraftWorkspaceState(),
+    virtualBasics: [{ instanceId: "basic", name: "Island" }],
+    placements: {
+      eight: { zone: "deck", column: 0, row: 0, order: 0 },
+      six: { zone: "deck", column: 0, row: 0, order: 1 },
+      seven: { zone: "deck", column: 0, row: 0, order: 2 },
+      two: { zone: "deck", column: 0, row: 0, order: 3 },
+      basic: { zone: "deck", column: 0, row: 0, order: 4 },
+    },
+  };
+
+  it("retains the original CMC layout with no secondary order", () => {
+    expect(rebuildWorkspaceZone(initial, "deck", pool, poolGroups, {
+      sort: "cmc", order: "none", columnCount: 3, rows: "one", showHeaders: true,
+    })).toEqual({
+      ...initial,
+      placements: {
+        eight: { zone: "deck", column: 2, row: 0, order: 0 },
+        six: { zone: "deck", column: 2, row: 0, order: 1 },
+        seven: { zone: "deck", column: 2, row: 0, order: 2 },
+        two: { zone: "deck", column: 2, row: 0, order: 3 },
+        basic: { zone: "deck", column: 2, row: 0, order: 4 },
+      },
+    });
+  });
+
+  it.each(["one", "two"] as const)("keeps sparse CMC columns and virtual slots with %s row mode", (rows) => {
+    const configured: DraftBoardPreferences = {
+      sort: "cmc", order: "name", columnCount: 3, rows, showHeaders: true,
+    };
+    const workspace = {
+      ...initial,
+      placements: {
+        ...initial.placements,
+        seven: { ...initial.placements.seven, row: rows === "two" ? 1 : 0 },
+      },
+    };
+    const baseline = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, configured);
+    const ranked = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, configured,
+      new Map(["six", "eight", "seven", "two"].map((id, index) => [id, index])));
+    for (const id of Object.keys(initial.placements)) {
+      expect(ranked.placements[id]).toMatchObject({
+        column: baseline.placements[id].column, row: baseline.placements[id].row,
+      });
+    }
+    expect(ranked.placements.basic).toEqual(baseline.placements.basic);
+    expect(ranked.placements.two.order).toBe(0);
+    expect(ranked.placements.six.order).toBeLessThan(ranked.placements.eight.order);
+  });
+
+  it("ranks a shared mana-value column by the engine's mana-value groups", () => {
+    // The engine's groups, not the cards' raw mana values, decide which group
+    // leads a shared column: here it puts Late's group before Early's.
+    const early = { ...card("early", "Early"), cmc: 1 };
+    const late = { ...card("late", "Late"), cmc: 2 };
+    const projection: DraftPoolGroups = {
+      ...groups(),
+      cmc_groups: [
+        { kind: "mana_value2", total: 1, cards: [{ card: late, count: 1, instance_ids: ["late"] }] },
+        { kind: "mana_value3", total: 1, cards: [{ card: early, count: 1, instance_ids: ["early"] }] },
+      ],
+    };
+    const workspace: DraftWorkspaceState = {
+      ...createDraftWorkspaceState(),
+      placements: {
+        early: { zone: "sideboard", column: 0, row: 0, order: 0 },
+        late: { zone: "sideboard", column: 0, row: 0, order: 1 },
+      },
+    };
+    const sorted = rebuildWorkspaceZone(workspace, "sideboard", [early, late], projection, {
+      sort: "cmc", order: "name", columnCount: 2, rows: "one", showHeaders: true,
+    }, new Map([["early", 0], ["late", 1]]));
+    // Both mana values share the last column, as the column allocator puts them.
+    expect(sorted.placements.early.column).toBe(1);
+    expect(sorted.placements.late.column).toBe(1);
+    expect(sorted.placements.late.order).toBeLessThan(sorted.placements.early.order);
+  });
+
+  it("keeps group priority in a shared column and applies permutation within each group", () => {
+    const entries = [
+      { ...card("creature-a"), type_line: "Creature" },
+      { ...card("creature-b"), type_line: "Creature" },
+      { ...card("instant"), type_line: "Instant" },
+      { ...card("land-a"), type_line: "Land" },
+      { ...card("land-b"), type_line: "Land" },
+    ];
+    const typeGroups: DraftPoolGroups["type_groups"] = (["creature", "instant", "land"] as const).map((kind) => {
+      const matching = entries.filter((entry) => entry.type_line.toLowerCase() === kind);
+      return {
+        kind, total: matching.length,
+        cards: matching.map((entry) => ({ card: entry, count: 1, instance_ids: [entry.instance_id] })),
+      };
+    });
+    const workspace: DraftWorkspaceState = {
+      ...createDraftWorkspaceState(),
+      placements: Object.fromEntries(entries.map((entry, order) => [
+        entry.instance_id, { zone: "sideboard", column: 0, row: 0, order },
+      ])),
+    };
+    const preferences: DraftBoardPreferences = { sort: "type", order: "name", columnCount: 2, rows: "one", showHeaders: true };
+    const projection = { ...groups(), type_groups: typeGroups };
+    const baseline = rebuildWorkspaceZone(workspace, "sideboard", entries, projection, preferences);
+    for (const order of ["name", "cmc", "rarity", "color"] as const) {
+      const ranks = new Map(["land-b", "land-a", "creature-b", "creature-a", "instant"].map((id, index) => [id, index]));
+      const sorted = rebuildWorkspaceZone(workspace, "sideboard", entries, projection, { ...preferences, order }, ranks);
+      for (const { instance_id } of entries) {
+        expect(sorted.placements[instance_id].column).toBe(baseline.placements[instance_id].column);
+      }
+      expect(sorted.recordedSortLayouts).toEqual(baseline.recordedSortLayouts);
+      expect(sorted.placements.instant.column).toBe(sorted.placements["land-b"].column);
+      expect(sorted.placements.instant.order).toBeLessThan(sorted.placements["land-b"].order);
+      expect(sorted.placements["land-b"].order).toBeLessThan(sorted.placements["land-a"].order);
+      expect(sorted.placements["creature-b"].order).toBeLessThan(sorted.placements["creature-a"].order);
+
+      // Arrivals land in the Pool and keep their group's column, after its cards.
+      const arrival = { ...card("land-new", "Aardvark"), type_line: "Land" };
+      const nextPool = [...entries, arrival];
+      const appended = placeArrivingPoolCards(
+        reconcileWorkspaceState(sorted, nextPool),
+        [arrival.instance_id],
+        nextPool,
+        projection,
+        { ...preferences, order },
+      );
+      for (const { instance_id } of entries) {
+        expect(appended.placements[instance_id]).toEqual(sorted.placements[instance_id]);
+      }
+      const land = sorted.placements["land-a"];
+      expect(appended.placements["land-new"]).toEqual({ ...land, order: land.order + 1 });
+    }
   });
 });

@@ -297,7 +297,25 @@
     "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
     "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga" },
-    "sort": { "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo" },
+    "filters": {
+      "label": "Filtri",
+      "search": "Cerca nomi delle carte",
+      "colors": "Colori",
+      "types": "Tipi",
+      "rarities": "Rarità",
+      "min": "Valore di mana minimo",
+      "max": "Valore di mana massimo",
+      "showing": "{{shown}} di {{total}} mostrate",
+      "reset": "Reimposta",
+      "sevenPlus": "7+"
+    },
+    "sort": {
+      "thenOrderBy": "Poi ordina per",
+      "swap": "Inverti raggruppamento e ordinamento",
+      "name": "Nome",
+      "none": "Nessuno",
+      "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo"
+    },
     "rows": { "label": "Righe del tabellone", "one": "Una riga", "two": "Due righe" },
     "rowHeaders": { "creatures": "Creature", "nonCreatures": "Non creature" },
     "columns": { "label": "Colonne del tabellone", "add": "Aggiungi colonna", "removeFinal": "Rimuovi ultima colonna", "removeHeader": "Rimuovi colonna {{column}}" },

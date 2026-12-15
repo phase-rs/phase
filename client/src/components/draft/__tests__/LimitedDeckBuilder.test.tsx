@@ -994,13 +994,16 @@ describe("LimitedDeckBuilder", () => {
 
     const pool = container.querySelector<HTMLElement>("[data-workspace-composition='pool-first'] > [data-zone='sideboard']")!;
     const deck = container.querySelector<HTMLElement>("[data-builder-deck-rail] [data-zone='deck']")!;
-    // The wide Pool keeps its controls in the toolbar row.
-    expect(within(pool).getByRole("combobox", { name: "Group by" })).toBeInTheDocument();
+    // The wide Pool keeps its grouping, order and filter controls in the toolbar row.
+    expect(within(pool).getByRole("button", { name: "Group by" })).toHaveTextContent("Color");
+    expect(within(pool).getByRole("button", { name: "Then order by" })).toHaveTextContent("Mana value");
+    expect(within(pool).getByRole("button", { name: "Filters" })).toBeInTheDocument();
     expect(within(pool).getByRole("group", { name: "Board rows" })).toBeInTheDocument();
     // The empty Deck's toolbar holds one button, and the card area follows it.
     const toolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
     expect(within(toolbar).getAllByRole("button").map((button) => button.textContent)).toEqual(["Layout"]);
-    expect(within(deck).queryByRole("combobox", { name: "Group by" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("button", { name: "Group by" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("button", { name: "Filters" })).not.toBeInTheDocument();
     expect(within(deck).queryByRole("group", { name: "Board rows" })).not.toBeInTheDocument();
     expect(within(deck).queryByRole("group", { name: "Board columns" })).not.toBeInTheDocument();
     expect(within(deck).queryByRole("checkbox", { name: "Show headers" })).not.toBeInTheDocument();
@@ -1010,7 +1013,10 @@ describe("LimitedDeckBuilder", () => {
     expect(layout).toHaveAttribute("aria-haspopup", "dialog");
     fireEvent.click(layout);
     const dialog = screen.getByRole("dialog", { name: "Layout" });
-    expect(within(dialog).getByRole("combobox", { name: "Group by" })).toHaveValue("cmc");
+    expect(within(within(dialog).getByRole("group", { name: "Group by" })).getByRole("button", { name: "Color" }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(within(within(dialog).getByRole("group", { name: "Then order by" })).getByRole("button", { name: "Mana value" }))
+      .toHaveAttribute("aria-pressed", "true");
     expect(within(dialog).getByRole("group", { name: "Board columns" })).toBeInTheDocument();
     expect(within(dialog).getByRole("checkbox", { name: "Show headers" })).toBeChecked();
     fireEvent.click(within(within(dialog).getByRole("group", { name: "Board rows" })).getByRole("button", { name: "Two rows" }));

@@ -324,7 +324,23 @@
       "decreaseMaxPerRow": "1行の最大列数を減らす",
       "increaseMaxPerRow": "1行の最大列数を増やす"
     },
+    "filters": {
+      "label": "フィルター",
+      "search": "カード名を検索",
+      "colors": "色",
+      "types": "タイプ",
+      "rarities": "レアリティ",
+      "min": "マナ総量の最小値",
+      "max": "マナ総量の最大値",
+      "showing": "{{total}} 枚中 {{shown}} 枚を表示",
+      "reset": "リセット",
+      "sevenPlus": "7+"
+    },
     "sort": {
+      "thenOrderBy": "次に並べ替え",
+      "swap": "グループ化と並べ替えを入れ替え",
+      "name": "名前",
+      "none": "なし",
       "label": "グループ分け",
       "group": "グループ分け",
       "cmc": "マナ総量",

@@ -357,6 +357,12 @@ export function local_fifo_suggest_lands(owner: number, spells_json: string): an
 export function local_fifo_view(owner: number): any;
 
 /**
+ * Return a limited-pool listing's instance ids in the requested engine order.
+ * Stateless — usable by P2P guests without a draft session.
+ */
+export function order_pool_listing(listing_json: string, key_json: string): any;
+
+/**
  * The exact virtual-addition edit that applies a suggestion through the
  * workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
  * Stateless and database-free.
@@ -620,6 +626,7 @@ export interface InitOutput {
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
+    readonly order_pool_listing: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];

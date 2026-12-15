@@ -158,6 +158,7 @@ function placedState(
 }
 
 const preferences: DraftBoardPreferences = {
+  order: "none",
   sort: "cmc",
   columnCount: 3,
   rows: "two",
@@ -1296,7 +1297,7 @@ describe("card pool board primitives", () => {
   it("falls_back_only_unsupported_rarity_and_preserves_rows_while_sorting_by_type", () => {
     const unsupported = { rarity_group_order: null } as const;
     const supported = { rarity_group_order: [] };
-    expect(resolveAvailableBoardSort("rarity", unsupported)).toBe("cmc");
+    expect(resolveAvailableBoardSort("rarity", unsupported)).toBe("color");
     expect(resolveAvailableBoardSort("rarity", supported)).toBe("rarity");
     expect(["cmc", "color", "type"].map((sort) => (
       resolveAvailableBoardSort(sort as DraftBoardPreferences["sort"], unsupported)
@@ -1358,6 +1359,13 @@ describe("card pool board primitives", () => {
             workspaceChanges(next);
             setWorkspace(next);
           }}
+          onResort={(ordering) => {
+            const next = { ...layout, ...ordering };
+            const rebuilt = rebuildWorkspaceZone(workspace, "deck", pool, poolGroups, next);
+            workspaceChanges(rebuilt);
+            setWorkspace(rebuilt);
+            setLayout(next);
+          }}
           onPreferencesChange={setLayout}
         />
       );
@@ -1392,9 +1400,8 @@ describe("card pool board primitives", () => {
       }),
     }));
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), {
-      target: { value: "color" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Color" }));
 
     expect(screen.getByRole("button", { name: "Inspect creature" }).closest("[data-board-row]"))
       .toHaveAttribute("data-board-row", "0");

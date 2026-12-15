@@ -9,14 +9,23 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups, PoolFilter } from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { EMPTY_POOL_FILTER, filterPoolListing, poolFilterActive } from "../../../viewmodel/limitedPoolFilter";
 import type { CardHoverInfo } from "../../card/CardPreview";
+import { menuButtonClass } from "../../menu/buttonStyles";
 import { PoolPanel } from "../PoolPanel";
 import { CardPoolBoard } from "./CardPoolBoard";
 import { CompactSideboard } from "./CompactSideboard";
 import { DeckTypeCounts } from "./DeckTypeCounts";
 import { LiftedDragCard } from "./LiftedDragCard";
+import { PoolFilters } from "./PoolFilters";
+import {
+  orderingSource,
+  usePoolOrdering,
+  type OrderingSource,
+  type WorkspaceOrderingSnapshot,
+} from "./usePoolOrdering";
 import type {
   DraftWorkspaceDragController,
   DraftWorkspaceLiftedDrag,
@@ -24,15 +33,15 @@ import type {
 } from "./useDraftWorkspaceDrag";
 import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 import { normalizeWorkspaceForBoardGeometry, resolveWorkspaceRow } from "./workspacePlacement";
-import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone } from "./types";
+import type { DraftWorkspaceFilter, DraftWorkspaceState, DraftZone, WorkspaceEditBaseline } from "./types";
 import type {
   DraftBoardPreferences,
-  DraftBoardSort,
   DraftWorkspacePreferences,
   DraftWorkspaceView,
   ResponsiveDraftLayout,
 } from "./workspacePreferences";
 import {
+  DEFAULT_BOARD_ORDERING,
   DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
@@ -118,7 +127,13 @@ export interface DraftWorkspaceProps {
    */
   deckOnlyIds: ReadonlySet<string>;
   fixedPool?: boolean;
-  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
+  /** The owner's current workspace, read before a re-sort commits. */
+  readLatestWorkspace?(): WorkspaceOrderingSnapshot | undefined;
+  /**
+   * Return false when the workspace owner rejects the change. A re-sort passes
+   * the identity of the owner state it was rebuilt from.
+   */
+  onWorkspaceChange(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -145,6 +160,7 @@ export function DraftWorkspace({
   phoneDeckBasicIds,
   deckOnlyIds,
   fixedPool = false,
+  readLatestWorkspace,
   onWorkspaceChange,
   onPreferencesChange,
   onCardHover,
@@ -163,7 +179,36 @@ export function DraftWorkspace({
   const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
-  const [compactSort, setCompactSort] = useState<DraftBoardSort>(preferences.deck.sort);
+  // Pool filters are session state: they narrow what shows and never move a card.
+  // The Pool-first builder filters its Pool; the draft workspace and the
+  // between-games editor filter both zones.
+  const [filterOpen, setFilterOpen] = useState(false);
+  // The controls that opened the filters: the panel closes when they leave the
+  // screen, and its Reset re-sorts only their zone. The combined compact list
+  // ("list:all") has no ordering, so its Reset only clears the filters.
+  const [filterTarget, setFilterTarget] = useState<OrderingSource | "list:all">("board:deck");
+  const [poolFilter, setPoolFilter] = useState<PoolFilter>(EMPTY_POOL_FILTER);
+  const [filtered, setFiltered] = useState<{
+    pool: readonly DraftCardInstance[];
+    filter: PoolFilter;
+    ids: ReadonlySet<string>;
+  }>();
+  useLayoutEffect(() => {
+    if (!poolFilterActive(poolFilter)) return;
+    let current = true;
+    filterPoolListing(pool, poolFilter).then((ids) => {
+      if (current) setFiltered({ pool, filter: poolFilter, ids: new Set(ids) });
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [pool, poolFilter]);
+  // A result belongs to the exact pool and filter that produced it: while a newer
+  // request is pending or after it failed, the unfiltered pool shows.
+  const visiblePoolIds = poolFilterActive(poolFilter) && filtered?.pool === pool && filtered.filter === poolFilter
+    ? filtered.ids
+    : undefined;
+  const filterCount = Number(poolFilter.query.trim() !== "") + Number(poolFilter.types.length > 0)
+    + Number(poolFilter.colors.length > 0) + Number(poolFilter.rarities.length > 0)
+    + Number(poolFilter.mana_value != null);
   const [deckCollapsed, setDeckCollapsed] = useState(false);
   const [phoneDraftView, setPhoneDraftView] = useState<DraftWorkspaceView>("compact");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -462,9 +507,103 @@ export function DraftWorkspace({
     };
   }, []);
 
+  const portraitBuilder = editableBuilder && tabletPortraitLayout;
+  const collapsedComposition = sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout;
+  // A zone can be re-sorted only from ordering controls on screen, and a
+  // request lives only while the control that launched it does. A hidden phone
+  // draft overlay shows none; the phone builder's list shows its active tab's.
+  const workspaceHidden = mobileOverlayActive && !mobileWorkspaceOpen;
+  // The draft workspace's and fixed-pool editor's compact list shows the zone
+  // its tab selects, with that zone's grouping and order. The combined list
+  // shows the Deck's keys and offers no ordering controls.
+  const compactListShown = !editableBuilder && renderedView === "compact" && (desktopWorkspace || showDeckContents);
+  const compactListZone: DraftZone = filter === "sideboard" ? "sideboard" : "deck";
+  const orderingSources = new Set<OrderingSource>();
+  if (!workspaceHidden) {
+    if (editableBuilder) {
+      if (phoneLayout) orderingSources.add(orderingSource("list", compactZone));
+      else {
+        orderingSources.add(orderingSource("board", "sideboard"));
+        if (!portraitBuilder || builderDeckOpen) orderingSources.add(orderingSource("board", "deck"));
+      }
+    } else {
+      if (renderedView === "board") orderingSources.add(orderingSource("board", "deck"));
+      if (!collapsedComposition) orderingSources.add(orderingSource("board", "sideboard"));
+      if (compactListShown && filter !== "combined") orderingSources.add(orderingSource("list", filter));
+    }
+  }
+  const filterTargetShown = filterTarget === "list:all"
+    ? !workspaceHidden && compactListShown && filter === "combined"
+    : orderingSources.has(filterTarget);
+  // The panel belongs to the controls that opened it and closes with them.
+  useEffect(() => {
+    if (filterOpen && !filterTargetShown) setFilterOpen(false);
+  }, [filterOpen, filterTargetShown]);
+  // A re-sort never fights a lifted card: the zone it left, the zone it is over
+  // and the zone it lands in all hold their layout until the drag ends.
+  const dragZones = new Set<DraftZone>();
+  if (liftedDrag?.source.kind === "workspace") dragZones.add(liftedDrag.source.canonicalTarget.zone);
+  if (liftedDrag?.landing) dragZones.add(liftedDrag.landing.zone);
+  if (dragController?.activeTarget) dragZones.add(dragController.activeTarget.zone);
+  const { resortZone, compactRanks, publishWorkspace, publishPreferences } = usePoolOrdering({
+    sources: orderingSources,
+    pool,
+    groups: poolGroups,
+    workspace: normalized,
+    preferences,
+    view: renderedView,
+    locked: interactionLocked,
+    dragZones,
+    readLatest: readLatestWorkspace,
+    onWorkspaceChange,
+    onPreferencesChange,
+  });
+  const filterControl = (target: OrderingSource | "list:all") => (
+    <button
+      type="button"
+      disabled={interactionLocked}
+      aria-expanded={filterOpen && filterTarget === target}
+      onClick={() => {
+        setFilterTarget(target);
+        setFilterOpen(!filterOpen || filterTarget !== target);
+      }}
+      className={menuButtonClass({
+        tone: "neutral",
+        size: "xs",
+        className: `shrink-0 ${filterOpen && filterTarget === target ? "bg-jade/15 text-jade-text" : ""}`,
+      })}
+    >
+      {t("workspace.filters.label")}
+      {filterCount > 0 && <span className="ml-1 rounded-full bg-jade/15 px-1.5 text-jade-text">{filterCount}</span>}
+    </button>
+  );
+  // The Pool-first builder counts the Pool's physical copies; the other
+  // workspaces filter both zones and count the whole pool. Virtual basics are
+  // never filtered or counted.
+  const filterTotalIds = editableBuilder
+    ? pool.filter((card) => normalized.placements[card.instance_id]?.zone === "sideboard").map((card) => card.instance_id)
+    : pool.map((card) => card.instance_id);
+  const poolFiltersPanel = filterOpen && filterTargetShown ? (
+    <PoolFilters
+      groups={poolGroups}
+      filter={poolFilter}
+      shown={visiblePoolIds === undefined
+        ? filterTotalIds.length
+        : filterTotalIds.filter((instanceId) => visiblePoolIds.has(instanceId)).length}
+      total={filterTotalIds.length}
+      disabled={interactionLocked}
+      onChange={setPoolFilter}
+      onReset={() => {
+        setFiltered(undefined);
+        setPoolFilter(EMPTY_POOL_FILTER);
+        if (filterTarget !== "list:all") void resortZone(filterTarget, DEFAULT_BOARD_ORDERING);
+      }}
+    />
+  ) : null;
+
   const setBoardPreferences = (zone: DraftZone, next: DraftBoardPreferences) => {
     if (interactionLocked) return;
-    onPreferencesChange({ ...preferences, [zone]: next });
+    publishPreferences({ ...preferences, [zone]: next });
   };
   const toggleSideboard = () => {
     if (interactionLocked) return;
@@ -494,13 +633,12 @@ export function DraftWorkspace({
       setMoveFocus(null);
     }
   }, [moveFocus, normalized]);
-  const portraitBuilder = editableBuilder && tabletPortraitLayout;
   const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
   const crossZoneDirection = editableBuilder && (desktopWorkspace || landscapeBuilder)
     ? "horizontal"
     : "vertical";
   const publishEditableBoardChange = (next: DraftWorkspaceState) => {
-    if (onWorkspaceChange(next) === false) return false;
+    if (publishWorkspace(next) === false) return false;
     if (portraitBuilder && Object.entries(next.placements).some(([id, placement]) => (
       placement.zone === "deck" && normalized.placements[id]?.zone === "sideboard"
     ))) {
@@ -536,7 +674,9 @@ export function DraftWorkspace({
             : t("workspace.count.deck", { count: counts.deck })}
           deckTypeCounts={editableBuilder ? undefined : deckTypeCounts}
           deckControls={desktopDeckRail ? undefined : deckControls}
-          trailingControls={phoneDraftVisualControls ?? visualBuilderControls}
+          trailingControls={editableBuilder
+            ? phoneDraftVisualControls ?? visualBuilderControls
+            : <>{filterControl("board:deck")}{phoneDraftVisualControls ?? visualBuilderControls}</>}
           zone="deck"
           pool={pool}
           poolGroups={poolGroups}
@@ -545,7 +685,9 @@ export function DraftWorkspace({
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
           oppositeZonePreferences={preferences.sideboard}
-          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
+          visiblePoolIds={editableBuilder ? undefined : visiblePoolIds}
+          onResort={(next) => { void resortZone("board:deck", next); }}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
@@ -561,7 +703,6 @@ export function DraftWorkspace({
           layoutControls={desktopDeckRail ? "popover" : "inline"}
           phonePortraitDeckToolbar={responsiveLayout === "phone-portrait"}
           tabletMode={tabletLayout}
-          responsiveDraftGrouping={responsiveContext === "draft" && (phoneLayout || tabletLayout)}
           compactPhoneDraft={draftPhoneLayout}
           compactDeckTypeCounts={phoneLayout}
           builderTouchVisualToolbar={builderTouchVisualToolbar}
@@ -570,7 +711,7 @@ export function DraftWorkspace({
           onVisualColumnCapChange={(next) => {
             if (interactionLocked) return;
             if (visualColumnCapDescriptor === undefined) return;
-            onPreferencesChange({
+            publishPreferences({
               ...preferences,
               [visualColumnCapDescriptor.target]: {
                 ...preferences[visualColumnCapDescriptor.target],
@@ -598,11 +739,19 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                sort: compactSort,
+                ordering: preferences[compactListZone],
+                permutation: compactRanks(compactListZone),
+                visiblePoolIds,
+                interactionLocked,
+                onResort: filter === "combined"
+                  ? undefined
+                  : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
-                onSortChange: setCompactSort,
-                onWorkspaceChange: (next) => { if (!interactionLocked) onWorkspaceChange(next); },
-                compactPrimaryControls: compactBuilderPrimaryControls,
+                onWorkspaceChange: (next) => { if (!interactionLocked) publishWorkspace(next); },
+                compactPrimaryControls: <>
+                  {filterControl(filter === "combined" ? "list:all" : orderingSource("list", filter))}
+                  {compactBuilderPrimaryControls}
+                </>,
                 compactCount: phoneDraftTextLayout
                   ? <DeckTypeCounts counts={deckTypeCounts} compact />
                   : compactBuilderCount,
@@ -636,11 +785,19 @@ export function DraftWorkspace({
                 workspace: normalized,
                 preferences: boardPreferences,
                 filter,
-                sort: compactSort,
+                ordering: preferences[compactListZone],
+                permutation: compactRanks(compactListZone),
+                visiblePoolIds,
+                interactionLocked,
+                onResort: filter === "combined"
+                  ? undefined
+                  : (next) => { void resortZone(orderingSource("list", filter), next); },
                 onFilterChange: setFilter,
-                onSortChange: setCompactSort,
-                onWorkspaceChange: (next) => { if (!interactionLocked) onWorkspaceChange(next); },
-                compactPrimaryControls: compactBuilderPrimaryControls,
+                onWorkspaceChange: (next) => { if (!interactionLocked) publishWorkspace(next); },
+                compactPrimaryControls: <>
+                  {filterControl(filter === "combined" ? "list:all" : orderingSource("list", filter))}
+                  {compactBuilderPrimaryControls}
+                </>,
                 compactCount: phoneDraftTextLayout
                   ? <DeckTypeCounts counts={deckTypeCounts} compact />
                   : compactBuilderCount,
@@ -678,6 +835,8 @@ export function DraftWorkspace({
           deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
           heading={t("workspace.count.sideboard", { count: counts.sideboard })}
+          trailingControls={filterControl("board:sideboard")}
+          toolbarPanel={poolFiltersPanel}
           zone="sideboard"
           pool={pool}
           poolGroups={poolGroups}
@@ -686,7 +845,9 @@ export function DraftWorkspace({
           oppositeZonePreferences={preferences.deck}
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
-          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
+          visiblePoolIds={visiblePoolIds}
+          onResort={(next) => { void resortZone("board:sideboard", next); }}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : publishWorkspace}
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
@@ -760,10 +921,16 @@ export function DraftWorkspace({
           workspace: normalized,
           preferences: boardPreferences,
           filter: compactZone,
-          sort: preferences[compactZone].sort,
+          // Each tab shows its own zone's grouping and order; filters belong to the Pool.
+          ordering: preferences[compactZone],
+          permutation: compactRanks(compactZone),
+          visiblePoolIds: compactZone === "sideboard" ? visiblePoolIds : undefined,
+          interactionLocked,
+          onResort: (next) => { void resortZone(orderingSource("list", compactZone), next); },
           onFilterChange: (next) => { if (next !== "combined") setCompactZone(next); },
-          onSortChange: (sort) => setBoardPreferences(compactZone, { ...preferences[compactZone], sort }),
-          onWorkspaceChange,
+          onWorkspaceChange: publishWorkspace,
+          compactPrimaryControls: compactZone === "sideboard" ? filterControl("list:sideboard") : undefined,
+          filterPanel: compactZone === "sideboard" ? poolFiltersPanel : undefined,
           builderCompact: true,
           builderTabs: { basicIds: phoneDeckBasicIds, deckSection: phoneDeckSection },
         }}
@@ -801,12 +968,13 @@ export function DraftWorkspace({
           : { inset: "52px 9px 112px", padding: responsiveContext === "draft" ? 4 : 7 }
         : undefined}
     >
+      {!editableBuilder && poolFiltersPanel}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
       </div>
       <fieldset disabled={interactionLocked} className="contents">
         {editableBuilder ? (phoneLayout ? editablePhone : editableBoards)
-          : sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout ? (
+          : collapsedComposition ? (
           <div
             data-workspace-composition="collapsed"
             style={{
@@ -833,6 +1001,7 @@ export function DraftWorkspace({
                 {...boardFocus("sideboard")}
                 pool={pool}
                 poolGroups={poolGroups}
+                visiblePoolIds={visiblePoolIds}
                 workspace={normalized}
                 preferences={boardPreferences}
                 interactionLocked={interactionLocked}
@@ -841,7 +1010,7 @@ export function DraftWorkspace({
                 collapsed={sideboardCollapsed}
                 {...(dragController === undefined ? {} : { dragController })}
                 onToggle={toggleSideboard}
-                onWorkspaceChange={(next) => interactionLocked ? false : onWorkspaceChange(next)}
+                onWorkspaceChange={(next) => interactionLocked ? false : publishWorkspace(next)}
                 onCardHover={interactionLocked ? undefined : onCardHover}
                 responsiveLayout={responsiveLayout}
                 responsiveContext={responsiveContext}
@@ -873,6 +1042,8 @@ export function DraftWorkspace({
             deckOnlyIds={deckOnlyIds}
             heading={t("workspace.count.sideboard", { count: counts.sideboard })}
             trailingControls={(
+              <>
+              {filterControl("board:sideboard")}
               <button
                 type="button"
                 aria-label={t("workspace.sideboard.collapse")}
@@ -889,6 +1060,7 @@ export function DraftWorkspace({
                   ▲
                 </span>
               </button>
+              </>
             )}
             zone="sideboard"
             pool={pool}
@@ -898,7 +1070,9 @@ export function DraftWorkspace({
             cardPreviewMode={cardPreviewMode}
             cardPreviewHoverDelayMs={0}
             oppositeZonePreferences={preferences.deck}
-            onWorkspaceChange={onWorkspaceChange}
+            visiblePoolIds={visiblePoolIds}
+            onResort={(next) => { void resortZone("board:sideboard", next); }}
+            onWorkspaceChange={publishWorkspace}
             onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
             interactionLocked={interactionLocked}
             dragController={dragController}

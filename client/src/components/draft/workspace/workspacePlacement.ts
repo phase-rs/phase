@@ -32,6 +32,7 @@ import {
   type DraftZone,
 } from "./types";
 import {
+  DEFAULT_BOARD_ORDERING,
   DRAFT_WORKSPACE_COLUMN_MAX,
   DRAFT_WORKSPACE_COLUMN_MIN,
   type DraftBoardPreferences,
@@ -617,7 +618,7 @@ export function resolveAvailableBoardSort(
   requested: DraftBoardSort,
   capabilities: DraftWorkspaceCapabilities,
 ): DraftBoardSort {
-  if (requested === "rarity" && capabilities.rarity_group_order === null) return "cmc";
+  if (requested === "rarity" && capabilities.rarity_group_order === null) return DEFAULT_BOARD_ORDERING.sort;
   return requested;
 }
 
@@ -787,12 +788,19 @@ function allocatorCouldShareColumn(
   return false;
 }
 
+/**
+ * Lays out one zone by its grouping. With a `permutation` (the engine's order of
+ * the zone's physical copies by the secondary key), each column keeps the cards
+ * the grouping gives it and orders them by group, then by that permutation;
+ * supplemental entries and virtual basics keep their slots.
+ */
 export function rebuildWorkspaceZone(
   state: DraftWorkspaceState,
   zone: DraftZone,
   pool: readonly DraftCardInstance[],
   poolGroups: DraftPoolGroups,
   preferences: DraftBoardPreferences,
+  permutation?: ReadonlyMap<string, number>,
 ): DraftWorkspaceState {
   const effective = clampedPreferences(preferences, poolGroups.workspace_capabilities);
   const poolIds = new Set(pool.map((card) => card.instance_id));
@@ -812,6 +820,30 @@ export function rebuildWorkspaceZone(
   const nextLayouts = { ...recordedSortLayouts };
   const sortColumns = new Map<DraftPoolGroupKind, number[]>();
   const { sort, columnCount } = effective;
+  // A column shared by several groups keeps the engine's group order; the
+  // permutation orders cards only within their group.
+  const groupRanks = new Map<string, number>();
+  if (permutation !== undefined) {
+    axisGroups(sort, poolGroups).forEach((group, index) => {
+      for (const entry of group.cards) {
+        for (const id of entry.instance_ids) groupRanks.set(id, index);
+      }
+    });
+  }
+  const writeColumn = (instanceIds: readonly string[], column: number, row: number) => {
+    let ordered = instanceIds;
+    if (permutation !== undefined) {
+      const physical = instanceIds.filter((id) => permutation.has(id));
+      const rank = (id: string) => groupRanks.get(id) ?? groupRanks.size;
+      physical.sort((left, right) =>
+        rank(left) - rank(right) || (permutation.get(left) ?? 0) - (permutation.get(right) ?? 0));
+      let index = 0;
+      ordered = instanceIds.map((id) => permutation.has(id) ? physical[index++] : id);
+    }
+    ordered.forEach((instanceId, order) => {
+      nextPlacements[instanceId] = { zone, row, column, order };
+    });
+  };
   if (sort !== "cmc") {
     const boardGroups = axisGroups(sort, poolGroups).flatMap((group) => {
       const bundles = group.cards.flatMap((entry) => {
@@ -846,11 +878,7 @@ export function rebuildWorkspaceZone(
             : manaValueColumn(card.cmc, effective.columnCount);
           columnIds[column].push(instanceId);
         });
-      columnIds.forEach((instanceIds, column) => {
-        instanceIds.forEach((instanceId, order) => {
-          nextPlacements[instanceId] = { zone, row, column, order };
-        });
-      });
+      columnIds.forEach((instanceIds, column) => writeColumn(instanceIds, column, row));
       continue;
     }
     const assignedIds = new Set<string>();
@@ -888,11 +916,7 @@ export function rebuildWorkspaceZone(
       .sort((left, right) => compareInstanceIds(left, right, ranks));
     columnIds[effective.columnCount - 1].push(...missingAdapterIds, ...virtualIds);
 
-    columnIds.forEach((instanceIds, column) => {
-      instanceIds.forEach((instanceId, order) => {
-        nextPlacements[instanceId] = { zone, row, column, order };
-      });
-    });
+    columnIds.forEach((instanceIds, column) => writeColumn(instanceIds, column, row));
   }
   return {
     ...workspace,

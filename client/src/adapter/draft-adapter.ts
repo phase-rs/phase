@@ -127,6 +127,16 @@ export interface DraftWorkspaceRowClassification {
   noncreature_instance_ids: string[];
 }
 
+/** Secondary order key mirroring `draft_core::view::PoolOrderKey`. */
+export type PoolOrderKey = "mana_value" | "color" | "type" | "rarity" | "name";
+
+/** Inclusive mana-value bounds mirroring `draft_core::view::ManaValueRange`;
+ * `max: null` has no upper bound. */
+export interface ManaValueRange {
+  min: number;
+  max: number | null;
+}
+
 /** Typed filter contract mirroring `draft_core::view::PoolFilter` (#7546):
  * the display sends WHAT it asks for; the engine decides WHICH instances
  * match. Empty axis = unconstrained. */
@@ -135,6 +145,7 @@ export interface PoolFilter {
   types: DraftPoolGroupKind[];
   colors: DraftPoolGroupKind[];
   rarities: DraftPoolGroupKind[];
+  mana_value?: ManaValueRange | null;
 }
 
 /** Engine-computed filter option lists (`draft_core::view::PoolFilterOptions`):
@@ -1638,11 +1649,15 @@ export class DraftEngineOperationLease {
     ) as LocalFifoSession;
   }
 
-  filterPoolListing(listing: DraftCardInstance[], filter: PoolFilter): string[] {
+  filterPoolListing(listing: readonly DraftCardInstance[], filter: PoolFilter): string[] {
     return this.wasm.filter_pool_listing(
       JSON.stringify(listing),
       JSON.stringify(filter),
     ) as string[];
+  }
+
+  orderPoolListing(listing: readonly DraftCardInstance[], key: PoolOrderKey): string[] {
+    return this.wasm.order_pool_listing(JSON.stringify(listing), JSON.stringify(key)) as string[];
   }
 
   poolFilterOptions(pool: DraftCardInstance[]): PoolFilterOptions {
@@ -2179,10 +2194,19 @@ export class DraftAdapter {
    * guests; no draft session is required.
    */
   async filterPoolListing(
-    listing: DraftCardInstance[],
+    listing: readonly DraftCardInstance[],
     filter: PoolFilter,
   ): Promise<string[]> {
     return withDraftEngineOperation((lease) => lease.filterPoolListing(listing, filter));
+  }
+
+  /**
+   * Order physical copies by a secondary key through the stateless engine
+   * projection (`draft_core::view::order_pool_listing`): every listing
+   * instance exactly once, with name and instance id as tie-breaks.
+   */
+  async orderPoolListing(listing: readonly DraftCardInstance[], key: PoolOrderKey): Promise<string[]> {
+    return withDraftEngineOperation((lease) => lease.orderPoolListing(listing, key));
   }
 
   /**

@@ -3,15 +3,17 @@
 import type { ReactNode } from "react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { draftViewPrompt, type DraftCardInstance, type DraftPlayerView } from "../../adapter/draft-adapter";
+import { DraftAdapter, draftViewPrompt, type DraftCardInstance, type DraftPlayerView } from "../../adapter/draft-adapter";
 import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../constants/storage";
 import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
 import type { LocalDeckBuilderController } from "../../components/draft/LimitedDeckBuilder";
 import type { PackDisplayController, PackDisplayPresentation } from "../../components/draft/PackDisplay";
+import { DraftWorkspace } from "../../components/draft/workspace/DraftWorkspace";
+import { NO_DECK_ONLY_IDS } from "../../components/draft/workspace/workspacePlacement";
 import { projectWorkspaceLandCounts } from "../../components/draft/workspace/workspaceProjection";
 import { ShellProvider } from "../../components/chrome/ShellContext";
 
@@ -321,6 +323,124 @@ describe("DraftPage local deckbuilding wiring", () => {
     );
   });
 
+  it("keeps the layout and saved order when a pending re-sort resolves during deck submission", async () => {
+    const preferences = createDefaultDraftWorkspacePreferences();
+    const savedPreferences = JSON.stringify(preferences);
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, savedPreferences);
+    const alpha = card("a", "Alpha");
+    const beta = card("b", "Beta");
+    const groups = view().pool_groups;
+    groups.color_groups = [{
+      kind: "colorless",
+      total: 2,
+      cards: [alpha, beta].map((card) => ({ card, count: 1, instance_ids: [card.instance_id] })),
+    }];
+    wasm.start_quick_draft.mockReturnValue(started({ status: "Deckbuilding", pool: [beta, alpha], pool_groups: groups }));
+    await act(async () => { await useDraftStore.getState().startDraft("pool", "TST", "Test", 2); });
+    act(() => { useDraftStore.setState({ phase: "deckbuilding" }); });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    const controller = captured.local!;
+    render(
+      <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
+        pool={controller.view.pool}
+        poolGroups={controller.view.pool_groups}
+        workspace={controller.workspace}
+        preferences={controller.preferences}
+        responsiveContext="builder"
+        readLatestWorkspace={controller.readLatestWorkspace}
+        onWorkspaceChange={controller.onWorkspaceChange}
+        onPreferencesChange={controller.onPreferencesChange}
+      />,
+    );
+    const original = useDraftStore.getState().workspaceState;
+    let finishOrder!: (ids: string[]) => void;
+    const ordering = new Promise<string[]>((resolve) => { finishOrder = resolve; });
+    const order = vi.spyOn(DraftAdapter.prototype, "orderPoolListing").mockReturnValue(ordering);
+    const chooseName = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Then order by" }));
+      fireEvent.click(screen.getByRole("option", { name: "Name" }));
+    };
+    try {
+      chooseName();
+      expect(order).toHaveBeenCalledWith([beta, alpha], "name");
+
+      let failValidation!: (error: Error) => void;
+      formatGate.evaluate.mockReturnValueOnce(new Promise((_resolve, reject) => { failValidation = reject; }));
+      const submission = Promise.resolve(controller.onSubmitDeck()).catch((error: unknown) => error);
+      expect(formatGate.evaluate).toHaveBeenCalledTimes(1);
+      expect(useDraftStore.getState().pickInteractionLocked).toBe(false);
+      await act(async () => { finishOrder(["a", "b"]); });
+      expect(useDraftStore.getState().workspaceState).toBe(original);
+      expect(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)).toBe(savedPreferences);
+
+      const validationError = new Error("validation unavailable");
+      await act(async () => { failValidation(validationError); expect(await submission).toBe(validationError); });
+      // The same request commits both values once the store releases the lock.
+      chooseName();
+      await waitFor(() => {
+        expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!).sideboard.order).toBe("name");
+      });
+      expect(useDraftStore.getState().workspaceState).not.toBe(original);
+      expect(useDraftStore.getState().workspaceState?.placements.a.order).toBe(0);
+      expect(useDraftStore.getState().workspaceState?.placements.b.order).toBe(1);
+    } finally {
+      order.mockRestore();
+    }
+  });
+
+  it("commits a Pool re-sort against a Deck edit the store accepted before the builder rendered it", async () => {
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify(createDefaultDraftWorkspacePreferences()));
+    const alpha = card("a", "Alpha");
+    const beta = card("b", "Beta");
+    const gamma = card("g", "Gamma");
+    const groups = view().pool_groups;
+    groups.color_groups = [{
+      kind: "colorless",
+      total: 3,
+      cards: [alpha, beta, gamma].map((card) => ({ card, count: 1, instance_ids: [card.instance_id] })),
+    }];
+    wasm.start_quick_draft.mockReturnValue(started({
+      status: "Deckbuilding", pool: [beta, alpha, gamma], pool_groups: groups,
+    }));
+    await act(async () => { await useDraftStore.getState().startDraft("pool", "TST", "Test", 2); });
+    act(() => {
+      useDraftStore.setState({ phase: "deckbuilding" });
+      useDraftStore.getState().setWorkspacePlacement("g", { zone: "deck", row: 0, column: 0, order: 0 });
+    });
+    render(<MemoryRouter><DraftPage /></MemoryRouter>);
+    const base = captured.local!;
+    // The real builder, so its workspace callback supplies the store baseline.
+    // It renders the store's state once; the later Deck edit reaches the store
+    // without React rendering it, as when the edit lands in the same tick.
+    const { LimitedDeckBuilder } = await vi.importActual<
+      typeof import("../../components/draft/LimitedDeckBuilder")
+    >("../../components/draft/LimitedDeckBuilder");
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{ ...base, view: useDraftStore.getState().view!, workspace: useDraftStore.getState().workspaceState! }}
+        responsiveLayout="desktop"
+      />,
+    );
+    let finishOrder!: (ids: string[]) => void;
+    vi.spyOn(DraftAdapter.prototype, "orderPoolListing")
+      .mockReturnValue(new Promise<string[]>((resolve) => { finishOrder = resolve; }));
+    const pool = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"] section[data-zone="sideboard"]')!;
+    fireEvent.click(within(pool).getByRole("button", { name: "Then order by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Name" }));
+
+    await act(async () => {
+      // The Deck edit reaches the store before React renders it.
+      useDraftStore.getState().setWorkspacePlacement("g", { zone: "deck", row: 0, column: 1, order: 0 });
+      finishOrder(["b", "a"]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const placements = useDraftStore.getState().workspaceState!.placements;
+    expect(placements.g).toMatchObject({ zone: "deck", column: 1 });
+    expect(placements.b.order).toBeLessThan(placements.a.order);
+    expect(JSON.parse(localStorage.getItem(DRAFT_WORKSPACE_PREFERENCES_KEY)!).sideboard.order).toBe("name");
+  });
+
   it("shows a strict Bo3 launch reason, keeps the choice, and allows a later legal retry", async () => {
     wasm.start_quick_draft.mockReturnValue(started({
       pool: [card("forest", "Forest")],
@@ -570,6 +690,11 @@ describe("DraftPage local deckbuilding wiring", () => {
   });
 
   it("places_a_local_auto_pick_with_the_active_sort_resolver", async () => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
+      ...defaults,
+      sideboard: { ...defaults.sideboard, sort: "cmc", order: "none" },
+    }));
     const candidate = { ...card("three-drop"), cmc: 3, type_line: "Creature" };
     wasm.start_quick_draft.mockReturnValue(started({ current_pack: [candidate] }));
     await act(async () => {
@@ -626,7 +751,7 @@ describe("DraftPage local deckbuilding wiring", () => {
 
     expect(arrivingPreferences).toHaveBeenCalledTimes(1);
     expect(arrivingPreferences).toHaveBeenCalledWith({
-      sort: "rarity", columnCount: 4, rows: "one", showHeaders: true,
+      sort: "rarity", order: "cmc", columnCount: 4, rows: "one", showHeaders: true,
     });
   });
 

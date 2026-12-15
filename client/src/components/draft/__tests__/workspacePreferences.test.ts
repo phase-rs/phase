@@ -13,6 +13,7 @@ import {
   getResponsiveDraftLayout,
   loadDraftWorkspacePreferences,
   repairDraftWorkspacePreferences,
+  resolveBoardOrdering,
   resolveDraftWorkspaceSideboardCollapsed,
   resolveDraftWorkspaceVisualColumnCap,
   resolveDraftWorkspaceView,
@@ -53,7 +54,7 @@ describe("workspace preferences", () => {
     });
 
     expect(repaired).toEqual({
-      schemaVersion: 3,
+      schemaVersion: 4,
       explicitView: "board",
       cardPreviewMode: "none",
       packScale: 2.9,
@@ -62,8 +63,8 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: false,
       phoneDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
       tabletDeckVisualColumnCaps: { portrait: 1, landscape: 10 },
-      deck: { sort: "type", columnCount: 2, rows: "two", showHeaders: false },
-      sideboard: { sort: "cmc", columnCount: 20, rows: "one", showHeaders: true },
+      deck: { sort: "type", order: "cmc", columnCount: 2, rows: "two", showHeaders: false },
+      sideboard: { sort: "cmc", order: "color", columnCount: 20, rows: "one", showHeaders: true },
     });
   });
 
@@ -124,7 +125,7 @@ describe("workspace preferences", () => {
     const first = createDefaultDraftWorkspacePreferences();
     const second = createDefaultDraftWorkspacePreferences();
     expect(first).toEqual({
-      schemaVersion: 3,
+      schemaVersion: 4,
       explicitView: null,
       cardPreviewMode: "none",
       packScale: DRAFT_WORKSPACE_PACK_SCALE_DEFAULT,
@@ -133,8 +134,8 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: true,
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
-      deck: { sort: "cmc", columnCount: 7, rows: "one", showHeaders: true },
-      sideboard: { sort: "cmc", columnCount: 6, rows: "one", showHeaders: true },
+      deck: { sort: "color", order: "cmc", columnCount: 7, rows: "one", showHeaders: true },
+      sideboard: { sort: "color", order: "cmc", columnCount: 6, rows: "one", showHeaders: true },
     });
     expect(first.deck).not.toBe(second.deck);
     expect(first.sideboard).not.toBe(second.sideboard);
@@ -151,7 +152,7 @@ describe("workspace preferences", () => {
 
   it("defaults invalid roots, versions, fractions, and non-finite values", () => {
     const defaults = createDefaultDraftWorkspacePreferences();
-    for (const value of [null, [], "invalid", {}, { schemaVersion: 4 }]) {
+    for (const value of [null, [], "invalid", {}, { schemaVersion: 5 }]) {
       expect(repairDraftWorkspacePreferences(value)).toEqual(defaults);
     }
     expect(repairDraftWorkspacePreferences({
@@ -179,7 +180,7 @@ describe("workspace preferences", () => {
       deck: { sort: "type", columnCount: 4, rows: "two", showHeaders: false },
       sideboard: { sort: "color", columnCount: 8, rows: "one", showHeaders: true },
     })).toEqual({
-      schemaVersion: 3,
+      schemaVersion: 4,
       explicitView: "board",
       cardPreviewMode: "follow",
       packScale: 1.8,
@@ -188,8 +189,8 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: true,
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 5 },
-      deck: { sort: "type", columnCount: 4, rows: "two", showHeaders: false },
-      sideboard: { sort: "color", columnCount: 8, rows: "one", showHeaders: true },
+      deck: { sort: "type", order: "cmc", columnCount: 4, rows: "two", showHeaders: false },
+      sideboard: { sort: "color", order: "cmc", columnCount: 8, rows: "one", showHeaders: true },
     });
 
     expect(repairDraftWorkspacePreferences({
@@ -203,7 +204,7 @@ describe("workspace preferences", () => {
       deck: { sort: "cmc", columnCount: 7, rows: "one", showHeaders: true },
       sideboard: { sort: "cmc", columnCount: 6, rows: "one", showHeaders: true },
     })).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       phoneDeckVisualColumnCaps: { portrait: 2, landscape: 5 },
       tabletDeckVisualColumnCaps: { portrait: 2, landscape: 5 },
     });
@@ -218,6 +219,31 @@ describe("workspace preferences", () => {
       builderPhoneSideboardCollapsed: true,
       phoneDeckVisualColumnCaps: { portrait: 3, landscape: 2 },
       tabletDeckVisualColumnCaps: { portrait: 3, landscape: 10 },
+    });
+  });
+
+  it("falls back independently when a workspace does not offer rarity", () => {
+    expect(resolveBoardOrdering({ sort: "rarity", order: "name" }, false)).toEqual({ sort: "color", order: "name" });
+    expect(resolveBoardOrdering({ sort: "type", order: "rarity" }, false)).toEqual({ sort: "type", order: "cmc" });
+    expect(resolveBoardOrdering({ sort: "cmc", order: "rarity" }, false)).toEqual({ sort: "cmc", order: "color" });
+    expect(resolveBoardOrdering({ sort: "rarity", order: "type" }, true)).toEqual({ sort: "rarity", order: "type" });
+  });
+
+  it("loads v3 board orders independently and retains the other preferences", () => {
+    const defaults = createDefaultDraftWorkspacePreferences();
+    const v3 = {
+      ...defaults,
+      schemaVersion: 3,
+      explicitView: "compact",
+      deck: { sort: "cmc", columnCount: 9, rows: "two", showHeaders: false },
+      sideboard: { sort: "type", columnCount: 4, rows: "one", showHeaders: true },
+    };
+    localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify(v3));
+    expect(loadDraftWorkspacePreferences()).toEqual({
+      ...v3,
+      schemaVersion: 4,
+      deck: { ...v3.deck, order: "color" },
+      sideboard: { ...v3.sideboard, order: "cmc" },
     });
   });
 

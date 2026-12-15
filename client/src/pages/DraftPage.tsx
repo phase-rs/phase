@@ -21,6 +21,7 @@ import { DraftSteps } from "../components/draft/DraftSteps";
 import { SetSelector } from "../components/draft/SetSelector";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
+import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
@@ -61,6 +62,20 @@ type DraftSetupMode = "quick" | "sealed" | "cube";
 const SEALED_PACK_COUNT = 6;
 /** Boosters a draft opens by default; the player may line up a different count. */
 const DRAFT_PACK_COUNT = 3;
+
+/** The store's workspace when a pending re-sort is ready to commit. */
+function readLatestWorkspace(): WorkspaceOrderingSnapshot | undefined {
+  const { view, workspaceState, pickInteractionLocked } = useDraftStore.getState();
+  if (!view || !workspaceState) return undefined;
+  return {
+    workspace: workspaceState,
+    pool: view.pool,
+    groups: view.pool_groups,
+    locked: pickInteractionLocked,
+    baseline: { view, workspace: workspaceState },
+  };
+}
+
 function readPickInteraction(): DraftPickInteractionSnapshot {
   const state = useDraftStore.getState();
   return {
@@ -862,7 +877,8 @@ export function DraftPage() {
                   // Grants are never offered while drafting: the drafting phase's workspace
                   // holds no Deck-only addition, so the capability is explicitly empty.
                   deckOnlyIds={NO_DECK_ONLY_IDS}
-                  onWorkspaceChange={(next) => useDraftStore.getState().setWorkspaceState(next)}
+                  readLatestWorkspace={readLatestWorkspace}
+                  onWorkspaceChange={(next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline)}
                   onPreferencesChange={handleWorkspacePreferencesChange}
                   onCardHover={setHoveredCard}
                 />
@@ -880,6 +896,7 @@ export function DraftPage() {
               workspace: workspaceState,
               preferences: workspacePreferences,
               interactionLocked: pickInteractionLocked,
+              readLatestWorkspace,
               onWorkspaceChange: (next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline),
               onWorkspaceTransaction: (next, baseline) => (useDraftStore.getState().setWorkspaceState(next, baseline)
                 ? useDraftStore.getState().workspaceState

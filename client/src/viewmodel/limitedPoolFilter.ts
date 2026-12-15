@@ -28,7 +28,8 @@ export function poolFilterActive(filter: PoolFilter): boolean {
     filter.query.trim() !== "" ||
     filter.types.length > 0 ||
     filter.colors.length > 0 ||
-    filter.rarities.length > 0
+    filter.rarities.length > 0 ||
+    filter.mana_value != null
   );
 }
 
@@ -56,7 +57,7 @@ export function axisKinds(groups: DraftPoolGroup[]): DraftPoolGroupKind[] {
  * inside draft-core, so no wire-delivered groups are involved.
  */
 export function filterPoolListing(
-  listing: DraftCardInstance[],
+  listing: readonly DraftCardInstance[],
   filter: PoolFilter,
 ): Promise<string[]> {
   return new DraftAdapter().filterPoolListing(listing, filter);
