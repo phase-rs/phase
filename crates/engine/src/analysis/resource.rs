@@ -790,13 +790,12 @@ impl PeriodObjects {
     }
 
     /// What the repetition `before → after` names among `frame`'s objects, `executed` the sources
-    /// it carried out and `delta` what it moves.
+    /// it carried out.
     pub(crate) fn measure(
         frame: &GameState,
         executed: &ExecutedSources,
         before: &GameState,
         after: &GameState,
-        delta: PeriodicDelta,
     ) -> Self {
         // CR 400.2: a card in a hidden zone is not stated.
         let sources = (executed.0.iter().copied())
@@ -804,16 +803,17 @@ impl PeriodObjects {
             .collect();
         let mut changes = Vec::new();
         for &id in &frame.battlefield {
-            // CR 400.7: an object that left and returned in the repetition is a new object.
-            let same = |state: &GameState| {
-                state.battlefield.contains(&id)
-                    && state.objects.get(&id).map(|o| o.incarnation)
-                        == frame.objects.get(&id).map(|o| o.incarnation)
-            };
-            let (Some(b), Some(a)) = (before.objects.get(&id), after.objects.get(&id)) else {
+            let (Some(f), Some(b), Some(a)) = (
+                frame.objects.get(&id),
+                before.objects.get(&id),
+                after.objects.get(&id),
+            ) else {
                 continue;
             };
-            if !(same(before) && same(after)) {
+            // CR 400.7: an object that left and returned in the repetition is a new object.
+            let same =
+                |o: &GameObject| o.zone == Zone::Battlefield && o.incarnation == f.incarnation;
+            if !(same(b) && same(a)) {
                 continue;
             }
             let damage = i64::from(a.damage_marked) - i64::from(b.damage_marked);
@@ -839,7 +839,9 @@ impl PeriodObjects {
             crate::game::engine::remade_tokens(before, after)
                 .into_iter()
                 .map(|(spent, _)| spent)
-                .filter(|spent| frame.battlefield.contains(spent))
+                .filter(|spent| {
+                    (frame.objects.get(spent)).is_some_and(|o| o.zone == Zone::Battlefield)
+                })
                 .map(|object| PeriodObjectChange {
                     object,
                     change: ObjectChange::Remade,
@@ -848,7 +850,7 @@ impl PeriodObjects {
         Self {
             sources,
             changes,
-            delta: Some(Box::new(delta)),
+            delta: None,
         }
     }
 }

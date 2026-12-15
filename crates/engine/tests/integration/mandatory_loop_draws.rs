@@ -4463,7 +4463,10 @@ fn a_coin_flip_offer_states_nothing_the_next_flip_decides() {
         won && !lost,
         "reach: the next flip is won at one seed, lost at the other"
     );
-    assert_eq!(at_won, at_lost);
+    for (per_cycle, objects) in at_won.iter().chain(&at_lost) {
+        assert!(per_cycle.is_none());
+        assert!(objects.is_empty());
+    }
 }
 
 /// CR 104.4b + CR 732.4 + CR 706.1 + CR 111.7: Swarming Goblins rolls a d20 each cycle and makes

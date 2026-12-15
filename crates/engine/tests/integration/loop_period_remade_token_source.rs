@@ -257,7 +257,8 @@ pub(crate) fn p0_offer(state: &GameState) -> (InteractionResponseSpec, Vec<Inter
                 spec: spec @ InteractionResponseSpec::Shortcut { .. },
                 candidates,
             } => Some((spec, candidates)),
-            _ => None,
+            InteractionOpportunityResponse::Schema { .. }
+            | InteractionOpportunityResponse::ExactChoices { .. } => None,
         })
         .expect("P0 is offered a shortcut")
 }
@@ -294,11 +295,14 @@ pub(crate) fn p0_period(state: &GameState) -> Option<InteractionShortcutPeriod> 
 pub(crate) fn names(surfaces: &[InteractionPresentationSurface]) -> Vec<&str> {
     surfaces
         .iter()
-        .map(|surface| match surface {
-            InteractionPresentationSurface::Object {
+        .map(|surface| {
+            let InteractionPresentationSurface::Object {
                 name: Some(name), ..
-            } => name.as_str(),
-            other => panic!("not a named object: {other:?}"),
+            } = surface
+            else {
+                panic!("not a named object: {surface:?}")
+            };
+            name.as_str()
         })
         .collect()
 }
@@ -895,11 +899,14 @@ fn the_smaug_offer_states_what_one_repetition_does() {
         names(&period.sources),
         ["Smaug the Impenetrable", "Mayhem Devil", "Treasure"]
     );
-    let surface = |surface: &InteractionPresentationSurface| match surface {
-        InteractionPresentationSurface::Object {
+    let surface = |surface: &InteractionPresentationSurface| {
+        let InteractionPresentationSurface::Object {
             role, reference, ..
-        } => (*role, reference.clone()),
-        other => panic!("not an object: {other:?}"),
+        } = surface
+        else {
+            panic!("not an object: {surface:?}")
+        };
+        (*role, reference.clone())
     };
     assert_eq!(
         period.sources.iter().map(surface).collect::<Vec<_>>(),
@@ -937,7 +944,16 @@ fn the_smaug_offer_states_what_one_repetition_does() {
         })
         .filter_map(|surface| match surface {
             InteractionPresentationSurface::Mana { symbols, .. } => Some(symbols),
-            _ => None,
+            InteractionPresentationSurface::Summary { .. }
+            | InteractionPresentationSurface::Action { .. }
+            | InteractionPresentationSurface::Player { .. }
+            | InteractionPresentationSurface::Object { .. }
+            | InteractionPresentationSurface::Zone { .. }
+            | InteractionPresentationSurface::Value { .. }
+            | InteractionPresentationSurface::Selection { .. }
+            | InteractionPresentationSurface::Amount { .. }
+            | InteractionPresentationSurface::Counter { .. }
+            | InteractionPresentationSurface::ShortcutResponse { .. } => None,
         })
         .collect();
     assert_eq!(symbols, [vec!["R".to_string()]]);
@@ -1307,9 +1323,11 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
     let [made] = made[..] else {
         panic!("the live cycle made one Treasure: {made:?}")
     };
-    let reference_of = |surface: &InteractionPresentationSurface| match surface {
-        InteractionPresentationSurface::Object { reference, .. } => reference.clone(),
-        other => panic!("not an object: {other:?}"),
+    let reference_of = |surface: &InteractionPresentationSurface| {
+        let InteractionPresentationSurface::Object { reference, .. } = surface else {
+            panic!("not an object: {surface:?}")
+        };
+        reference.clone()
     };
     assert_eq!(
         reference_of(&period.sources[3]),

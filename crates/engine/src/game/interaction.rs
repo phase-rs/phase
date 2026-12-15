@@ -4746,7 +4746,8 @@ fn loop_shortcut_net_change(
 }
 
 /// CR 732.2a: the statement of one repetition, its objects minted from `filtered_state`, which
-/// skips any whose identity the viewer may not see; `None` when it states nothing.
+/// skips any whose identity the viewer may not see; `None` when it states nothing or exceeds its
+/// own budget.
 fn loop_shortcut_period(
     filtered_state: &GameState,
     projection: &LoopShortcutProjection,
@@ -4784,13 +4785,13 @@ fn loop_shortcut_period(
     let sources: Vec<_> = (objects.sources.iter())
         .filter_map(|&id| object_surface(filtered_state, id, InteractionRoleCode::Source))
         .collect();
-    (entries.is_some() || !changes.is_empty() || !sources.is_empty()).then_some(
-        InteractionShortcutPeriod {
+    (entries.is_some() || !changes.is_empty() || !sources.is_empty())
+        .then_some(InteractionShortcutPeriod {
             entries,
             changes,
             sources,
-        },
-    )
+        })
+        .filter(|period| bound_shortcut_period(period).is_ok())
 }
 
 /// The projection-layer code for a loop's classified outcome. Exhaustive, so a new `WinKind`
@@ -10242,7 +10243,8 @@ pub fn derive_viewer_interaction(
 /// The single exit of [`derive_viewer_interaction`]: every projection the engine
 /// hands outward — terminal, unauthorized, unbound-authority, invalid-serial,
 /// oversized-slot and the derived one alike — leaves through here, so one
-/// aggregate budget governs the whole payload. Membership is built before the
+/// aggregate budget governs the whole payload but a shortcut's statement, which
+/// `bound_shortcut_period` bounds alone. Membership is built before the
 /// authorization and session gates, so an early return carries just as much of
 /// it as the derived path does; charging it only on the derived path would leave
 /// the other five able to serialize an unbounded attachment tree.
@@ -10777,6 +10779,31 @@ fn bound_outbound_choices(
     Ok(())
 }
 
+/// A shortcut's repetition statement is display-only, so it is charged to a budget of its own and
+/// can never crowd out the count and pins it accompanies.
+fn bound_shortcut_period(period: &InteractionShortcutPeriod) -> Result<(), InteractionReasonCode> {
+    let budget = &mut OutboundBudget::default();
+    if let Some(entries) = &period.entries {
+        budget.list(entries.len())?;
+    }
+    budget.list(period.changes.len())?;
+    for changed in &period.changes {
+        bound_outbound_surface(&changed.object, budget)?;
+        match &changed.change {
+            InteractionShortcutObjectChangeKind::Counters { counter_type, .. } => {
+                budget.string(counter_type)?;
+            }
+            InteractionShortcutObjectChangeKind::DamageMarked { .. }
+            | InteractionShortcutObjectChangeKind::Remade => {}
+        }
+    }
+    budget.list(period.sources.len())?;
+    for source in &period.sources {
+        bound_outbound_surface(source, budget)?;
+    }
+    Ok(())
+}
+
 fn bound_outbound_spec(
     spec: &InteractionResponseSpec,
     budget: &mut OutboundBudget,
@@ -10833,24 +10860,7 @@ fn bound_outbound_spec(
                 budget.list(element.allocation.len())?;
             }
             if let Some(period) = period {
-                if let Some(entries) = &period.entries {
-                    budget.list(entries.len())?;
-                }
-                budget.list(period.changes.len())?;
-                for changed in &period.changes {
-                    bound_outbound_surface(&changed.object, budget)?;
-                    match &changed.change {
-                        InteractionShortcutObjectChangeKind::Counters { counter_type, .. } => {
-                            budget.string(counter_type)?;
-                        }
-                        InteractionShortcutObjectChangeKind::DamageMarked { .. }
-                        | InteractionShortcutObjectChangeKind::Remade => {}
-                    }
-                }
-                budget.list(period.sources.len())?;
-                for source in &period.sources {
-                    bound_outbound_surface(source, budget)?;
-                }
+                bound_shortcut_period(period)?;
             }
         }
         // CR 732.2b: the responder's copy of the declaration is the same shape of outbound list
@@ -13654,19 +13664,10 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: the period statement's lists and its counter-type strings are charged to the
-    /// outbound budget, each separately.
+    /// CR 732.2a: the period statement is bounded on a budget of its own, entries and bytes alike,
+    /// and charges nothing to the response it accompanies.
     #[test]
-    fn the_shortcut_period_statement_is_counted_against_the_outbound_budget() {
-        let spec = |period| InteractionResponseSpec::Shortcut {
-            count: InteractionShortcutCountSpec::WithoutEnd,
-            points: Vec::new(),
-            allow_decline: true,
-            preview: Vec::new(),
-            outcome: None,
-            period,
-            confirm: ConfirmSemantics::Explicit,
-        };
+    fn the_shortcut_period_statement_has_its_own_budget() {
         let surface = |role| InteractionPresentationSurface::Object {
             role,
             index: None,
@@ -13677,63 +13678,57 @@ mod tests {
             power: None,
             tapped: None,
         };
-        let changed = |change| InteractionShortcutObjectChange {
+        let counters = |bytes: usize| InteractionShortcutObjectChange {
             object: surface(InteractionRoleCode::Changed),
-            change,
+            change: InteractionShortcutObjectChangeKind::Counters {
+                counter_type: "c".repeat(bytes),
+                amount: 1,
+            },
         };
-        let period = |entries, changes, sources| {
-            Some(InteractionShortcutPeriod {
-                entries,
-                changes,
-                sources,
-            })
-        };
-        let at_budget = |free_slots: usize, free_bytes: usize| OutboundBudget {
-            entries: MAX_INTERACTION_LIST_LEN - free_slots,
-            string_bytes: MAX_INTERACTION_LIST_LEN * MAX_INTERACTION_STRING_LEN - free_bytes,
-        };
-        let fits = |spec: &InteractionResponseSpec, free_slots, free_bytes| {
-            bound_outbound_spec(spec, &mut at_budget(free_slots, free_bytes))
+        // Each change is one entry and, with its one-byte reference, exactly one string's worth of
+        // bytes, so a full list fills both ceilings at once.
+        let full = || InteractionShortcutPeriod {
+            entries: None,
+            changes: vec![counters(MAX_INTERACTION_STRING_LEN - 1); MAX_INTERACTION_LIST_LEN],
+            sources: Vec::new(),
         };
         let refused = Err(InteractionReasonCode::PayloadTooLarge);
-        let entry = InteractionShortcutPreviewEntry {
+
+        assert_eq!(bound_shortcut_period(&full()), Ok(()));
+        let mut one_entry_more = full();
+        one_entry_more.entries = Some(vec![InteractionShortcutPreviewEntry {
             family: InteractionShortcutPreviewFamily::Mana,
             player: None,
             amount: 1,
+        }]);
+        assert_eq!(bound_shortcut_period(&one_entry_more), refused);
+        let mut one_byte_more = full();
+        one_byte_more.changes[0] = counters(MAX_INTERACTION_STRING_LEN);
+        assert_eq!(bound_shortcut_period(&one_byte_more), refused);
+
+        let spec = InteractionResponseSpec::Shortcut {
+            count: InteractionShortcutCountSpec::WithoutEnd,
+            points: Vec::new(),
+            allow_decline: true,
+            preview: Vec::new(),
+            outcome: None,
+            period: Some(InteractionShortcutPeriod {
+                entries: None,
+                changes: vec![counters("charge".len())],
+                sources: vec![surface(InteractionRoleCode::Source)],
+            }),
+            confirm: ConfirmSemantics::Explicit,
         };
-
-        assert_eq!(fits(&spec(None), 0, 0), Ok(()));
-
-        let entries = spec(period(Some(vec![entry; 2]), Vec::new(), Vec::new()));
-        assert_eq!(fits(&entries, 1, 0), refused);
-        assert_eq!(fits(&entries, 2, 0), Ok(()));
-
-        let changes = spec(period(
-            None,
-            vec![changed(InteractionShortcutObjectChangeKind::Remade)],
-            Vec::new(),
-        ));
-        assert_eq!(fits(&changes, 0, 1), refused);
-        assert_eq!(fits(&changes, 1, 1), Ok(()));
-
-        let sources = spec(period(
-            None,
-            Vec::new(),
-            vec![surface(InteractionRoleCode::Source)],
-        ));
-        assert_eq!(fits(&sources, 0, 1), refused);
-        assert_eq!(fits(&sources, 1, 1), Ok(()));
-
-        let counters = spec(period(
-            None,
-            vec![changed(InteractionShortcutObjectChangeKind::Counters {
-                counter_type: "charge".to_string(),
-                amount: 1,
-            })],
-            Vec::new(),
-        ));
-        assert_eq!(fits(&counters, 1, 1 + "charge".len() - 1), refused);
-        assert_eq!(fits(&counters, 1, 1 + "charge".len()), Ok(()));
+        let ceiling_bytes = MAX_INTERACTION_LIST_LEN * MAX_INTERACTION_STRING_LEN;
+        let mut shared = OutboundBudget {
+            entries: MAX_INTERACTION_LIST_LEN,
+            string_bytes: ceiling_bytes,
+        };
+        assert_eq!(bound_outbound_spec(&spec, &mut shared), Ok(()));
+        assert_eq!(
+            (shared.entries, shared.string_bytes),
+            (MAX_INTERACTION_LIST_LEN, ceiling_bytes)
+        );
     }
 
     /// F5 — the offer channel and the HUD channel must SPELL each display family identically.

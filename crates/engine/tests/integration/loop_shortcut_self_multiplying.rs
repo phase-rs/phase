@@ -272,10 +272,10 @@ fn offered_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
 
 /// The standing offer's per-repetition signature.
 fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
-    match &state.waiting_for {
-        WaitingFor::LoopShortcut { certificate, .. } => certificate.per_cycle.as_ref(),
-        other => panic!("no offer: {other:?}"),
-    }
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for)
+    };
+    certificate.per_cycle.as_ref()
 }
 
 /// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it

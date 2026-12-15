@@ -4571,12 +4571,18 @@ fn four_seat_state() -> GameState {
 fn an_unbounded_signature_extrapolates_on_both_sides() {
     use engine::analysis::resource::SignatureScope;
     let rescoped = |mut state: GameState, scope: SignatureScope| {
-        let signature = match &mut state.waiting_for {
-            WaitingFor::LoopShortcut { certificate, .. } => certificate.per_cycle.as_mut(),
-            WaitingFor::RespondToShortcut { proposal, .. } => proposal.per_cycle.as_mut(),
-            other => panic!("no shortcut window: {other:?}"),
+        let (WaitingFor::LoopShortcut {
+            certificate: engine::analysis::loop_check::LoopCertificate { per_cycle, .. },
+            ..
         }
-        .expect("the window carries a signature");
+        | WaitingFor::RespondToShortcut {
+            proposal: engine::analysis::loop_check::ShortcutProposal { per_cycle, .. },
+            ..
+        }) = &mut state.waiting_for
+        else {
+            panic!("no shortcut window: {:?}", state.waiting_for)
+        };
+        let signature = per_cycle.as_mut().expect("the window carries a signature");
         signature.scope = scope;
         signature.period.growth.tokens_created.insert(P0, 1);
         state

@@ -832,8 +832,46 @@ pub(crate) struct Confirmation {
     /// CR 732.2a: the unbounded road's per-repetition signature; `None` on every other road and
     /// for a multiplying period.
     pub(crate) signature: Option<crate::analysis::resource::PeriodSignature>,
-    /// CR 732.2a: what the first compared repetition names, on every road.
-    pub(crate) objects: crate::analysis::resource::PeriodObjects,
+    /// CR 732.2a: the first compared repetition, on every road.
+    pub(crate) stated: StatedRepetition,
+}
+
+/// CR 732.2a: one repetition of a confirmed period, `before → after`, with the sources it carried
+/// out, measured only for an offer being installed.
+#[derive(Debug, Clone)]
+pub(crate) struct StatedRepetition {
+    before: GameState,
+    after: GameState,
+    executed: ExecutedSources,
+    holder: PlayerId,
+}
+
+impl StatedRepetition {
+    /// CR 732.2a: what this repetition names among `frame`'s objects, keeping what it moves only
+    /// under a signature of one counted repetition, the one offer whose net change reads it.
+    pub(crate) fn objects(
+        &self,
+        frame: &GameState,
+        signature: Option<&crate::analysis::resource::PeriodSignature>,
+    ) -> crate::analysis::resource::PeriodObjects {
+        use crate::analysis::resource::SignatureScope;
+        let mut objects = crate::analysis::resource::PeriodObjects::measure(
+            frame,
+            &self.executed,
+            &self.before,
+            &self.after,
+        );
+        objects.delta = match signature.map(|signature| signature.scope) {
+            Some(SignatureScope::OneRepetition) => Some(Box::new(period_signature(
+                frame,
+                [&self.before, &self.after],
+                None,
+                self.holder,
+            ))),
+            Some(SignatureScope::EveryRepetition | SignatureScope::Unbounded) | None => None,
+        };
+        objects
+    }
 }
 
 impl Confirmation {
@@ -3904,8 +3942,8 @@ struct ReplayedPeriod {
     events: Vec<GameEvent>,
     first_from: usize,
     second_from: usize,
-    /// What the first compared repetition, `s_n → s_n1`, names among the frame's objects.
-    objects: crate::analysis::resource::PeriodObjects,
+    /// The sources the first compared repetition, `s_n → s_n1`, carried out.
+    stated_sources: ExecutedSources,
     /// Every frame above is read inside the probe.
     _probe: SimulationProbeGuard,
 }
@@ -4090,15 +4128,9 @@ fn replay_period(
         replay.rng.set_word_pos(at);
     }
     let (second_from, second_frame) = (events.len(), frames.len());
-    let objects = crate::analysis::resource::PeriodObjects::measure(
-        frame,
-        &executed_sources(
-            &frames[first_frame..second_frame],
-            &events[first_from..second_from],
-        ),
-        &s_n,
-        &s_n1,
-        period_signature(frame, [&s_n, &s_n1], None, holder),
+    let stated_sources = executed_sources(
+        &frames[first_frame..second_frame],
+        &events[first_from..second_from],
     );
     let second = end.repeat(
         &mut replay,
@@ -4128,7 +4160,7 @@ fn replay_period(
         events,
         first_from,
         second_from,
-        objects,
+        stated_sources,
         _probe: probe,
     })
 }
@@ -4198,9 +4230,15 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         events,
         first_from,
         second_from,
-        objects,
+        stated_sources,
         _probe,
     } = replayed;
+    let stated = StatedRepetition {
+        before: s_n.clone(),
+        after: s_n1.clone(),
+        executed: stated_sources,
+        holder,
+    };
     // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
     // points the offer publishes.
     for pin in end.announced.borrow().iter() {
@@ -4229,7 +4267,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed,
             parts,
-            objects,
+            stated,
         ));
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
@@ -4560,7 +4598,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 #[cfg(any(test, feature = "test-support"))]
                 performed.clone(),
                 parts,
-                objects.clone(),
+                stated.clone(),
             ));
         }
         let parts = counted_offer(
@@ -4582,7 +4620,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed.clone(),
             parts,
-            objects.clone(),
+            stated.clone(),
         ))
     };
     let mut performed_reaches = Vec::new();
@@ -4897,7 +4935,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         multiplying,
         representable,
         signature,
-        objects,
+        stated,
     })
 }
 
@@ -4923,7 +4961,7 @@ fn period_signature(
 
 /// CR 732.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
 /// `pair` the frames its delta is read across, `records` the performances of the declaration it
-/// publishes and `objects` what its first compared repetition names.
+/// publishes and `stated` its first compared repetition.
 #[allow(clippy::too_many_arguments)]
 fn counted_confirmation(
     items: Vec<PeriodItem>,
@@ -4935,7 +4973,7 @@ fn counted_confirmation(
     records: Vec<PerformedReach>,
     #[cfg(any(test, feature = "test-support"))] performed: Vec<String>,
     parts: BoundedOfferParts,
-    objects: crate::analysis::resource::PeriodObjects,
+    stated: StatedRepetition,
 ) -> Confirmation {
     Confirmation {
         period: ConfirmedPeriod {
@@ -4960,7 +4998,7 @@ fn counted_confirmation(
         multiplying: None,
         representable: None,
         signature: None,
-        objects,
+        stated,
     }
 }
 
@@ -5293,7 +5331,6 @@ impl MandatoryReading {
                 &executed_sources(&frames, &events),
                 &s0,
                 &s1,
-                period.clone(),
             );
             Some((
                 Some(crate::analysis::resource::PeriodSignature {

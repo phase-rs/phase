@@ -619,7 +619,7 @@ fn the_alternating_offer_publishes_its_observation_and_an_eliminating_suggestion
     let mut fc = load_fc();
     assert_eq!(opponents_life(&fc), [13, 9, 1]);
     // F-C stands one repetition earlier, so only its board-dependent schema, declaration, period
-    // and the count its win is named at differ from this offer.
+    // and the count its win is named at differ from this offer, besides its repetition statement.
     let (
         WaitingFor::LoopShortcut {
             schema,
@@ -639,9 +639,18 @@ fn the_alternating_offer_publishes_its_observation_and_an_eliminating_suggestion
     else {
         panic!("both stand at an offer");
     };
+    // Enduring Tenacity: "Whenever you gain life, target opponent loses that much life."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    let sources: Vec<_> = (r0_certificate.period_objects.sources.iter())
+        .map(|id| r0.objects[id].name.as_str())
+        .collect();
+    assert_eq!(sources, ["Enduring Tenacity", "Exquisite Blood"]);
+    assert!(r0_certificate.period_objects.changes.is_empty());
     (*schema, *declaration, *period) =
         (r0_schema.clone(), r0_declaration.clone(), r0_period.clone());
     certificate.win_kind_at = r0_certificate.win_kind_at;
+    // F-C is a save written before the certificate had `period_objects`.
+    certificate.period_objects = r0_certificate.period_objects.clone();
     assert_eq!(
         fc.waiting_for, r0.waiting_for,
         "F-C carries the rest of this offer"
