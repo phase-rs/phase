@@ -3,10 +3,13 @@
 
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::players::{team_life_total, team_poison_total};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -15,6 +18,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 fn board(scenario: GameScenario, p1: u32, p2: u32) -> GameRunner {
     let mut runner = scenario.build();
@@ -68,44 +72,68 @@ fn pass_top(runner: &mut GameRunner) {
 #[test]
 fn grafter_end_step() {
     let db = shared_card_db().expect("integration cards");
-    for poison in [2, 3] {
+    for (poison, accept) in [(2, false), (3, false), (3, true)] {
         let mut scenario = GameScenario::new_n_player(3, 42);
         scenario.at_phase(Phase::PostCombatMain);
         let source = scenario.add_real_card(P0, "Contaminant Grafter", Zone::Battlefield, db);
-        let top = scenario.add_card_to_library_top(P0, "Grizzly Bears");
+        let forest = scenario.add_real_card(P0, "Forest", Zone::Library, db);
         let mut runner = board(scenario, 2, poison);
         // CR 603.2b: the beginning of P0's end step is the triggering event.
         runner.advance_to_end_step();
         assert_eq!(runner.state().phase, Phase::End);
         assert_eq!(runner.state().active_player, P0);
-        assert_eq!(runner.state().players[0].library[0], top);
+        assert_eq!(runner.state().players[0].library[0], forest);
         assert_window(&runner, (poison == 3).then_some(source));
-        if poison == 3 {
-            pass_top(&mut runner);
-            if let WaitingFor::OptionalEffectChoice {
-                player: P0,
-                source_id,
-                ..
-            } = runner.state().waiting_for
-            {
-                assert_eq!(source_id, source);
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: false })
-                    .unwrap();
-            }
-            // CR 121.1: the top card moved into the controller's hand.
-            assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
-        } else {
-            assert_eq!(runner.state().objects[&top].zone, Zone::Library);
+        if poison == 2 {
+            assert_eq!(runner.state().objects[&forest].zone, Zone::Library);
+            continue;
         }
+
+        // CR 121.1 + CR 608.2c: draw before deciding whether to put a land onto the battlefield.
+        pass_top(&mut runner);
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Hand);
+        assert!(runner.state().players[0].hand.contains(&forest));
+        assert!(runner.state().players[0].library.is_empty());
+        // CR 603.5 + CR 608.2d: the drawn Forest makes the optional instruction possible.
+        let WaitingFor::OptionalEffectChoice {
+            player: P0,
+            source_id,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "expected Grafter's land choice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(source_id, source);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept })
+            .unwrap();
+        // CR 305.4: the effect puts the chosen land onto the battlefield.
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&forest].zone,
+            if accept {
+                Zone::Battlefield
+            } else {
+                Zone::Hand
+            }
+        );
+        assert_eq!(state.objects[&forest].controller, P0);
+        assert_eq!(state.battlefield.contains(&forest), accept);
+        assert_eq!(state.players[0].hand.contains(&forest), !accept);
+        // CR 117.3b: resolution returns priority to the active player.
         assert_window(&runner, None);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
     }
 }
 
 #[test]
 fn grafter_two_headed_giant() {
-    use engine::types::format::FormatConfig;
-
     let db = shared_card_db().expect("integration cards");
     for (casts, team_poison) in [(1usize, 2u32), (2, 4)] {
         let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -170,6 +198,157 @@ fn grafter_two_headed_giant() {
         assert_eq!(controller.hand.len(), casts + 1);
         assert!(controller.hand.contains(&top));
         assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
+    }
+}
+
+fn cast_team_spell(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId) {
+    assert_window(runner, None);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    // CR 805.5a + CR 805.5b: pass the active team's priority before P2 casts.
+    if caster == P2 {
+        runner.pass_holding_team().unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster)
+    );
+    runner.cast(spell).commit();
+    assert_eq!(runner.state().stack.len(), 1);
+    let entry = &runner.state().stack[0];
+    assert_eq!((entry.controller, entry.source_id), (caster, spell));
+    assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+}
+
+fn team_recipients(mut scenario: GameScenario, casts: u32) -> GameRunner {
+    let db = shared_card_db().expect("integration cards");
+    let mut prologues = Vec::new();
+    // CR 102.3 + CR 810.10a: P1 must be excluded even with four shared counters.
+    for (caster, count) in [(P0, casts), (P2, 2)] {
+        for _ in 0..count {
+            let spell = scenario.add_real_card(caster, "Prologue to Phyresis", Zone::Hand, db);
+            prologues.push((caster, spell));
+            scenario.add_basic_land(caster, ManaColor::Blue);
+            scenario.add_basic_land(caster, ManaColor::Blue);
+            scenario.add_card_to_library_top(caster, "Grizzly Bears");
+        }
+    }
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for (caster, spell) in prologues {
+        cast_team_spell(&mut runner, caster, spell);
+        runner.resolve_top();
+        assert_window(&runner, None);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    }
+    let state = runner.state();
+    assert_eq!(state.phase, Phase::PostCombatMain);
+    assert_eq!(state.active_player, P0);
+    // CR 810.10: each opposing seat gets a counter, shared by its team.
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| state.players[i].poison_counters),
+        [2, 2, casts, casts]
+    );
+    assert_eq!(team_poison_total(state, P0), 4);
+    assert_eq!(team_poison_total(state, P2), 2 * casts);
+    runner
+}
+
+#[test]
+fn feed_two_headed_giant() {
+    let db = shared_card_db().expect("integration cards");
+    for (casts, expected_losses) in [(1, [3, 0, 0, 0]), (2, [3, 0, 3, 3])] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PostCombatMain);
+        let feed = scenario.add_real_card(P0, "Feed the Infection", Zone::Hand, db);
+        for _ in 0..4 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let draws =
+            ["Forest", "Island", "Swamp"].map(|name| scenario.add_card_to_library_top(P0, name));
+        let mut runner = team_recipients(scenario, casts);
+        let own = team_life_total(runner.state(), P0);
+        let opposing = team_life_total(runner.state(), P2);
+        cast_team_spell(&mut runner, P0, feed);
+        let mut events = runner.pass_holding_team().unwrap();
+        events.extend(runner.pass_holding_team().unwrap());
+        assert_window(&runner, None);
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(state.objects[&feed].zone, Zone::Graveyard);
+        // CR 121.1: Feed's controller draws all three remaining cards.
+        assert!(state.players[0].library.is_empty());
+        for id in draws {
+            assert!(state.players[0].hand.contains(&id));
+            assert_eq!(state.objects[&id].zone, Zone::Hand);
+        }
+        // CR 810.9: each loss is individual and changes the shared life total.
+        let mut losses = [0; 4];
+        for event in events {
+            if let GameEvent::LifeChanged {
+                player_id, amount, ..
+            } = event
+            {
+                losses[usize::from(player_id.0)] -= amount;
+            }
+        }
+        assert_eq!(losses, expected_losses);
+        assert_eq!(team_life_total(state, P0), own - 3);
+        assert_eq!(
+            team_life_total(state, P2),
+            opposing - if casts == 2 { 6 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn ixhel_two_headed_giant() {
+    let db = shared_card_db().expect("integration cards");
+    for casts in [1, 2] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PostCombatMain);
+        let ixhel = scenario.add_real_card(P0, "Ixhel, Scion of Atraxa", Zone::Battlefield, db);
+        let tops = [P0, P1, P2, P3].map(|p| scenario.add_card_to_library_top(p, "Grizzly Bears"));
+        let mut runner = team_recipients(scenario, casts);
+        for (seat, id) in tops.iter().enumerate() {
+            assert_eq!(runner.state().players[seat].library[0], *id);
+        }
+        // CR 603.2b: Ixhel triggers even when no opponent qualifies for exile.
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        assert_eq!(runner.state().active_player, P0);
+        assert_window(&runner, Some(ixhel));
+        runner.resolve_top();
+        assert_window(&runner, None);
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        // CR 810.5 + CR 810.10a: shared poison, separate libraries.
+        for (seat, id) in tops.iter().enumerate() {
+            let library = &state.players[seat].library;
+            let card = &state.objects[id];
+            if casts == 2 && seat >= 2 {
+                assert!(library.is_empty());
+                assert_eq!(card.zone, Zone::Exile);
+                assert!(state.exile.contains(id));
+                assert!(card.face_down);
+            } else {
+                assert_eq!(library.len(), 1);
+                assert_eq!(library[0], *id);
+                assert_eq!(card.zone, Zone::Library);
+            }
+        }
     }
 }
 

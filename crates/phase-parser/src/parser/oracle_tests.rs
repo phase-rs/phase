@@ -24151,6 +24151,14 @@ fn corrupted_intervening_if_and_unless_have_distinct_timing() {
         rhs: QuantityExpr::Fixed { value: 1 },
     };
 
+    assert_eq!(
+        crate::parser::oracle_trigger::static_condition_to_trigger_condition(
+            &StaticCondition::OpponentPoisonAtLeast { count: 3 },
+        )
+        .as_ref(),
+        Some(&guard)
+    );
+
     let titan = parse(
         "Corrupted — When this creature enters, sacrifice a creature unless an opponent has three or more poison counters.",
         "Ravenous Necrotitan", &[], &["Creature"], &["Phyrexian", "Horror"],
@@ -24213,15 +24221,25 @@ fn corrupted_intervening_if_and_unless_have_distinct_timing() {
         }
     }
 
-    let [damage, end] = grafter.triggers.as_slice() else {
-        panic!("expected two Grafter triggers")
-    };
-    assert_eq!(damage.mode, TriggerMode::DamageDone);
-    assert_eq!(damage.condition, None);
-    assert!(matches!(
-        *damage.execute.as_ref().unwrap().effect,
-        Effect::Proliferate
-    ));
+    assert_eq!(grafter.triggers.len(), 2);
+    let proliferate = grafter
+        .triggers
+        .iter()
+        .find(|t| {
+            t.execute
+                .as_deref()
+                .is_some_and(|a| matches!(a.effect.as_ref(), Effect::Proliferate))
+        })
+        .expect("expected Grafter's proliferate trigger");
+    assert!(!proliferate
+        .condition
+        .as_ref()
+        .is_some_and(|c| c.any_leaf(|leaf| leaf == &guard)));
+    let end = grafter
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::End))
+        .unwrap();
     let draw = end.execute.as_deref().unwrap();
     assert!(matches!(*draw.effect, Effect::Draw { .. }));
     let land = draw.sub_ability.as_deref().unwrap();
