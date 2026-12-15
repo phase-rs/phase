@@ -153,6 +153,96 @@ fn izzet_staticaster_activation_targets_and_resolves_same_name_fanout() {
 }
 
 #[test]
+fn izzet_staticaster_hits_rooms_sharing_any_unlocked_name() {
+    use engine::game::game_object::RoomDoor;
+    use engine::types::card_type::CoreType;
+
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 18],
+    );
+    for _ in 0..8 {
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    }
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Izzet Staticaster", Zone::Battlefield, db);
+    let rooms = [(); 3].map(|()| scenario.add_real_card(P0, "Moldering Gym", Zone::Hand, db));
+    let [both, gym, weight] = rooms;
+    let mut runner = scenario.build();
+
+    // CR 709.5d + CR 709.5e: cast two Gyms and unlock Weight Room on just one.
+    for room in [both, gym] {
+        runner
+            .cast(room)
+            .modal_back_face(false)
+            .search_first_legal()
+            .resolve();
+    }
+    // CR 709.5h + CR 701.62a: Weight Room triggers on unlock, including as it enters.
+    let resolve_manifest = |runner: &mut GameRunner| {
+        runner.advance_until_stack_empty();
+        let WaitingFor::ManifestDreadChoice {
+            player: P0, cards, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P0 to manifest a card for Weight Room");
+        };
+        assert_eq!(cards.len(), 2);
+        let chosen = cards[0];
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![chosen],
+            })
+            .unwrap();
+        runner.advance_until_stack_empty();
+        // CR 701.40a + CR 117.3b: finish the trigger before the next action.
+        let state = runner.state();
+        assert!(state.objects[&chosen].face_down);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    };
+    runner
+        .act(GameAction::UnlockRoomDoor {
+            object_id: both,
+            door: RoomDoor::Right,
+        })
+        .unwrap();
+    resolve_manifest(&mut runner);
+    runner.cast(weight).modal_back_face(true).resolve();
+    resolve_manifest(&mut runner);
+
+    // CR 613.1d + CR 709.5: all three are creatures, with only their unlocked names.
+    for (id, name) in rooms.into_iter().zip([
+        "Moldering Gym // Weight Room",
+        "Moldering Gym",
+        "Weight Room",
+    ]) {
+        let room = &runner.state().objects[&id];
+        assert_eq!(room.name, name);
+        assert!(room.card_types.core_types.contains(&CoreType::Creature));
+    }
+    // CR 201.2a + CR 120.3e: the two single-door Rooms share a name only with the fully unlocked one.
+    for (target, expected) in [(both, [1, 1, 1]), (gym, [1, 1, 0]), (weight, [1, 0, 1])] {
+        let mut branch = GameRunner::from_state(runner.state().clone());
+        let outcome = branch.activate(source, 0).target_object(target).resolve();
+        assert_eq!(
+            rooms.map(|id| outcome.damage_marked(id)),
+            expected,
+            "target {target:?}"
+        );
+        // CR 608.2n + CR 117.3b: the activation has finished.
+        assert!(outcome.state().stack.is_empty());
+        assert_eq!(
+            outcome.final_waiting_for(),
+            &WaitingFor::Priority { player: P0 }
+        );
+    }
+}
+
+#[test]
 fn oracle_text_joined_damage_aggregates_lifelink_before_cleric_class() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -1452,6 +1542,50 @@ fn oracle_text_homing_lightning_continues_dralnu_choices_after_concession() {
     }
 }
 
+#[test]
+fn homing_lightning_offers_returned_bears_before_dralnus_sacrifices() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    // CR 303.4f + CR 613.1b: the Bears are the only legal host when Control Magic enters.
+    let bears = scenario.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Control Magic", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let dralnu = scenario.add_real_card(P2, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let mut selected = vec![bears];
+    selected.extend((0..3).map(|_| scenario.add_basic_land(P2, ManaColor::Green)));
+    let spell = scenario.add_real_card(P0, "Homing Lightning", Zone::Hand, db);
+    scenario.with_mana_pool(P0, red_mana(4));
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(dralnu).resolve();
+
+    // CR 101.4 + CR 104.3a + CR 800.4a: P2 gains a fifth option before their turn to choose.
+    assert_eq!(runner.state().objects[&bears].controller, P1);
+    assert!(sacrifice_options(&runner, P1, 4).contains(&bears));
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(runner.state().objects[&bears].controller, P2);
+    let options = sacrifice_options(&runner, P2, 4);
+    assert_eq!(options.len(), 5);
+    assert!(options.contains(&dralnu));
+    assert!(selected.iter().all(|id| options.contains(id)));
+
+    // CR 614.6 + CR 701.21a: sacrifice the returned Bears and three lands, sparing Dralnu.
+    runner
+        .act(GameAction::SelectCards {
+            cards: selected.clone(),
+        })
+        .unwrap();
+    // CR 608.2n + CR 117.3b: the spell finishes and P0 receives priority.
+    assert_sacrificed_together(&runner, &selected);
+    let state = runner.state();
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&dralnu].damage_marked, 0);
+}
+
 struct LastChooserConcession {
     runner: GameRunner,
     events: Vec<GameEvent>,
@@ -1925,4 +2059,70 @@ fn oracle_text_homing_lightning_settles_dralnu_without_a_choice_after_owner_conc
             assert_eq!(state.objects[&id].zone, Zone::Graveyard);
         }
     }
+}
+
+/// CR 608.2f + CR 614.9 + CR 700.1: both points redirected to Bears belong
+/// to the same damage event for Jade Monolith, even across an ordering choice.
+#[test]
+fn staticaster_preserves_jade_monolith_redirect_across_replacement_choice() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, "Izzet Staticaster", Zone::Battlefield, db);
+    let [first, second] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Nomads en-Kor", Zone::Battlefield, db));
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let jade = scenario.add_real_card(P0, "Jade Monolith", Zone::Battlefield, db);
+    let passage = scenario.add_real_card(P0, "Shielded Passage", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2],
+    );
+    let mut runner = scenario.build();
+
+    let activation = runner.activate(jade, 0).target_object(bears).resolve();
+    assert!(matches!(
+        activation.final_waiting_for(),
+        WaitingFor::DamageSourceChoice { player: P0, options, .. } if options.contains(&source)
+    ));
+    runner
+        .act(GameAction::ChooseDamageSource { source })
+        .unwrap();
+    for nomads in [first, second] {
+        runner.activate(nomads, 0).target_object(bears).resolve();
+    }
+    runner.cast(passage).target_object(second).resolve();
+
+    // CR 616.1 + CR 616.2: Jade already applies to the first redirected
+    // point when P0 chooses how to handle the second Nomads' damage.
+    let life_before = runner.life(P0);
+    let damage = runner.activate(source, 0).target_object(first).resolve();
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidate_count: 2,
+        candidates,
+        ..
+    } = damage.final_waiting_for()
+    else {
+        panic!("expected a replacement choice for the second Nomads");
+    };
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.description == "Prevent damage"));
+    let index = candidates
+        .iter()
+        .position(|candidate| {
+            candidate.source_id == second && candidate.description == "One-shot damage replacement"
+        })
+        .expect("the second Nomads must offer its redirect");
+    runner.act(GameAction::ChooseReplacement { index }).unwrap();
+
+    assert_eq!(runner.life(P0), life_before - 2);
+    let state = runner.state();
+    for id in [bears, first, second] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&id].damage_marked, 0);
+    }
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }

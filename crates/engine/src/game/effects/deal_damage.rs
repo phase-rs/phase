@@ -2756,8 +2756,7 @@ fn run_damage_batch_phases(
                         schedule,
                         awaited_context: Some(ctx.named_source()),
                         lifelink,
-                        joined_damage_run: ability.context.joined_damage_run.clone(),
-                        pending_rider_choices: None,
+                        ..ParkedDamageBatch::default()
                     },
                     boundary,
                     &[],
@@ -3712,21 +3711,19 @@ fn damage_rider_sacrifice_step(
     ))
 }
 
-/// CR 101.4 + CR 614.6: open every population-sacrifice rider's
-/// choice before any selected permanent is delivered.  This is deliberately a
-/// preparation pass: the existing simultaneous sacrifice collector remains the
-/// only delivery authority.
+/// CR 101.4 + CR 614.6: bind each sacrifice to the replaced event now.
+/// Reconciliation fills the eligible pool when the chooser's turn arrives.
 fn prepare_pending_damage_rider_choices(
     state: &GameState,
     held: &mut Vec<HeldBatchRider>,
 ) -> Option<Box<PendingDamageRiderChoices>> {
     let owner = current_damage_delivery_owner()?;
-    let mut entries = Vec::new();
-    let mut reserved = HashSet::new();
+    let mut pending = PendingDamageRiderChoices::default();
     // CR 615.5: leave other work in order, including the after-event suffix
     // that must survive both a choice and a pause during sacrifice delivery.
     for (slot, rider) in std::mem::take(held).into_iter().enumerate() {
-        let Some(step) = damage_rider_sacrifice_step(state, &rider, &reserved) else {
+        let (Some(source), Some((_, amount))) = (rider.drain.source, damage_rider_template(&rider))
+        else {
             held.push(rider);
             continue;
         };
@@ -3735,7 +3732,6 @@ fn prepare_pending_damage_rider_choices(
         if !crate::game::players::is_alive(state, rider.authority) {
             continue;
         }
-        let source = rider.drain.source.expect("a sacrifice step has a source");
         let Some(host_incarnation) = rider
             .host_incarnation
             .or_else(|| state.objects.get(&source).map(|object| object.incarnation))
@@ -3743,23 +3739,7 @@ fn prepare_pending_damage_rider_choices(
             held.push(rider);
             continue;
         };
-        let (player, cards, count, min_count, up_to, selected) = match step {
-            super::PlayerScopeSacrificeStep::Noop => continue,
-            super::PlayerScopeSacrificeStep::Auto { player, cards } => {
-                reserved.extend(cards.iter().copied());
-                let count = cards.len();
-                (player, cards.clone(), count, count, false, Some(cards))
-            }
-            super::PlayerScopeSacrificeStep::Prompt(prompt) => (
-                prompt.player,
-                prompt.cards,
-                prompt.count,
-                prompt.min_count,
-                prompt.up_to,
-                None,
-            ),
-        };
-        entries.push(PendingDamageRiderChoice {
+        pending.entries.push(PendingDamageRiderChoice {
             source,
             owner,
             host: ObjectIncarnationRef::of(source, host_incarnation),
@@ -3769,19 +3749,17 @@ fn prepare_pending_damage_rider_choices(
             rider_slot: slot as u32,
             ordinal: slot as u32,
             timing: rider.timing,
-            player,
-            cards,
-            count,
-            min_count,
-            up_to,
+            player: rider.authority,
+            cards: Vec::new(),
+            count: amount as usize,
+            min_count: amount as usize,
+            up_to: false,
             rider,
-            selected,
+            selected: None,
         });
     }
-    (!entries.is_empty()).then_some(Box::new(PendingDamageRiderChoices {
-        entries,
-        ..Default::default()
-    }))
+    reconcile_damage_rider_choices(state, &mut pending);
+    (!pending.entries.is_empty()).then(|| Box::new(pending))
 }
 
 /// CR 101.4b: use the same public projection to open, validate and resume a choice.
@@ -3860,9 +3838,15 @@ pub(in crate::game) fn reconcile_damage_rider_choices(
     pending: &mut PendingDamageRiderChoices,
 ) {
     let mut reserved = HashSet::new();
+    let mut prompt_open = false;
     pending.entries.retain_mut(|entry| {
         if !crate::game::players::is_alive(state, entry.player) {
             return false;
+        }
+        // CR 101.4 + CR 800.4a: a concession can change even a forced
+        // or empty pool before a later rider gets to choose.
+        if prompt_open {
+            return true;
         }
         if let Some(cards) = &mut entry.selected {
             super::retain_controlled_sacrifices(state, entry.player, cards);
@@ -3878,6 +3862,7 @@ pub(in crate::game) fn reconcile_damage_rider_choices(
                 entry.selected = Some(cards);
             }
             super::PlayerScopeSacrificeStep::Prompt(prompt) => {
+                prompt_open = true;
                 entry.cards = prompt.cards;
                 entry.count = prompt.count;
                 entry.min_count = prompt.min_count;
