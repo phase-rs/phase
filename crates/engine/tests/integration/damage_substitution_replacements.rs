@@ -5315,6 +5315,64 @@ fn reversed_seat_fight() -> (GameRunner, Vec<GameEvent>, [ObjectId; 3]) {
     (runner, events, [ours, theirs, pit_fight])
 }
 
+/// CR 701.14a + CR 615.5 + CR 101.4 + CR 616.1: both placements follow
+/// the fight. The affected creatures' controllers order their replacements
+/// in turn order even if the same player cast both shields.
+#[test]
+fn fight_counter_choices_follow_apnap_independent_of_creature_and_shield_order() {
+    for seats in [[P0, P1], [P1, P0]] {
+        for shield_order in [[0, 1], [1, 0]] {
+            let mut scenario = scenario();
+            let fighters =
+                seats.map(|player| scenario.add_creature(player, "Grizzly Bears", 2, 2).id());
+            let [ours, theirs] = if seats[0] == P0 {
+                fighters
+            } else {
+                [fighters[1], fighters[0]]
+            };
+            let scales = [P0, P1].map(|player| {
+                scenario.add_enchantment_from_oracle(player, "Doubling Season", DOUBLING_SEASON);
+                scenario
+                    .add_enchantment_from_oracle(player, "Hardened Scales", HARDENED_SCALES)
+                    .id()
+            });
+            let shields = shield_order.map(|index| {
+                (
+                    instant(&mut scenario, "Test of Faith", TEST_OF_FAITH),
+                    fighters[index],
+                )
+            });
+            let fight = instant(&mut scenario, "Pit Fight", PIT_FIGHT);
+            let mut runner = scenario.build();
+            for (shield, fighter) in shields {
+                cast(&mut runner, shield, vec![object_target(fighter)]);
+            }
+            let mut events = cast(
+                &mut runner,
+                fight,
+                vec![object_target(ours), object_target(theirs)],
+            );
+            for (expected, source) in [P0, P1].into_iter().zip(scales) {
+                let WaitingFor::ReplacementChoice { player, .. } = &runner.state().waiting_for
+                else {
+                    panic!("expected a counter order for {expected:?}");
+                };
+                assert_eq!(
+                    *player, expected,
+                    "seats {seats:?}, shields {shield_order:?}"
+                );
+                choose_source(&mut runner, &mut events, source);
+            }
+            for fighter in fighters {
+                assert_eq!(damage(&runner, fighter), 0);
+                assert_eq!(plus_counters(&runner, fighter), 6);
+            }
+            assert_completes_once_after_its_damage(&events, EffectKind::Fight, fight);
+            assert_at_rest(&runner);
+        }
+    }
+}
+
 #[test]
 fn a_fight_holds_an_answered_shields_rider_for_apnap_order() {
     let (mut runner, mut events, [ours, theirs, pit_fight]) = reversed_seat_fight();

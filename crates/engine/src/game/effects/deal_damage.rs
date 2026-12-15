@@ -3409,6 +3409,7 @@ fn run_damage_batch_phases(
     // `DamagePrevented` per (shield, recipient), and each shield's rider once, against what it
     // prevented across the batch.
     if !prevention.is_empty() {
+        let prevention = crate::game::combat_damage::order_prevention_riders(state, prevention);
         let outcome = crate::game::combat_damage::fire_batch_prevention_riders(
             state,
             &prevention,

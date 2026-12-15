@@ -3706,35 +3706,7 @@ fn drain_combat_lifelink(
     // CR 104.1: a gain that ended the game ends the batch; no rider runs after it.
     if state.game_end.is_none() {
         let prevention_tally = std::mem::take(&mut record.prevention_tally);
-        // CR 101.4 + CR 616.1: rank whole shields by who can be asked,
-        // preserving registry and recipient order for ties.
-        let rank = apnap_ranker(state);
-        let mut groups: Vec<_> = prevention_tally.chunk_by(|a, b| a.key == b.key).collect();
-        groups.sort_by_cached_key(|group| {
-            if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
-                return usize::MAX;
-            }
-            let rid = group[0].key.as_replacement_id();
-            let Some(application) = batch_prevention(state, rid, group) else {
-                return usize::MAX;
-            };
-            let Some(rider) = application.rider else {
-                return usize::MAX;
-            };
-            // A rider whose chooser the scan cannot name keeps its own
-            // controller's rank, as before the scan existed.
-            match crate::game::resolution_prompt::prevention_rider_choice_rank(
-                state,
-                rider,
-                application.rider_amount(group),
-                application.event_source(),
-                &rank,
-            ) {
-                usize::MAX => rank(rider.controller),
-                chooser_rank => chooser_rank,
-            }
-        });
-        let prevention_tally: Vec<_> = groups.into_iter().flatten().cloned().collect();
+        let prevention_tally = order_prevention_riders(state, prevention_tally);
         // CR 608.2c + CR 608.2d: a rider that asks its player a choice (Channel
         // Harm's "you may have Channel Harm deal that much damage") stops Phase D:
         // the later shields wait beneath the prompt as the unpublished remainder,
@@ -3792,6 +3764,45 @@ fn drain_combat_lifelink(
     }
 
     CombatDamageBatch::Complete(record.batch_events)
+}
+
+/// CR 101.4 + CR 616.1: rank whole shields by who can be asked, preserving
+/// registry and recipient order for ties. Both damage paths park the
+/// unpublished suffix of this order if a rider pauses.
+pub(crate) fn order_prevention_riders(
+    state: &GameState,
+    prevention_tally: Vec<PreventedDamageEntry>,
+) -> Vec<PreventedDamageEntry> {
+    if prevention_tally.len() < 2 {
+        return prevention_tally;
+    }
+    let rank = apnap_ranker(state);
+    let mut groups: Vec<_> = prevention_tally.chunk_by(|a, b| a.key == b.key).collect();
+    // A prevention with no rider has no choice to order. Leave its
+    // publication in the same slot, including across nested batches.
+    reorder_ranked_slots(&mut groups, |group| {
+        if matches!(group[0].key, AppliedReplacementKey::Protection { .. }) {
+            return None;
+        }
+        let rid = group[0].key.as_replacement_id();
+        let application = batch_prevention(state, rid, group)?;
+        let rider = application.rider?;
+        // A rider whose chooser the scan cannot name keeps its own
+        // controller's rank, as before the scan existed.
+        Some(
+            match crate::game::resolution_prompt::prevention_rider_choice_rank(
+                state,
+                rider,
+                application.rider_amount(group),
+                application.event_source(),
+                &rank,
+            ) {
+                usize::MAX => rank(rider.controller),
+                chooser_rank => chooser_rank,
+            },
+        )
+    });
+    groups.into_iter().flatten().cloned().collect()
 }
 
 /// CR 615.13: convert a `HashMap`-backed prevention tally into the deterministically
