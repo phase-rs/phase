@@ -74,6 +74,7 @@ describe("useInspectHoverProps", () => {
     fireEvent.pointerEnter(screen.getByTestId("card"), { pointerType: "mouse" });
 
     expect(useUiStore.getState().inspectedObjectId).toBe(OBJECT_ID);
+    expect(useUiStore.getState().previewSource).toBe("pointerHover");
   });
 
   it("docks previews opened from a modal", () => {
@@ -82,6 +83,7 @@ describe("useInspectHoverProps", () => {
     fireEvent.pointerEnter(screen.getByTestId("card"), { pointerType: "mouse" });
 
     expect(useUiStore.getState().previewPlacement).toBe("side");
+    expect(useUiStore.getState().previewSource).toBe("pointerHover");
   });
 
   it("retains a modal long press's docked preview through a refusal return", () => {
