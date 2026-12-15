@@ -5,13 +5,14 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
-import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA } from "./peekTabGeometry.ts";
+import { PEEK_RESTORE_TAB, PEEK_SQUARE_LOG_OPEN, PEEK_SQUARE_TOUCH_AREA, peekSlide } from "./peekTabGeometry.ts";
 
 // `WaitingFor` variants that do NOT render a centered dialog/overlay.
 // Board-level interactions (Priority, combat declarations) and pre-game
@@ -214,11 +215,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // the control it was written for is gone.
   // The usual preview strip would cover the log's events on a phone or
   // the right edge of Close on a wider screen. Restore remains separate.
-  const slideTransform = peeked
-    ? isNarrow
-      ? { x: 0, y: logOpen ? "100vh" : "calc(100vh - 64px)" }
-      : { x: logOpen ? "100vw" : "calc(100vw - 32px)", y: 0 }
-    : undefined;
+  const slideTransform = peeked ? peekSlide(isNarrow, logOpen) : undefined;
 
   return (
     <DialogPeekCtx.Provider value={ctxValue}>
@@ -268,8 +265,12 @@ export function PeekRestoreTab({
   // Inset by `right-3` / `bottom-3` so all four borders render fully —
   // flush-to-edge positioning clips the outer border on some browsers
   // (especially with non-zero safe-area insets).
+  // A stacked log reserves a slot in its view row. Its center sits 84px
+  // below the top on short screens and the touch area needs 22px below it.
+  const roomInLog = useMediaQuery("(width < 64rem) and (min-height: 212px)");
+  const square = direction === "bottom" || (logOpen && roomInLog);
   const positionClass =
-    direction === "right"
+    !square
       ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
       : `left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
 
@@ -280,7 +281,7 @@ export function PeekRestoreTab({
       type="button"
       data-peek-restore=""
       // The Un-actions button stands clear of a restore tab on its side of the screen (`UnActionsMenu`).
-      data-peek-tab={direction === "right" ? "" : "square"}
+      data-peek-tab={square ? "square" : ""}
       onClick={onClick}
       onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}
@@ -319,7 +320,7 @@ export function PeekRestoreTab({
   // Both DialogHost and MulliganPanel render outside the board column.
   // Supply the space above the stacked log for the beside-menu fallback.
   return (
-    <div className={logOpen && direction === "right"
+    <div className={logOpen && !square
       ? `pointer-events-none fixed inset-x-0 top-0 ${GAME_Z_LAYER.floatingOverlay} [container:restore-board/size] h-[calc(50dvh_-_env(safe-area-inset-top,0px)_-_var(--game-top-overlay-offset,0px))] lg:contents`
       : "contents"}>
       {tab}

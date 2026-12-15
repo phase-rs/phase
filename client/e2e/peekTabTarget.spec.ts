@@ -1229,7 +1229,12 @@ for (const seats of [2, 4]) {
           expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
           expect(tab.reach.w, "and touches reach that width").toBeGreaterThanOrEqual(43);
           const leftTab = stack.startsWith("left collapsed");
-          expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
+          if (stack === "left collapsed, log open") {
+            expect(tab.area.right).toBeLessThanOrEqual(width - side);
+            expect(tab.drawn.top).toBeGreaterThanOrEqual(height / 2);
+          } else {
+            expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
+          }
           if (leftTab) {
             const stackTab = (await page.getByTestId("stack-collapsed-tab").boundingBox())!;
             expect(tab.area.left, "it stands past the stack's tab, so neither covers the other").toBeGreaterThanOrEqual(stackTab.x + stackTab.width);

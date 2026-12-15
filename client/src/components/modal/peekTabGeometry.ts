@@ -55,6 +55,13 @@
  * each side adds the 1px border to the extension it means. */
 const HIT_BOTH_SIDES =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[5px] pointer-coarse:before:-right-[5px] pointer-coarse:before:content-['']";
+/** Keep a sliver of the dialog unless it would cover log controls. */
+export function peekSlide(narrow: boolean, logOpen: boolean) {
+  return narrow
+    ? { x: 0, y: logOpen ? "100vh" : "calc(100vh - 64px)" }
+    : { x: logOpen ? "100vw" : "calc(100vw - 32px)", y: 0 };
+}
+
 /** The narrow screen's square restore tab: 4px past the drawn box on every side. */
 export const PEEK_SQUARE_TOUCH_AREA =
   "pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']";
