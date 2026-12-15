@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -728,6 +730,9 @@ fn random_card_predicate_guess(
     use rand::seq::IndexedRandom;
 
     let WaitingFor::NamedChoice {
+        substituted_quality: _,
+        purpose: _,
+        prior_quality_choices: _,
         decision_subject_id: _,
         free_entry: _,
         player,
@@ -2123,10 +2128,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -2974,6 +2979,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2995,6 +3001,7 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
     if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
@@ -5561,11 +5568,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
@@ -6070,6 +6078,64 @@ mod tests {
     use crate::policies::{DecisionKind, PolicyReason, TacticalPolicy};
     use crate::session::SessionCache;
     use crate::test_support::{context_with_plans, default_deck_plan, ramp_deck_plan};
+
+    #[test]
+    fn noncaster_ai_answers_its_own_table_creature_type_choice() {
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut face = fixture.get_face_by_name("Harsh Mercy").unwrap().clone();
+        face.abilities = engine::parser::oracle::parse_oracle_text(
+            face.oracle_text.as_deref().unwrap(),
+            &face.name,
+            &[],
+            &["Sorcery".into()],
+            &[],
+        )
+        .abilities;
+        let spell_db =
+            CardDatabase::from_json_str(&serde_json::json!({ "harsh mercy": face }).to_string())
+                .unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..3)
+                .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let spell = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, &spell_db);
+        let goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Battlefield, &fixture);
+        let elf = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, &fixture);
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Goblin".into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::NamedChoice {
+            player: P1, prior_quality_choices, ..
+        } if prior_quality_choices == &[(P0, String::from("Goblin"))])
+        );
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(326);
+        let action =
+            choose_action(runner.state(), P1, &config, &mut rng).expect("AI seat must act");
+        assert_eq!(
+            action,
+            GameAction::ChooseOption {
+                choice: "Elf".into()
+            }
+        );
+        runner.act(action).unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&goblin].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&elf].zone, Zone::Battlefield);
+    }
 
     const PACT_OF_NEGATION_ORACLE: &str =
         "Counter target spell.\nAt the beginning of your next upkeep, pay {3}{U}{U}. If you don't, you lose the game.";
@@ -14843,6 +14909,7 @@ mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         for difficulty in [
@@ -15134,6 +15201,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15235,6 +15305,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15274,6 +15347,9 @@ mod tests {
         );
         state.all_card_names = vec!["Forest".to_string(), "Island".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -15295,6 +15371,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = vec!["Forest".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: P0,
@@ -15329,6 +15408,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = Vec::new().into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -18830,6 +18912,7 @@ mod tests {
             );
         }
         state.waiting_for = WaitingFor::DigChoice {
+            mode: engine::types::game_state::DigChoiceMode::Select,
             player: ai,
             library_owner: ai,
             cards: pool.clone(),
@@ -19105,6 +19188,7 @@ mod tests {
         push("DigChoice", &|state| {
             let pool = hand_pool(state, PlayerId(0), 3);
             WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: pool.clone(),
@@ -19400,6 +19484,9 @@ mod tests {
             Zone::Battlefield,
         );
         guess.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),

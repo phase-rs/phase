@@ -13,7 +13,7 @@ use crate::game::extremum::{greatest, least};
 use crate::game::filter::{
     matches_target_filter, matches_target_filter_on_attack_declaration_record,
     matches_target_filter_on_counter_added_record, matches_target_filter_on_damage_record_source,
-    matches_target_filter_on_zone_change_record, player_matches_target_filter_in_state,
+    matches_target_filter_on_zone_change_record, player_matches_target_filter_in_context,
     shared_quality_characteristic_reads, spell_record_matches_filter,
     target_filter_characteristic_reads_at, type_filter_matches, CharacteristicKinds, FilterContext,
     ParkedTargets,
@@ -2655,6 +2655,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::PartySize { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -3010,6 +3011,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::LifeLost { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -3342,6 +3344,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         // CR 117.1: spell-cast journals store each spell's cast-time
@@ -3651,6 +3654,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::LifeLost { .. }
         | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
@@ -4025,7 +4029,7 @@ enum NestedAmountScope {
     Reflexive { amount: Option<i32> },
     /// CR 614.6 + CR 615.5: a replacement's own action, with the amount of the event it
     /// replaced or prevented (`None` when that event had no amount).
-    ReplacementAction { amount: Option<i32> },
+    ReplacementAction(crate::types::game_state::ReplacementActionScope),
 }
 
 /// Run `f` in `scope`, restoring the previous scope afterwards. Mirrors
@@ -4056,8 +4060,22 @@ pub(crate) fn with_reflexive_resolution_scope<R>(amount: Option<i32>, f: impl Fn
 /// modified event that occurs instead (CR 614.1a), not one of the instructions of the spell
 /// or ability resolving around it (CR 608.2c). The enclosing-trigger tiers stay suppressed
 /// when `amount` is `None`, as in the reflexive scope.
+#[cfg(test)]
 pub(crate) fn with_replacement_action_scope<R>(amount: Option<i32>, f: impl FnOnce() -> R) -> R {
-    with_nested_amount_scope(NestedAmountScope::ReplacementAction { amount }, f)
+    with_captured_replacement_action(
+        crate::types::game_state::ReplacementActionScope {
+            amount,
+            damage_offered: None,
+        },
+        f,
+    )
+}
+
+pub(crate) fn with_captured_replacement_action<R>(
+    scope: crate::types::game_state::ReplacementActionScope,
+    f: impl FnOnce() -> R,
+) -> R {
+    with_nested_amount_scope(NestedAmountScope::ReplacementAction(scope), f)
 }
 
 fn enclosing_trigger_event_amount_suppressed() -> bool {
@@ -4069,8 +4087,8 @@ fn enclosing_trigger_event_amount_suppressed() -> bool {
 /// `None` outside a nested scope.
 fn nested_scope_owned_amount() -> Option<i32> {
     NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
-        NestedAmountScope::Reflexive { amount }
-        | NestedAmountScope::ReplacementAction { amount } => amount,
+        NestedAmountScope::Reflexive { amount } => amount,
+        NestedAmountScope::ReplacementAction(scope) => scope.amount,
         NestedAmountScope::Enclosing => None,
     })
 }
@@ -4080,9 +4098,7 @@ fn nested_scope_owned_amount() -> Option<i32> {
 pub(crate) fn current_replacement_action(
 ) -> Option<crate::types::game_state::ReplacementActionScope> {
     NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
-        NestedAmountScope::ReplacementAction { amount } => {
-            Some(crate::types::game_state::ReplacementActionScope { amount })
-        }
+        NestedAmountScope::ReplacementAction(scope) => Some(scope),
         NestedAmountScope::Enclosing | NestedAmountScope::Reflexive { .. } => None,
     })
 }
@@ -4110,11 +4126,7 @@ pub(crate) fn resume_replacement_action(
 ) -> ResumedReplacementAction {
     ResumedReplacementAction {
         previous: action.map(|action| {
-            NESTED_AMOUNT_SCOPE.with(|c| {
-                c.replace(NestedAmountScope::ReplacementAction {
-                    amount: action.amount,
-                })
-            })
+            NESTED_AMOUNT_SCOPE.with(|c| c.replace(NestedAmountScope::ReplacementAction(action)))
         }),
     }
 }
@@ -4168,6 +4180,22 @@ pub(crate) fn triggering_event_player(state: &GameState) -> Option<PlayerId> {
         .cloned()
         .or_else(detection_trigger_event)
         .and_then(|e| crate::game::targeting::extract_player_from_event(&e, state))
+}
+
+/// CR 603.2 + CR 115.7d: [`triggering_event_player`] for a read that may be
+/// bound to one stack entry. A bound entry names only the player of its own
+/// event, never the ambient or detection-time one, so changing that entry's
+/// targets reads the trigger being changed rather than the resolving spell.
+pub(crate) fn triggering_event_player_in(
+    state: &GameState,
+    stack_trigger_context: Option<StackTriggerContext<'_>>,
+) -> Option<PlayerId> {
+    match stack_trigger_context {
+        Some(context) => context
+            .event
+            .and_then(|event| crate::game::targeting::extract_player_from_event(event, state)),
+        None => triggering_event_player(state),
+    }
 }
 
 /// Engine contract: resolve the object targeted or receiving the current trigger
@@ -6956,6 +6984,12 @@ fn resolve_ref(
         QuantityRef::EventContextAmount => {
             event_context_amount(state, &ctx, chosen_x, ability).unwrap_or(0)
         }
+        QuantityRef::PreventionDamageAmount { basis } => current_replacement_action()
+            .and_then(|action| match basis {
+                crate::types::ability::PreventionDamageBasis::Offered => action.damage_offered,
+                crate::types::ability::PreventionDamageBasis::Prevented => action.amount,
+            })
+            .unwrap_or(0),
         // CR 608.2c: If an earlier effect in this same resolution captured an
         // explicit object context, use that object before the original trigger
         // event. This covers "sacrifice another creature. ... that creature's
@@ -8016,7 +8050,8 @@ fn resolve_ref(
                             .is_some_and(|pid| pid == snap.controller),
                         // CR 603.2 + CR 109.4: Attachment controlled by the triggering player.
                         Some(ControllerRef::TriggeringPlayer) => {
-                            triggering_event_player(state).is_some_and(|pid| pid == snap.controller)
+                            triggering_event_player_in(state, ctx.stack_trigger_context)
+                                .is_some_and(|pid| pid == snap.controller)
                         }
                         // CR 303.4b: Resolve enchanted player for quantity counting.
                         Some(ControllerRef::EnchantedPlayer) => {
@@ -8110,7 +8145,8 @@ fn damage_source_controller_matches(
             .is_some_and(|player| actual == player),
         // CR 603.2 + CR 109.4: Damage source controlled by the triggering player.
         ControllerRef::TriggeringPlayer => {
-            triggering_event_player(state).is_some_and(|player| actual == player)
+            triggering_event_player_in(state, ctx.stack_trigger_context)
+                .is_some_and(|player| actual == player)
         }
         // CR 303.4b: Resolve enchanted player for quantity counting.
         ControllerRef::EnchantedPlayer => {
@@ -8187,7 +8223,7 @@ fn scoped_players_matching<'a>(
 ) -> impl Iterator<Item = &'a crate::types::player::Player> + 'a {
     let scoped_player = ctx
         .scoped_player
-        .or_else(|| triggering_event_player(state))
+        .or_else(|| triggering_event_player_in(state, ctx.stack_trigger_context))
         .unwrap_or(controller);
     state.players.iter().filter(move |p| match scope {
         CountScope::Controller | CountScope::Owner => p.id == controller,
@@ -8600,13 +8636,7 @@ fn damage_record_target_matches(
                 }
             }
             let remainder: &TargetFilter = stripped.as_ref().unwrap_or(filter);
-            player_matches_target_filter_in_state(
-                state,
-                remainder,
-                player_id,
-                filter_ctx.source_controller,
-                Some(filter_ctx.source_id),
-            )
+            player_matches_target_filter_in_context(state, remainder, player_id, filter_ctx)
         }
     }
 }
@@ -8918,8 +8948,9 @@ fn current_or_detection_trigger_event(state: &GameState) -> Option<GameEvent> {
 /// look-back read names. A phase-delayed ability created under a battlefield
 /// departure carries that departure (`SpellContext::creation_lookback_event`),
 /// because the phase event that fires it names no object. Every other ability
-/// reads the event that fired it. Player reads keep `current_trigger_event`;
-/// only object-subject reads go through here.
+/// reads the event that fired it. Player reads resolve elsewhere
+/// ([`triggering_event_player_in`] when bound to a stack entry); only
+/// object-subject reads go through here.
 fn object_lookback_event(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
@@ -26755,6 +26786,7 @@ mod tests {
             let guard =
                 resume_replacement_action(Some(crate::types::game_state::ReplacementActionScope {
                     amount: Some(7),
+                    damage_offered: None,
                 }));
             let resumed = read(&state);
             drop(guard);

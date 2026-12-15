@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Kolejność umieszczania",
+    "top": "Karta na pozycji 1 trafi na wierzch biblioteki.",
+    "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
+    "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
+  },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
     "declined": "Nie wybrano obiektu",
@@ -697,6 +703,11 @@
     "signatureSpell": "Zaklęcie sygnaturowe",
     "signatureSpellTitle": "Zaklęcie sygnaturowe: {{name}}",
     "signatureSpellTitleTax": "Zaklęcie sygnaturowe: {{name}} (Podatek: +{{tax}})",
+    "releaseToCast": "Puść, aby rzucić",
+    "cannotCastNow": "Teraz nie można rzucić",
+    "dragUpToCast": "Przeciągnij w górę, aby rzucić",
+    "withCommanderTax": "z podatkiem dowódcy",
+    "withCommandTax": "z podatkiem dowodzenia",
     "castSignatureSpell": "Rzuć {{name}} — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "castSignatureSpellTax": "Rzuć {{name}} (Podatek: +{{tax}}) — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "tax": "Podatek: +{{tax}}",
@@ -1569,7 +1580,7 @@
     "dig": {
       "titleReorder": "Zmień kolejność kart",
       "title": "Wybierz karty",
-      "subtitleReorder": "Wybierz wszystkie {{count}} kart w kolejności od wierzchu do spodu",
+      "subtitleReorder": "Ułóż karty od góry do dołu",
       "subtitleExact_one": "Wybierz {{count}} kartę, aby położyć {{destination}}",
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
@@ -2515,6 +2526,7 @@
     "searchPlaceholder": "Szukaj po nazwie...",
     "noCardsFound": "Nie znaleziono kart",
     "buttonSubtitle": "Wybierz jedną opcję",
+    "delegatedSubtitle": "Wybierz za gracza {{player}}.",
     "numberSubtitle": "Wpisz liczbę całkowitą nie mniejszą niż {{min}}",
     "filterPlaceholder": "Filtruj opcje...",
     "noOptionsMatch": "Brak pasujących opcji"
@@ -2676,9 +2688,7 @@
     "appliedEarlier": "Zastosowany wcześniej",
     "appliedLater": "Zastosowany później",
     "composesNote": "Każdy efekt zostaje zastosowany — kolejność zmienia sposób ich połączenia.",
-    "moveUpNamed": "Przenieś {{name}} wcześniej",
-    "moveDownNamed": "Przenieś {{name}} później",
-    "dragHandleNamed": "Przeciągnij {{name}}, aby zmienić kolejność",
+    "dragHandleAtPosition": "Przeciągnij {{card}} na pozycji {{position}}, aby zmienić kolejność",
     "positionAnnounce": "Pozycja {{position}} z {{total}}"
   },
   "retargetChoice": {
@@ -2732,8 +2742,6 @@
     "confirmOrder": "Potwierdź kolejność",
     "resolvesLast": "Rozpatrywany jako ostatni (spód stosu)",
     "resolvesFirst": "Rozpatrywany jako pierwszy (wierzch stosu)",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "triggerFallback": "Wyzwalacz {{number}}"
   },
   "costReductionOrder": {
@@ -2751,8 +2759,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Potwierdź kolejność",
     "cancel": "Anuluj",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "reductionFallback": "Obniżka {{number}}",
     "floor": "Nie może obniżyć kosztu poniżej {{count}} many"
   },
@@ -3181,7 +3187,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Powiedz „{{phrase}}”",
+      "sayTimes": "Powiedz „{{phrase}}” {{count}} razy",
+      "progress": "{{said}} z {{required}} powiedziane",
+      "quickly": "Bez pauz i zająknięć — każde kliknięcie musi przyjść w ciągu sekundy!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

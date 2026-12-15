@@ -24,13 +24,17 @@ import type {
   MatchConfig,
   ObjectAction,
   ObjectId,
+  PhrasePace,
   PlayDrawPosition,
+  SayPhrasePayment,
   SerializedAbilityCost,
   AiDecisionDiagnosticReceipt,
   TakebackEvent,
   TakebackResolution,
 } from "../adapter/types";
 import {
+  AdapterError,
+  AdapterErrorCode,
   supportsAiDecisionDiagnostics,
   supportsDebugHandReveal,
   supportsMatchConcede,
@@ -132,6 +136,8 @@ import {
 } from "../components/modal/PrecastCopyShortcutModal.tsx";
 import { ReplacementModal } from "../components/modal/ReplacementModal.tsx";
 import { ResolveAllConsentModal } from "../components/modal/ResolveAllConsentModal.tsx";
+import { PlacementOrderStrip } from "../components/modal/reorder/PlacementOrderStrip";
+import { isReorderOf } from "../components/modal/reorder/useReorderList";
 import { TriggerOrderModal } from "../components/modal/TriggerOrderModal.tsx";
 import { CostReductionOrderModal } from "../components/modal/CostReductionOrderModal.tsx";
 import { PeekTab } from "../components/modal/DialogShell.tsx";
@@ -188,6 +194,7 @@ import { P2PHostAdapter, type P2PAdapterEvent } from "../adapter/p2p-adapter.ts"
 import { WebSocketAdapter } from "../adapter/ws-adapter.ts";
 import type { WsAdapterEvent } from "../adapter/ws-adapter.ts";
 import { MANA_PAYMENT_WAITING_FOR_TYPES } from "../game/waitingForRegistry.ts";
+import { sayPhraseHostClockMs } from "../game/sayPhraseClock.ts";
 import { useGameDispatch } from "../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../hooks/useInspectHoverProps.ts";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts.ts";
@@ -216,6 +223,7 @@ import {
 import { formatMetadata, isSetupFormat } from "../data/formatRegistry.ts";
 import { withChallengeDeck } from "../data/challengeDeckRegistry.ts";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
+import { assertNever } from "../utils/assertNever.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
@@ -902,6 +910,16 @@ export function GamePage() {
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
   const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
+  // A native seat's draft match whose socket closed shows the connection-loss
+  // screen, unless the game is already over; its exit is the native route's
+  // recovery. The store owns the loss, scoped to the seat's installed match.
+  const nativeMatchLost = useMultiplayerDraftStore((s) => mode === "draft-match"
+    && s.nativeMatchSeat !== null
+    && s.nativeMatchSeat.gameId === gameId
+    && s.nativeMatchSeat.connection === "lost");
+  const gameOver = useGameStore((s) => s.waitingFor?.type === "GameOver");
+  const showsNativeMatchLoss = nativeMatchLost && !gameOver;
+
   if (!gameId) return null;
 
   return (
@@ -944,7 +962,8 @@ export function GamePage() {
         hostGameCode={hostGameCode}
         waitingForOpponent={waitingForOpponent}
         opponentDisconnected={opponentDisconnected}
-        reconnectState={reconnectState}
+        reconnectState={showsNativeMatchLoss ? NATIVE_MATCH_LOST : reconnectState}
+        connectionLostExit={nativeMatchLost ? "draftSeat" : "menu"}
         showCardDataMissing={showCardDataMissing}
         onDismissCardDataMissing={() => setShowCardDataMissing(false)}
         resumeResetReason={resumeResetReason}
@@ -972,6 +991,26 @@ export function GamePage() {
   );
 }
 
+/** The connection-loss screen a native seat's lost draft match shows. */
+const NATIVE_MATCH_LOST: { status: "failed" } = { status: "failed" };
+
+/** Where the connection-loss banner leads: the menu, or the native route's recovery of the draft seat. */
+type ConnectionLostExit = "menu" | "draftSeat";
+
+function connectionLostExitLink(exit: ConnectionLostExit): {
+  to: string;
+  label: "gamePage.actions.returnToMenu" | "gamePage.gameOver.backToDraft";
+} {
+  switch (exit) {
+    case "menu":
+      return { to: "/", label: "gamePage.actions.returnToMenu" };
+    case "draftSeat":
+      return { to: "/draft-pod?entry=native", label: "gamePage.gameOver.backToDraft" };
+    default:
+      return assertNever(exit);
+  }
+}
+
 interface GamePageContentProps {
   gameId: string;
   mode: string | null;
@@ -987,6 +1026,8 @@ interface GamePageContentProps {
     | { status: "idle" }
     | { status: "reconnecting"; attempt: number; maxAttempts: number }
     | { status: "failed" };
+  /** Where the connection-loss banner leads: the menu, or a native seat's recovery. */
+  connectionLostExit: ConnectionLostExit;
   showCardDataMissing: boolean;
   onDismissCardDataMissing: () => void;
   resumeResetReason: string | null;
@@ -1066,6 +1107,7 @@ function GamePageContent({
   waitingForOpponent: _waitingForOpponent,
   opponentDisconnected,
   reconnectState,
+  connectionLostExit,
   showCardDataMissing,
   onDismissCardDataMissing,
   resumeResetReason,
@@ -1108,6 +1150,7 @@ function GamePageContent({
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
+  const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
   const splitGridTemplateRows = useResolvedSplitGridRows();
@@ -1759,6 +1802,7 @@ function GamePageContent({
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
+  const connectionLostLink = connectionLostExitLink(connectionLostExit);
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
     "--game-top-overlay-offset": `${topOverlayOffsetPx}px`,
@@ -1892,6 +1936,8 @@ function GamePageContent({
         data-game-board-column=""
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
+        // A marker the browser tests read to sample frames while a card is carried.
+        data-card-carried={cardCarried || undefined}
         style={gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -1952,10 +1998,10 @@ function GamePageContent({
         <div className="fixed left-0 right-0 top-0 z-40 flex items-center justify-center gap-4 bg-red-700 px-4 py-2 text-sm font-semibold text-white">
           <span>{t("gamePage.reconnect.connectionLost")}</span>
           <button
-            onClick={() => navigate("/")}
+            onClick={() => navigate(connectionLostLink.to)}
             className="rounded bg-white/20 px-3 py-1 text-xs font-semibold hover:bg-white/30"
           >
-            {t("gamePage.actions.returnToMenu")}
+            {t(connectionLostLink.label)}
           </button>
         </div>
       )}
@@ -2143,6 +2189,7 @@ function GamePageContent({
                 onView={(launcher) =>
                   handleViewZone("library", perspectivePlayerId, launcher)
                 }
+                phoneHitArea
               />
             </div>
           </DraggableWidget>
@@ -2218,9 +2265,10 @@ function GamePageContent({
           <div
             data-mobile-action-left
             data-tap-through
-            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
+            // On a phone the hand chip's tap area reaches below it: the summaries keep clear.
+            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0 touch-phone:gap-3"
           >
-            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
+            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
@@ -2228,7 +2276,8 @@ function GamePageContent({
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            <div data-tap-through className="flex items-center gap-1.5">
+            {/* With nothing to summarize the row takes no gap on a phone either. */}
+            <div data-tap-through className="flex items-center gap-1.5 touch-phone:empty:hidden">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>
@@ -2295,6 +2344,7 @@ function GamePageContent({
         multiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? resolvedMultiplayerBoardLayout : undefined
         }
+        splitBoardActive={splitBoardActive}
         onToggleMultiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? handleToggleMultiplayerBoardLayout : undefined
         }
@@ -2983,7 +3033,7 @@ function OpeningTurnPosition() {
       : null;
   if (!label) return null;
   return (
-    <div className="mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
+    <div className="mulligan-turn-position mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
       {label}
     </div>
   );
@@ -3047,7 +3097,7 @@ function MulliganPanel({
               and don't zoom nested chrome such as the art fallback twice. */}
           <div className={`relative [zoom:var(--mulligan-panel-scale)] ${scale === "screen" ? "[--screen-scale:1]" : ""}`}>
             <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
-              <div className="modal-header-compact border-b border-white/10">
+              <div className="modal-header-compact mulligan-header border-b border-white/10">
                 <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
                   {eyebrow}
                 </div>
@@ -3222,7 +3272,7 @@ function MulliganDecisionPrompt({
             >
               <button
                 onClick={() => onChoose("mulligan")}
-                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {nextMulliganFree
                   ? t("gamePage.mulligan.freeMulligan")
@@ -3231,7 +3281,7 @@ function MulliganDecisionPrompt({
               {freeRevealOffered && (
                 <button
                   onClick={() => onChoose("freeReveal")}
-                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.freeRevealDescription")}
                 >
                   {t("gamePage.mulligan.freeReveal")}
@@ -3243,7 +3293,7 @@ function MulliganDecisionPrompt({
                 <button
                   key={oid}
                   onClick={() => onChoose(`powder:${oid}`)}
-                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.powderTooltip")}
                 >
                   {t("gamePage.mulligan.usePowder", {
@@ -3253,7 +3303,7 @@ function MulliganDecisionPrompt({
               ))}
               <button
                 onClick={() => onChoose("keep")}
-                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {t("gamePage.mulligan.keepHand")}
               </button>
@@ -3300,7 +3350,7 @@ function MulliganDecisionPrompt({
                   ownerPrinting={obj.printing}
                   ownerPrintedRef={obj.printed_ref}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3393,7 +3443,7 @@ function CompanionRevealPrompt({
                 <CardImage
                   cardName={choice.name}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3415,6 +3465,8 @@ function MulliganBottomCardsPrompt({
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
+  // The shared selection keeps click age for capped eviction.
+  const [placementOrder, setPlacementOrder] = useState<ObjectId[]>([]);
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
   const hoverProps = useInspectHoverProps();
@@ -3456,6 +3508,14 @@ function MulliganBottomCardsPrompt({
     }
   }, [handOccurrences, toggleSelectedCard]);
 
+  useEffect(() => {
+    const currentSelection = useUiStore.getState().selectedCardIds;
+    setPlacementOrder((previous) => [
+      ...previous.filter((id) => currentSelection.includes(id)),
+      ...currentSelection.filter((id) => !previous.includes(id)),
+    ]);
+  }, [selectedCardIds, handOccurrences]);
+
   if (!player || !objects) return null;
 
   // CR 103.5b: the earmarked Serum Powder object stays in hand to be exiled by
@@ -3477,11 +3537,21 @@ function MulliganBottomCardsPrompt({
     setLandedIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
   const handIdSet = new Set(handObjects.map((obj) => obj.id));
-  const isReady = buttonsVisible && selectedCardIds.length === count
-    && selectedCardIds.every((id) => handIdSet.has(id));
+  const order = placementOrder.filter((id) => selectedCardIds.includes(id) && handIdSet.has(id));
+  const isReady = buttonsVisible && selectedCardIds.length === count && order.length === count;
+
+  const reorder = (next: ObjectId[]) => {
+    // The callback may outlive the selected occurrences it was rendered with.
+    const state = useGameStore.getState().gameState;
+    const currentSelection = useUiStore.getState().selectedCardIds;
+    if (!isReorderOf(currentSelection, next)) return;
+    if (!next.every((id) => state?.players[playerId]?.hand.includes(id)
+      && state.objects[id]?.incarnation === objects[id]?.incarnation)) return;
+    setPlacementOrder(next);
+  };
 
   const handleConfirm = () => {
-    onChoose(selectedCardIds.join(","));
+    onChoose(order.join(","));
   };
 
   return (
@@ -3501,7 +3571,7 @@ function MulliganBottomCardsPrompt({
       }
       footer={
         <motion.div
-          className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          className="mulligan-bottom-footer flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.12, duration: 0.22 }}
@@ -3538,13 +3608,14 @@ function MulliganBottomCardsPrompt({
         <div className="w-full overflow-x-auto">
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
+              const position = order.indexOf(obj.id) + 1;
               const isSelected = selectedCardIds.includes(obj.id);
               return (
                 <motion.button
                   key={occurrence(obj)}
                   onClick={() => cycleSelectedCard(obj.id, count)}
                   disabled={!buttonsVisible}
-                  className={`flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
+                  className={`relative flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
                     isSelected
                       ? "z-40 ring-2 ring-cyan-300 shadow-[0_0_0_1px_rgba(103,232,249,0.55)] opacity-75"
                       : "hover:shadow-[0_0_24px_rgba(56,189,248,0.22)]"
@@ -3568,14 +3639,20 @@ function MulliganBottomCardsPrompt({
                     ownerPrinting={obj.printing}
                     ownerPrintedRef={obj.printed_ref}
                     size="normal"
-                    className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                    className="mulligan-card mulligan-card-bottom h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                   />
+                  {position > 0 && (
+                    <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-sky-700 px-2 py-0.5 text-xs font-bold text-white">
+                      {position}
+                    </span>
+                  )}
                 </motion.button>
               );
             })}
           </div>
         </div>
       </div>
+      <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
   );
 }
@@ -3859,7 +3936,7 @@ export function GameOverScreen({
       {isVictory && <VictoryParticles />}
 
       <motion.h2
-        className="relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
+        className="game-over-title relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
         style={{ color: titleColor, textShadow }}
         initial={{ scale: 0.5, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -3877,7 +3954,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
+            className="game-over-summary relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4 }}
@@ -3919,7 +3996,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
+            className="game-over-actions relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}
@@ -4641,6 +4718,10 @@ function formatUnlessCost(
         count?: number;
         /** Un-card `SayPhrase` cost: the phrase the payer says. */
         phrase?: string;
+        /** CR 702.24a: how many times it must be said (Toy Boat: one per age counter). */
+        repetitions?: number;
+        /** Delivery pace; a `Quickly` pace carries the engine's window. */
+        pace?: PhrasePace;
       },
   t: TFunction<"game">,
 ): string {
@@ -4676,8 +4757,13 @@ function formatUnlessCost(
       return formatBlightCost(cost.count) ?? t("gamePage.cost.generic");
     // Legacy `UnlessCost` JSON (pre-2026-05-09 fold) — preserved for
     // saved-game compat.
-    case "SayPhrase":
-      return t("unActions.sayPhrase.say", { phrase: cost.phrase ?? "" });
+    case "SayPhrase": {
+      const times = cost.repetitions ?? 1;
+      const phrase = cost.phrase ?? "";
+      return times > 1
+        ? t("unActions.sayPhrase.sayTimes", { phrase, count: times })
+        : t("unActions.sayPhrase.say", { phrase });
+    }
     case "Fixed":
       return cost.cost ? formatManaCost(cost.cost) : "0";
     case "DiscardCard":
@@ -4709,10 +4795,311 @@ function formatUnlessCost(
   }
 }
 
-/** The say-it prompt for a `SayPhrase` unless-cost. Answering "pay" says the phrase. */
-function SayPhrasePanel({ phrase, effect }: { phrase: string; effect?: string }) {
+/** The authority did not apply the submission: its bytes never left this
+ *  host, or the authority refused it. Anything else may have been applied. */
+function isDefinitivePaymentRefusal(err: unknown): boolean {
+  return (
+    err instanceof AdapterError &&
+    (err.code === AdapterErrorCode.ACTION_NOT_SENT || err.code === AdapterErrorCode.ACTION_REJECTED)
+  );
+}
+
+/** How often a closed spoken-payment window is re-reported while the engine,
+ *  judging on its own clock, has not yet lapsed it. */
+const SAY_PHRASE_EXPIRY_RETRY_MS = 250;
+
+/**
+ * The say-it prompt for a `SayPhrase` unless-cost. Answering "pay" says the
+ * phrase. Toy Boat's cumulative upkeep asks for the phrase once per age counter
+ * *quickly*: the engine publishes both the repetition count (CR 702.24a) and the
+ * pace window, and this panel's only job is to collect that many clicks and time
+ * them. A lapsed window is reported as declining the payment (CR 118.12a), so the
+ * engine -- not the client -- produces the sacrifice.
+ */
+function SayPhrasePanel({
+  phrase,
+  repetitions,
+  quickWindowMs,
+  sayPayment,
+  effect,
+}: {
+  phrase: string;
+  /** Sayings the engine still owes an answer for (one click each). */
+  repetitions: number;
+  /** Present for a "quickly" payment: each click must land inside the window. */
+  quickWindowMs?: number;
+  /** The engine-owned instance of this payment, when it is a timed one. */
+  sayPayment?: SayPhrasePayment | null;
+  effect?: string;
+}) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  // The ENGINE owns this payment. `sayPayment` is the instance it minted for
+  // this prompt: how many sayings it has actually accepted and the host instant
+  // by which the next one must arrive. Each click is a host-stamped observation
+  // (`SayPhrase`) that the engine validates against that deadline, so a pause is
+  // judged by the engine and this panel only renders the result.
+  const said = sayPayment?.said ?? 0;
+  const total = Math.max(1, sayPayment?.owed ?? repetitions);
+  const required = total;
+  const paymentId = sayPayment?.id ?? 0;
+  // Continue the host sequence the engine already accepted. A client that
+  // reconnects mid-payment must not replay a sequence number: the engine rejects
+  // it as a duplicate (`SayPhrasePayment::observe`).
+  const seq = useRef(sayPayment?.last_seq ?? 0);
+  // The host instant of this payment's most recent click. It is what the
+  // engine validates, so the window is armed from it rather than from an
+  // acknowledgement (a slow round trip must not shorten the player's window).
+  const lastSaidAt = useRef<number | null>(null);
+  // Sayings submitted by this panel that the engine has not accepted yet,
+  // keyed by the host sequence they carry. A definite no-send retracts exactly
+  // the attempt it settled, and the engine's accepted count below is the
+  // authority for progress.
+  const [inFlight, setInFlight] = useState<Map<number, number>>(() => new Map());
+  const inFlightRef = useRef(inFlight);
+  inFlightRef.current = inFlight;
+  const paymentIdRef = useRef(paymentId);
+  paymentIdRef.current = paymentId;
+  // A phrase paid at the payer's own pace has no host stamps: its clicks are
+  // counted locally until the engine's prompt closes.
+  const [quietReported, setQuietReported] = useState(said);
+  // Identifies the latest untimed click. An untimed payment has no engine
+  // instance to fence by, so a completion only reconciles the count while its
+  // click is still the latest one this panel made for the current payment.
+  const quietAttempt = useRef(0);
+  const reported =
+    quickWindowMs === undefined ? quietReported : said + inFlight.size;
+  // Increment this to force the timer effect to re-evaluate when local click
+  // state changes (lastSaidAt/current inFlight). The effect is the single
+  // authority for starting/stopping the timer; say() only updates refs.
+  const [timerTrigger, setTimerTrigger] = useState(0);
+
+  // A fresh engine instance is a fresh payment; local progress restarts from
+  // it.
+  useEffect(() => {
+    seq.current = sayPayment?.last_seq ?? 0;
+    lastSaidAt.current = null;
+    setInFlight(new Map());
+    setQuietReported(said);
+    quietAttempt.current += 1;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paymentId]);
+
+  useEffect(() => {
+    if (quickWindowMs === undefined) {
+      setQuietReported((current) => Math.max(current, said));
+    }
+  }, [quickWindowMs, said]);
+
+  // Drop attempts the engine has accepted. Until this runs, the local suffix
+  // keeps a rapid click from over-reporting past the payment's requirement.
+  // `last_seq` is the published sequence authority; `said` covers a state that
+  // predates it (or a stand-in engine that only publishes the count), where
+  // the accepted attempts are exactly the first `said` sequences.
+  const lastAcceptedSeq = Math.max(sayPayment?.last_seq ?? 0, said);
+  useEffect(() => {
+    setInFlight((current) => {
+      let next: Map<number, number> | null = null;
+      for (const attemptSeq of current.keys()) {
+        if (attemptSeq > lastAcceptedSeq) continue;
+        next ??= new Map(current);
+        next.delete(attemptSeq);
+      }
+      return next ?? current;
+    });
+  }, [lastAcceptedSeq]);
+
+  // Toy Boat's digital timing policy measures the pace: the window times the pause
+  // *between* sayings, so it only starts once a saying has been made: a single
+  // required saying has no pause to measure and must never expire before it is
+  // made. It is armed from the host instant of the player's own click, so only
+  // an actual pause can lapse it, and a saying still awaiting an
+  // acknowledgement holds it (the engine already has that answer). A payment
+  // restored after a reload or reconnect has no click from this panel, so it is
+  // armed from the deadline the engine retained (same epoch-millisecond domain).
+  //
+  // A closed window is reported as an EXPIRY, never as a saying: the engine
+  // lapses the payment only once its clock is past the deadline, and an expiry
+  // never counts toward the payment. The report is sent strictly after the
+  // deadline and repeated until the engine closes the prompt, because the
+  // engine judges it on its own (possibly server) clock.
+  const retainedDeadline = sayPayment?.deadline_ms;
+  // Track the current deadline in a ref. The timer callback reads this ref
+  // directly so it always uses the latest deadline without needing to be
+  // restarted on every local saying.
+  const deadlineRef = useRef<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+      deadlineRef.current = null;
+    };
+  }, []);
+
+  // Compute the current deadline based on latest click or retained deadline.
+  const computeDeadline = (): number | null => {
+    const hasLocalClick = lastSaidAt.current !== null;
+    const hasRestoredDeadline = said > 0 && retainedDeadline !== undefined && retainedDeadline !== null;
+    if (quickWindowMs === undefined || (!hasLocalClick && !hasRestoredDeadline)) return null;
+    return lastSaidAt.current !== null ? lastSaidAt.current + quickWindowMs : retainedDeadline!;
+  };
+
+  // Start the expiry timer. The callback reads deadlineRef.current so it
+  // automatically uses the latest deadline (updated by `say` on each click
+  // or by this effect on engine acknowledgement).
+  const startTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const check = () => {
+      if (!mountedRef.current) return;
+      if (paymentIdRef.current !== paymentId) return;
+      const deadline = deadlineRef.current;
+      if (deadline === null) return;
+      const now = sayPhraseHostClockMs();
+      if (now <= deadline) {
+        timerRef.current = setTimeout(check, deadline - now + 1);
+        return;
+      }
+      void dispatch({
+        type: "SayPhrase",
+        data: { payment: paymentId, seq: 0, at_ms: now, report: "Expiry" },
+      }).catch(() => {});
+      if (!mountedRef.current || paymentIdRef.current !== paymentId) return;
+      timerRef.current = setTimeout(check, SAY_PHRASE_EXPIRY_RETRY_MS);
+    };
+    const deadline = deadlineRef.current;
+    if (deadline !== null) {
+      timerRef.current = setTimeout(check, Math.max(0, deadline - sayPhraseHostClockMs() + 1));
+    }
+  };
+
+  // Effect: compute deadline and start/stop timer when engine acknowledges a saying
+  // (said changes), payment/retained deadline changes, or local click state changes
+  // (timerTrigger). The effect is the single authority for the timer; say() and
+  // the rejection handler only update refs and increment timerTrigger.
+  //
+  // The timer only arms AFTER the first saying (said > 0 or a local click).
+  // A fresh prompt with said = 0 has no pause to measure; the window starts
+  // on the first click. A restored payment (said > 0) arms from the engine's
+  // retained deadline_ms.
+  //
+  // The digital window measures the gap BETWEEN sayings. A payment requiring
+  // only one saying (required === 1) has no gap to measure and must never
+  // expire before that saying is made. Once said >= required the payment is
+  // complete and no timer runs.
+  useEffect(() => {
+    // Toy Boat's reminder text forbids pausing between sayings, and the window's
+    // length is this client's digital timing policy. With one saying owed there
+    // is no gap to time, so the expiry report is never scheduled. The engine
+    // judges every report against its own deadline.
+    const hasGapToMeasure = required > 1 && (said > 0 || lastSaidAt.current !== null);
+    const isComplete = said >= required;
+
+    if (!hasGapToMeasure || isComplete) {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+      deadlineRef.current = null;
+      return;
+    }
+
+    const deadline = computeDeadline();
+    if (deadline === null) {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+      deadlineRef.current = null;
+      return;
+    }
+    deadlineRef.current = deadline;
+    startTimer();
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dispatch, paymentId, quickWindowMs, retainedDeadline, said, required, timerTrigger]);
+
+  const submitSaying = (at: number, retriesLeft: number) => {
+    seq.current += 1;
+    const attemptSeq = seq.current;
+    const attemptPayment = paymentId;
+    const nextInFlight = new Map(inFlightRef.current);
+    nextInFlight.set(attemptSeq, at);
+    inFlightRef.current = nextInFlight;
+    setInFlight(nextInFlight);
+    void dispatch({
+      type: "SayPhrase",
+      data: { payment: attemptPayment, seq: attemptSeq, at_ms: at, report: "Saying" },
+    }).catch((err) => {
+      // Fence the settlement by the payment and sequence that issued it: a
+      // rejection from an older payment must never decrement a replacement's
+      // count, and a stale attempt must not retract a newer one.
+      if (paymentIdRef.current !== attemptPayment) return;
+      const updatedInFlight = new Map(inFlightRef.current);
+      updatedInFlight.delete(attemptSeq);
+      inFlightRef.current = updatedInFlight;
+      setInFlight(updatedInFlight);
+      const remainingCount = updatedInFlight.size;
+
+      if (err instanceof AdapterError && err.code === AdapterErrorCode.ACTION_NOT_SENT && retriesLeft > 0) {
+        // Definite no-send: the bytes never left this host. Retry the SAME
+        // spoken instant as a fresh sequence. The engine requires a newer
+        // sequence, and an observation that never arrived cannot consume one
+        // of the sayings.
+        submitSaying(at, retriesLeft - 1);
+        return;
+      }
+
+      if (isDefinitivePaymentRefusal(err) || retriesLeft === 0) {
+        if (remainingCount === 0) {
+          lastSaidAt.current = null;
+        } else {
+          lastSaidAt.current = Math.max(...updatedInFlight.values());
+        }
+        // Notify the timer effect to re-evaluate.
+        setTimerTrigger((t) => t + 1);
+      }
+    });
+  };
+
+  const say = () => {
+    // One click is one saying, and the engine accepts no more than the payment
+    // requires (a rapid double click must not over-report).
+    if (reported >= total) return;
+    if (quickWindowMs === undefined) {
+      quietAttempt.current += 1;
+      const attempt = quietAttempt.current;
+      setQuietReported((current) => current + 1);
+      void dispatch({ type: "PayUnlessCost", data: { pay: true } }).catch((err) => {
+        // A later click or a fresh payment owns the count now.
+        if (quietAttempt.current !== attempt) return;
+        // The payment was definitely not made — the bytes never left, or the
+        // authority refused it (e.g. while a takeback vote was pending) — so
+        // the prompt may still be current: reopen the saying. A rejection in
+        // doubt leaves the count, since the engine may have taken the saying.
+        if (isDefinitivePaymentRefusal(err)) {
+          setQuietReported((current) => Math.max(said, current - 1));
+        }
+      });
+      return;
+    }
+    const at = sayPhraseHostClockMs();
+    lastSaidAt.current = at;
+    // Update the deadline ref. The timer effect will pick up the new deadline
+    // and (re)start the timer.
+    deadlineRef.current = at + quickWindowMs;
+    // Notify the timer effect that local click state changed.
+    setTimerTrigger((t) => t + 1);
+    submitSaying(at, 2);
+  };
 
   return (
     <AnimatePresence>
@@ -4730,20 +5117,26 @@ function SayPhrasePanel({ phrase, effect }: { phrase: string; effect?: string })
           {effect && (
             <p className="mb-2 text-center text-xs text-gray-400">{effect}</p>
           )}
+          {quickWindowMs !== undefined && required > 1 && (
+            <p className="mb-2 text-center text-xs font-semibold text-fuchsia-200">
+              {t("unActions.sayPhrase.quickly")}
+            </p>
+          )}
           <div className="flex flex-col items-center gap-3">
-            <motion.button
+            {/* The text box that says the phrase: one click per repetition. */}
+            <button
               type="button"
-              onClick={() =>
-                dispatch({ type: "PayUnlessCost", data: { pay: true } })
-              }
-              className={gameButtonClass({ tone: "emerald", size: "md" })}
-              animate={{ rotate: [0, -2, 2, -2, 0], scale: [1, 1.03, 1] }}
-              transition={{ duration: 1.2, repeat: Infinity }}
-              whileTap={{ scale: 0.92, rotate: 6 }}
+              onClick={say}
+              aria-label={t("unActions.sayPhrase.say", { phrase })}
+              className="w-full rounded-lg border-2 border-fuchsia-300/40 bg-gray-950 px-4 py-3 text-center font-mono text-lg font-semibold text-fuchsia-100 shadow-inner transition hover:border-fuchsia-300/70 active:scale-[0.98]"
             >
-              <span aria-hidden className="mr-2">{"\u{1F64F}"}</span>
-              {t("unActions.sayPhrase.say", { phrase })}
-            </motion.button>
+              {phrase}
+            </button>
+            {required > 1 && (
+              <p className="text-center text-xs text-gray-400">
+                {t("unActions.sayPhrase.progress", { said, required })}
+              </p>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -4801,6 +5194,7 @@ function UnlessPaymentPanel() {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const sayPayment = useGameStore((s) => s.gameState?.say_payment ?? null);
   // CR 118.12a: the engine names the object the payment decides (each revealed
   // card of a Sword-Point Diplomacy loop), so the payer knows what they protect.
   const affectedObjectId =
@@ -4819,7 +5213,18 @@ function UnlessPaymentPanel() {
   // Un-card say-it payment (Rod of Spanking's "unless that player says ..."):
   // the "payment" is a spoken phrase, so it gets its own button and gag.
   if (waitingFor.data.cost.type === "SayPhrase") {
-    return <SayPhrasePanel phrase={waitingFor.data.cost.phrase} effect={effect} />;
+    const sayCost = waitingFor.data.cost;
+    return (
+      <SayPhrasePanel
+        phrase={sayCost.phrase}
+        repetitions={sayCost.repetitions ?? 1}
+        quickWindowMs={
+          sayCost.pace?.type === "Quickly" ? sayCost.pace.max_gap_ms : undefined
+        }
+        sayPayment={sayPayment}
+        effect={effect}
+      />
+    );
   }
 
   const costDisplay = drawCost

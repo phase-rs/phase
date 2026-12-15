@@ -36,7 +36,7 @@ fn tap_land_action(state: &GameState, object_id: ObjectId) -> GameAction {
     super::mana_sources::activatable_mana_actions_for_player(state, player)
         .into_iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == object_id)
         })
         .expect("land must expose a semantic mana action")
@@ -7234,7 +7234,7 @@ fn multi_mana_land_exposes_one_semantic_action_per_option() {
         super::mana_sources::activatable_mana_actions_for_player(&state, PlayerId(0))
             .into_iter()
             .filter(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
         if selection.source.object_id == dual_id)
             })
             .collect();
@@ -10137,7 +10137,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
         .expect("Holdout Settlement should expose legal mana actions");
     assert!(holdout_actions.iter().any(|action| matches!(
         action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
             if selection.source.object_id == holdout && selection.ability_index == Some(0)
     )));
     let green_action = holdout_actions
@@ -10145,7 +10145,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == holdout
                         && selection.ability_index == Some(1)
                         && selection.mana_type == ManaType::Green
@@ -14020,7 +14020,9 @@ fn a_finished_match_retires_the_payment_before_the_transition() {
     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
         wire_version: 1,
         owner: P0,
-        root: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), P0)),
+        root: crate::types::game_state::PaymentTransactionRoot::Resolution(Box::new(
+            ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), P0),
+        )),
         transcript: Vec::new(),
         base_waiting_for: WaitingFor::Priority { player: P0 },
         resolving_trigger_context: None,

@@ -2619,6 +2619,7 @@ mod tests {
                     production_override: ProductionOverride::SingleColor(ManaType::Red),
                 }],
             },
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
         };
         let mut log = ReplayLog::new(two_player_header(5));
         log.push_action(PlayerId(0), action.clone());
@@ -2649,7 +2650,7 @@ mod tests {
         }))
         .expect("pre-output replay actions should deserialize");
 
-        let GameAction::TapLandForMana { selection } = action else {
+        let GameAction::TapLandForMana { selection, .. } = action else {
             panic!("legacy action must retain its TapLandForMana shape");
         };
         assert_eq!(

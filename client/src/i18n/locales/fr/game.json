@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordre de placement",
+    "top": "La position 1 se retrouve au-dessus de la bibliothèque.",
+    "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
+    "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",
@@ -697,6 +703,11 @@
     "signatureSpell": "Sort signature",
     "signatureSpellTitle": "Sort signature : {{name}}",
     "signatureSpellTitleTax": "Sort signature : {{name}} (Taxe : +{{tax}})",
+    "releaseToCast": "Relâchez pour lancer",
+    "cannotCastNow": "Impossible à lancer pour le moment",
+    "dragUpToCast": "Faites glisser vers le haut pour lancer",
+    "withCommanderTax": "avec la taxe de commandant",
+    "withCommandTax": "avec la taxe de commandement",
     "castSignatureSpell": "Lancer {{name}} — double-cliquez ou glissez pour jouer",
     "castSignatureSpellTax": "Lancer {{name}} (Taxe : +{{tax}}) — double-cliquez ou glissez pour jouer",
     "tax": "Taxe : +{{tax}}",
@@ -1569,7 +1580,7 @@
     "dig": {
       "titleReorder": "Réordonner les cartes",
       "title": "Choisir des cartes",
-      "subtitleReorder": "Sélectionnez les {{count}} cartes du dessus vers le dessous",
+      "subtitleReorder": "Réorganisez les cartes du dessus vers le dessous",
       "subtitleExact_one": "Sélectionnez {{count}} carte à placer {{destination}}",
       "subtitleExact_other": "Sélectionnez {{count}} cartes à placer {{destination}}",
       "subtitleUpTo_one": "Sélectionnez jusqu'à {{count}} carte à placer {{destination}}",
@@ -2515,6 +2526,7 @@
     "searchPlaceholder": "Rechercher par nom...",
     "noCardsFound": "Aucune carte trouvée",
     "buttonSubtitle": "Sélectionnez une option",
+    "delegatedSubtitle": "Choisissez pour {{player}}.",
     "numberSubtitle": "Entrez un nombre entier supérieur ou égal à {{min}}",
     "filterPlaceholder": "Filtrer les options...",
     "noOptionsMatch": "Aucune option ne correspond"
@@ -2676,9 +2688,7 @@
     "appliedEarlier": "Appliqué avant",
     "appliedLater": "Appliqué après",
     "composesNote": "Chaque effet s'applique — l'ordre change leur combinaison.",
-    "moveUpNamed": "Déplacer {{name}} plus tôt",
-    "moveDownNamed": "Déplacer {{name}} plus tard",
-    "dragHandleNamed": "Faites glisser {{name}} pour réordonner",
+    "dragHandleAtPosition": "Faites glisser {{card}} en position {{position}} pour réordonner",
     "positionAnnounce": "Position {{position}} sur {{total}}"
   },
   "retargetChoice": {
@@ -2732,8 +2742,6 @@
     "confirmOrder": "Confirmer l'ordre",
     "resolvesLast": "Se résout en dernier (bas de la pile)",
     "resolvesFirst": "Se résout en premier (haut de la pile)",
-    "moveUp": "Monter",
-    "moveDown": "Descendre",
     "triggerFallback": "Déclencheur {{number}}"
   },
   "costReductionOrder": {
@@ -2751,8 +2759,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmer l'ordre",
     "cancel": "Annuler",
-    "moveUp": "Monter",
-    "moveDown": "Descendre",
     "reductionFallback": "Réduction {{number}}",
     "floor": "Ne peut pas réduire le coût en dessous de {{count}} mana"
   },
@@ -3181,7 +3187,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Dites « {{phrase}} »",
+      "sayTimes": "Dites « {{phrase}} » {{count}} fois",
+      "progress": "{{said}} sur {{required}} dites",
+      "quickly": "Sans pause ni hésitation : chaque clic doit arriver dans la seconde !",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

@@ -609,7 +609,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
     const companion: CompanionInfo = { card: { card: { name: "Alpha", scryfall_oracle_id: ORACLE }, count: 1 },
       used: false, printing: printingA };
     const props = { canActivate: false, theme: ZONE_THEME.companion, rotation: 0, arcOffset: 0,
-      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1 };
+      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1, slimBar: false, expanded: false };
     const surface = render(<CompanionFanCard companion={companion} {...props} />);
     await toggleCycle(env, surface.container);
     // Owner admission needs the printing AND the face's Oracle id; the hook never
@@ -1132,6 +1132,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/hud/BattlefieldPeekPopover.tsx": 1, "components/hud/IncomingAttackersPopover.tsx": 1,
       "components/hud/DialogAttachmentCard.tsx": 1, "components/zone/ZoneViewer.tsx": 1,
       "components/modal/CardChoiceModal.tsx": 22, "components/modal/cardChoice/libraryModals.tsx": 7,
+      "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/SeparatePilesModal.tsx": 2, "components/chrome/DebugLibraryViewer.tsx": 1,
       "components/modal/ReplacementDecisionOrderModal.tsx": 1, "pages/GamePage.tsx": 2,
@@ -1142,6 +1143,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       "components/zone/GraveyardPile.tsx": 1, "components/zone/LibraryPile.tsx": 1,
       "components/zone/ZoneViewer.tsx": 1, "components/modal/CardChoiceModal.tsx": 20,
       "components/modal/cardChoice/libraryModals.tsx": 7,
+      "components/modal/reorder/PlacementOrderStrip.tsx": 1,
       "components/modal/cardChoice/SelectableCardGrid.tsx": 1, "components/modal/RetargetChoiceModal.tsx": 1,
       "components/modal/ReplacementDecisionOrderModal.tsx": 1,
     };
@@ -1270,10 +1272,10 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     expect(draftCarriers).toEqual(expectedDraftCarriers);
     expect(Object.values(objectHooks).reduce((sum, count) => sum + count, 0)).toBe(18);
     expect(images).toEqual(expectedImages);
-    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(49);
+    expect(Object.values(images).reduce((sum, count) => sum + count, 0)).toBe(50);
     expect(helpers).toEqual(expectedHelpers);
-    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(39);
-    expect(Object.keys(helpers)).toHaveLength(12);
+    expect(Object.values(helpers).reduce((sum, count) => sum + count, 0)).toBe(40);
+    expect(Object.keys(helpers)).toHaveLength(13);
     expect(exclusions).toEqual({ "components/modal/BoosterPackModal.tsx": 1, "pages/GamePage.tsx": 1 });
     expect(intermediates).toEqual({ HandCard: 1, ZoneFanCard: 2, DrawerCard: 1, CardTextboxPreview: 4 });
   }, V15_CENSUS_TIMEOUT_MS);

@@ -886,14 +886,79 @@ fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
         runner.state().waiting_for
     );
 
-    // The predecessor's payload: the same parked prompt, its `max` the bare reserve.
-    let mut predecessor = serde_json::to_value(runner.state()).expect("the prompt serializes");
-    let prompt = &mut predecessor["waiting_for"]["data"];
-    assert_eq!(
-        prompt["max"], 4,
-        "reach guard: the key being rewritten is the maximum"
-    );
+    use engine::types::game_state::PersistedGameState;
+    for save in [
+        serde_json::to_value(runner.state()).unwrap(),
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap(),
+    ] {
+        check_predecessor_energy_save(save, ogre);
+    }
+}
+
+fn check_predecessor_energy_save(mut predecessor: serde_json::Value, ogre: ObjectId) {
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreError};
+    use engine::types::resolved_commands::{
+        ResolvedRulesJournalError::{CommandOrdinalOverflow, SettlementNodeOrdinalOverflow},
+        RESTORE_ORDINAL_RESERVE,
+    };
+    let bare = predecessor.get("state").is_none();
+    let at = |save: &serde_json::Value, allocator: &str, ordinal: u64| {
+        let mut save = save.clone();
+        let state = if bare { &mut save } else { &mut save["state"] };
+        state["resolved_rules_journal"][allocator] = ordinal.into();
+        save
+    };
+    let unchanged = predecessor.clone();
+    let state = if bare {
+        &mut predecessor
+    } else {
+        &mut predecessor["state"]
+    };
+    let prompt = &mut state["waiting_for"]["data"];
+    assert_eq!(prompt["max"], 4, "the live maximum is already payable");
     prompt["max"] = serde_json::json!(12);
+    for (allocator, ordinal, error) in [
+        ("next_command_ordinal", u64::MAX, CommandOrdinalOverflow),
+        ("next_command_ordinal", u64::MAX - 1, CommandOrdinalOverflow),
+        (
+            "next_settlement_node_ordinal",
+            u64::MAX,
+            SettlementNodeOrdinalOverflow,
+        ),
+    ] {
+        let expected = PersistedRestoreError::ExhaustedRulesJournal(error);
+        let clean =
+            serde_json::from_value::<PersistedGameState>(at(&unchanged, allocator, ordinal))
+                .expect("an unchanged prompt decodes without spending ordinals");
+        assert_eq!(clean.into_game_state().err(), Some(expected.clone()));
+        let dirty = at(&predecessor, allocator, ordinal);
+        if bare {
+            let error = serde_json::from_value::<GameState>(dirty.clone()).unwrap_err();
+            assert!(error.to_string().contains(&expected.to_string()), "{error}");
+        }
+        let error = serde_json::from_value::<PersistedGameState>(dirty).unwrap_err();
+        assert!(error.to_string().contains(&expected.to_string()), "{error}");
+    }
+    let limit = u64::MAX - RESTORE_ORDINAL_RESERVE;
+    let repaired = serde_json::from_value::<PersistedGameState>(at(
+        &predecessor,
+        "next_command_ordinal",
+        limit,
+    ))
+    .expect("one repair can spend the last admitted reserve");
+    assert_eq!(
+        repaired.into_game_state().err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            CommandOrdinalOverflow
+        ))
+    );
+    if bare {
+        let decoded: GameState = serde_json::from_value(predecessor.clone()).unwrap();
+        assert!(matches!(
+            decoded.waiting_for,
+            WaitingFor::PayAmountChoice { max: 4, .. }
+        ));
+    }
 
     let mut restored = restore_runner(predecessor);
     assert!(
@@ -939,6 +1004,10 @@ fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
         .act(GameAction::SubmitPayAmount { amount: 4 })
         .expect("the restored maximum is payable");
     assert_eq!(restored.state().players[P0.0 as usize].energy, 8);
+    assert_eq!(
+        restored.state().players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX
+    );
     assert_eq!(
         restored.state().objects[&ogre].damage_marked,
         4,
@@ -8965,6 +9034,26 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
     schema.insert(
         "deliverable_capacity".into(),
         serde_json::json!(ShortcutDecisionSchema::default().deliverable_capacity),
+    );
+
+    // Retiring a negotiation needs no journal ordinals, even on transport decode.
+    let mut exhausted = predecessor.clone();
+    exhausted["resolved_rules_journal"]["next_command_ordinal"] = u64::MAX.into();
+    let decoded: GameState = serde_json::from_value(exhausted.clone()).unwrap();
+    assert_eq!(decoded.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(
+        serde_json::to_value(&decoded.resolved_rules_journal).unwrap(),
+        exhausted["resolved_rules_journal"]
+    );
+    let persisted: engine::types::game_state::PersistedGameState =
+        serde_json::from_value(exhausted).unwrap();
+    assert_eq!(
+        persisted.into_game_state().err(),
+        Some(
+            engine::types::game_state::PersistedRestoreError::ExhaustedRulesJournal(
+                engine::types::resolved_commands::ResolvedRulesJournalError::CommandOrdinalOverflow,
+            )
+        )
     );
 
     // Checked restore retires an unprovable predecessor offer to Priority.

@@ -3628,8 +3628,11 @@ fn damage_instruction_schedule(
     ctx: &DamageContext,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
-        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id)
-    {
+        && replacement::damage_may_have_unpreventable_rider(
+            state,
+            ctx.source_id,
+            ctx.source_incarnation,
+        ) {
         DamagePauseObservers::All
     } else {
         DamagePauseObservers::None
@@ -4162,7 +4165,7 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> Option<DamageD
     });
     let (source, incarnation, owner) = identity?;
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
-        || !replacement::damage_may_have_unpreventable_rider(state, source)
+        || !replacement::damage_may_have_unpreventable_rider(state, source, Some(incarnation))
     {
         return None;
     }
@@ -4501,6 +4504,14 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         .parked_damage_batch
         .as_ref()
         .and_then(|parked| parked.awaited_context.clone());
+    // CR 700.1 + CR 615.5: the answer joins riders selected by earlier
+    // portions, including riders from previous replacement-order answers.
+    let held = batch
+        .context
+        .parked_damage_batch
+        .as_deref_mut()
+        .map(|parked| std::mem::take(&mut parked.held))
+        .unwrap_or_default();
     // CR 608.2f + CR 700.1: the answer re-scans its portion under the guards its batch read
     // (`replacement::continue_replacement` reads them off the parked record only when no ledger
     // is open, so this one carries them).
@@ -4517,7 +4528,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         },
     };
     state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
-        held_riders: Some(Vec::new()),
+        held_riders: Some(held),
         split_portions: Some(Vec::new()),
         unpreventable_combat_riders: None,
         damage_instruction_result,
@@ -4547,7 +4558,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
                 .context
                 .parked_damage_batch
                 .get_or_insert_with(Default::default);
-            parked.held.extend(held);
+            parked.held = held;
             if !split.is_empty() {
                 parked.schedule.split = DamageBatchSplit::Split;
             }
@@ -4994,7 +5005,11 @@ pub(super) fn prepare_joined_damage_run(
         return None;
     }
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
-    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id) {
+    if !replacement::damage_may_have_unpreventable_rider(
+        state,
+        source.source_id,
+        source.source_incarnation,
+    ) {
         return None;
     }
 

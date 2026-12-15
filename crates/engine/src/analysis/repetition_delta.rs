@@ -135,6 +135,22 @@ pub enum PositionRead {
     Unread,
 }
 
+/// Member types the strict `CombatState` comparison actually reads, in first-use
+/// order: every compared field's leaf types except the transient pre-payment
+/// board, which both `PartialEq` and `Debug` skip. Shared by both censuses so
+/// the two classifications cannot disagree about the comparison surface.
+const COMBAT_STATE_THROUGH: &[&str] = &[
+    "AttackerInfo",
+    "ObjectId",
+    "ObjectIncarnationRef",
+    "AttackedPermanentKinds",
+    "PlayerId",
+    "GameEvent",
+    "BlockHistoryPair",
+    "RemovedAttackerDefender",
+    "DamageAssignment",
+];
+
 /// Every hand-written `Debug` impl in `crates/engine/src` and `crates/phase-ast/src`: its class,
 /// and what its rendering omits with what the comparator does about each.
 pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
@@ -195,6 +211,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Unread,
         "renders a constant; a pre-cast Shorten verdict memo, derived from its position",
     ),
+    (
+        "CombatState",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "renders the compared member types; skips pre_payment_board like PartialEq",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
@@ -213,8 +234,8 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     (
         "CombatState",
-        PositionRead::Fieldwise,
-        "skips the damage-step working state",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "skips the damage-step working state and the transient pre_payment_board",
     ),
     (
         "LifeTotalReading",
@@ -550,6 +571,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         rng_seed,
         rng,
         combat,
+        // Rewind history, not board position (likewise omitted from `PartialEq for GameState`).
+        block_declaration_backup: _,
         waiting_for,
         game_end,
         next_resolve_all_consent_epoch,
@@ -808,6 +831,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_die_roll_instruction,
         may_trigger_auto_choices,
         un_actions,
+        say_payment,
         replacement_auto_choices,
         replacement_auto_choice_tail,
         decision_templates,
@@ -1015,7 +1039,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_single_discard, pending_exile_from_top_until, pending_mass_library_order_choice,
         pending_scoped_library_search, pending_library_search_delivery,
         completed_hidden_search_audiences, pending_search_found_batch, pending_die_roll_instruction,
-        may_trigger_auto_choices, un_actions, replacement_auto_choices,
+        may_trigger_auto_choices, un_actions, say_payment, replacement_auto_choices,
         replacement_auto_choice_tail, decision_templates, priority_yields,
         pending_begin_game_abilities, resolving_begin_game_abilities, last_named_choice,
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
@@ -4044,6 +4068,7 @@ impl AdvanceOperands for TriggerSourceContext {
             kickers_paid: _,
             additional_cost_payment_count: _,
             additional_cost_payments: _,
+            gift_recipient: _,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
@@ -4245,6 +4270,8 @@ impl AdvanceOperands for SpellContext {
             announced_this_ability: _,
             linked_exile_reader,
             prior_player_choices: _,
+            table_quality_choice_seat: _,
+            table_quality_choice_team: _,
             object_player_assignment: _,
             pending_choice_member,
             trigger_bound_player: _,
@@ -4714,6 +4741,7 @@ impl AdvanceOperands for ReplacementDefinition {
             damage_target_filter: _,
             target_recipient_incarnation: _,
             combat_scope: _,
+            prevention_application_scope: _,
             draw_scope: _,
             die_ignore_rule: _,
             planeswalk_scope: _,
@@ -5307,6 +5335,9 @@ impl AdvanceOperands for WaitingFor {
             // CR 605.3b + CR 608.2d: a recipient prompt carries its paid mana ability as the
             // color prompt does; the rest of the prompt is compared whole.
             WaitingFor::NamedChoice {
+                purpose: _,
+                prior_quality_choices: _,
+                substituted_quality: _,
                 player: _,
                 choice_type: _,
                 options: _,
@@ -5592,7 +5623,7 @@ impl AdvanceOperands for WaitingFor {
 impl AdvanceOperands for GameAction {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            GameAction::TapLandForMana { selection } => selection.operands(f),
+            GameAction::TapLandForMana { selection, .. } => selection.operands(f),
             GameAction::ActivateManaSource { selection } => selection.operands(f),
             GameAction::UntapLandForMana { object_id } => object_id.operands(f),
             GameAction::SelectCards { cards } => cards.operands(f),
@@ -5683,6 +5714,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::RespondToSpliceOffer { .. }
             | GameAction::DecideOptionalEffectAndRemember { .. }
             | GameAction::PayUnlessCost { .. }
+            | GameAction::SayPhrase { .. }
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::ChooseActivationCostBranch { .. }
             | GameAction::PayCombatTax { .. }
@@ -16872,11 +16904,17 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 })
                 .expect("the engine authors the land's mana selection");
-            act(runner, GameAction::TapLandForMana { selection });
+            act(
+                runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
         }
         fn cast(runner: &mut GameRunner, object_id: ObjectId) {
             let card_id = runner.state().objects[&object_id].card_id;

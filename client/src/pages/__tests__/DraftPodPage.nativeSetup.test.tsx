@@ -7,7 +7,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate, type InitialEntr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { draftProcedureFixture } from "../../adapter/__tests__/draftProcedureFixture";
 import { Draft27IncompatibilityError } from "../../adapter/draft-compatibility";
-import i18n from "i18next";
+import i18n from "../../i18n";
 import { resources, SUPPORTED_LNGS } from "../../i18n/resources";
 
 /*
@@ -207,10 +207,17 @@ vi.mock("../../components/draft/SetSelector", () => ({
 }));
 
 import { DraftPodPage } from "../DraftPodPage";
-import { useDraftPodStore } from "../../stores/draftPodStore";
+import {
+  POD_SETUP_DISPLAY_NAME_ERROR,
+  POD_SETUP_ROOM_CODE_ERROR,
+  POD_SETUP_SELECT_SET_ERROR,
+  useDraftPodStore,
+  type NativeSetupEntry,
+} from "../../stores/draftPodStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import { getDraftStore, publishActiveNativeDraft, saveNativeDraftCapability } from "../../services/draftPersistence";
 
 const ENDPOINT = "ws://native.example:9374/ws";
@@ -283,7 +290,7 @@ function renderApp(entries: InitialEntry[]) {
 const settle = (ms = 60) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
 /** Admits `endpoint` and answers the navigation the admission names. */
-function admittedEntry(endpoint = ENDPOINT): { pathname: string; search: string; state: { nativeDraftSetup: number } } {
+function admittedEntry(endpoint = ENDPOINT): { pathname: string; search: string; state: { nativeDraftSetup: string } } {
   const admission = useDraftPodStore.getState().admitNativeDraftSetup(endpoint);
   if (admission.type !== "admitted") throw new Error(`refused ${endpoint}`);
   const route = new URL(admission.to, "http://page.test");
@@ -416,6 +423,64 @@ describe("DraftPodPage native setup route", () => {
       expect(await screen.findByText("Draft is full")).toBeInTheDocument();
       expect(native.state.instances).toHaveLength(2);
     });
+
+    it("shows a native create whose seat record cannot be saved", async () => {
+      renderApp(["/", admittedEntry()]);
+      await openHostForm();
+      mocks.failSave = true;
+
+      await createPod();
+      // Reach: the create was sent once, and its failing seat record write ran.
+      await waitFor(() => expect(native.state.instances[0]?.createCalls).toHaveLength(1));
+      await waitFor(() => expect(mocks.failSave).toBe(false));
+
+      expect(await screen.findByText(SAVE_TEXT)).toBeInTheDocument();
+      expect(screen.queryByText("podError.recoverySave")).toBeNull();
+      // Reach: the setup remounted on its choice screen.
+      expect(screen.getByRole("button", { name: /Host a Pod/ })).toBeInTheDocument();
+      expect(native.state.instances).toHaveLength(1);
+    });
+
+    const kindRadios = () => screen.getAllByRole("radio")
+      .filter((radio) => radio.getAttribute("name") === "draftKind")
+      .map((radio) => radio.closest("label")?.textContent);
+
+    it("offers no Commander Draft, which the P2P form still offers", async () => {
+      renderApp(["/", admittedEntry()]);
+      await openHostForm();
+      // Reach: native mode.
+      expect(screen.queryByRole("button", { name: "Cube" })).toBeNull();
+      expect(kindRadios()).toEqual(["Premier", "Traditional", "Sealed", "Winston"]);
+      cleanup();
+
+      renderApp(["/", "/draft-pod"]);
+      await openHostForm();
+      // Reach: P2P mode.
+      expect(screen.getByRole("button", { name: "Cube" })).toBeInTheDocument();
+      expect(kindRadios()).toEqual(["Premier", "Traditional", "Sealed", "Commander", "Winston"]);
+    });
+
+    it("admits a Commander kind the P2P form left as the native default, with its procedure cleared", async () => {
+      await act(async () => {
+        await useDraftPodStore.getState().enterKind("CommanderDraft");
+      });
+      // Reach: the P2P entry published Commander's procedure.
+      expect(useDraftPodStore.getState().config.kind).toBe("CommanderDraft");
+      expect(useDraftPodStore.getState().procedureCacheKey?.kind).toBe("CommanderDraft");
+
+      const entry = admittedEntry();
+      expect(useDraftPodStore.getState().config.kind).toBe("Premier");
+      expect(useDraftPodStore.getState().procedureCacheKey).toBeNull();
+      expect(useDraftPodStore.getState().postDraftPlay).toBeNull();
+
+      renderApp(["/", entry]);
+      await openHostForm();
+      expect(screen.getByRole("radio", { name: "Premier" })).toBeChecked();
+      expect(screen.queryByRole("radio", { name: "Commander" })).toBeNull();
+      await createPod();
+      await waitFor(() => expect(native.state.instances[0]?.createCalls).toHaveLength(1));
+      expect(lastCreate()).toMatchObject({ kind: "Premier" });
+    });
   });
 
   describe("an admitted setup's join form", () => {
@@ -433,6 +498,24 @@ describe("DraftPodPage native setup route", () => {
       expect(mocks.joinRoom).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", transport: "native", phase: "lobby" });
       expect(await screen.findByText(LOBBY_TEXT)).toBeInTheDocument();
+    });
+
+    it("shows a native join whose seat record cannot be saved", async () => {
+      useDraftPodStore.setState({ joinCode: "NAT123" });
+      renderApp(["/", admittedEntry()]);
+      await openJoinForm();
+      mocks.failSave = true;
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Join Pod" }));
+      // Reach: the join was sent once, and its failing seat record write ran.
+      await waitFor(() => expect(native.state.instances[0]?.joinCalls).toHaveLength(1));
+      await waitFor(() => expect(mocks.failSave).toBe(false));
+
+      expect(await screen.findByText(SAVE_TEXT)).toBeInTheDocument();
+      expect(screen.queryByText("podError.recoverySave")).toBeNull();
+      // Reach: the setup remounted on its choice screen.
+      expect(screen.getByRole("button", { name: /Join a Pod/ })).toBeInTheDocument();
+      expect(native.state.instances).toHaveLength(1);
     });
 
     // The real adapter never settles a join the server answers with
@@ -484,8 +567,9 @@ describe("DraftPodPage native setup route", () => {
     it.each(["no history state", "a token the store no longer holds"] as const)("is the P2P page with %s", async (entry) => {
       const first = admittedEntry("ws://a.example:9374/ws");
       const second = admittedEntry("ws://b.example:9374/ws");
-      // Reach: the store holds the second admission, one generation on.
-      expect(second.state.nativeDraftSetup).toBe(first.state.nativeDraftSetup + 1);
+      // Reach: the store holds the second admission's token, not the first's.
+      expect(useDraftPodStore.getState().nativeSetup?.token).toBe(second.state.nativeDraftSetup);
+      expect(second.state.nativeDraftSetup).not.toBe(first.state.nativeDraftSetup);
       renderApp(["/", entry === "no history state" ? "/draft-pod?entry=native" : first]);
       await openHostForm();
 
@@ -497,8 +581,8 @@ describe("DraftPodPage native setup route", () => {
 
     it("is the P2P page on plain /draft-pod carrying an admitted token", async () => {
       const admitted = admittedEntry();
-      // Reach: the store holds the admitted generation.
-      expect(useDraftPodStore.getState().nativeSetup?.generation).toBe(admitted.state.nativeDraftSetup);
+      // Reach: the store holds the admitted token.
+      expect(useDraftPodStore.getState().nativeSetup?.token).toBe(admitted.state.nativeDraftSetup);
       renderApp(["/", { pathname: "/draft-pod", state: admitted.state }]);
       await openHostForm();
 
@@ -507,6 +591,151 @@ describe("DraftPodPage native setup route", () => {
       await waitFor(() => expect(fetchDouble).toHaveBeenCalledWith("/draft-pools.json"));
       expect(native.state.instances).toHaveLength(0);
     });
+
+    it.each(["a number, as an earlier build named its setup", "an empty string", "the held token in another case"] as const)(
+      "is the P2P page with %s",
+      async (named) => {
+        const admitted = admittedEntry();
+        const token = admitted.state.nativeDraftSetup;
+        // Reach: the store holds the admitted setup.
+        expect(useDraftPodStore.getState().nativeSetup?.token).toBe(token);
+        const forged: unknown = named === "a number, as an earlier build named its setup"
+          ? 1
+          : named === "an empty string"
+            ? ""
+            : token.toUpperCase();
+        if (named === "the held token in another case") expect(forged).not.toBe(token);
+        renderApp(["/", { ...admitted, state: { nativeDraftSetup: forged } }]);
+        await openHostForm();
+
+        expect(screen.getByRole("button", { name: "Cube" })).toBeInTheDocument();
+        await createPod();
+        await waitFor(() => expect(fetchDouble).toHaveBeenCalledWith("/draft-pools.json"));
+        expect(native.state.instances).toHaveLength(0);
+      },
+    );
+  });
+
+  describe("the setup's refusals", () => {
+    const DISPLAY_NAME_TEXT = "Enter a display name.";
+    const SELECT_SET_TEXT = "Select a set first.";
+    const ROOM_CODE_TEXT = "Enter a room code.";
+    const setups = ["native", "P2P"] as const;
+    type Setup = (typeof setups)[number];
+
+    afterEach(async () => {
+      await act(async () => {
+        usePreferencesStore.getState().setLanguage("en");
+      });
+    });
+
+    /** Mounts the page on the setup's route; the host form's Cube tab tells the two apart. */
+    const mountHostForm = async (setup: Setup) => {
+      renderApp(["/", setup === "native" ? admittedEntry() : "/draft-pod"]);
+      await openHostForm();
+      // Reach: the form is the setup's own.
+      if (setup === "native") expect(screen.queryByRole("button", { name: "Cube" })).toBeNull();
+      else expect(screen.getByRole("button", { name: "Cube" })).toBeInTheDocument();
+    };
+    const nativeSetupFor = (setup: Setup): NativeSetupEntry | null => {
+      if (setup !== "native") return null;
+      const held = useDraftPodStore.getState().nativeSetup;
+      if (held === null) throw new Error("no admitted setup");
+      return { setup: held, routeToken: 1 };
+    };
+    const expectNothingStarted = () => {
+      expect(native.state.instances).toHaveLength(0);
+      expect(fetchDouble).not.toHaveBeenCalledWith("/draft-pools.json");
+      expect(mocks.hostRoom).not.toHaveBeenCalled();
+      expect(mocks.joinRoom).not.toHaveBeenCalled();
+    };
+    /** No saved name, so the form's mount does not refill the cleared field. */
+    const clearNames = () => {
+      useMultiplayerStore.setState({ displayName: "" });
+      useDraftPodStore.setState({ hostDisplayName: "", guestDisplayName: "" });
+    };
+
+    it.each(setups)("shows a %s create with no display name in the reader's words", async (setup) => {
+      clearNames();
+      await mountHostForm(setup);
+      // Reach: the form's name field is empty.
+      expect(useDraftPodStore.getState().hostDisplayName).toBe("");
+
+      await createPod();
+
+      expect(await screen.findByText(DISPLAY_NAME_TEXT)).toBeInTheDocument();
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_DISPLAY_NAME_ERROR);
+      expectNothingStarted();
+    });
+
+    it.each(setups)("shows a %s create with no set chosen in the reader's words", async (setup) => {
+      await mountHostForm(setup);
+      // Reach: no set is chosen.
+      expect(useDraftPodStore.getState().config.packs).toEqual([]);
+      const reads = mocks.draftProcedure.mock.calls.length;
+
+      // The form's selector never starts with an empty list; the form's action is called directly.
+      await act(async () => {
+        await useDraftPodStore.getState().createPod(nativeSetupFor(setup));
+      });
+      // Reach: the create read its procedure, so the refusal is the set check's.
+      expect(mocks.draftProcedure).toHaveBeenCalledTimes(reads + 1);
+
+      expect(await screen.findByText(SELECT_SET_TEXT)).toBeInTheDocument();
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_SELECT_SET_ERROR);
+      expectNothingStarted();
+    });
+
+    it.each(setups)("shows a %s join with no room code or no display name in the reader's words", async (setup) => {
+      await mountHostForm(setup);
+      await userEvent.setup().click(screen.getByRole("button", { name: "← Back" }));
+      await openJoinForm();
+      // Reach: the join form, whose Join button the page disables for an empty code.
+      expect(useDraftPodStore.getState().joinCode).toBe("");
+      expect(screen.getByRole("button", { name: "Join Pod" })).toBeDisabled();
+
+      await act(async () => {
+        await useDraftPodStore.getState().joinPod(nativeSetupFor(setup));
+      });
+      expect(await screen.findByText(ROOM_CODE_TEXT)).toBeInTheDocument();
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_ROOM_CODE_ERROR);
+
+      act(() => {
+        useDraftPodStore.setState({ joinCode: "NAT123", guestDisplayName: "" });
+      });
+      await act(async () => {
+        await useDraftPodStore.getState().joinPod(nativeSetupFor(setup));
+      });
+      expect(await screen.findByText(DISPLAY_NAME_TEXT)).toBeInTheDocument();
+      expect(screen.queryByText(ROOM_CODE_TEXT)).toBeNull();
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_DISPLAY_NAME_ERROR);
+      expectNothingStarted();
+    });
+
+    it.each(SUPPORTED_LNGS.filter((lng) => lng !== "en"))(
+      "renders a native create's missing display name in %s",
+      async (lng) => {
+        clearNames();
+        await mountHostForm("native");
+        const bundle = resources[lng] as {
+          draft: { podError: { displayNameRequired: string }; podSetup: { createPod: string } };
+        };
+        await act(async () => {
+          usePreferencesStore.getState().setLanguage(lng);
+        });
+        // Reach: the language owner moved i18next, and the form now renders in the locale.
+        expect(i18n.language).toBe(lng);
+        const createLabel = await screen.findByRole("button", { name: bundle.draft.podSetup.createPod });
+
+        await userEvent.setup().click(createLabel);
+
+        expect(bundle.draft.podError.displayNameRequired).not.toBe(DISPLAY_NAME_TEXT);
+        expect(await screen.findByText(bundle.draft.podError.displayNameRequired)).toBeInTheDocument();
+        expect(screen.queryByText(DISPLAY_NAME_TEXT)).toBeNull();
+        expect(screen.queryByText(POD_SETUP_DISPLAY_NAME_ERROR)).toBeNull();
+        expectNothingStarted();
+      },
+    );
   });
 
   describe("the native route's entry", () => {
@@ -556,7 +785,7 @@ describe("DraftPodPage native setup route", () => {
 
     afterEach(async () => {
       await act(async () => {
-        await i18n.changeLanguage("en");
+        usePreferencesStore.getState().setLanguage("en");
       });
     });
 
@@ -617,10 +846,10 @@ describe("DraftPodPage native setup route", () => {
           draft: { podError: { recoverySave: string }; podSetup: { hostCardTitle: string } };
         };
         await act(async () => {
-          i18n.addResourceBundle(lng, "draft", bundle.draft, true, true);
-          await i18n.changeLanguage(lng);
+          usePreferencesStore.getState().setLanguage(lng);
         });
-        // Reach: the choice screen now renders in the locale.
+        // Reach: the language owner moved i18next, and the choice screen now renders in the locale.
+        expect(i18n.language).toBe(lng);
         const hostTitle = new RegExp(bundle.draft.podSetup.hostCardTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
         expect(await screen.findByRole("button", { name: hostTitle })).toBeInTheDocument();
 
@@ -631,11 +860,22 @@ describe("DraftPodPage native setup route", () => {
       },
     );
 
-    it("is not shown on a later plain /draft-pod mount", async () => {
-      await storeNativeSeat();
-      failReconnect(new Error("Seat not found"));
-      renderApp(["/", "/draft-pod?entry=native"]);
-      expect(await screen.findByText("Seat not found")).toBeInTheDocument();
+    it.each(["recovery", "create"] as const)("is not shown, after a failed %s, on a later plain /draft-pod mount or a later native entry", async (step) => {
+      const failure = step === "recovery" ? "Seat not found" : "Draft is full";
+      if (step === "recovery") {
+        await storeNativeSeat();
+        failReconnect(new Error(failure));
+        renderApp(["/", "/draft-pod?entry=native"]);
+      } else {
+        renderApp(["/", admittedEntry()]);
+        await openHostForm();
+        native.state.nextCreate.push((_double, settle) => {
+          settle.reject(new Error(failure));
+        });
+        await createPod();
+      }
+      // Reach: the failure showed on its own entry.
+      expect(await screen.findByText(failure)).toBeInTheDocument();
 
       await act(async () => { navigateTo!("/"); });
       await settle(40);
@@ -646,8 +886,16 @@ describe("DraftPodPage native setup route", () => {
       await settle(40);
 
       expect(pathname).toBe("/draft-pod");
-      expect(useDraftPodStore.getState().nativeRecoveryFailure).toMatchObject({ error: "Seat not found" });
-      expect(screen.queryByText("Seat not found")).toBeNull();
+      expect(useDraftPodStore.getState().nativeEntryFailure).toMatchObject({ step, error: failure });
+      expect(screen.queryByText(failure)).toBeNull();
+
+      // A later native entry: its own recovery clears the failure.
+      const later = admittedEntry();
+      await act(async () => { navigateTo!({ pathname: later.pathname, search: later.search }, { state: later.state }); });
+      await settle(80);
+      expect(pathname).toBe("/draft-pod?entry=native");
+      expect(useDraftPodStore.getState().nativeEntryFailure).toBeNull();
+      expect(screen.queryByText(failure)).toBeNull();
     });
   });
 });

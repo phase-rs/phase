@@ -6,9 +6,16 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject, PlayerId } from "../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
-import { decideCardRelease } from "../../game/cardGesture/release.ts";
+import { COMMANDER_ARM_PX, decideCardRelease } from "../../game/cardGesture/release.ts";
 import { previewAutomaticManaPayment } from "../../game/manaPaymentPreview.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { isCardGestureActive } from "../../game/cardGesture/state.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { useCommanderCastStore } from "../../stores/commanderCastStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { CommanderCastAffordance } from "../animation/CommanderCastAffordance.tsx";
+import { COMMAND_CAST_THEME } from "../../viewmodel/zoneAffordance.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
@@ -203,11 +210,17 @@ function CommanderCard({
   // Only the viewer's own command zone answers a refused drag or click; an
   // opponent's commander is there to be inspected.
   const ownCommander = commander.owner === usePerspectivePlayerId();
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry();
+  const castLook = isSignatureSpell ? "signature" : "commander";
+  const theme = COMMAND_CAST_THEME[castLook];
+  const frameRef = useRef<HTMLDivElement>(null);
+  const burstEpoch = useRef(0);
   const gesture = useCardGesture<HTMLButtonElement>({
     source: "commander",
-    draggable: canCast || (ownCommander && !interactionDisabled),
+    carry,
+    draggable: !interactionDisabled && (canCast || ownCommander),
     playable: canCast,
     disabled: interactionDisabled,
     restY: () => 0,
@@ -219,19 +232,70 @@ function CommanderCard({
       eligible: canCast,
       disabled: interactionDisabled,
     }),
-    commitPlay: () => castAction
-      ? dispatchActionWithOutcome(castAction)
-      : Promise.resolve({ status: "superseded", cause: "abandoned" } as const),
-    onLift: startManaPaymentPreview,
+    commitPlay: async () => {
+      if (!castAction) return { status: "superseded", cause: "abandoned" };
+      // This rect is local to the spark; no travel animation consumes it.
+      // As in the reference, this is an acknowledgement spark, not the
+      // engine-event flight. Payment can continue after acknowledgement.
+      const rect = carry.enabled
+        ? frameRef.current?.querySelector("[data-card-carry]")?.getBoundingClientRect()
+        : undefined;
+      const epoch = burstEpoch.current;
+      const { gameSessionGeneration, pendingUndoId, rewindCount } = useGameStore.getState();
+      const outcome = await dispatchActionWithOutcome(castAction);
+      const current = useGameStore.getState();
+      if (outcome.status === "applied" && rect && rect.width > 0 && rect.height > 0
+        && burstEpoch.current === epoch
+        && current.gameSessionGeneration === gameSessionGeneration
+        && current.pendingUndoId === pendingUndoId
+        && current.rewindCount === rewindCount
+        && usePreferencesStore.getState().animationSpeedMultiplier > 0) {
+        useCommanderCastStore.getState().show({
+          left: rect.left, top: rect.top, width: rect.width, height: rect.height, look: castLook,
+        });
+      }
+      return outcome;
+    },
+    onLift: () => {
+      burstEpoch.current += 1;
+      frameRef.current?.style.setProperty("--commander-cast-progress", "0");
+      if (canCast) startManaPaymentPreview();
+    },
+    onSample: ({ offset }) => {
+      frameRef.current?.style.setProperty(
+        "--commander-cast-progress",
+        String(Math.min(1, Math.max(0, -offset.y / COMMANDER_ARM_PX))),
+      );
+    },
     onRelease: stopManaPaymentPreview,
     onCancel: stopManaPaymentPreview,
   });
   const roseEdge = ownCommander && (
     gesture.refusing || (!(canCast || canNinjutsu) && (gesture.armed || refusalRose))
   );
+  const castArmed = canCast && gesture.armed && !gesture.refusing;
+  const castActive = isCardGestureActive(gesture.phase) && !gesture.refusing;
 
   return (
+    <div
+      ref={frameRef}
+      // A leader in hand stays above one still on its way home.
+      className={`relative ${castActive ? "z-20" : gesture.phase !== "Idle" ? "z-10" : ""}`}
+      style={{ width: "var(--card-w)", height: "var(--card-h)" }}
+      data-commander-cast-frame={commander.id}
+      data-command-card-carried={gesture.phase !== "Idle" || undefined}
+    >
+    <CommanderCastAffordance
+      active={castActive}
+      armed={gesture.armed}
+      allowed={canCast}
+      look={castLook}
+      cost={effectiveCost}
+      tax={tax}
+      calm={!carry.enabled}
+    />
     <motion.button
+      type="button"
       ref={gesture.scope}
       {...hoverHandlers}
       onClick={(e: React.MouseEvent) => {
@@ -255,10 +319,13 @@ function CommanderCard({
         if (ownCommander && !canCast) nudge(nudgeRef.current);
         inspectObject(commander.id);
       }}
-      onDoubleClick={canCast ? () => dispatchAction(castAction) : undefined}
+      onDoubleClick={canCast && !interactionDisabled ? () => {
+        dispatchAction(castAction);
+      } : undefined}
       {...gesture.surface}
-      whileDrag={{ cursor: "grabbing", scale: 1.04 }}
+      whileDrag={{ cursor: "grabbing" }}
       data-object-id={commander.id}
+      data-command-card={commander.id}
       className={`group relative ${
         canCast ? "cursor-grab" : canNinjutsu ? "cursor-pointer" : "cursor-default"
       }`}
@@ -281,13 +348,15 @@ function CommanderCard({
                 ? t("zone.commanderTitleTax", { name: displayName, tax })
                 : t("zone.commanderTitle", { name: displayName })
       }
-      style={{ width: "var(--card-w)", height: "var(--card-h)" }}
+      style={{ width: "100%", height: "100%" }}
     >
+      <CardCarrySurface carry={carry}>
       <AbilityChoiceRing objectId={commander.id} />
       {/* Card image */}
-      <div
+      <motion.div
         ref={nudgeRef}
-        className={`relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative h-full w-full overflow-hidden rounded-lg border shadow-md ${castArmed ? theme.armed : theme.border} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know
@@ -319,16 +388,16 @@ function CommanderCard({
         <div
           className={`absolute inset-0 transition-colors ${
             canCast || canNinjutsu
-              ? "bg-amber-600/20 group-hover:bg-amber-600/5"
+              ? theme.tint
               : "bg-gray-900/50"
           }`}
         />
-      </div>
+      </motion.div>
 
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
+        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm px-1.5 py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -343,7 +412,7 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
+          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
             splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
           }`}
         >
@@ -360,7 +429,9 @@ function CommanderCard({
           className="game-scaled-chrome absolute right-[4%] top-[2%]"
         />
       )}
+      </CardCarrySurface>
     </motion.button>
+    </div>
   );
 }
 

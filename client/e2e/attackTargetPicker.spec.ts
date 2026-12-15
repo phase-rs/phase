@@ -271,6 +271,19 @@ test.describe("touch assignment in the narrow picker", () => {
     }
     expect(await hittable(plus)).toBe(true);
     expect(await scrolled()).toBeGreaterThan(before);
+    // A fling can outlast the last pan. Tapping coordinates measured while the
+    // list is still moving lands on the wrong spot, so wait for it to stop.
+    let last = -1;
+    await expect
+      .poll(async () => {
+        const now = await scrolled();
+        const settled = now === last;
+        last = now;
+        await page.waitForTimeout(100);
+        return settled;
+      })
+      .toBe(true);
+    expect(await hittable(plus)).toBe(true);
 
     const count = plus.locator("xpath=..").getByRole("button", { name: /^Send all to / });
     await expect(count).toHaveText("0");

@@ -482,7 +482,9 @@ pub(crate) fn target_filter_controller_scope(filter: &TargetFilter) -> Option<Co
 /// scope ("each player", "each opponent", ...) for an effect controlled by
 /// `controller` from `source_id`. Single authority for effect-recipient player
 /// scopes; `phase-ai` reads it to price non-targeted damage without
-/// re-deriving the scope rules.
+/// re-deriving the scope rules. Trigger-relative scopes read the resolving
+/// trigger's event (`state.current_trigger_event`); see
+/// [`matches_player_scope_in_trigger_context`].
 pub fn matches_player_scope(
     state: &GameState,
     player: PlayerId,
@@ -490,6 +492,105 @@ pub fn matches_player_scope(
     controller: PlayerId,
     source_id: ObjectId,
 ) -> bool {
+    matches_player_scope_in_trigger_context(state, player, scope, controller, source_id, None)
+}
+
+/// CR 603.2: whether `scope` names a player through the trigger event — the
+/// scopes whose [`matches_player_scope_in_trigger_context`] arm reads the
+/// trigger event, directly, through an `AllExcept` / `AnyOf` member, or through
+/// the object filter or quantity a `ControlsCount` / `PlayerAttribute`
+/// comparison nests (Oath of Druids: "more creatures than they do").
+/// Exhaustive so a new trigger-relative scope has to be classified here.
+pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
+    let nested = &filter_grammar_node_reads_trigger_event;
+    match scope {
+        PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::DefendingPlayer => true,
+        PlayerFilter::AllExcept { exclude, .. } => player_scope_reads_trigger_event(exclude),
+        PlayerFilter::AnyOf { filters } => filters.iter().any(player_scope_reads_trigger_event),
+        PlayerFilter::ControlsCount { filter, count, .. } => {
+            crate::types::ability::filter_grammar_any(filter, nested)
+                || crate::types::ability::quantity_expr_grammar_any(count, nested)
+        }
+        PlayerFilter::PlayerAttribute { attr, value, .. } => {
+            crate::types::ability::quantity_ref_grammar_any(attr, nested)
+                || crate::types::ability::quantity_expr_grammar_any(value, nested)
+        }
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentDealtDamage { .. }
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::GrantingObjectCaster
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::TrackedSetPossessor { .. } => false,
+    }
+}
+
+/// CR 603.2: whether one filter-grammar node reads the trigger event — a
+/// player scope that reads it ([`player_scope_reads_trigger_event`], which
+/// answers for everything that scope nests), or an object quality anchored on
+/// the triggering player (`ControllerRef::TriggeringPlayer` as the controller,
+/// owner or attachment controller). Paired with the shared grammar walkers,
+/// which reach every nested node.
+pub(crate) fn filter_grammar_node_reads_trigger_event(
+    node: crate::types::ability::FilterGrammarNode<'_>,
+) -> bool {
+    use crate::types::ability::FilterGrammarNode;
+    match node {
+        FilterGrammarNode::Player(scope) => player_scope_reads_trigger_event(scope),
+        FilterGrammarNode::Filter(filter) => matches!(
+            filter,
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::TriggeringPlayer)
+        ),
+        FilterGrammarNode::Prop(prop) => matches!(
+            prop,
+            FilterProp::Owned {
+                controller: ControllerRef::TriggeringPlayer
+            } | FilterProp::HasAttachment {
+                controller: Some(ControllerRef::TriggeringPlayer),
+                ..
+            } | FilterProp::HasAnyAttachmentOf {
+                controller: Some(ControllerRef::TriggeringPlayer),
+                ..
+            }
+        ),
+    }
+}
+
+/// CR 603.2 + CR 115.7d: [`matches_player_scope`] evaluated for one bound
+/// stack entry (`None`: the resolving trigger). Every trigger-relative read —
+/// the scope's own anchor and the `ControlsCount` / `PlayerAttribute`
+/// thresholds alike ([`player_scope_reads_trigger_event`]) — answers from that
+/// entry's event, so changing its targets judges them against the event that
+/// put it on the stack rather than the resolving spell's.
+pub(crate) fn matches_player_scope_in_trigger_context(
+    state: &GameState,
+    player: PlayerId,
+    scope: &PlayerFilter,
+    controller: PlayerId,
+    source_id: ObjectId,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
+    let trigger_event =
+        crate::game::targeting::bound_or_current_trigger_event(state, stack_trigger_context);
     state
         .players
         .iter()
@@ -511,13 +612,27 @@ pub fn matches_player_scope(
                     // authoritative for `AllExcept` effect-iteration.
                     PlayerFilter::AllExcept { exclude, relation } => {
                         crate::game::players::matches_relation(state, p.id, controller, *relation)
-                            && !matches_player_scope(state, p.id, exclude, controller, source_id)
+                            && !matches_player_scope_in_trigger_context(
+                                state,
+                                p.id,
+                                exclude,
+                                controller,
+                                source_id,
+                                stack_trigger_context,
+                            )
                     }
                     // CR 102.1 + CR 608.2c: predicate form of the union — a
                     // player matches when any member names it.
-                    PlayerFilter::AnyOf { filters } => filters
-                        .iter()
-                        .any(|f| matches_player_scope(state, p.id, f, controller, source_id)),
+                    PlayerFilter::AnyOf { filters } => filters.iter().any(|f| {
+                        matches_player_scope_in_trigger_context(
+                            state,
+                            p.id,
+                            f,
+                            controller,
+                            source_id,
+                            stack_trigger_context,
+                        )
+                    }),
                     // CR 102.2 / CR 102.3: "opponent" is a game-topology
                     // relation, not raw player-ID inequality. In team
                     // multiplayer a teammate is neither the controller nor an
@@ -533,7 +648,7 @@ pub fn matches_player_scope(
                                 reading: AttackRelationReading::Current,
                             },
                             source_id,
-                            state.current_trigger_event.as_ref(),
+                            trigger_event,
                         )
                         .is_some_and(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
@@ -613,18 +728,13 @@ pub fn matches_player_scope(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    // CR 603.7c: Match only the triggering player extracted from
-                    // `state.current_trigger_event`.
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
+                    // CR 603.2: Match only the player named by the trigger event.
+                    PlayerFilter::TriggeringPlayer => trigger_event
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|pid| pid == p.id),
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller, live or last-known; names nobody outside a trigger.
-                    PlayerFilter::TriggeringSourceController => state
-                        .current_trigger_event
-                        .as_ref()
+                    PlayerFilter::TriggeringSourceController => trigger_event
                         .and_then(|e| crate::game::targeting::event_referent_controller(state, e))
                         .is_some_and(|pid| pid == p.id),
                     // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
@@ -633,7 +743,7 @@ pub fn matches_player_scope(
                         if !crate::game::players::is_opponent(state, controller, p.id) {
                             return false;
                         }
-                        let triggering = state.current_trigger_event.as_ref().and_then(|e| {
+                        let triggering = trigger_event.and_then(|e| {
                             crate::game::targeting::extract_player_from_event(e, state)
                         });
                         triggering.is_none_or(|pid| pid != p.id)
@@ -645,9 +755,7 @@ pub fn matches_player_scope(
                     // CR 102.3-aware (teammates in 2HG are not opponents) via
                     // `players::is_opponent`. Fail closed when no trigger event
                     // is in scope (caster anchor undefined).
-                    PlayerFilter::OpponentOfTriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
+                    PlayerFilter::OpponentOfTriggeringPlayer => trigger_event
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|caster| {
                             crate::game::players::is_opponent(state, caster, p.id)
@@ -681,24 +789,31 @@ pub fn matches_player_scope(
                     // CR 109.4 + CR 109.5: "each [player class] who controls
                     // [comparator] [count] [filter]" — the candidate must
                     // satisfy both the `relation` predicate and the
-                    // controlled-permanent count comparison.
+                    // controlled-permanent count comparison. CR 603.2: a
+                    // threshold anchored on the triggering player ("more
+                    // creatures than they do") reads the bound entry's event.
                     PlayerFilter::ControlsCount {
                         relation,
                         filter,
                         comparator,
                         count,
                     } => {
-                        let threshold = crate::game::quantity::resolve_quantity(
-                            state, count, controller, source_id,
+                        let threshold = crate::game::quantity::resolve_quantity_with_ctx(
+                            state,
+                            count,
+                            controller,
+                            crate::game::quantity::QuantityContext::new(source_id)
+                                .with_stack_trigger_context(stack_trigger_context),
                         );
                         crate::game::players::matches_relation(state, p.id, controller, *relation)
-                            && player_control_count_compares(
+                            && player_control_count_compares_in_trigger_context(
                                 state,
                                 p.id,
                                 filter,
                                 *comparator,
                                 threshold,
                                 source_id,
+                                stack_trigger_context,
                             )
                     }
                     // CR 402.1 / 119.1 / 119.3 / 122.1f / 404.1: "each [player class]
@@ -722,6 +837,7 @@ pub fn matches_player_scope(
                                     crate::game::quantity::QuantityContext {
                                         scoped_player: Some(p.id),
                                         ..crate::game::quantity::QuantityContext::new(source_id)
+                                            .with_stack_trigger_context(stack_trigger_context)
                                     },
                                 );
                                 candidate_player_scalar_with_state(state, p, controller, attr)
@@ -796,7 +912,30 @@ pub(crate) fn player_control_count_compares(
     threshold: i32,
     source_id: ObjectId,
 ) -> bool {
-    let ctx = filter::FilterContext::from_source_with_controller(source_id, candidate_player);
+    player_control_count_compares_in_trigger_context(
+        state,
+        candidate_player,
+        filter,
+        comparator,
+        threshold,
+        source_id,
+        None,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_control_count_compares`] with `filter`
+/// evaluated for one bound stack entry (`None`: the resolving trigger).
+fn player_control_count_compares_in_trigger_context(
+    state: &GameState,
+    candidate_player: PlayerId,
+    filter: &TargetFilter,
+    comparator: crate::types::ability::Comparator,
+    threshold: i32,
+    source_id: ObjectId,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
+    let mut ctx = filter::FilterContext::from_source_with_controller(source_id, candidate_player);
+    ctx.stack_trigger_context = stack_trigger_context;
     let count = state
         .battlefield
         .iter()
@@ -7016,7 +7155,14 @@ fn bind_parent_chain_context(
         ..SpellContext::default()
     };
     let child_resolving_controller = child.context.resolving_controller;
+    // CR 101.4b: only the scoped producer legs publish seat answers. A later
+    // ordinary choice cannot inherit that authority from the parent.
+    let child_table_quality_choice_seat = child.context.table_quality_choice_seat;
+    let child_table_quality_choice_team =
+        std::mem::take(&mut child.context.table_quality_choice_team);
     child.context = parent.context.clone();
+    child.context.table_quality_choice_team = child_table_quality_choice_team;
+    child.context.table_quality_choice_seat = child_table_quality_choice_seat;
     child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
@@ -13902,6 +14048,7 @@ fn replacement_matchers_read_filter_population(
         active_zones: _,
         damage_modification,
         damage_source_filter,
+        prevention_application_scope: _,
         damage_target_filter: _,
         target_recipient_incarnation: _,
         combat_scope: _,
@@ -14393,6 +14540,7 @@ fn static_mode_reads_filter_population(
         StaticMode::MaxUntapPerType { filter, .. } => has_filter(filter),
         // Filter-free: nothing to read.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -30257,6 +30405,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
             )
         });
     }
+    choose::clear_player_quality_choices(state, None);
     // CR 608.2c + CR 109.5 + CR 120.10: "that much", its excess twin and the player-action
     // accumulator "each opponent who searched this way" reads reset per top-level chain.
     begin_top_level_resolution_continuations(state);
@@ -31046,6 +31195,14 @@ fn resolve_chain_body(
         return Ok(ResolutionProgress::Complete);
     }
 
+    if let Some(prompt) =
+        choose::table_quality_team_order_prompt(state, &ability.context.table_quality_choice_team)
+    {
+        append_to_pending_continuation(state, Some(Box::new(ability.clone())));
+        super::public_state::sync_waiting_for(state, &prompt);
+        return Ok(ResolutionProgress::Waiting);
+    }
+
     // CR 608.2c + CR 616.1: a node parked behind a damage instruction that paused
     // before dealing its damage reads that instruction's result now, before its
     // conditions and quantities do.
@@ -31472,12 +31629,33 @@ fn resolve_chain_body(
         let controller = ability.controller;
         // CR 101.4 + CR 800.4: Join Forces overrides the APNAP anchor with
         // "Starting with you"; otherwise this remains standard APNAP order.
-        let apnap = crate::game::players::apnap_order_from(
-            state,
-            ability.starting_with.clone(),
-            controller,
-        );
+        let table_quality_choice = (*scope == PlayerFilter::All)
+            .then(|| choose::per_player_quality_choice(ability))
+            .flatten();
+        let quality_groups = if table_quality_choice.is_some()
+            && state.format_config.topology().has_shared_team_turns()
+        {
+            let anchor = crate::game::players::explicit_apnap_anchor(
+                state,
+                ability.starting_with.clone(),
+                controller,
+            );
+            crate::game::topology::apnap_choice_groups_from(
+                state,
+                anchor.map_or(state.active_player, |anchor| anchor.start_seat()),
+            )
+        } else {
+            Vec::new()
+        };
+        let apnap = if quality_groups.is_empty() {
+            crate::game::players::apnap_order_from(state, ability.starting_with.clone(), controller)
+        } else {
+            quality_groups.iter().flatten().copied().collect()
+        };
         let matching_players = player_scope_members(state, scope, ability, apnap);
+        if let Some(choice_type) = table_quality_choice {
+            choose::clear_player_quality_choices(state, Some(choice_type));
+        }
         begin_player_scope_reveal(state, ability, &matching_players);
         // CR 608.2e + CR 603.10d: an `Unobservable` scoped control shape fails
         // closed before any coordinator below takes its seats.
@@ -31820,6 +31998,18 @@ fn resolve_chain_body(
         } else {
             &matching_players
         };
+        let bind_seat = |seat| {
+            let mut leg = bind_scoped_seat(&scoped_template, controller, seat);
+            leg.context.table_quality_choice_seat = table_quality_choice.map(|_| seat);
+            // CR 805.6: each group's first leg opens the team-order prompt
+            // before any teammate receives a quality prompt.
+            leg.context.table_quality_choice_team = quality_groups
+                .iter()
+                .find(|group| group.len() > 1 && group.first() == Some(&seat))
+                .cloned()
+                .unwrap_or_default();
+            leg
+        };
         for (i, pid) in seats.iter().enumerate() {
             // CR 608.2c + CR 101.3: Each scoped iteration is a fresh
             // sub-resolution of the scoped template — read the whole
@@ -31834,13 +32024,10 @@ fn resolve_chain_body(
             // safety: no corpus card relies on cross-iteration carry-over
             // of this flag.
             state.cost_payment_failed_flag = false;
-            let Some(scoped) = bind_seat_created_referent(
-                state,
-                bind_scoped_seat(&scoped_template, controller, *pid),
-                *pid,
-                created_referent.as_ref(),
-            )
-            .into_leg() else {
+            let Some(scoped) =
+                bind_seat_created_referent(state, bind_seat(*pid), *pid, created_referent.as_ref())
+                    .into_leg()
+            else {
                 continue;
             };
             let seat_events_before = events.len();
@@ -31932,7 +32119,7 @@ fn resolve_chain_body(
                     // resumes against the same objects.
                     let bound_leg = bind_seat_created_referent(
                         state,
-                        bind_scoped_seat(&scoped_template, controller, remaining_pid),
+                        bind_seat(remaining_pid),
                         remaining_pid,
                         created_referent.as_ref(),
                     );
@@ -32878,14 +33065,15 @@ fn resolve_chain_body(
                 })
                 .and_then(|head| unless_payers[head..].split_first())
             {
-                state.set_waiting_for(unless_payment_prompt(
+                let prompt = unless_payment_prompt(
                     state,
                     ability,
                     payer,
                     remaining_payers,
                     resolved_cost,
                     repeat,
-                ));
+                );
+                state.set_waiting_for(prompt);
                 return Ok(ResolutionProgress::Waiting);
             }
         }
@@ -37405,13 +37593,16 @@ pub(crate) fn resolved_unless_cost(
 /// Kept out of `resolve_chain_body` so its `WaitingFor` temporaries stay out of
 /// that recursive frame.
 pub(crate) fn unless_payment_prompt(
-    state: &GameState,
+    state: &mut GameState,
     ability: &ResolvedAbility,
     payer: PlayerId,
     remaining_payers: &[PlayerId],
     resolved_cost: AbilityCost,
     repeat: Option<u32>,
 ) -> WaitingFor {
+    // Un-card (no CR entry): a TIMED spoken payment gets its engine-authored
+    // instance when the prompt surfaces; any other prompt clears it.
+    crate::game::un_actions::arm_say_payment(state, &resolved_cost);
     let mut pending = ability.clone();
     pending.unless_pay = None;
     // CR 118.12a + CR 608.2c: surface the object the gated effect acts on. A
@@ -39413,21 +39604,24 @@ pub(crate) fn evaluate_condition(
                 ),
             },
         },
-        // CR 615.5 + CR 120.1: "If damage from a [type] source is prevented this
-        // way, …" — gate a prevention rider on the type of the PREVENTED event's
-        // damage source (Comeuppance). Reads `post_replacement_event_source`,
-        // populated while the prevention continuation drains; absent outside that
-        // window → the gate is false and the rider does not fire.
-        AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => state
-            .post_replacement_event_source()
-            .is_some_and(|source_id| {
-                crate::game::filter::matches_target_filter(
-                    state,
-                    source_id,
-                    filter,
-                    &crate::game::filter::FilterContext::from_ability(ability),
-                )
-            }),
+        // CR 615.5 + CR 615.12: The source qualifier describes damage the shield
+        // actually prevented. An unpreventable event can still supply a source,
+        // but its prevention rider receives an amount of zero.
+        AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => {
+            crate::game::quantity::current_replacement_action()
+                .and_then(|action| action.amount)
+                .is_some_and(|amount| amount > 0)
+                && state
+                    .post_replacement_event_source()
+                    .is_some_and(|source_id| {
+                        crate::game::filter::matches_target_filter(
+                            state,
+                            source_id,
+                            filter,
+                            &crate::game::filter::FilterContext::from_ability(ability),
+                        )
+                    })
+        }
         AbilityCondition::ZoneChangeObjectMatchesFilter {
             origin,
             destination,
@@ -40135,6 +40329,21 @@ pub(crate) fn expand_per_counter(base: &AbilityCost, n: u32) -> AbilityCost {
             filter: filter.clone(),
             selection: *selection,
             self_scope: *self_scope,
+        },
+        // CR 702.24a + Un-card (no CR entry): Toy Boat's "Say \"Toy Boat\" once
+        // for each age counter on it" is one spoken payment repeated N times, so
+        // scale the repetition count instead of building a Composite of N
+        // identical phrases — the payer says it N times inside the pace window,
+        // and the resulting cost stays the single typed SayPhrase the prompt
+        // renders (phrase, pace, repetitions).
+        AbilityCost::SayPhrase {
+            phrase,
+            pace,
+            repetitions,
+        } => AbilityCost::SayPhrase {
+            phrase: phrase.clone(),
+            pace: *pace,
+            repetitions: repetitions.saturating_mul(n),
         },
         // CR 702.24a: Thought Lash-style cumulative upkeep scales the number
         // of top-library cards exiled by the number of age counters.
@@ -53134,6 +53343,27 @@ mod tests {
                 count: 3,
                 zone: Some(Zone::Library),
                 filter: None,
+            }
+        );
+    }
+
+    #[test]
+    fn expand_per_counter_say_phrase_scales_repetitions() {
+        // Un-card (no CR entry) + CR 702.24a: Toy Boat's "say \"Toy Boat\" once
+        // for each age counter on it" raises the repetition count and keeps the
+        // published pace, rather than becoming a Composite of N identical
+        // phrases (the prompt renders one text box clicked N times).
+        let base = AbilityCost::SayPhrase {
+            phrase: "Toy Boat".to_string(),
+            pace: crate::types::un_actions::PhrasePace::quickly(),
+            repetitions: 1,
+        };
+        assert_eq!(
+            expand_per_counter(&base, 3),
+            AbilityCost::SayPhrase {
+                phrase: "Toy Boat".to_string(),
+                pace: crate::types::un_actions::PhrasePace::quickly(),
+                repetitions: 3,
             }
         );
     }
@@ -69115,7 +69345,7 @@ mod tests {
                 origin: Some(Zone::Graveyard),
                 destination: Zone::Hand,
                 target: TargetFilter::Typed(
-                    TypedFilter::card().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::card().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 ),
                 owner_library: false,
                 enter_transformed: false,
@@ -72269,7 +72499,7 @@ mod tests {
         );
         let condition = AbilityCondition::RevealedHasCardType {
             card_types: vec![CoreType::Creature],
-            additional_filter: Some(FilterProp::IsChosenCreatureType),
+            additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
             subtype_filter: None,
         };
 
@@ -84472,7 +84702,10 @@ mod replacement_action_continuation_tests {
         assert!(active.head_payment_origin.is_fresh_choice());
         assert_eq!(
             active.replacement_action,
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
         let accepted = frame(state.resolution_stack.active_predecessor());
         assert_eq!(
@@ -84482,7 +84715,10 @@ mod replacement_action_continuation_tests {
         assert!(matches!(accepted.chain.effect, Effect::PayCost { .. }));
         assert_eq!(
             accepted.replacement_action,
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
 
         prepend_to_pending_continuation(state, draw_payment().sub_ability(paid_life(11)));
@@ -84553,7 +84789,7 @@ mod replacement_action_continuation_tests {
         ));
         assert!(runner.state().resolution_stack.iter().any(|frame| matches!(
             frame, ResolutionFrame::AbilityContinuation(frame)
-                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: Some(2) })
+                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: Some(2) , damage_offered: None})
         )), "the paused draw has an action-owned continuation parent");
         let state = runner.state_mut();
         state.battlefield.retain(|id| *id != humility);
@@ -84593,7 +84829,10 @@ mod replacement_action_continuation_tests {
     /// prepended from outside is parked above it (it runs first, as a merge would have run it).
     #[test]
     fn a_replacement_actions_continuation_never_merges_with_work_of_another_owner() {
-        let action = Some(ReplacementActionScope { amount: Some(2) });
+        let action = Some(ReplacementActionScope {
+            amount: Some(2),
+            damage_offered: None,
+        });
         let mut state = GameState::new_two_player(42);
         with_replacement_action_scope(Some(2), || {
             let pending = PendingContinuation::new(Box::new(draw(1)), &state);
@@ -84698,7 +84937,10 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: Some(2) })
+                Some(ReplacementActionScope {
+                    amount: Some(2),
+                    damage_offered: None
+                })
             );
             assert_eq!(crate::game::quantity::current_replacement_action(), None);
             let events = runner
@@ -84729,7 +84971,10 @@ mod replacement_action_continuation_tests {
             ));
             assert_eq!(
                 offered_in(runner.state()),
-                scope.map(|amount| ReplacementActionScope { amount }),
+                scope.map(|amount| ReplacementActionScope {
+                    amount,
+                    damage_offered: None
+                }),
                 "scope: {scope:?}"
             );
             assert_eq!(
@@ -84773,7 +85018,10 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: Some(2) })
+                Some(ReplacementActionScope {
+                    amount: Some(2),
+                    damage_offered: None
+                })
             );
             let events = runner
                 .act(GameAction::DecideOptionalEffect { accept })
@@ -84815,7 +85063,10 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
         let events = runner
             .act(GameAction::DecideOptionalEffect { accept: true })
@@ -84832,7 +85083,10 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: Some(2) }),
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            }),
             "the re-offer belongs to the same action"
         );
         assert_eq!(crate::game::quantity::current_replacement_action(), None);
