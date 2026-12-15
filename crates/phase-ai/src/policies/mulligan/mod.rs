@@ -200,7 +200,13 @@ pub(super) struct HandProjection {
 }
 
 impl HandProjection {
-    #[cfg(test)]
+    pub(super) fn from_state(state: &GameState, player: PlayerId) -> Self {
+        Self {
+            state: state.clone(),
+            player,
+        }
+    }
+
     pub(super) fn for_cards(
         state: &GameState,
         player: PlayerId,

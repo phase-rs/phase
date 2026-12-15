@@ -20317,11 +20317,12 @@ mod tests {
             let mut scenario = live_scenario(FormatConfig::pauper());
             add_real_hand(&mut scenario, "Mountain");
             add_real_hand(&mut scenario, "Springleaf Drum");
-            let fillers = if fuel { 4 } else { 5 };
             if fuel {
                 add_real_hand(&mut scenario, "Goblin Fireslinger");
+            } else {
+                add_real_hand(&mut scenario, "Divination");
             }
-            for _ in 0..fillers {
+            for _ in 0..4 {
                 add_real_hand(&mut scenario, "Llanowar Visionary");
             }
             live_declare_state(scenario, 2, false, |_| {})
@@ -20515,7 +20516,8 @@ mod tests {
         let mut scenario = live_scenario(FormatConfig::pauper());
         add_real_hand(&mut scenario, "Forest");
         add_real_hand(&mut scenario, "Llanowar Elves");
-        for _ in 0..5 {
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
             add_real_hand(&mut scenario, "Llanowar Visionary");
         }
         let elves_state = live_declare_state(scenario, 2, false, |_| {});
@@ -20778,13 +20780,109 @@ mod tests {
         let mut scenario = live_scenario(FormatConfig::pauper());
         add_real_hand(&mut scenario, "Evolving Wilds");
         add_real_hand(&mut scenario, "Ponder");
-        for _ in 0..5 {
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
             add_real_hand(&mut scenario, "Stone Rain");
         }
         let no_floor_state = live_declare_state(scenario, 2, false, |_| {});
         assert!(
             !live_keeps(&no_floor_state),
             "a depth-two fetch with no legal target cannot meet the source floor"
+        );
+    }
+
+    /// Round-5 regressions: empty fetches do not meet the floor, unaffordable
+    /// fetch activations do not materialize results, library order cannot hide
+    /// a legal fetch target, and one sacrificed land cannot pay two cheap plays.
+    #[test]
+    fn live_chooser_closes_fetch_and_consumed_source_cases() {
+        // F2: depth-two Mountain + empty Brokers Hideout is only one usable source.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let empty_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&empty_hideout),
+            "an empty Brokers Hideout cannot supply the second source"
+        );
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let live_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&live_hideout),
+            "a Hideout with a legal Island target supplies the second source"
+        );
+
+        // F3: Urza's Cave cannot pay its {3} fetch activation with only two
+        // lands, so the library Island must not cast Ponder.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "an unaffordable Urza's Cave fetch activation grants no blue mana"
+        );
+
+        // F4: eight Forests before the only Island must not hide the Island.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for _ in 0..8 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_state),
+            "a legal Island target after eight Forest copies is still found"
+        );
+
+        // F5: two Ash Zealots cannot both spend the single Dwarven Ruins
+        // sacrifice on the play; one on the draw still keeps.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_zealots = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            !live_keeps(&two_zealots),
+            "one Dwarven Ruins sacrifice cannot fund both Ash Zealots on the play"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let one_zealot = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&one_zealot),
+            "a single Ash Zealot on the draw still keeps"
         );
     }
 
