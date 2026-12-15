@@ -1968,6 +1968,7 @@ mod tests {
             (false, true, true, 0),
             (false, false, false, 0),
             (true, false, false, 6),
+            (true, false, true, 6),
         ] {
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::PreCombatMain);
@@ -2130,7 +2131,7 @@ mod tests {
             let hit = reach.iter().find(|step| {
                 acts_on(step, myr) && matches!(step.node.effect, Effect::DealDamage { .. })
             });
-            let predicted_counters = if protected {
+            let predicted_counters = if protected && !torment {
                 assert!(
                     hit.is_none(),
                     "fresh reach must exclude prevented self-damage"
@@ -2149,7 +2150,7 @@ mod tests {
                 assert!(!outcome_is_lethal(target, &outcome));
                 0
             } else {
-                let hit = hit.expect("unprotected self-damage reaches the Myr");
+                let hit = hit.expect("unprevented self-damage reaches the Myr");
                 assert_eq!(hit.damage_source, Some(myr));
                 node_damage(state, hit, &state.objects[&myr])
                     .expect("fixed self-damage prediction")

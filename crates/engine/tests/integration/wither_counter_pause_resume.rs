@@ -1971,6 +1971,48 @@ fn torment_shock_changes_creature_damage_and_preserves_other_results() {
 }
 
 #[test]
+fn torment_makes_preventable_damage_deal_wither_counters() {
+    // CR 615.12 + CR 120.3d: the damage gets through prevention and puts
+    // counters on the creature without marking damage.
+    for torment in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        if torment {
+            scenario.add_enchantment_from_oracle(
+                P0,
+                "Everlasting Torment",
+                EVERLASTING_TORMENT_ORACLE,
+            );
+        }
+        let victim = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Dawn Elemental",
+                3,
+                3,
+                "Flying\nPrevent all damage that would be dealt to this creature.",
+            )
+            .id();
+        let shock = torment_shock(&mut scenario);
+        let mut runner = scenario.build();
+        give_priority(&mut runner, P1);
+        let outcome = runner.cast(shock).target_object(victim).resolve();
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+        let dealt = damage_dealt_events(outcome.events(), &TargetRef::Object(victim), false);
+        assert_eq!(dealt.len(), usize::from(torment));
+        assert_eq!(
+            counter_count(&runner, victim, &CounterType::Minus1Minus1),
+            if torment { 2 } else { 0 }
+        );
+        assert_eq!(runner.state().objects[&victim].damage_marked, 0);
+    }
+}
+
+#[test]
 fn torment_shock_counter_order_round_trips_and_resumes() {
     let mut scenario = torment_board();
     let doubling = scenario

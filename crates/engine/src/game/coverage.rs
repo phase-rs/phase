@@ -17868,8 +17868,8 @@ mod tests {
     }
 
     #[test]
-    fn torment_prevention_clause_remains_a_coverage_gap() {
-        use crate::types::ability::{AbilityKind, GameRestriction, RestrictionExpiry};
+    fn everlasting_torment_is_fully_supported_after_census_stamping() {
+        use crate::types::statics::DamageResultKeyword;
 
         let key = "everlasting torment";
         let mut face = counter_rider_face(
@@ -17878,36 +17878,27 @@ mod tests {
             &[],
             &["Enchantment"],
         );
-        assert!(
-            face.abilities
-                .iter()
-                .any(|ability| ability.kind == AbilityKind::Spell
-                    && matches!(
-                        ability.effect.as_ref(),
-                        Effect::AddRestriction {
-                            restriction: GameRestriction::DamagePreventionDisabled {
-                                expiry: RestrictionExpiry::EndOfTurn,
-                                ..
-                            }
-                        }
-                    )),
-            "the parser still lowers the prevention clause to an end-of-turn restriction"
-        );
-        assert!(
-            card_face_coverage(&face).is_supported(),
-            "the census is needed to surface this gap"
-        );
-
         ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        assert!(face.abilities.is_empty(), "{:?}", face.abilities);
+        for mode in [
+            StaticMode::CantGainLife,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+        ] {
+            assert!(
+                face.static_abilities.iter().any(|def| def.mode == mode),
+                "missing {mode:?}"
+            );
+        }
+
         let coverage = card_face_coverage(&face);
-        assert!(!coverage.is_supported());
-        assert!(coverage
-            .explained_gap_details(key, &face)
-            .iter()
-            .any(|gap| {
-                gap.handler == MisparseClass::WrongDuration.handler()
-                    && gap.source_text.as_deref() == Some("Damage can't be prevented.")
-            }));
+        assert!(
+            coverage.is_supported(),
+            "{:?}",
+            coverage.explained_gap_details(key, &face)
+        );
     }
 
     /// Whether `face` has a counter whose direct sub is the graveyard-exile

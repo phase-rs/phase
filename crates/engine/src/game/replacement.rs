@@ -8759,8 +8759,13 @@ pub fn protection_prevents_stack_damage(
     source
         .and_then(|id| state.objects.get(&id))
         .is_some_and(|source| {
-            !has_damage_prevention_restriction(state, source.id, Some(recipient.id))
-                && crate::game::keywords::protection_prevents_from(state, recipient, source)
+            !damage_prevention_disabled(
+                state,
+                source.id,
+                None,
+                &TargetRef::Object(recipient.id),
+                false,
+            ) && crate::game::keywords::protection_prevents_from(state, recipient, source)
         })
 }
 
