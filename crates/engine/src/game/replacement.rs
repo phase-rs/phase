@@ -21,7 +21,9 @@ use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 
-use super::effects::deal_damage::{pre_replacement_damage_gate, DamageContext, DamageGateOutcome};
+use super::effects::deal_damage::{
+    self, pre_replacement_damage_gate, DamageContext, DamageGateOutcome,
+};
 use super::filter::{
     matches_target_filter, matches_target_filter_on_battlefield_entry,
     matches_target_filter_on_damage_record_source, matches_target_filter_on_event_snapshot,
@@ -36,12 +38,13 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
-    PayableResource, PendingCombatLegChoice, PendingCombatLegProgress, PendingCostMoveResume,
-    PendingReplacement, PendingTokenSubstitute, PostReplacementDrain, PostReplacementDrainStack,
-    PreventedDamage, ReplacementAutoChoiceId, ReplacementAutoChoiceIdentity,
-    ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord, ReplacementAutoChoiceTail,
-    ReplacementCandidateSummary, ReplacementChoiceKind, ReplacementIndexEntry, ResidentDrainPolicy,
-    ResolutionPaymentOrigin, RiderTiming, StackEntryKind, TokenSubstituteChoice, WaitingFor,
+    PayableResource, PendingCombatDamageEntry, PendingCombatLegChoice, PendingCombatLegProgress,
+    PendingCostMoveResume, PendingReplacement, PendingTokenSubstitute, PostReplacementDrain,
+    PostReplacementDrainStack, PreventedDamage, ReplacementAutoChoiceId,
+    ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
+    ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
+    ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
+    StackEntryKind, TokenSubstituteChoice, WaitingFor,
 };
 use crate::types::game_state::{
     DamageBatchLedger, DamageIntercept, DamageOption, DamageRow, DistributionScope,
@@ -7955,7 +7958,7 @@ pub(crate) fn commit_redirect(
     consult: &mut DamageConsult,
     chosen: &DamageOperation,
     shares: &[(u32, u32)],
-) -> Result<(), EffectError> {
+) -> Result<Vec<(u32, u32)>, EffectError> {
     let offer = damage_offers(state, legs)?
         .into_iter()
         .find(|offer| offer.operation == *chosen)
@@ -8008,8 +8011,15 @@ pub(crate) fn commit_redirect(
     }
     debit_redirect(state, chosen.rid, recipient, lifetime, capacity, spent);
     consult.next_id = next_id;
+    // CR 614.5: combat keeps its original slots, even for a fully
+    // redirected parent. Record the lineage before compacting the proposals.
+    let mut lineage = Vec::with_capacity(children.len());
     for (index, child) in children {
         let residual = &mut legs[index];
+        lineage.push((
+            residual.occurrence.as_ref().expect("validated member").id,
+            child.occurrence.as_ref().expect("allocated child").id,
+        ));
         residual.amount -= child.amount;
         residual.applied.clone_from(&child.applied);
         residual.depth = child.depth;
@@ -8017,7 +8027,7 @@ pub(crate) fn commit_redirect(
         legs.push(child);
     }
     legs.retain(|leg| leg.amount > 0);
-    Ok(())
+    Ok(lineage)
 }
 
 /// CR 614.9: Could this board split a proposed damage event? Either live
@@ -20418,6 +20428,7 @@ pub(crate) fn replace_combat_damage_batch(
     pass: &mut CombatDamageReplacementPass,
     resume: Option<CombatDamageReplacementResume>,
 ) -> CombatDamageReplacementOutcome {
+    pass.collect_redirects(state);
     // CR 510.2: Activate the batch tally so the applier aggregates per shield.
     // A parked pass carries its tally out (`pass.tally`) and the state field is
     // restored, so nothing outside the batch aggregates while it waits.
@@ -20430,7 +20441,7 @@ pub(crate) fn replace_combat_damage_batch(
     let restore_ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
-            consult: None,
+            consult: pass.redirect.as_ref().map(|_| DamageIntercept::Collect),
             applications: std::mem::take(&mut pass.one_shot_applications),
             settled_guards: std::mem::take(&mut pass.settled_guards),
             paused_rider: None,
@@ -20453,8 +20464,24 @@ pub(crate) fn replace_combat_damage_batch(
     // lifted back into `parked` by `elimination` (its event is still owed to the
     // surviving recipient), so there may be no surfaced leg to advance; the
     // reconciliation below re-proposes it instead.
+    // CR 616.1f: only an ordinary prompt has a surfaced leg. A joint
+    // answer stays on its consult until the complete projection is ready.
+    let mut previous = None;
     let mut step = resume.and_then(|resume| {
+        if pass
+            .redirect
+            .as_ref()
+            .is_some_and(|consult| consult.decision.is_some())
+        {
+            return None;
+        }
         let (leg, awaiting) = pass.take_surfaced_leg()?;
+        if pass.redirect.is_some() {
+            previous = state
+                .pending_replacement
+                .as_ref()
+                .map(|pending| pending.proposed.clone());
+        }
         let step = match awaiting {
             PendingCombatLegProgress::AwaitingChoice { .. } => match resume.choice {
                 // CR 616.1f: the answer was given to the prompt as it stood when it
@@ -20512,6 +20539,31 @@ pub(crate) fn replace_combat_damage_batch(
         // lifts its record out of the single `pending_replacement` slot, so any
         // outstanding leg can be surfaced next without losing it.
         if let Some((leg, advanced)) = step.take() {
+            let intercept = deal_damage::take_damage_intercept(state);
+            if let (Some(before), Some(hit)) = (
+                previous.take(),
+                pass.entries
+                    .get_mut(leg)
+                    .and_then(|entry| entry.occurrence.as_mut()),
+            ) {
+                match &advanced {
+                    CombatDamageReplacementStep::NeedsChoice(_) => {
+                        deal_damage::follow_damage_redirect(state, hit, &before)
+                    }
+                    CombatDamageReplacementStep::Settled(survivor)
+                    | CombatDamageReplacementStep::ContinuationPaused { survivor, .. } => {
+                        if let (
+                            ProposedEvent::Damage { target: from, .. },
+                            Some(ProposedEvent::Damage { target, .. }),
+                        ) = (&before, survivor)
+                        {
+                            if from != target {
+                                hit.recipient = deal_damage::damage_recipient_pin(state, target);
+                            }
+                        }
+                    }
+                }
+            }
             append_combat_split_portions(state, pass, leg);
             match advanced {
                 CombatDamageReplacementStep::Settled(survivor) => {
@@ -20524,12 +20576,21 @@ pub(crate) fn replace_combat_damage_batch(
                         .pending_replacement
                         .take()
                         .expect("a leg that needs a choice parks its pending replacement");
+                    let mut parked = PendingCombatLegChoice {
+                        pending,
+                        auto_choice_tail: state.replacement_auto_choice_tail.take(),
+                    };
+                    if let (Some(consult), Some(DamageIntercept::Picked(rid, tail))) =
+                        (&mut pass.redirect, intercept)
+                    {
+                        parked.auto_choice_tail = tail;
+                        consult.decision = combat_choice(&pass.entries[leg], chooser, &parked)
+                            .and_then(|choice| picked_damage_operation(state, &choice, rid))
+                            .map(DamageDecision::Selected);
+                    }
                     pass.resolved[leg] = PendingCombatLegProgress::AwaitingChoice {
                         chooser,
-                        parked: Some(Box::new(PendingCombatLegChoice {
-                            pending,
-                            auto_choice_tail: state.replacement_auto_choice_tail.take(),
-                        })),
+                        parked: Some(Box::new(parked)),
                     };
                 }
                 // CR 616.1g: the event settled, but its substitute raised a
@@ -20562,14 +20623,27 @@ pub(crate) fn replace_combat_damage_batch(
         // now be applicable. It is never dropped on the chooser's account alone:
         // the recipient may survive and owe the event to a new chooser (a
         // Pariah host returns to its owner when Control Magic leaves).
-        if let Some((leg, reconciled)) = reconcile_parked_combat_leg(state, pass, events) {
+        if let Some((leg, reconciled)) =
+            reconcile_parked_combat_leg(state, pass, events, &mut previous)
+        {
             step = Some((leg, reconciled));
             continue;
         }
-        // CR 800.4a + CR 800.4e: an unstarted leg whose recipient has left the game is not
-        // dealt, so it is never proposed.
-        for leg in &mut pass.resolved {
-            if matches!(leg, PendingCombatLegProgress::Unstarted(event) if combat_damage_recipient_has_left(state, event))
+        // CR 400.7 + CR 800.4a: a recipient can leave while another
+        // portion waits. Even a settled proposal has not yet dealt damage.
+        for (slot, leg) in pass.resolved.iter_mut().enumerate() {
+            let event = match leg {
+                PendingCombatLegProgress::Unstarted(event) => event,
+                PendingCombatLegProgress::Settled(Some(event)) if pass.redirect.is_some() => event,
+                _ => continue,
+            };
+            if combat_damage_recipient_has_left(state, event)
+                || pass
+                    .entries
+                    .get(slot)
+                    .and_then(|entry| entry.occurrence.as_ref())
+                    .and_then(|hit| hit.recipient)
+                    .is_some_and(|pin| !pin.is_current(state))
             {
                 *leg = PendingCombatLegProgress::Settled(None);
             }
@@ -20590,8 +20664,14 @@ pub(crate) fn replace_combat_damage_batch(
             .filter_map(|(leg, progress)| match progress {
                 PendingCombatLegProgress::AwaitingChoice {
                     chooser,
-                    parked: Some(_),
-                } => Some((rank(*chooser).unwrap_or(usize::MAX), leg)),
+                    parked: Some(choice),
+                } => Some((
+                    rank(*chooser).unwrap_or(usize::MAX),
+                    // CR 616.1e: finish the selected optional's branch
+                    // before asking this seat for its next operation.
+                    std::cmp::Reverse(pass.redirect.is_some() && choice.pending.is_optional),
+                    leg,
+                )),
                 _ => None,
             })
             .min();
@@ -20617,7 +20697,15 @@ pub(crate) fn replace_combat_damage_batch(
                 };
                 let starts = match waiting_leg {
                     None => true,
-                    Some((waiting_rank, _)) => {
+                    Some((waiting_rank, _, _)) if pass.redirect.is_some() => combat_group_starts(
+                        state,
+                        &pass.entries,
+                        &pass.resolved,
+                        leg,
+                        waiting_rank,
+                        &apnap,
+                    ),
+                    Some((waiting_rank, _, _)) => {
                         first_chooser_of_unstarted_combat_leg(state, event, pass.entries.get(leg))
                             .is_some_and(|chooser| {
                                 rank(chooser).unwrap_or(usize::MAX) < waiting_rank
@@ -20633,15 +20721,98 @@ pub(crate) fn replace_combat_damage_batch(
             ) else {
                 unreachable!("the started leg was selected as unstarted");
             };
+            if pass.redirect.is_some() {
+                previous = Some(event.clone());
+            }
             prepare_replacement_index_for_pipeline(state);
             let result = pipeline_loop(state, event, 0, replacement_registry(), events, None);
             clear_replacement_index_pipeline(state);
             step = Some((leg, settle_combat_damage_replacement(state, result, events)));
             continue;
         }
-        let Some((_, leg)) = waiting_leg else {
+        let Some((waiting_rank, std::cmp::Reverse(optional), leg)) = waiting_leg else {
             break CombatDamageReplacementOutcome::Complete;
         };
+        if let Some(consult) = pass.redirect.as_mut().filter(|_| !optional) {
+            let orders = CombatOrders::project(&pass.entries, &pass.resolved)
+                .expect("every collected combat order has its original source and occurrence");
+            let decision = orders
+                .next(state, consult)
+                .expect("live combat replacement tiers");
+            // CR 616.1: an optional decision retains its own authority.
+            // Only real questions compete with it in APNAP order.
+            let decision = decision.filter(|question| match question {
+                DamageDecision::Order { player, .. } | DamageDecision::Allocate { player, .. } => {
+                    rank(*player).is_some_and(|seat| seat <= waiting_rank)
+                }
+                DamageDecision::Selected(_) | DamageDecision::Assigned { .. } => true,
+            });
+            match decision {
+                Some(DamageDecision::Assigned { chosen, shares }) => {
+                    orders.commit(state, pass, &chosen, &shares);
+                    continue;
+                }
+                Some(DamageDecision::Selected(chosen)) => {
+                    let slot = orders.slots[&chosen.occurrence];
+                    let choice = orders.leg(chosen.occurrence);
+                    previous = Some(damage_proposal(choice));
+                    let result = choose_damage_operation(state, choice, &chosen, events);
+                    step = Some((
+                        slot,
+                        settle_combat_damage_replacement(state, result, events),
+                    ));
+                    continue;
+                }
+                Some(
+                    question @ (DamageDecision::Order { .. } | DamageDecision::Allocate { .. }),
+                ) => {
+                    let Some(id) = local_damage_order(state, &orders.legs, &question) else {
+                        let prompt = damage_decision_prompt(state, &orders.legs, &question)
+                            .expect("the combat offer is live");
+                        consult.decision = Some(question);
+                        break CombatDamageReplacementOutcome::Paused {
+                            waiting_for: Box::new(prompt),
+                        };
+                    };
+                    let slot = orders.slots[&id];
+                    let choice = orders.leg(id);
+                    previous = Some(damage_proposal(choice));
+                    let result = resume_local_damage_order(state, choice, events);
+                    if let ReplacementResult::NeedsChoice(chooser) = &result {
+                        if state.pending_replacement.as_ref().is_some_and(|pending| {
+                            !pending.is_optional
+                                && pending.depth == choice.depth
+                                && (pending.candidates.len() > 1
+                                    || !pending.candidates.iter().any(|&rid| {
+                                        intercepts_redirect(state, &pending.proposed, rid)
+                                    }))
+                        }) && !matches!(
+                            state
+                                .damage_batch_ledger
+                                .as_ref()
+                                .and_then(|ledger| ledger.consult.as_ref()),
+                            Some(DamageIntercept::Picked(..))
+                        ) {
+                            pass.resolved[slot] = PendingCombatLegProgress::AwaitingChoice {
+                                chooser: *chooser,
+                                parked: None,
+                            };
+                            break CombatDamageReplacementOutcome::Paused {
+                                waiting_for: Box::new(replacement_choice_waiting_for(
+                                    *chooser, state,
+                                )),
+                            };
+                        }
+                    }
+                    step = Some((
+                        slot,
+                        settle_combat_damage_replacement(state, result, events),
+                    ));
+                    continue;
+                }
+                None => {}
+            }
+        }
         let PendingCombatLegProgress::AwaitingChoice { chooser, parked } = &mut pass.resolved[leg]
         else {
             unreachable!("the waiting leg was selected as awaiting a choice");
@@ -20680,6 +20851,7 @@ fn reconcile_parked_combat_leg(
     state: &mut GameState,
     pass: &mut CombatDamageReplacementPass,
     events: &mut Vec<GameEvent>,
+    previous: &mut Option<ProposedEvent>,
 ) -> Option<(usize, CombatDamageReplacementStep)> {
     for leg in 0..pass.resolved.len() {
         let PendingCombatLegProgress::AwaitingChoice {
@@ -20689,8 +20861,14 @@ fn reconcile_parked_combat_leg(
         else {
             continue;
         };
-        let recipient_left = combat_damage_recipient_has_left(state, &parked.pending.proposed);
+        let recipient_left = combat_damage_recipient_has_left(state, &parked.pending.proposed)
+            || pass.redirect.is_some()
+                && combat_choice(&pass.entries[leg], *chooser, parked)
+                    .is_none_or(|choice| !deal_damage::live_damage_leg(state, &choice));
         let current = super::players::is_alive(state, *chooser)
+            && (pass.redirect.is_none()
+                || (!parked.pending.candidates.is_empty()
+                    && pending_replacement_chooser(state, &parked.pending) == *chooser))
             && pending_candidates_are_current(state, &parked.pending);
         if recipient_left {
             pass.resolved[leg] = PendingCombatLegProgress::Settled(None);
@@ -20704,6 +20882,9 @@ fn reconcile_parked_combat_leg(
             unreachable!("the stale leg was selected as awaiting a choice");
         };
         let parked = parked.take().expect("the stale leg is parked");
+        if pass.redirect.is_some() {
+            *previous = Some(parked.pending.proposed.clone());
+        }
         return Some((leg, repropose_combat_damage_leg(state, *parked, events)));
     }
     None
@@ -20833,6 +21014,65 @@ pub(crate) fn lift_departed_combat_leg_choice(state: &mut GameState) -> bool {
     true
 }
 
+/// CR 510.2 + CR 101.4d + CR 616.2: discover every sibling of a
+/// collected source, regardless of recipient. For an independent dealer
+/// probe its entire group on scratch state. The probe cannot recurse into
+/// another dealer: every child inherits this group's source incarnation.
+fn combat_group_starts(
+    state: &GameState,
+    entries: &[PendingCombatDamageEntry],
+    resolved: &[PendingCombatLegProgress],
+    slot: usize,
+    waiting_rank: usize,
+    order: &[PlayerId],
+) -> bool {
+    let source = entries[slot].context;
+    let mut siblings = Vec::new();
+    for (entry, progress) in entries.iter().zip(resolved) {
+        if entry.context.source_id != source.source_id
+            || entry.context.source_incarnation != source.source_incarnation
+        {
+            continue;
+        }
+        match progress {
+            PendingCombatLegProgress::AwaitingChoice { .. } => return true,
+            PendingCombatLegProgress::Unstarted(event) => siblings.push((entry, event)),
+            PendingCombatLegProgress::Settled(_)
+            | PendingCombatLegProgress::AwaitingContinuation { .. } => {}
+        }
+    }
+    let mut probe = state.clone();
+    let ledger = state
+        .damage_batch_ledger
+        .as_deref()
+        .expect("active combat ledger");
+    let mut pass = CombatDamageReplacementPass {
+        entries: siblings.iter().map(|(entry, _)| (*entry).clone()).collect(),
+        resolved: siblings
+            .iter()
+            .map(|(_, event)| PendingCombatLegProgress::Unstarted((*event).clone()))
+            .collect(),
+        settled_guards: ledger.settled_guards.clone(),
+        one_shot_applications: ledger.applications.clone(),
+        tally: state.combat_prevention_tally.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    // CR 614.5: preserve the group's ids, reserving all real slots.
+    pass.redirect = Some(Box::new(DamageConsult {
+        next_id: u32::try_from(entries.len()).expect("admitted sibling count"),
+        ..Default::default()
+    }));
+    let chooser = match replace_combat_damage_batch(&mut probe, &mut Vec::new(), &mut pass, None) {
+        CombatDamageReplacementOutcome::Paused { waiting_for } => waiting_for.acting_player(),
+        CombatDamageReplacementOutcome::Complete => {
+            super::combat_damage::combat_damage_affected_seat(state, siblings[0].1)
+        }
+    };
+    chooser
+        .and_then(|player| order.iter().position(|seat| *seat == player))
+        .is_some_and(|rank| rank < waiting_rank)
+}
+
 /// CR 616.2 + CR 616.1: the player who owes an unstarted combat-damage event's
 /// first replacement choice. An event that settles without a choice has none to
 /// rank and falls back to the seat it damages (`None` only when it has no
@@ -20934,6 +21174,14 @@ fn append_combat_split_portions(
         if let Some(event) = combat_split_proposal(state, entry.as_ref(), portion) {
             if let Some(mut child) = entry.clone() {
                 child.target = target;
+                if let (Some(consult), ProposedEvent::Damage { target, .. }) =
+                    (&mut pass.redirect, &event)
+                {
+                    child.occurrence = Some(
+                        deal_damage::admit_damage(state, consult, target)
+                            .expect("combat split fits the occurrence space"),
+                    );
+                }
                 pass.entries.push(child);
             }
             pass.resolved
@@ -20986,17 +21234,15 @@ fn repropose_combat_damage_leg(
         pending,
         auto_choice_tail,
     } = parked;
-    state.replacement_auto_choice_tail = auto_choice_tail;
-    prepare_replacement_index_for_pipeline(state);
-    let result = pipeline_loop(
-        state,
-        pending.proposed,
-        pending.depth + 1,
-        replacement_registry(),
-        events,
-        None,
-    );
-    clear_replacement_index_pipeline(state);
+    // CR 616.1f: newly committed residuals and children already advanced
+    // their depth. A stale choice still needs the reconsultation step.
+    let depth = if pending.candidates.is_empty() {
+        pending.depth
+    } else {
+        pending.depth.saturating_add(1)
+    };
+    let result =
+        repropose_deferred_damage(state, pending.proposed, depth, auto_choice_tail, events);
     settle_combat_damage_replacement(state, result, events)
 }
 
@@ -21006,6 +21252,7 @@ fn repropose_combat_damage_leg(
 /// far.
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
+    pub(crate) redirect: Option<Box<DamageConsult>>,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -21021,7 +21268,345 @@ pub(crate) struct CombatDamageReplacementPass {
     pub(crate) settled_guards: Vec<SettledDamageGuard>,
 }
 
+/// CR 510.2 + CR 615.8: inspect a parked decision with the same guard
+/// readings and one-shot applications as the actual pass. The caller may
+/// also inspect a stale decision to reconcile a departure.
+pub(super) fn inspect_combat_decision<T>(
+    state: &mut GameState,
+    read: impl FnOnce(
+        &GameState,
+        &[DeferredDamageChoice],
+        &DamageConsult,
+        &DamageDecision,
+    ) -> Result<T, super::engine::EngineError>,
+) -> Result<T, super::engine::EngineError> {
+    use super::engine::EngineError::StaleAction;
+    let record = state
+        .pending_combat_lifelink
+        .as_deref()
+        .ok_or(StaleAction)?;
+    let parked = record.replacement.as_ref().ok_or(StaleAction)?;
+    let consult = parked.redirect.as_deref().ok_or(StaleAction)?;
+    let decision = consult.decision.as_ref().ok_or(StaleAction)?;
+    if record.phase_c_remnant.is_some()
+        || record.awaiting_staged_gain
+        || !record.remaining.is_empty()
+        || !record.staged_gains.is_empty()
+        || !record.damage_to_players.is_empty()
+        || consult.awaited.is_some()
+        || state.pending_replacement.is_some()
+        || state.replacement_auto_choice_tail.is_some()
+        || parked.entries.len() != parked.resolved.len()
+    {
+        return Err(StaleAction);
+    }
+    let orders = CombatOrders::project(&parked.entries, &parked.resolved).ok_or(StaleAction)?;
+    let ledger = state
+        .damage_batch_ledger
+        .replace(Box::new(DamageBatchLedger {
+            consult: Some(DamageIntercept::Collect),
+            applications: parked.one_shot_applications.clone(),
+            settled_guards: parked.settled_guards.clone(),
+            unpreventable_combat_riders: Some(record.unpreventable_counter_riders.clone()),
+            split_portions: Some(Vec::new()),
+            ..Default::default()
+        }));
+    let tally = state
+        .combat_prevention_tally
+        .replace(deal_damage::tally_map_from_record_entries(
+            &record.prevention_tally,
+        ));
+    let result = read(state, &orders.legs, consult, decision);
+    state.combat_prevention_tally = tally;
+    state.damage_batch_ledger = ledger;
+    result
+}
+
+/// CR 400.7 + CR 616.1f: verify the complete owner, including slots that
+/// aren't in the public rows. A hidden sibling can change the legal shares.
+pub(super) fn combat_decision_is_current(state: &GameState, consult: &DamageConsult) -> bool {
+    let Some(parked) = state
+        .pending_combat_lifelink
+        .as_ref()
+        .and_then(|record| record.replacement.as_ref())
+    else {
+        return false;
+    };
+    let order = super::players::apnap_order(state);
+    let Some(rank) = state
+        .waiting_for
+        .acting_player()
+        .and_then(|player| order.iter().position(|seat| *seat == player))
+    else {
+        return false;
+    };
+    let mut seen = HashSet::new();
+    if usize::try_from(consult.next_id).ok() != Some(parked.entries.len()) {
+        return false;
+    }
+    let mut snapshots = HashMap::new();
+    for (entry, progress) in parked.entries.iter().zip(&parked.resolved) {
+        let Some(hit) = &entry.occurrence else {
+            return false;
+        };
+        if hit.id >= consult.next_id || !seen.insert(hit.id) {
+            return false;
+        }
+        let identity = (entry.context.source_id, entry.context.source_incarnation);
+        let credit = (
+            entry.context,
+            entry.lifelink_controller,
+            entry.source_is_commander,
+        );
+        if snapshots
+            .insert(identity, credit)
+            .is_some_and(|prior| prior != credit)
+        {
+            return false;
+        }
+        let proposal = match progress {
+            PendingCombatLegProgress::AwaitingChoice {
+                chooser,
+                parked: Some(choice),
+            } => {
+                let pending = &choice.pending;
+                if pending.candidates.is_empty()
+                    || pending.damage_delivery_owner.is_some()
+                    || pending_replacement_chooser(state, pending) != *chooser
+                    || !pending_candidates_are_current(state, pending)
+                    || order
+                        .iter()
+                        .position(|seat| seat == chooser)
+                        .is_none_or(|seat| seat < rank)
+                {
+                    return false;
+                }
+                &pending.proposed
+            }
+            PendingCombatLegProgress::Unstarted(event)
+            | PendingCombatLegProgress::Settled(Some(event)) => event,
+            PendingCombatLegProgress::Settled(None) => continue,
+            PendingCombatLegProgress::AwaitingChoice { parked: None, .. }
+            | PendingCombatLegProgress::AwaitingContinuation { .. } => return false,
+        };
+        let ProposedEvent::Damage {
+            source_id,
+            source_incarnation,
+            is_combat: true,
+            target,
+            amount,
+            ..
+        } = proposal
+        else {
+            return false;
+        };
+        if *source_id != entry.context.source_id
+            || *source_incarnation != entry.context.source_incarnation
+            || *amount == 0
+            || combat_damage_recipient_has_left(state, proposal)
+            || hit.recipient != deal_damage::damage_recipient_pin(state, target)
+            || deal_damage::split_damage_recipient(state, target).is_none()
+        {
+            return false;
+        }
+    }
+    // Never probe a damaged save until all sibling records have been checked.
+    !parked.resolved.iter().enumerate().any(|(slot, progress)| {
+        matches!(progress, PendingCombatLegProgress::Unstarted(_))
+            && combat_group_starts(state, &parked.entries, &parked.resolved, slot, rank, &order)
+    })
+}
+
+/// CR 510.2 + CR 616.1: project only the outstanding orders. Optional
+/// accept/decline prompts keep their chosen candidate and peers in the park.
+struct CombatOrders {
+    legs: Vec<DeferredDamageChoice>,
+    slots: HashMap<u32, usize>,
+}
+
+fn combat_choice(
+    entry: &PendingCombatDamageEntry,
+    chooser: PlayerId,
+    parked: &PendingCombatLegChoice,
+) -> Option<DeferredDamageChoice> {
+    let ProposedEvent::Damage {
+        source_id,
+        source_name,
+        source_incarnation,
+        is_combat: true,
+        ..
+    } = &parked.pending.proposed
+    else {
+        return None;
+    };
+    if *source_id != entry.context.source_id
+        || *source_incarnation != entry.context.source_incarnation
+    {
+        return None;
+    }
+    let source = crate::types::ability::NamedDamageSource {
+        snapshot: entry.context,
+        name: source_name.clone(),
+    };
+    let mut leg = deal_damage::deferred_damage_choice(&parked.pending, chooser, Some(source))?;
+    leg.occurrence.clone_from(&entry.occurrence);
+    leg.auto_choice_tail.clone_from(&parked.auto_choice_tail);
+    Some(leg)
+}
+
+impl CombatOrders {
+    fn leg(&self, id: u32) -> &DeferredDamageChoice {
+        &self.legs[deal_damage::damage_leg_index(&self.legs, id).expect("live combat occurrence")]
+    }
+
+    fn project(
+        entries: &[PendingCombatDamageEntry],
+        resolved: &[PendingCombatLegProgress],
+    ) -> Option<Self> {
+        let mut legs = Vec::new();
+        let mut slots = HashMap::new();
+        for (slot, (entry, progress)) in entries.iter().zip(resolved).enumerate() {
+            if let PendingCombatLegProgress::AwaitingChoice {
+                chooser,
+                parked: Some(parked),
+            } = progress
+            {
+                if !parked.pending.is_optional {
+                    let leg = combat_choice(entry, *chooser, parked)?;
+                    let id = leg.occurrence.as_ref()?.id;
+                    if slots.insert(id, slot).is_some() {
+                        return None;
+                    }
+                    legs.push(leg);
+                }
+            }
+        }
+        Some(Self { legs, slots })
+    }
+
+    /// CR 614.9 + CR 101.4d: a forced redirect can expose an earlier
+    /// chooser. Advance it before ranking actual choices, unless its seat
+    /// has competing operations or a saved order still to consult.
+    fn next(
+        &self,
+        state: &GameState,
+        consult: &mut DamageConsult,
+    ) -> Result<Option<DamageDecision>, EffectError> {
+        if consult.decision.is_none() {
+            let offers = damage_offers(state, &self.legs)?;
+            for offer in &offers {
+                if offer.operation.destination.is_some()
+                    && offer
+                        .members
+                        .iter()
+                        .all(|member| member.leg.auto_choice_tail.is_none())
+                    && offers
+                        .iter()
+                        .filter(|other| other.player == offer.player)
+                        .count()
+                        == 1
+                {
+                    if let Some(forced @ DamageDecision::Assigned { .. }) =
+                        damage_decision(state, &self.legs, Some(&offer.operation))?
+                    {
+                        return Ok(Some(forced));
+                    }
+                }
+            }
+        }
+        deal_damage::next_damage_decision(state, &self.legs, consult)
+    }
+
+    /// CR 614.5 + CR 616.2: stage every changed proposal before re-entering
+    /// the pipeline. An empty tier is due for discovery at its saved depth,
+    /// including if an earlier leg's rider pauses the pass.
+    fn commit(
+        mut self,
+        state: &mut GameState,
+        pass: &mut CombatDamageReplacementPass,
+        chosen: &DamageOperation,
+        shares: &[(u32, u32)],
+    ) {
+        let consult = pass.redirect.as_mut().expect("collected combat damage");
+        let lineage = commit_redirect(state, &mut self.legs, consult, chosen, shares)
+            .expect("the combat decision was checked against these offers");
+        let children: HashMap<_, _> = lineage
+            .iter()
+            .map(|&(parent, child)| (child, self.slots[&parent]))
+            .collect();
+        for (parent, _) in lineage {
+            pass.resolved[self.slots[&parent]] = PendingCombatLegProgress::Settled(None);
+        }
+        for leg in self.legs {
+            let id = leg.occurrence.as_ref().expect("collected occurrence").id;
+            let slot = if let Some(&parent) = children.get(&id) {
+                let mut entry = pass.entries[parent].clone();
+                entry.occurrence.clone_from(&leg.occurrence);
+                entry.context = leg.context.as_ref().expect("child source").snapshot;
+                entry.target = match leg.target {
+                    TargetRef::Object(id) => super::combat::DamageTarget::Object(id),
+                    TargetRef::Player(id) => super::combat::DamageTarget::Player(id),
+                };
+                pass.entries.push(entry);
+                pass.resolved.push(PendingCombatLegProgress::Settled(None));
+                pass.resolved.len() - 1
+            } else {
+                let slot = self.slots[&id];
+                if !matches!(pass.resolved[slot], PendingCombatLegProgress::Settled(None)) {
+                    continue;
+                }
+                slot
+            };
+            let chooser = park_damage_order(state, &leg, damage_proposal(&leg), Vec::new());
+            pass.resolved[slot] = PendingCombatLegProgress::AwaitingChoice {
+                chooser,
+                parked: Some(Box::new(PendingCombatLegChoice {
+                    pending: state.pending_replacement.take().expect("staged damage"),
+                    auto_choice_tail: leg.auto_choice_tail,
+                })),
+            };
+        }
+    }
+}
+
 impl CombatDamageReplacementPass {
+    /// CR 510.2 + CR 614.9: admit the paired, sorted assignments before the
+    /// first application. A legacy park starts with only its outstanding work.
+    fn collect_redirects(&mut self, state: &GameState) {
+        if self.redirect.is_some()
+            || self.entries.is_empty()
+            || !damage_may_require_allocation(state)
+        {
+            return;
+        }
+        let mut consult = DamageConsult::default();
+        for (entry, progress) in self.entries.iter_mut().zip(&self.resolved) {
+            let proposal = match progress {
+                PendingCombatLegProgress::Unstarted(event) => Some(event),
+                PendingCombatLegProgress::AwaitingChoice { parked, .. } => parked
+                    .as_ref()
+                    .map(|choice| &choice.pending)
+                    .or(state.pending_replacement.as_ref())
+                    .map(|pending| &pending.proposed),
+                PendingCombatLegProgress::Settled(event)
+                | PendingCombatLegProgress::AwaitingContinuation { survivor: event } => {
+                    event.as_ref()
+                }
+            };
+            let original = match entry.target {
+                super::combat::DamageTarget::Object(id) => TargetRef::Object(id),
+                super::combat::DamageTarget::Player(id) => TargetRef::Player(id),
+            };
+            let mut hit = deal_damage::admit_damage(state, &mut consult, &original)
+                .expect("combat assignments fit the occurrence space");
+            if let Some(ProposedEvent::Damage { target, .. }) = proposal {
+                hit.recipient = deal_damage::damage_recipient_pin(state, target);
+            }
+            entry.occurrence = Some(hit);
+        }
+        self.redirect = Some(Box::new(consult));
+    }
+
     /// A pass over `events`, every leg not yet proposed, under the guard reading of `state` as
     /// the batch opens (CR 608.2f).
     pub(crate) fn new(state: &GameState, events: impl IntoIterator<Item = ProposedEvent>) -> Self {

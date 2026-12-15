@@ -3,10 +3,10 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser, owed_toxic_poison,
-    pre_replacement_damage_gate, settle_parked_player_damage_results,
-    tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
-    DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
+    apply_damage_after_replacement, combat_object_damage_result_chooser, delivery_group,
+    owed_toxic_poison, pre_replacement_damage_gate, settle_parked_player_damage_results,
+    split_damage_recipient, tally_map_from_record_entries, wither_infect_post_counter_core,
+    DamageContext, DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
 };
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
@@ -3325,6 +3325,7 @@ pub(crate) fn apply_combat_damage(
             // apply the post-replacement survivor and run combat-only bookkeeping
             // — snapshotted, because a CR 616.1 pause can park the batch.
             entries.push(PendingCombatDamageEntry {
+                occurrence: None,
                 context: DamageContextSnapshot::from(&ctx),
                 source_is_commander,
                 target: assignment.target.clone(),
@@ -3401,6 +3402,7 @@ fn run_combat_damage_replacements(
             record.prevention_tally = sorted_prevention_entries(pass.tally);
             record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
+                redirect: pass.redirect,
                 entries: pass.entries,
                 resolved: pass.resolved,
                 one_shot_applications: pass.one_shot_applications,
@@ -3431,6 +3433,7 @@ fn resume_combat_damage_replacements(
     };
     let resume = replacement::CombatDamageReplacementResume { choice };
     let pass = replacement::CombatDamageReplacementPass {
+        redirect: parked.redirect,
         entries: parked.entries,
         resolved: parked.resolved,
         tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
@@ -3460,6 +3463,47 @@ pub(crate) fn parked_combat_damage_awaits_replacement_choice(state: &GameState) 
                 })
             })
         })
+}
+
+/// CR 510.2 + CR 120.4b + CR 603.2c: replacement histories stay separate
+/// until every leg settles. A source then hits a converged recipient once,
+/// before result choices, commander damage and lifelink (CR 702.15b).
+fn merge_combat_damage(state: &GameState, legs: &mut [PendingCombatLeg]) {
+    let mut groups = std::collections::HashMap::<_, Vec<usize>>::new();
+    for index in 0..legs.len() {
+        let (earlier, rest) = legs.split_at_mut(index);
+        let leg = &mut rest[0];
+        let Some(ProposedEvent::Damage {
+            target,
+            amount,
+            source_name,
+            ..
+        }) = &leg.survivor
+        else {
+            continue;
+        };
+        let Some(key) = split_damage_recipient(state, target)
+            .and_then(|recipient| delivery_group(&leg.ctx, target, recipient))
+        else {
+            continue;
+        };
+        let slots = groups.entry(key).or_default();
+        let prior = slots.iter().copied().find(|&slot| {
+            let prior = &earlier[slot];
+            prior.ctx == leg.ctx
+                && prior.source_is_commander == leg.source_is_commander
+                && prior.lifelink_controller == leg.lifelink_controller
+                && matches!(&prior.survivor, Some(ProposedEvent::Damage { source_name: name, .. }) if name == source_name)
+        });
+        if let Some(slot) = prior {
+            if let Some(ProposedEvent::Damage { amount: total, .. }) = &mut earlier[slot].survivor {
+                *total = total.saturating_add(*amount);
+                leg.survivor = None;
+            }
+        } else {
+            slots.push(index);
+        }
+    }
 }
 
 /// CR 120.3 + CR 510.2: Phase C of a simultaneous combat-damage batch — apply
@@ -3507,6 +3551,7 @@ fn apply_combat_damage_survivors(
             survivor,
         })
         .collect();
+    merge_combat_damage(state, &mut legs);
     // CR 616.1 + CR 101.4: decisions of different affected players are made
     // in APNAP order. Sorted once here; the remnant keeps the ordered tail, so
     // a resume continues in the same order.

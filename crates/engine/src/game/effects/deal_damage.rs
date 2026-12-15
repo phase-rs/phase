@@ -2572,7 +2572,10 @@ fn open_damage_replacements(
     }
 }
 
-fn damage_recipient_pin(state: &GameState, target: &TargetRef) -> Option<ObjectIncarnationRef> {
+pub(in crate::game) fn damage_recipient_pin(
+    state: &GameState,
+    target: &TargetRef,
+) -> Option<ObjectIncarnationRef> {
     match target {
         TargetRef::Player(_) => None,
         TargetRef::Object(id) => state.objects.get(id).map(ObjectIncarnationRef::from_object),
@@ -2581,7 +2584,7 @@ fn damage_recipient_pin(state: &GameState, target: &TargetRef) -> Option<ObjectI
 
 /// CR 614.5 + CR 614.9: give each admitted hit its own identity, even if
 /// several arrive at the same recipient. Only a split child gets a new id.
-fn admit_damage(
+pub(in crate::game) fn admit_damage(
     state: &GameState,
     consult: &mut DamageConsult,
     target: &TargetRef,
@@ -2600,7 +2603,7 @@ fn admit_damage(
 
 /// CR 400.7 + CR 800.4a: a departed recipient's new incarnation cannot
 /// inherit its old proposal.
-fn live_damage_leg(state: &GameState, leg: &DeferredDamageChoice) -> bool {
+pub(in crate::game) fn live_damage_leg(state: &GameState, leg: &DeferredDamageChoice) -> bool {
     leg.amount > 0
         && recipient_present(state, &leg.target)
         && leg
@@ -2612,7 +2615,7 @@ fn live_damage_leg(state: &GameState, leg: &DeferredDamageChoice) -> bool {
 /// CR 614.9: an ordinary redirect may have moved this event before the
 /// pipeline found another question. Record its route while both proposals
 /// are still available. Capped children already carry their parent's route.
-fn follow_damage_redirect(
+pub(in crate::game) fn follow_damage_redirect(
     state: &GameState,
     occurrence: &mut DamageOccurrence,
     previous: &ProposedEvent,
@@ -2654,7 +2657,10 @@ fn follow_damage_redirect(
     occurrence.via.extend(redirects);
 }
 
-fn damage_leg_index(legs: &[DeferredDamageChoice], id: u32) -> Result<usize, EffectError> {
+pub(in crate::game) fn damage_leg_index(
+    legs: &[DeferredDamageChoice],
+    id: u32,
+) -> Result<usize, EffectError> {
     legs.iter()
         .position(|leg| leg.occurrence.as_ref().is_some_and(|hit| hit.id == id))
         .ok_or_else(|| EffectError::InvalidParam("missing damage occurrence".into()))
@@ -2662,7 +2668,7 @@ fn damage_leg_index(legs: &[DeferredDamageChoice], id: u32) -> Result<usize, Eff
 
 /// CR 616.1f: a selected redirect owns the next application, even when it
 /// still needs shares. A fresh order must never replace that allocation.
-fn next_damage_decision(
+pub(in crate::game) fn next_damage_decision(
     state: &GameState,
     legs: &[DeferredDamageChoice],
     consult: &mut DamageConsult,
@@ -2688,7 +2694,7 @@ fn next_damage_decision(
 
 /// CR 616.1: a local answer (including a remembered pick) may select the
 /// intercepted shield. Save its unspent operation and leg-local replay tail.
-fn take_damage_intercept(state: &mut GameState) -> Option<DamageIntercept> {
+pub(in crate::game) fn take_damage_intercept(state: &mut GameState) -> Option<DamageIntercept> {
     let ledger = state.damage_batch_ledger.as_mut()?;
     ledger.consult.as_ref()?;
     ledger.consult.replace(DamageIntercept::Collect)
@@ -3518,7 +3524,6 @@ fn merge_committed_damage(replaced: &mut Vec<(DamageContext, ProposedEvent)>) {
     let mut merged: Vec<(DamageContext, ProposedEvent)> = Vec::with_capacity(replaced.len());
     for (context, proposal) in std::mem::take(replaced) {
         let (
-            Some(incarnation),
             Some(recipient),
             ProposedEvent::Damage {
                 target,
@@ -3526,35 +3531,17 @@ fn merge_committed_damage(replaced: &mut Vec<(DamageContext, ProposedEvent)>) {
                 is_combat: false,
                 ..
             },
-        ) = (
-            context.source_incarnation,
-            context.committed_recipient,
-            &proposal,
-        )
+        ) = (context.committed_recipient, &proposal)
         else {
             merged.push((context, proposal));
             continue;
         };
-        if context.excess_recipient.is_some()
-            || incarnation == crate::types::identifiers::LEGACY_INCARNATION
-            || (matches!(target, TargetRef::Object(_))
-                && recipient.incarnation.is_none_or(|incarnation| {
-                    incarnation == crate::types::identifiers::LEGACY_INCARNATION
-                }))
-        {
+        let snapshot = DamageContextSnapshot::from(&context);
+        let Some(key) = delivery_group(&snapshot, target, recipient) else {
             merged.push((context, proposal));
             continue;
-        }
-        let group = groups
-            .entry((
-                context.source_id,
-                incarnation,
-                target.clone(),
-                recipient.incarnation,
-                recipient.controller,
-            ))
-            .or_default();
-        let snapshot = DamageContextSnapshot::from(&context);
+        };
+        let group = groups.entry(key).or_default();
         let compatible_slot = group.iter().copied().find(|&index| {
             let (prior, _) = &merged[index];
             prior.source_name == context.source_name
@@ -3582,7 +3569,34 @@ fn merge_committed_damage(replaced: &mut Vec<(DamageContext, ProposedEvent)>) {
     *replaced = merged;
 }
 
-fn split_damage_recipient(
+/// CR 400.7 + CR 120.4b: only portions from the same incarnation to
+/// the same recipient can converge. Owners also compare their result context.
+pub(in crate::game) fn delivery_group(
+    context: &DamageContextSnapshot,
+    target: &TargetRef,
+    recipient: CommittedDamageRecipient,
+) -> Option<impl Eq + std::hash::Hash + use<>> {
+    use crate::types::identifiers::LEGACY_INCARNATION;
+    let incarnation = context.source_incarnation?;
+    if context.excess_recipient.is_some()
+        || incarnation == LEGACY_INCARNATION
+        || (matches!(target, TargetRef::Object(_))
+            && recipient
+                .incarnation
+                .is_none_or(|id| id == LEGACY_INCARNATION))
+    {
+        return None;
+    }
+    Some((
+        context.source_id,
+        incarnation,
+        target.clone(),
+        recipient.incarnation,
+        recipient.controller,
+    ))
+}
+
+pub(in crate::game) fn split_damage_recipient(
     state: &GameState,
     target: &TargetRef,
 ) -> Option<CommittedDamageRecipient> {
@@ -4574,7 +4588,14 @@ fn pending_damage_choice(
     chooser: PlayerId,
     context: Option<NamedDamageSource>,
 ) -> Option<DeferredDamageChoice> {
-    let pending = state.pending_replacement.as_ref()?;
+    deferred_damage_choice(state.pending_replacement.as_ref()?, chooser, context)
+}
+
+pub(in crate::game) fn deferred_damage_choice(
+    pending: &crate::types::game_state::PendingReplacement,
+    chooser: PlayerId,
+    context: Option<NamedDamageSource>,
+) -> Option<DeferredDamageChoice> {
     let ProposedEvent::Damage {
         source_id,
         target,
@@ -5500,6 +5521,23 @@ pub(crate) fn is_damage_decision(prompt: &WaitingFor) -> bool {
     )
 }
 
+pub(in crate::game) fn spell_owns_damage_decision(state: &GameState) -> bool {
+    state
+        .active_ability_continuation()
+        .and_then(|frame| frame.chain.context.parked_damage_batch.as_deref())
+        .and_then(|batch| batch.redirect.as_deref())
+        .is_some_and(|consult| consult.decision.is_some())
+}
+
+pub(in crate::game) fn combat_owns_damage_decision(state: &GameState) -> bool {
+    state
+        .pending_combat_lifelink
+        .as_ref()
+        .and_then(|record| record.replacement.as_ref())
+        .and_then(|pass| pass.redirect.as_deref())
+        .is_some_and(|consult| consult.decision.is_some())
+}
+
 /// CR 120.4b + CR 615.12 + CR 616.1: consult exactly the parked instruction.
 /// The scratch ledger may enable a rider but cannot drain the owner's held
 /// actions, mutate its prevention tally or advance its split queue.
@@ -5512,6 +5550,14 @@ fn inspect_damage_decision<T>(
         &DamageDecision,
     ) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
+    // CR 616.1g: a nested substitute may own a spell decision while its
+    // parent combat pass waits. Exactly one consult can own the prompt.
+    if combat_owns_damage_decision(state) {
+        if spell_owns_damage_decision(state) {
+            return Err(EngineError::StaleAction);
+        }
+        return replacement::inspect_combat_decision(state, read);
+    }
     let frame = state
         .active_ability_continuation()
         .ok_or(EngineError::StaleAction)?;
@@ -5547,10 +5593,14 @@ fn inspect_damage_decision<T>(
 /// actual replacement definition) and every term shown to the chooser.
 fn checked_damage_decision(state: &mut GameState) -> Result<DamageDecision, EngineError> {
     inspect_damage_decision(state, |state, legs, consult, decision| {
+        let combat = combat_owns_damage_decision(state);
+        if combat && !replacement::combat_decision_is_current(state, consult) {
+            return Err(EngineError::StaleAction);
+        }
         let mut ids = HashSet::new();
         for leg in legs {
             let hit = leg.occurrence.as_ref().ok_or(EngineError::StaleAction)?;
-            if leg.is_combat
+            if leg.is_combat != combat
                 || !live_damage_leg(state, leg)
                 || hit.id >= consult.next_id
                 || !ids.insert(hit.id)
@@ -5581,28 +5631,45 @@ fn checked_damage_decision(state: &mut GameState) -> Result<DamageDecision, Engi
 }
 
 pub(crate) fn validate_restored_damage_decision(state: &mut GameState) -> Result<(), EngineError> {
-    let parked = state
-        .active_ability_continuation()
-        .and_then(|frame| frame.chain.context.parked_damage_batch.as_deref())
-        .and_then(|batch| batch.redirect.as_deref())
-        .is_some_and(|consult| consult.decision.is_some());
-    if parked || is_damage_decision(&state.waiting_for) {
+    if combat_owns_damage_decision(state)
+        || spell_owns_damage_decision(state)
+        || is_damage_decision(&state.waiting_for)
+    {
         checked_damage_decision(state)?;
     }
     Ok(())
 }
 
-fn store_damage_input(
+fn resume_damage_input(
     state: &mut GameState,
     input: Option<DamageDecision>,
-) -> Result<(), EngineError> {
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    if let Some(consult) = state
+        .pending_combat_lifelink
+        .as_mut()
+        .and_then(|record| record.replacement.as_mut())
+        .and_then(|pass| pass.redirect.as_mut())
+        .filter(|consult| consult.decision.is_some())
+    {
+        consult.decision = input;
+        let wait = crate::game::combat_damage::resume_pending_combat_lifelink(
+            state,
+            events.len(),
+            None,
+            events,
+        )
+        .ok_or(EngineError::StaleAction)?;
+        state.set_waiting_for(wait.clone());
+        return Ok(wait);
+    }
     let consult = state
         .active_ability_continuation_frame_mut()
         .and_then(|frame| frame.pending.chain.context.parked_damage_batch.as_mut())
         .and_then(|batch| batch.redirect.as_mut())
         .ok_or(EngineError::StaleAction)?;
     consult.decision = input;
-    Ok(())
+    resume_damage_decision(state, events)
 }
 
 /// CR 616.1e + CR 614.9: action authorization and dense division validation
@@ -5635,8 +5702,7 @@ pub(crate) fn answer_damage_decision(
         }
         _ => return Err(EngineError::StaleAction),
     };
-    store_damage_input(state, Some(input))?;
-    resume_damage_decision(state, events)
+    resume_damage_input(state, Some(input), events)
 }
 
 /// CR 608.2c + CR 117.3b: the priority placeholder only enables the existing
@@ -5684,8 +5750,7 @@ pub(crate) fn reconcile_damage_decision(
             });
         Ok(retained.map(DamageDecision::Selected))
     })?;
-    store_damage_input(state, selected)?;
-    resume_damage_decision(state, events)?;
+    resume_damage_input(state, selected, events)?;
     Ok(())
 }
 

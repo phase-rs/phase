@@ -2993,7 +2993,17 @@ mod finite_allocation {
     // CR 601.2c + CR 609.7a. Target on cast, name the actual stack spell or permanent
     // on resolution. Stop before passing priority on the underlying instruction.
     fn protect(r: &mut GameRunner, way: ObjectId, destination: TargetRef, source: ObjectId) {
-        pass_to_redirect_seat(r, P1);
+        protect_as(r, P1, way, destination, source);
+    }
+
+    fn protect_as(
+        r: &mut GameRunner,
+        actor: PlayerId,
+        way: ObjectId,
+        destination: TargetRef,
+        source: ObjectId,
+    ) {
+        pass_to_redirect_seat(r, actor);
         let cast = r.cast(way);
         let result = match destination {
             Player(seat) => cast.target_player(seat).resolve(),
@@ -3001,7 +3011,7 @@ mod finite_allocation {
         };
         assert!(
             matches!(result.final_waiting_for(),
-                WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
+                WaitingFor::DamageSourceChoice { player, options, .. } if *player == actor && options.contains(&source)
             ),
             "source {source:?} missing from {:?}",
             result.final_waiting_for()
@@ -3087,8 +3097,12 @@ mod finite_allocation {
     }
 
     fn rows(state: &GameState, to: TargetRef) -> &[DamageRow] {
+        rows_for(state, P1, to)
+    }
+
+    fn rows_for(state: &GameState, actor: PlayerId, to: TargetRef) -> &[DamageRow] {
         let WaitingFor::DistributeAmong {
-            player: P1,
+            player,
             total: 2,
             targets,
             scope: DistributionScope::DamageReplacement { destination, rows },
@@ -3096,10 +3110,11 @@ mod finite_allocation {
         } = &state.waiting_for
         else {
             panic!(
-                "expected P1 to allocate the shared shield, got {:?}",
+                "expected {actor:?} to allocate the shared shield, got {:?}",
                 state.waiting_for
             );
         };
+        assert_eq!(*player, actor);
         assert_eq!(destination, &to);
         assert!(rows.len() >= 2);
         assert!(targets.iter().eq(rows.iter().map(|row| &row.recipient)));
@@ -3135,8 +3150,16 @@ mod finite_allocation {
     }
 
     fn operation(state: &GameState, select: impl Fn(&DamageOption) -> bool) -> usize {
+        operation_for(state, P1, select)
+    }
+
+    fn operation_for(
+        state: &GameState,
+        actor: PlayerId,
+        select: impl Fn(&DamageOption) -> bool,
+    ) -> usize {
         let WaitingFor::ReplacementChoice {
-            player: P1,
+            player,
             kind: ReplacementChoiceKind::DamageBatch,
             candidates,
             candidate_count,
@@ -3146,6 +3169,7 @@ mod finite_allocation {
         else {
             panic!("expected joint ordering, got {:?}", state.waiting_for);
         };
+        assert_eq!(*player, actor);
         assert_eq!(*candidate_count, candidates.len());
         assert!(state.pending_replacement.is_none());
         let mut matches = candidates
@@ -3168,8 +3192,17 @@ mod finite_allocation {
     }
 
     fn division(state: &GameState, to: TargetRef, share: impl Fn(&DamageRow) -> u32) -> GameAction {
+        division_for(state, P1, to, share)
+    }
+
+    fn division_for(
+        state: &GameState,
+        actor: PlayerId,
+        to: TargetRef,
+        share: impl Fn(&DamageRow) -> u32,
+    ) -> GameAction {
         GameAction::DistributeAmong {
-            distribution: rows(state, to)
+            distribution: rows_for(state, actor, to)
                 .iter()
                 .map(|row| (row.recipient.clone(), share(row)))
                 .collect(),
@@ -3239,10 +3272,14 @@ mod finite_allocation {
     }
 
     fn answer(r: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
-        let reply = issued(r.state(), P1, &action);
-        let applied = submit_interaction(r.state_mut(), P1, reply).unwrap();
+        answer_as(r, P1, action)
+    }
+
+    fn answer_as(r: &mut GameRunner, actor: PlayerId, action: GameAction) -> Vec<GameEvent> {
+        let reply = issued(r.state(), actor, &action);
+        let applied = submit_interaction(r.state_mut(), actor, reply).unwrap();
         assert_eq!(applied.action, action);
-        assert_eq!(applied.semantic_owner, P1);
+        assert_eq!(applied.semantic_owner, actor);
         applied.result.events
     }
 
@@ -3470,6 +3507,7 @@ mod finite_allocation {
             .is_empty());
         for view in [opponent, filter_state_for_unseated_viewer(state)] {
             assert!(view.resolution_stack.is_empty());
+            assert!(view.pending_combat_lifelink.is_none());
             assert!(view.pending_damage_replacements.is_empty());
             match view.waiting_for {
                 WaitingFor::DistributeAmong {
@@ -4658,5 +4696,798 @@ mod finite_allocation {
         settled(&live, &events, lightning, &[(Player(P0), 2)]);
         assert_eq!(live.life(P0), 18);
         assert_eq!([a, b].map(|id| damage_marked(&live, id)), [0, 0]);
+    }
+
+    fn trample_board(players: u8, blocker: &str) -> (GameScenario, ObjectId, ObjectId, ObjectId) {
+        let mut s = GameScenario::new_n_player(players, 42);
+        s.at_phase(Phase::End);
+        for seat in 0..players {
+            s.with_library_top(PlayerId(seat), &["Plains"; 4]);
+        }
+        let attacker = card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield);
+        let blocker = card(&mut s, P0, blocker, Zone::Battlefield);
+        let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        (s, attacker, blocker, way)
+    }
+
+    // CR 508.2 + CR 509.2. Leave the post-block priority window open for shields.
+    fn block(s: GameScenario, attacker: ObjectId, blocker: ObjectId) -> GameRunner {
+        let mut r = s.build();
+        r.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(r.state().active_player, P1);
+        r.advance_to_combat();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::DeclareAttackers { player: P1, .. }
+        ));
+        r.declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+            .unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        for _ in 0..r.state().players.len() {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P0, .. }
+        ));
+        r.declare_blockers(&[(blocker, attacker)]).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        r
+    }
+
+    // CR 601.2c + CR 608.2b + CR 609.7a + CR 400.7. Bind the cast destination
+    // and the source incarnation before the combat damage step begins.
+    fn combat_shield(r: &mut GameRunner, way: ObjectId, destination: TargetRef, source: ObjectId) {
+        assert_eq!(r.state().phase, Phase::DeclareBlockers);
+        protect_as(r, P0, way, destination.clone(), source);
+        assert!(r.state().stack.is_empty());
+        let target = match destination {
+            Player(id) => TargetFilter::SpecificPlayer { id },
+            Object(id) => TargetFilter::SpecificObject { id },
+        };
+        let state = r.state();
+        assert!(state.pending_damage_replacements.iter().any(|def| {
+            !def.is_consumed
+                && def.source_controller == Some(P0)
+                && def.redirect_target.as_ref() == Some(&target)
+                && def.chosen_damage_source.is_some_and(|pin| {
+                    pin.object_id == source && pin.incarnation == state.objects[&source].incarnation
+                })
+                && matches!(
+                    def.shield_kind,
+                    ShieldKind::Redirection {
+                        amount: PreventionAmount::Next(2),
+                        ..
+                    }
+                )
+        }));
+    }
+
+    // CR 510.1a + CR 702.19b. Even with prevention, lethal is the blocker's
+    // full toughness. Submit the actual assignment before inspecting any wait.
+    fn assign(
+        r: &mut GameRunner,
+        attacker: ObjectId,
+        blocker: ObjectId,
+        lethal: u32,
+        trample: u32,
+    ) -> Vec<GameEvent> {
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        for _ in 0..r.state().players.len() {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        let WaitingFor::AssignCombatDamage {
+            player: P1,
+            attacker_id,
+            total_damage: 6,
+            blockers,
+            trample: Some(_),
+            defending_player: P0,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("missing Dreadmaw assignment: {:?}", r.state().waiting_for);
+        };
+        assert_eq!(*attacker_id, attacker);
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].blocker_id, blocker);
+        assert_eq!(blockers[0].lethal_minimum, lethal);
+        r.act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(blocker, 6 - trample)],
+            trample_damage: trample,
+            controller_damage: 0,
+        })
+        .unwrap()
+        .events
+    }
+
+    // CR 510.2 + CR 120.4b. Even the blocker's return damage must wait.
+    fn combat_pause(
+        r: &mut GameRunner,
+        events: &[GameEvent],
+        bodies: &[ObjectId],
+        remaining: &[u32],
+    ) {
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::DamageDealt { .. } | GameEvent::CombatDamageDealtToPlayer { .. }
+        )));
+        let prompt = r.state().waiting_for.clone();
+        *r = reload_redirect(r);
+        let state = r.state();
+        assert_eq!(state.waiting_for, prompt);
+        assert_eq!(state.phase, Phase::CombatDamage);
+        assert!(!state.combat.as_ref().unwrap().regular_damage_done);
+        assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
+        assert_eq!(budgets(state), remaining);
+        assert!(state.players.iter().all(|p| p.life == 20));
+        for id in bodies {
+            assert_eq!(state.objects[id].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(r, *id), 0);
+        }
+        let batch = state
+            .pending_combat_lifelink
+            .as_ref()
+            .expect("combat owner");
+        assert!(batch.phase_c_remnant.is_none());
+        let pass = batch.replacement.as_ref().expect("parked Phase B");
+        assert_eq!(pass.entries.len(), pass.resolved.len());
+        let local = matches!(
+            prompt,
+            WaitingFor::ReplacementChoice {
+                kind: ReplacementChoiceKind::Order,
+                ..
+            }
+        );
+        assert_eq!(state.pending_replacement.is_some(), local);
+        assert_eq!(pass.redirect.as_ref().unwrap().decision.is_some(), !local);
+    }
+
+    fn trample_rows(rows: &[DamageRow], attacker: ObjectId, bear: ObjectId, excess: u32) {
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].occurrence, rows[1].occurrence);
+        for (recipient, amount) in [(Object(bear), 2), (Player(P0), excess)] {
+            let row = rows.iter().find(|row| row.recipient == recipient).unwrap();
+            assert_eq!(row.source, Some(attacker));
+            assert_eq!(row.origin, recipient);
+            assert!(row.via.is_empty());
+            assert_eq!((row.incoming, row.max), (amount, 2));
+        }
+    }
+
+    fn trample_split(
+        r: &GameRunner,
+        attacker: ObjectId,
+        bear: ObjectId,
+        excess: u32,
+        to: TargetRef,
+        from_bear: u32,
+    ) -> GameAction {
+        assert!(r.state().pending_replacement.is_none());
+        trample_rows(rows_for(r.state(), P0, to.clone()), attacker, bear, excess);
+        division_for(r.state(), P0, to, |row| {
+            if row.recipient == Object(bear) {
+                from_bear
+            } else {
+                2 - from_bear
+            }
+        })
+    }
+
+    fn trample_wait(players: u8, to: TargetRef) -> (GameRunner, ObjectId, ObjectId) {
+        let (s, attacker, bear, way) = trample_board(players, "Grizzly Bears");
+        let mut r = block(s, attacker, bear);
+        combat_shield(&mut r, way, to.clone(), attacker);
+        let events = assign(&mut r, attacker, bear, 2, 4);
+        trample_rows(rows_for(r.state(), P0, to), attacker, bear, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        (r, attacker, bear)
+    }
+
+    // CR 510.1d + CR 510.2 + CR 614.7a. Every positive hit occurs once,
+    // including the return hit when the blocker takes lethal damage.
+    fn combat_hits(
+        events: &[GameEvent],
+        expected: &[(ObjectId, TargetRef, u32)],
+        prevention: Option<(ObjectId, u32)>,
+    ) {
+        let mut hits = Vec::new();
+        let mut totals = Vec::new();
+        let mut prevented = Vec::new();
+        for event in events {
+            match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    is_combat,
+                    ..
+                } => {
+                    assert!(*is_combat && *amount > 0);
+                    hits.push((*source_id, target.clone(), *amount));
+                }
+                GameEvent::CombatDamageDealtToPlayer {
+                    player_id,
+                    source_amounts,
+                    total_damage,
+                    ..
+                } => {
+                    let [(source, amount)] = source_amounts.as_slice() else {
+                        panic!("Dreadmaw is the only source hitting players");
+                    };
+                    assert_eq!(amount, total_damage);
+                    totals.push((*source, Player(*player_id), *amount));
+                }
+                GameEvent::DamagePrevented { target, amount, .. } => {
+                    prevented.push((target.clone(), *amount))
+                }
+                _ => {}
+            }
+        }
+        let mut expected: Vec<_> = expected.iter().filter(|hit| hit.2 > 0).cloned().collect();
+        expected.sort_unstable();
+        hits.sort_unstable();
+        assert_eq!(hits, expected);
+        expected.retain(|(_, target, _)| matches!(target, Player(_)));
+        totals.sort_unstable();
+        assert_eq!(totals, expected);
+        assert_eq!(
+            prevented,
+            prevention
+                .into_iter()
+                .map(|(id, n)| (Object(id), n))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // CR 510.3 + CR 120.3a + CR 120.3e + CR 704.5g.
+    fn combat_done(
+        r: &GameRunner,
+        attacker: ObjectId,
+        blocker: ObjectId,
+        lives: [i32; 2],
+        marks: Option<u32>,
+        returned: u32,
+    ) {
+        let state = r.state();
+        assert_eq!(state.phase, Phase::CombatDamage);
+        assert!(state.combat.as_ref().unwrap().regular_damage_done);
+        assert!(state.pending_combat_lifelink.is_none());
+        assert!(state.pending_replacement.is_none());
+        assert!(state.stack.is_empty() && state.resolution_stack.is_empty());
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        assert_eq!([r.life(P0), r.life(P1)], lives);
+        assert_eq!(state.objects[&attacker].zone, Zone::Battlefield);
+        assert_eq!(damage_marked(r, attacker), returned);
+        match marks {
+            None => assert_eq!(state.objects[&blocker].zone, Zone::Graveyard),
+            Some(n) => {
+                assert_eq!(state.objects[&blocker].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(r, blocker), n);
+            }
+        }
+    }
+
+    // CR 510.2 + CR 614.9. Harm's Way ruling 5 leaves all three splits to P0.
+    #[test]
+    fn combat_trample_offers_all_three_splits_before_delivery() {
+        let (r, attacker, bear) = trample_wait(2, Player(P1));
+        let ai = AiDecisionContract::issue(r.state(), P0);
+        for (share, life, marks) in [(0, 18, None), (1, 17, Some(1)), (2, 16, Some(0))] {
+            let mut branch = reload_redirect(&r);
+            let action = trample_split(&branch, attacker, bear, 4, Player(P1), share);
+            assert!(ai.contains_action(r.state(), &action));
+            let events = answer_as(&mut branch, P0, action);
+            combat_hits(
+                &events,
+                &[
+                    (attacker, Object(bear), 2 - share),
+                    (attacker, Player(P0), 2 + share),
+                    (attacker, Player(P1), 2),
+                    (bear, Object(attacker), 2),
+                ],
+                None,
+            );
+            assert!(budgets(branch.state()).is_empty());
+            combat_done(&branch, attacker, bear, [life, 18], marks, 2);
+        }
+    }
+
+    // CR 109.5 + CR 609.7a + CR 614.7a. One protected hit has a forced
+    // allocation. Naming the blocker instead protects none of these hits.
+    #[test]
+    fn combat_trample_automatic_and_ineligible_shields() {
+        let (s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        let r = block(s, attacker, bear);
+        for (dealer, trample, redirected, lives) in
+            [(attacker, 0, 2, [20, 18]), (bear, 4, 0, [16, 20])]
+        {
+            let mut branch = reload_redirect(&r);
+            combat_shield(&mut branch, way, Player(P1), dealer);
+            let events = assign(&mut branch, attacker, bear, 2, trample);
+            combat_hits(
+                &events,
+                &[
+                    (attacker, Object(bear), 6 - trample - redirected),
+                    (attacker, Player(P0), trample),
+                    (attacker, Player(P1), redirected),
+                    (bear, Object(attacker), 2),
+                ],
+                None,
+            );
+            if dealer == bear {
+                assert_eq!(budgets(branch.state()), [2]);
+            } else {
+                assert!(budgets(branch.state()).is_empty());
+            }
+            combat_done(&branch, attacker, bear, lives, None, 2);
+        }
+    }
+
+    // CR 602.2b + CR 616.1f + CR 616.2. The first local operation creates
+    // two eligible portions even though only one hit was assigned by Dreadmaw.
+    #[test]
+    fn combat_nomads_split_before_allocation_including_legacy_order() {
+        let (mut s, attacker, nomads, way) = trample_board(2, "Nomads en-Kor");
+        let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let mut r = block(s, attacker, nomads);
+        pass_to_redirect_seat(&mut r, P0);
+        announce_activation(&mut r, nomads, bear);
+        assert_eq!(r.state().stack.len(), 1);
+        resolve_top(&mut r);
+        assert!(r.state().stack.is_empty());
+        combat_shield(&mut r, way, Player(P1), attacker);
+        let events = assign(&mut r, attacker, nomads, 1, 0);
+        bind(&mut r);
+        let bodies = [attacker, nomads, bear];
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        let pin = r.state().objects[&attacker].incarnation;
+
+        // A pre-allocation save omitted both the consult and all entry IDs.
+        let mut legacy = reload_redirect(&r);
+        let pass = legacy
+            .state_mut()
+            .pending_combat_lifelink
+            .as_mut()
+            .unwrap()
+            .replacement
+            .as_mut()
+            .unwrap();
+        assert!(pass.redirect.take().is_some());
+        for entry in &mut pass.entries {
+            entry.occurrence = None;
+        }
+        for mut live in [r, reload_redirect(&legacy)] {
+            assert_redirect_damage_choice(&live, P0, attacker, pin, Object(nomads), 6);
+            let WaitingFor::ReplacementChoice {
+                kind: ReplacementChoiceKind::Order,
+                candidates,
+                ..
+            } = &live.state().waiting_for
+            else {
+                panic!("expected an ordinary order for the only Dreadmaw hit");
+            };
+            let index = candidates
+                .iter()
+                .position(|c| c.source_id == nomads)
+                .expect("Nomads redirect");
+            let mut events = answer_as(&mut live, P0, GameAction::ChooseReplacement { index });
+            combat_pause(&mut live, &events, &bodies, &[2]);
+            let rows = rows_for(live.state(), P0, Player(P1));
+            assert_eq!(rows.len(), 2);
+            for (id, incoming, via) in [(nomads, 5, vec![]), (bear, 1, vec![nomads])] {
+                let row = rows.iter().find(|row| row.recipient == Object(id)).unwrap();
+                assert_eq!(row.origin, Object(nomads));
+                assert_eq!(row.via, via);
+                assert_eq!(row.source, Some(attacker));
+                assert_eq!(row.incoming, incoming);
+            }
+            let split = division_for(live.state(), P0, Player(P1), |_| 1);
+            events.extend(answer_as(&mut live, P0, split));
+            combat_hits(
+                &events,
+                &[
+                    (attacker, Object(nomads), 4),
+                    (attacker, Player(P1), 2),
+                    (nomads, Object(attacker), 1),
+                ],
+                None,
+            );
+            assert_eq!(live.state().objects[&bear].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(&live, bear), 0);
+            assert!(budgets(live.state()).is_empty());
+            combat_done(&live, attacker, nomads, [20, 18], None, 1);
+        }
+    }
+
+    fn trample_operation(
+        state: &GameState,
+        attacker: ObjectId,
+        bear: ObjectId,
+        to: TargetRef,
+    ) -> usize {
+        operation_for(state, P0, |op| {
+            if op.destination.as_ref() != Some(&to) {
+                return false;
+            }
+            trample_rows(&op.rows, attacker, bear, 4);
+            true
+        })
+    }
+
+    fn competing_trample() -> (GameRunner, ObjectId, ObjectId) {
+        let (mut s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        let spell = card(&mut s, P0, "Shielded Passage", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let mut r = block(s, attacker, bear);
+        passage(&mut r, P0, spell, bear);
+        combat_shield(&mut r, way, Player(P1), attacker);
+        let events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        (r, attacker, bear)
+    }
+
+    // CR 616.1e + CR 616.1f + CR 615.6. Passage first removes the
+    // blocker from the pool. Redirect first leaves only one point to prevent.
+    #[test]
+    fn combat_passage_changes_the_available_trample_split() {
+        let (r, attacker, bear) = competing_trample();
+        let prevent = operation_for(r.state(), P0, |op| {
+            op.destination.is_none()
+                && matches!(op.rows.as_slice(), [row]
+                if row.recipient == Object(bear) && row.source == Some(attacker) && row.incoming == 2)
+        });
+        let move_two = trample_operation(r.state(), attacker, bear, Player(P1));
+        assert_ne!(prevent, move_two);
+        for (index, prevented, excess, life) in [(prevent, 2, 2, 18), (move_two, 1, 3, 17)] {
+            let mut live = reload_redirect(&r);
+            let mut events = answer_as(&mut live, P0, GameAction::ChooseReplacement { index });
+            if index == move_two {
+                combat_pause(&mut live, &events, &[attacker, bear], &[2]);
+                let split = trample_split(&live, attacker, bear, 4, Player(P1), 1);
+                events.extend(answer_as(&mut live, P0, split));
+            }
+            combat_hits(
+                &events,
+                &[
+                    (attacker, Player(P0), excess),
+                    (attacker, Player(P1), 2),
+                    (bear, Object(attacker), 2),
+                ],
+                Some((bear, prevented)),
+            );
+            assert!(budgets(live.state()).is_empty());
+            combat_done(&live, attacker, bear, [life, 18], Some(0), 2);
+        }
+    }
+
+    // CR 101.4d + CR 616.2. The new recipient gives active P1 an order
+    // before P0 may allocate the remaining, independently bound shield.
+    #[test]
+    fn combat_first_allocation_survives_the_redirected_childs_order() {
+        let (mut s, attacker, bear, first) = trample_board(2, "Grizzly Bears");
+        let second = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        let spare = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+        let spells = [(); 2].map(|_| card(&mut s, P1, "Shielded Passage", Zone::Hand));
+        for seat in [P0, P1, P1] {
+            s.add_basic_land(seat, engine::types::mana::ManaColor::White);
+        }
+        let mut r = block(s, attacker, bear);
+        for spell in spells {
+            passage(&mut r, P1, spell, spare);
+        }
+        combat_shield(&mut r, first, Object(spare), attacker);
+        combat_shield(&mut r, second, Player(P1), attacker);
+        let pin = r.state().objects[&attacker].incarnation;
+        let bodies = [attacker, bear, spare];
+        let mut events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        let index = trample_operation(r.state(), attacker, bear, Object(spare));
+        assert_ne!(
+            index,
+            trample_operation(r.state(), attacker, bear, Player(P1))
+        );
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index },
+        ));
+        combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        let first = trample_split(&r, attacker, bear, 4, Object(spare), 0);
+        let stale = issued(r.state(), P0, &first);
+        events.extend(answer_as(&mut r, P0, first));
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        assert_redirect_damage_choice(&r, P1, attacker, pin, Object(spare), 2);
+        let WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("the redirected hit belongs to P1's two Passages");
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|c| c.source_id == spare));
+        events.extend(order(&mut r, 1));
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        let split = trample_split(&r, attacker, bear, 2, Player(P1), 1);
+        reject(&mut r, P0, stale);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Player(P0), 1),
+                (attacker, Object(bear), 1),
+                (attacker, Player(P1), 2),
+                (bear, Object(attacker), 2),
+            ],
+            Some((spare, 2)),
+        );
+        assert_eq!(r.state().objects[&spare].zone, Zone::Battlefield);
+        assert_eq!(damage_marked(&r, spare), 0);
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, bear, [19, 18], Some(1), 2);
+    }
+
+    // CR 120.4b + CR 603.2c + CR 510.3a. Both redirected shares converge
+    // before Jackal Pup triggers. Its damage resolves only after priority passes.
+    #[test]
+    fn combat_converged_pup_hit_triggers_once() {
+        let (mut s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        let pup = card(&mut s, P1, "Jackal Pup", Zone::Battlefield);
+        let mut r = block(s, attacker, bear);
+        combat_shield(&mut r, way, Object(pup), attacker);
+        let events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear, pup], &[2]);
+        let split = trample_split(&r, attacker, bear, 4, Object(pup), 1);
+        let events = answer_as(&mut r, P0, split);
+        combat_hits(
+            &events,
+            &[
+                (attacker, Object(pup), 2),
+                (attacker, Player(P0), 3),
+                (attacker, Object(bear), 1),
+                (bear, Object(attacker), 2),
+            ],
+            None,
+        );
+        assert_eq!(r.state().objects[&pup].zone, Zone::Graveyard);
+        assert!(budgets(r.state()).is_empty());
+        assert_eq!([r.life(P0), r.life(P1)], [17, 20]);
+        assert!(r.state().combat.as_ref().unwrap().regular_damage_done);
+        assert!(r.state().pending_combat_lifelink.is_none());
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        assert_eq!(r.state().stack.len(), 1);
+        let trigger = r.state().stack.back().unwrap();
+        assert_eq!(trigger.controller, P1);
+        assert!(
+            matches!(&trigger.kind, StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == pup)
+        );
+        let events = resolve_top(&mut r);
+        assert!(events.iter().any(|e| matches!(e, GameEvent::DamageDealt {
+            source_id, target: Player(P1), amount: 2, is_combat: false, ..
+        } if *source_id == pup)));
+        combat_done(&r, attacker, bear, [17, 18], Some(1), 2);
+    }
+
+    // CR 616.1 + CR 614.9. Only P0 can order the effects and allocate
+    // this shield. Neither an index nor a dense vector identifies the wait.
+    #[test]
+    fn combat_joint_replies_are_bound_to_the_issued_prompt() {
+        let (mut r, attacker, bear) = competing_trample();
+        private_prompt(r.state(), P1);
+        let index = trample_operation(r.state(), attacker, bear, Player(P1));
+        let action = GameAction::ChooseReplacement { index };
+        assert!(AiDecisionContract::issue(r.state(), P0).contains_action(r.state(), &action));
+        let old = issued(r.state(), P0, &action);
+        reject(&mut r, P1, old.clone());
+        let before = snapshot(r.state());
+        assert!(apply_with_rejection(r.state_mut(), P0, action.clone()).is_err());
+        assert_eq!(snapshot(r.state()), before);
+        assert!(apply(
+            r.state_mut(),
+            P0,
+            GameAction::ChooseReplacement { index: usize::MAX }
+        )
+        .is_err());
+        assert_eq!(snapshot(r.state()), before);
+
+        let mut events = answer_as(&mut r, P0, action);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        private_prompt(r.state(), P1);
+        let split = trample_split(&r, attacker, bear, 4, Player(P1), 1);
+        let valid = issued(r.state(), P0, &split);
+        assert_ne!(old.interaction_id, valid.interaction_id);
+        reject(
+            &mut r,
+            P0,
+            InteractionSubmission {
+                interaction_id: old.interaction_id,
+                response: valid.response.clone(),
+            },
+        );
+        reject(&mut r, P1, valid.clone());
+        let InteractionResponse::AssignAmounts { assignments } = &valid.response else {
+            panic!("expected occurrence assignments");
+        };
+        let first = assignments[0].clone();
+        for assignments in [vec![first.clone()], vec![first.clone(), first]] {
+            reject(
+                &mut r,
+                P0,
+                InteractionSubmission {
+                    interaction_id: valid.interaction_id.clone(),
+                    response: InteractionResponse::AssignAmounts { assignments },
+                },
+            );
+        }
+        let before = snapshot(r.state());
+        assert!(apply_with_rejection(r.state_mut(), P0, split.clone()).is_err());
+        assert_eq!(snapshot(r.state()), before);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Player(P0), 3),
+                (attacker, Player(P1), 2),
+                (bear, Object(attacker), 2),
+            ],
+            Some((bear, 1)),
+        );
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, bear, [17, 18], Some(0), 2);
+    }
+
+    // CR 400.7 + CR 614.5. Restore must reproduce the live dealer, operation,
+    // and exact member set before accepting an allocation or order.
+    #[test]
+    fn combat_restore_rejects_inconsistent_owners_and_damage_rows() {
+        use engine::types::ability::DamageDecision;
+        use engine::types::game_state::PendingCombatDamageReplacement;
+
+        fn reject_pass(r: &GameRunner, corrupt: impl FnOnce(&mut PendingCombatDamageReplacement)) {
+            let mut state = r.state().clone();
+            let batch = state.pending_combat_lifelink.as_mut().unwrap();
+            corrupt(batch.replacement.as_mut().unwrap());
+            assert!(PersistedGameState::capture(state)
+                .into_game_state()
+                .is_err());
+        }
+
+        let (mut r, attacker, bear) = trample_wait(2, Player(P1));
+        let split = trample_split(&r, attacker, bear, 4, Player(P1), 1);
+        let reply = issued(r.state(), P0, &split);
+        private_prompt(r.state(), P1);
+        reject_pass(&r, |pass| {
+            let mut hits = pass
+                .entries
+                .iter_mut()
+                .filter(|e| e.context.source_id == attacker)
+                .map(|e| e.occurrence.as_mut().unwrap());
+            let first = hits.next().unwrap().id;
+            hits.next().unwrap().id = first;
+        });
+        reject_pass(&r, |pass| {
+            let hit = pass
+                .entries
+                .iter_mut()
+                .find(|e| e.context.source_id == attacker)
+                .unwrap();
+            hit.context.source_incarnation = Some(r.state().objects[&attacker].incarnation + 1);
+        });
+        reject_pass(&r, |pass| {
+            pass.resolved.pop().unwrap();
+        });
+        reject_pass(&r, |pass| {
+            pass.redirect = None;
+        });
+        let mut wrong = r.state().clone();
+        let WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { rows, .. },
+            ..
+        } = &mut wrong.waiting_for
+        else {
+            panic!("expected allocation");
+        };
+        rows[0].incoming += 1;
+        assert!(PersistedGameState::capture(wrong)
+            .into_game_state()
+            .is_err());
+        let mut missing = r.state().clone();
+        missing.waiting_for = WaitingFor::Priority { player: P1 };
+        assert!(PersistedGameState::capture(missing)
+            .into_game_state()
+            .is_err());
+        r = reload_redirect(&r);
+        let events = submit_interaction(r.state_mut(), P0, reply)
+            .unwrap()
+            .result
+            .events;
+        combat_hits(
+            &events,
+            &[
+                (attacker, Object(bear), 1),
+                (attacker, Player(P0), 3),
+                (attacker, Player(P1), 2),
+                (bear, Object(attacker), 2),
+            ],
+            None,
+        );
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, bear, [17, 18], Some(1), 2);
+
+        let (r, attacker, bear) = competing_trample();
+        let index = trample_operation(r.state(), attacker, bear, Player(P1));
+        reject_pass(&r, |pass| {
+            let Some(DamageDecision::Order { options, .. }) =
+                pass.redirect.as_mut().unwrap().decision.as_mut()
+            else {
+                panic!("expected parked order");
+            };
+            let def = options[index].definition.as_mut().unwrap();
+            def.redirect_target = Some(TargetFilter::SpecificPlayer { id: P0 });
+        });
+    }
+
+    // CR 104.3a + CR 800.4a + CR 614.9. The departed destination cannot
+    // receive a share. The original assignment stands without a new choice.
+    #[test]
+    fn combat_departing_destination_releases_the_original_assignment() {
+        let (mut r, attacker, bear) = trample_wait(3, Player(P2));
+        let split = trample_split(&r, attacker, bear, 4, Player(P2), 1);
+        let stale = issued(r.state(), P0, &split);
+        let events = r.act(GameAction::Concede { player_id: P2 }).unwrap().events;
+        combat_hits(
+            &events,
+            &[
+                (attacker, Player(P0), 4),
+                (attacker, Object(bear), 2),
+                (bear, Object(attacker), 2),
+            ],
+            None,
+        );
+        combat_done(&r, attacker, bear, [16, 20], None, 2);
+        reject(&mut r, P0, stale);
+    }
+
+    // CR 104.1 + CR 104.3a. A duel ends immediately, before delivery.
+    #[test]
+    fn combat_duel_concession_retires_the_allocation_without_damage() {
+        let (mut r, attacker, bear) = trample_wait(2, Player(P1));
+        let split = trample_split(&r, attacker, bear, 4, Player(P1), 1);
+        let stale = issued(r.state(), P0, &split);
+        let events = r.act(GameAction::Concede { player_id: P1 }).unwrap().events;
+        combat_hits(&events, &[], None);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        ));
+        assert!(r.state().pending_combat_lifelink.is_none());
+        assert!(r.state().pending_replacement.is_none());
+        assert_eq!(r.life(P0), 20);
+        assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
+        assert_eq!(damage_marked(&r, bear), 0);
+        reject(&mut r, P0, stale);
     }
 }

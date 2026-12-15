@@ -665,6 +665,9 @@ pub(super) fn handle_replacement_choice_resume(
         let index = match resume {
             ReplacementResume::Index(index) => {
                 validate_replacement_choice_index(state, index)?;
+                if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
+                    return Ok(waiting);
+                }
                 Some(index)
             }
             ReplacementResume::TokenSubstitute(answer) => {
@@ -747,6 +750,60 @@ pub(super) fn refresh_legacy_damage_replacement_order(
     let Some(pending) = state.pending_replacement.as_ref() else {
         return Ok(None);
     };
+    // CR 510.2 + CR 616.1: rejoin legacy combat orders to their siblings
+    // before remembering or applying an index from the old local prompt.
+    if !pending.is_optional
+        && super::combat_damage::parked_combat_damage_awaits_replacement_choice(state)
+    {
+        let surfaced = |state: &GameState| {
+            let pass = state
+                .pending_combat_lifelink
+                .as_ref()?
+                .replacement
+                .as_ref()?;
+            pass.resolved.iter().position(|leg| {
+                matches!(
+                    leg,
+                    crate::types::game_state::PendingCombatLegProgress::AwaitingChoice {
+                        parked: None,
+                        ..
+                    }
+                )
+            })
+        };
+        if state
+            .pending_combat_lifelink
+            .as_ref()
+            .and_then(|record| record.replacement.as_ref())
+            .is_some_and(|pass| pass.redirect.is_none())
+            && super::replacement::damage_may_require_allocation(state)
+        {
+            let original = pending.clone();
+            let slot = surfaced(state);
+            let prompt = state.waiting_for.clone();
+            if !super::replacement::lift_departed_combat_leg_choice(state) {
+                return Err(EngineError::StaleAction);
+            }
+            let waiting = super::combat_damage::resume_pending_combat_lifelink(
+                state,
+                events.len(),
+                None,
+                events,
+            )
+            .ok_or(EngineError::StaleAction)?;
+            state.set_waiting_for(waiting.clone());
+            let unchanged = slot == surfaced(state)
+                && prompt == waiting
+                && state.pending_replacement.as_ref().is_some_and(|current| {
+                    current.proposed == original.proposed
+                        && current.depth == original.depth
+                        && current.candidates == original.candidates
+                        && !current.is_optional
+                });
+            return Ok((!unchanged).then_some(waiting));
+        }
+        return Ok(None);
+    }
     let Some(owner) = pending.damage_delivery_owner else {
         return Ok(None);
     };
@@ -952,6 +1009,15 @@ pub(crate) fn settle_replacement_after_departure(
     interrupted: Option<InterruptedReplacement>,
     events: &mut Vec<GameEvent>,
 ) -> Result<super::engine_resolution_choices::DepartureSettlement, EngineError> {
+    // CR 510.2 + CR 603.2c + CR 800.4a: combat owns its trigger scan.
+    // Resume against the full action buffer so its occurrence claims use
+    // the actual departure offset and the ordinary scan cannot repeat it.
+    if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && effects::deal_damage::combat_owns_damage_decision(state)
+    {
+        effects::deal_damage::reconcile_damage_decision(state, events)?;
+        return Ok(replacement_departure_settlement(state));
+    }
     // CR 800.4a + CR 616.1: a cross-leg prompt has no single pending
     // replacement, but its resumed events owe the same observer settlement.
     // CR 603.2 + CR 603.3b + CR 603.7: the concession's canonical tail starts
@@ -959,7 +1025,11 @@ pub(crate) fn settle_replacement_after_departure(
     // separate and collect them here, as in player-scope departure settlement:
     // a paused instruction may prepend its retained events to this buffer.
     let mut resumed = Vec::new();
-    let settlement = if effects::deal_damage::is_damage_decision(&state.waiting_for) {
+    let settlement = if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && effects::deal_damage::spell_owns_damage_decision(state)
+    {
+        // CR 510.3a: a departure during combat's own result processing
+        // can still see the just-answered prompt, with neither owner parked.
         effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
             .map(|()| replacement_departure_settlement(state))
     } else if let Some(interrupted) = interrupted {

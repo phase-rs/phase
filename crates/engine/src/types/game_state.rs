@@ -30368,6 +30368,10 @@ pub struct PendingCombatLifelink {
 /// the events the un-paused one would, once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingCombatDamageReplacement {
+    /// CR 510.2 + CR 614.9: a joint decision owns the entire pass. No
+    /// individual leg is surfaced while its order or shares are pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<Box<crate::types::ability::DamageConsult>>,
     /// Every assignment that passed the pre-replacement gate, in batch order.
     pub entries: Vec<PendingCombatDamageEntry>,
     /// The progress of every leg, aligned 1:1 with `entries`. A leg is not yet
@@ -30436,6 +30440,9 @@ pub struct PendingCombatLegChoice {
 /// Phase C needs to apply its survivor and book it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCombatDamageEntry {
+    /// CR 614.5: stable even when the ordinary choice moves into the global slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<crate::types::ability::DamageOccurrence>,
     /// CR 510.2: the source's damage context captured when the batch was
     /// collected. The batch is one simultaneous event, so a resume never
     /// re-derives it.
