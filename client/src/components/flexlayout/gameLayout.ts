@@ -164,16 +164,21 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const preferredLeft = (3 * pileFace + 40) * input.pileScale;
   const preferredRight = railInline / cornerZoom + 16;
   const profileWidth = bar ? Math.max(192, width - preferredLeft - preferredRight - FAN_GUTTER) : undefined;
+  // Main centers the hand against the rail before automatic screen scaling.
+  // Restore that center inside the actual slot. The extra chrome affects
+  // spacing only if the fan reaches it, never the player's saved offset.
+  const growth = bar && railDocked && railScale === 1 ? Math.max(0, railWidth - preferredRight - 8) : 0;
   // Move the intact fan left with a nearby detached rail before tightening
   // spacing. The painted rail starts one gap inside its track.
   const end = Math.max(preferredRight, dockedRailWidth + fanInset - gap + 4);
   const fanRight = bar ? Math.min(end - dockedRailWidth, freeWidth - MIN_FAN_WIDTH) : fanInset;
-  const fanLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft - (end - preferredRight),
+  const shift = growth > 0 ? growth : preferredRight - end;
+  const fanLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft + shift,
     handWidth - fanRight - MIN_FAN_WIDTH - FAN_GUTTER)) : pileWidth;
-  const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft, handWidth - centreMinimum)) : pileWidth;
+  const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft + growth, handWidth - centreMinimum)) : pileWidth;
   const barRight = bar && !railDocked ? Math.min(preferredRight + 8, handWidth - barLeft - centreMinimum + 8) : 0;
   const fanWidth = Math.max(MIN_FAN_WIDTH, Math.min(freeWidth - fanInset,
-    railScale > 1 ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
+    railScale > 1 || growth > 0 ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
   const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   // Keep the combat line and the opponents on their saved tracks. Spend
