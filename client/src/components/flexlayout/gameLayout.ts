@@ -195,14 +195,18 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const bottomMin = Math.max(handFloor, sideDock || portrait ? 0 : railHeight);
   const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin + topOverlay,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
-  const bandHeight = frameHeight - railBelow - stackRow;
-  const bottomMax = bandHeight - fieldMinimum - topMin - topOverlay;
+  const available = frameHeight - railBelow - stackRow;
+  // Resolve saved percentages against the same compact stack used to
+  // compute spare space above. Expanding into that spare space must not
+  // change the basis of the drag that created it.
+  const bandHeight = portrait ? available + Math.max(0, stackRow - 160) : available;
+  const bottomMax = available - fieldMinimum - topMin - topOverlay;
   const bottom = Math.min(bottomMax, Math.max(bottomMin, bandPixels(input.bands.bottom, bandHeight, scale, compact)));
-  const topMax = Math.max(topMin, bandHeight - fieldMinimum - bottom - topOverlay);
+  const topMax = Math.max(topMin, available - fieldMinimum - bottom - topOverlay);
   // The top overlay (reconnect banner) always adds on top of the ordinary
   // band, split or not - main reserved it the same way regardless of layout.
   const top = topOverlay + (input.split ? 0 : Math.max(topMin, Math.min(bandPixels(input.bands.top, bandHeight, scale, compact), topMax)));
-  const boardHeight = bandHeight - bottom - top;
+  const boardHeight = available - bottom - top;
   const battlefield = { x: left, y: top, width: width - left - right, height: boardHeight };
   const rail = { x: width - railWidth, y: frameHeight - railHeight, width: railWidth, height: railHeight };
   const stack = stackBelow

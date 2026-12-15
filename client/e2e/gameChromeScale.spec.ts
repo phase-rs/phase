@@ -1925,7 +1925,7 @@ test("portrait stack: the bottom grip follows the hand through a continuous drag
   const x = grip.x + grip.width / 2;
   await page.mouse.move(x, grip.y + grip.height / 2);
   await page.mouse.down();
-  for (const distance of [32, 64]) {
+  for (const distance of [32, 64, 32]) {
     await page.mouse.move(x, start - distance, { steps: 4 });
     await expect.poll(async () => {
       const box = (await handle.boundingBox())!;

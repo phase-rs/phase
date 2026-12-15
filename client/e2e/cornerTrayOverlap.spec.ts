@@ -205,6 +205,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       flexZone: element.closest<HTMLElement>("[data-flex-zone]")?.dataset.flexZone ?? null,
       seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
       overview: overviewOf(element),
+      exposed: width >= rect.width / 2 && height >= rect.height / 2,
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -309,8 +310,9 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   return {
     boardWidth: board.width,
     boardHeight: board.height,
-    fitting: document.querySelector("[data-seat-held], [data-seat-hold]") !== null,
-    visibleIds: allCards.flatMap((card) => card.group?.split(" ") ?? [card.name]),
+    fitting: document.querySelector("[data-seat-fit-pending], [data-seat-held], [data-seat-hold]") !== null,
+    reachableIds: allCards.filter((card) => card.exposed && card.hit)
+      .flatMap((card) => card.group?.split(" ") ?? [card.name]),
     trays, controls, cards, hand,
     localCards: cards.flatMap((card) => {
       if (creatureLauncher && overviewIds.includes(card.name ?? null)) return [];
@@ -1048,10 +1050,15 @@ const settledGeometry = async (page: Page) => {
   throw new Error("Board geometry did not settle after 20 samples");
 };
 
-function checkBoardInventory(layout: Awaited<ReturnType<typeof geometry>>, seats: number) {
+async function checkBoardInventory(page: Page, layout: Awaited<ReturnType<typeof geometry>>, seats: number) {
   const fixture = boardState(seats);
   for (const id of [...fixture.battlefield, ...fixture.command_zone]) {
-    expect(layout.visibleIds, `card ${id} or its drawer should be visible`).toContain(String(id));
+    if (layout.reachableIds.includes(String(id))) continue;
+    // A card outside a real scroller can still be reached. Let Playwright
+    // scroll to its face or drawer and verify the pointer reaches it.
+    const target = page.locator(`[data-permanent-card="${id}"], [data-command-dock] [data-object-id="${id}"], [data-zone-summary] button[data-grouped-ids~="${id}"]`);
+    await target.click({ trial: true, timeout: 3000 });
+    await expect(target).toBeInViewport({ ratio: 0.5 });
   }
 }
 
@@ -1067,7 +1074,7 @@ for (const [width, height] of [
         await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
         const check = async (label: string) => {
           const layout = await settledGeometry(page);
-          checkBoardInventory(layout, seats);
+          await checkBoardInventory(page, layout, seats);
           expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
           for (const hit of layout.railHandCoverage) {
@@ -1095,7 +1102,7 @@ for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
       await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
       await openLog(page);
       const layout = await settledGeometry(page);
-      checkBoardInventory(layout, 6);
+      await checkBoardInventory(page, layout, 6);
       expect(layout.cardOverlaps, "card-on-card overlap (the Middle Row containment fix should remove this pattern entirely)").toEqual([]);
     });
   });

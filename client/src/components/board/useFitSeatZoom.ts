@@ -426,7 +426,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // fits steps down from where it is, a few times at most, so it cannot swing back.
     const confirm = (looks = 3) => {
       timer = window.setTimeout(() => {
-        if (looks === 0 || seatFits(content)) return;
+        if (looks === 0 || seatFits(content)) {
+          content.removeAttribute("data-seat-fit-pending");
+          return;
+        }
         fit(content.style.zoom);
         confirm(looks - 1);
       }, SETTLE_MS);
@@ -478,6 +481,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       });
     };
     const schedule = (kind: "tighten" | "relax") => {
+      content.setAttribute("data-seat-fit-pending", "");
       if (wanted !== "relax") wanted = kind;
       // A fit under way picks the request up when it ends: cutting it off could leave the seat unzoomed.
       if (busy) return;
@@ -486,6 +490,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
 
     busy = true;
+    content.setAttribute("data-seat-fit-pending", "");
     setZoom("");
     afterRowsResolve(fitSettled);
 
@@ -500,12 +505,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           continue;
         }
         const now = (record.target as Element).getAttribute(record.attributeName!);
-        if (record.attributeName === "data-rail-padded") {
-          // The cache key includes zoom itself. Only entering/leaving the
-          // padded state changes the compact viewer's fit requirement.
-          if (content.hasAttribute("data-fit-middle-row") && (now === null) !== (record.oldValue === null)
+        if (record.attributeName === "data-rail-clearance") {
+          if (content.hasAttribute("data-fit-middle-row") && now !== record.oldValue
             && (record.target as Element).querySelector("[data-debug-label='Middle Row']")) {
-            kind = now === null ? "relax" : kind ?? "tighten";
+            kind = Number(now) < Number(record.oldValue) ? "relax" : kind ?? "tighten";
           }
           continue;
         }
@@ -518,7 +521,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     });
     changed.observe(content, {
       childList: true, subtree: true, attributeOldValue: true,
-      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-rail-padded"],
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-rail-clearance"],
     });
 
     let pane = "";
@@ -553,6 +556,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       cancelAnimationFrame(resizeFrame);
       release();
       activations.dispose();
+      content.removeAttribute("data-seat-fit-pending");
       setZoom("");
     };
   }, [contentRef, enabled]);

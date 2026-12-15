@@ -28,7 +28,6 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
     const hud = playerHud?.closest<HTMLElement>('[data-flex-zone="playerHud"]');
     if (!compact || !row || !rail || !hud || !playerHud) return;
     let side: Element | null = null;
-    let lift = 0;
     const measure = () => {
       const column = playerHud.querySelector("[data-player-hud-side-controls][data-placement='side']");
       if (column !== side) {
@@ -38,20 +37,25 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       }
       const plate = playerHud.getBoundingClientRect();
       const controls = side?.getBoundingClientRect();
+      // Always begin at the natural size. Reusing the previous wrap can
+      // alternate between clearing the plate and colliding with Undo.
+      row.style.removeProperty("bottom");
+      row.style.removeProperty("max-width");
       const box = row.getBoundingClientRect();
       const scale = rail.getBoundingClientRect().width / rail.offsetWidth;
       if (!(scale > 0)) return;
       const bounds = controls?.width && controls.height ? [plate, controls] : [plate];
-      // Test the unshifted position, or the lift would undo its own cause.
-      const bottom = box.bottom + lift * scale;
-      const level = bounds.filter((part) => bottom > part.top && bottom - box.height < part.bottom && box.right > part.left);
+      const level = bounds.filter((part) => box.bottom > part.top && box.top < part.bottom && box.right > part.left);
+      if (!level.length) return;
       const room = (box.right - Math.max(...level.map((part) => part.right)) - 6) / scale;
       const widestChip = Math.max(1, ...Array.from(row.children, (child) => child.getBoundingClientRect().width / scale));
-      const limit = level.length && room >= widestChip ? `min(100%, ${Math.floor(room)}px)` : "";
-      lift = room < widestChip ? Math.ceil((bottom - Math.min(...bounds.map((part) => part.top)) + 6) / scale) : 0;
-      const offset = lift ? `${lift}px` : "";
-      if (row.style.bottom !== offset) row.style.bottom = offset;
-      if (row.style.maxWidth !== limit) row.style.maxWidth = limit;
+      if (room >= widestChip) row.style.maxWidth = `min(100%, ${Math.floor(room)}px)`;
+      const wrapped = row.getBoundingClientRect();
+      if (room < widestChip || bounds.some((part) => !level.includes(part) &&
+        wrapped.bottom > part.top && wrapped.top < part.bottom && wrapped.left < part.right && wrapped.right > part.left)) {
+        row.style.removeProperty("max-width");
+        row.style.bottom = `${Math.ceil((box.bottom - Math.min(...bounds.map((part) => part.top)) + 6) / scale)}px`;
+      }
     };
     const moves = new MutationObserver(measure);
     const sizes = new ResizeObserver(measure);
