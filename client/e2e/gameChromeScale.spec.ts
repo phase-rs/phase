@@ -2016,6 +2016,22 @@ for (const [width, height] of [[375, 812], [1440, 900]]) {
   });
 }
 
+test("a scaled scrolling rail opens phase stops in the viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await loadBoard(page, { seats: 2, display: "art_crop", scene: "stack", railScale: 2, logPanelLastChoice: "open" });
+  const dock = page.locator("[data-action-dock]");
+  await expect(dock).toHaveCSS("overflow-y", "auto");
+  const chip = dock.getByRole("button", { name: /open phase stop settings/i });
+  await chip.scrollIntoViewIfNeeded();
+  await chip.click();
+  const sheet = page.getByRole("dialog", { name: "Turn phases" });
+  await expect(sheet).toBeVisible();
+  expect(await sheet.evaluate((el) => el.closest("[data-action-dock]") === null)).toBe(true);
+  await sheet.locator("button[aria-pressed]").last().click({ trial: true });
+  await sheet.getByRole("button", { name: /close/i }).click();
+  await expect(sheet).toBeHidden();
+});
+
 test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
