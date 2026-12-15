@@ -268,15 +268,27 @@ export function handHoldPatchGeometry(
       const share = lowerY > upperY ? (y - upperY) / (lowerY - upperY) : 0;
       return upper[side] + (lower[side] - upper[side]) * share;
     };
-    const corners = [edgeAt(top, 0), edgeAt(top, 1), edgeAt(floor, 1), edgeAt(floor, 0)];
-    const left = Math.min(...corners);
-    const [a, b, c, d] = corners.map((corner) => corner - left);
+    // The projected seam can cross the tilted tip that started the
+    // hover. Retain that point only in the top few pixels, then follow
+    // the shared edge. Keep each row ordered even at a sharp corner.
+    const join = Math.min(height, HOLD_PATCH_ABOVE_PX + 1);
+    const row = (dy: number, keepPoint: boolean) => {
+      const start = edgeAt(top + dy, 0);
+      const end = Math.max(start, edgeAt(top + dy, 1));
+      return keepPoint ? [Math.min(start, x - 1), Math.max(end, x + 1)] : [start, end];
+    };
+    const [a, b] = row(0, true);
+    const [c, d] = row(join, true);
+    const [e, f] = row(join, false);
+    const [g, h] = row(height, false);
+    const left = Math.min(a, c, e, g);
+    const vertices = [[a, 0], [b, 0], [d, join], [f, join], [h, height], [g, height], [e, join], [c, join]];
     return {
       left,
       top: top - layerRect.top,
-      width: Math.max(...corners) - left,
+      width: Math.max(b, d, f, h) - left,
       height,
-      clipPath: `polygon(${a}px 0px, ${b}px 0px, ${c}px 100%, ${d}px 100%)`,
+      clipPath: `polygon(${vertices.map(([px, py]) => `${px - left}px ${py}px`).join(", ")})`,
     };
   }
   // Nothing to hit-test against: the upright strip, widened to the pointer.
