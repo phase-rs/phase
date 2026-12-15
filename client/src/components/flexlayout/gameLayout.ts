@@ -24,12 +24,6 @@ export interface GameLayoutInputs extends Size {
   stackWidth: number;
   stackSide: "left" | "right";
   previousSideDock?: boolean;
-  /** Pixels a reconnect banner (or other fixed top overlay) occupies above the
-   *  frame. The battlefield's top row reserves at least this much regardless
-   *  of split/band state, so the banner never paints over a card (this PR
-   *  introduced the regression - main reserved it via a `paddingTop` on the
-   *  board grid that this branch's structure dropped). Absent ⇒ 0. */
-  topOverlay?: number;
   /** Whether the action rail sits at its dock (the default) rather than
    *  dragged elsewhere. Only the dock reserves hand/battlefield space; a
    *  floated rail may overlap the hand instead (Howard's rule). Absent ⇒
@@ -54,6 +48,7 @@ export interface LayoutPlan {
   railRunway: number;
   railScroll: boolean;
   fanAnchor: number;
+  fanLift: number;
   fanReach: number;
   fanWidth: number;
   fanTightening: number;
@@ -121,7 +116,6 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const fieldMinimum = fieldHeight(2 * MINI_CARD_H);
   // When the frame has to scroll anyway, keep the opponent piles (53px)
   // above the first seat. Otherwise preserve the compact band's saved size.
-  const topOverlay = input.topOverlay ?? 0;
   const topMin = !input.split && mobile && compact && height < fieldMinimum + pileHeight + 53 ? 53 : 0;
   const columnFloor = fieldMinimum + topMin + pileHeight;
   const maxHeight = Math.max(44 + 2 * gap, portrait ? Math.floor(height * 0.4)
@@ -142,7 +136,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // here, matching main's separate `--player-bar-clearance`.
   const fanAnchor = Math.ceil(portrait ? Math.min(viewportHeight * 0.24, 190)
     : Math.min(viewportHeight * 0.18, 150 * scale));
-  const fanReach = Math.max(hand.organizer ? fanAnchor + 10 : 0,
+  const fanReach = bar + Math.max(hand.organizer ? fanAnchor + 10 : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
   // A short rail shares the bottom band. A tall one costs less board space
@@ -193,19 +187,18 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // or toolbar leaves less than the functional minima, scroll the independent
   // outer viewport, not a zero-height field or a header-only stack.
   const bottomMin = Math.max(handFloor, sideDock || portrait ? 0 : railHeight);
-  const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin + topOverlay,
+  const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
   const available = frameHeight - railBelow - stackRow;
   // Resolve saved percentages against the same compact stack used to
   // compute spare space above. Expanding into that spare space must not
   // change the basis of the drag that created it.
   const bandHeight = portrait ? available + Math.max(0, stackRow - 160) : available;
-  const bottomMax = available - fieldMinimum - topMin - topOverlay;
+  const bottomMax = available - fieldMinimum - topMin;
   const bottom = Math.min(bottomMax, Math.max(bottomMin, bandPixels(input.bands.bottom, bandHeight, scale, compact)));
-  const topMax = Math.max(topMin, available - fieldMinimum - bottom - topOverlay);
-  // The top overlay (reconnect banner) always adds on top of the ordinary
-  // band, split or not - main reserved it the same way regardless of layout.
-  const top = topOverlay + (input.split ? 0 : Math.max(topMin, Math.min(bandPixels(input.bands.top, bandHeight, scale, compact), topMax)));
+  const topMax = Math.max(topMin, available - fieldMinimum - bottom);
+  // Banners already take their own space above the measured frame.
+  const top = input.split ? 0 : Math.max(topMin, Math.min(bandPixels(input.bands.top, bandHeight, scale, compact), topMax));
   const boardHeight = available - bottom - top;
   const battlefield = { x: left, y: top, width: width - left - right, height: boardHeight };
   const rail = { x: width - railWidth, y: frameHeight - railHeight, width: railWidth, height: railHeight };
@@ -221,7 +214,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift: bar, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,

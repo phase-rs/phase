@@ -336,6 +336,36 @@ function SeatRowsScroller({ children, gap, opponent = false }: { children: React
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
+    if (opponent || !viewport || !content) return;
+    // Keep the gesture on its original card. While it moves, lift the
+    // scroll clip without changing the visible origin of a scrolled row.
+    let offset: number | null = null;
+    const restore = () => {
+      if (offset === null) return;
+      viewport.style.removeProperty("overflow");
+      content.style.removeProperty("translate");
+      viewport.scrollTop = offset;
+      offset = null;
+    };
+    const update = () => {
+      if (!content.querySelector("[data-command-card-carried]")) return restore();
+      if (offset !== null) return;
+      offset = viewport.scrollTop;
+      viewport.style.overflow = "visible";
+      if (offset) content.style.translate = `0 -${offset}px`;
+    };
+    const observer = new MutationObserver(update);
+    observer.observe(content, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-command-card-carried"] });
+    update();
+    return () => {
+      observer.disconnect();
+      restore();
+    };
+  }, [opponent]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
     if (!viewport || !content) return;
     const measure = () => {
       setOverflows(viewport.scrollHeight > viewport.clientHeight);
@@ -362,6 +392,7 @@ function SeatRowsScroller({ children, gap, opponent = false }: { children: React
   return (
     <div
       ref={viewportRef}
+      data-seat-rows-scroller=""
       data-opponent-rows-scroller={opponent ? "" : undefined}
       data-opponent-rows={opponent ? "" : undefined}
       role={overflows ? "region" : undefined}

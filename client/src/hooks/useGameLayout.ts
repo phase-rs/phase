@@ -6,7 +6,7 @@ import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 
 /** The frame is sized only by its parent. The three observed children have
  * intrinsic block sizes; never observe the tracks that consume those sizes. */
-export function useGameLayout(split: boolean, mobile: boolean, compact: boolean, topOverlay = 0) {
+export function useGameLayout(split: boolean, mobile: boolean, compact: boolean) {
   const root = useRef<HTMLDivElement>(null);
   const battlefield = useRef<HTMLDivElement>(null);
   const bands = usePreferencesStore((s) => s.flexLayout.gridBands);
@@ -56,8 +56,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean,
   const [previousSideDock, setPreviousSideDock] = useState(false);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, railDocked,
-    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, topOverlay,
-  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked, topOverlay]);
+    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale,
+  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.
   useLayoutEffect(() => {

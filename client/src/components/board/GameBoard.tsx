@@ -263,7 +263,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div data-tap-through className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}>
+      <div data-tap-through data-battlefield-clip={bounds ? "" : undefined} className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -295,6 +295,7 @@ export const GameBoard = memo(function GameBoard({
               <div
                 className={`grid min-h-0 min-w-0 flex-1 items-stretch gap-1 px-1 ${crowdedSplit ? "overflow-auto overscroll-contain thin-scrollbar" : "overflow-visible"}`}
                 data-split-seats
+                data-battlefield-clip={crowdedSplit ? "" : undefined}
                 data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
                   gridTemplateColumns: `repeat(${opponents.length}, minmax(${crowdedSplit ? laneFloor : 0}px, 1fr))`,

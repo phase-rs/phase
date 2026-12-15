@@ -83,7 +83,7 @@ interface SwingSurface {
 /** A scroll box that clips the cards it scrolls. Marked by the layout (the
  *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
  *  out of it instead of being cut off at its edge. */
-const SWING_CLIP_SELECTOR = "[data-card-swing-clip]";
+const SWING_CLIP_SELECTOR = "[data-card-swing-clip], [data-battlefield-clip]";
 
 /** The card's laid-out box, without its own transform (a tapped card is
  *  rotated, which would inflate the bounding box). */

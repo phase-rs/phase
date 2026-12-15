@@ -180,18 +180,13 @@ describe("game column reservations", () => {
     expect(plan.fanAnchor).toBe(Math.ceil(Math.min(812 * 0.24, 190)));
   });
 
-  // Main reserved the reconnect banner's height with a `paddingTop` on the
-  // board grid; this PR's restructure dropped it with no replacement. The
-  // frame must start exactly `topOverlay` px lower, battlefield included,
-  // whether or not the band is split.
-  it("reserves the top overlay (reconnect banner) above the battlefield, split or not", () => {
-    for (const split of [false, true]) {
-      const base = { ...inputs(1366, 1024), split };
-      const plain = resolveGameLayout(base);
-      const withOverlay = resolveGameLayout({ ...base, topOverlay: 56 });
-      expect(withOverlay.battlefield.y).toBe(plain.battlefield.y + 56);
-      expect(withOverlay.battlefield.height).toBe(plain.battlefield.height - 56);
-    }
+  it("reserves the slim bar once, without changing the fan's card-size budget", () => {
+    const base = inputs(1440, 900);
+    const plain = resolveGameLayout({ ...base, barHeight: 0 });
+    const bar = resolveGameLayout(base);
+    expect(bar.fanAnchor).toBe(plain.fanAnchor);
+    expect(bar.fanLift).toBe(60);
+    expect(bar.fanReach).toBe(plain.fanReach + bar.fanLift);
   });
 
   // 2026-12-14, column-width trace: this PR's rail-docking rework must not

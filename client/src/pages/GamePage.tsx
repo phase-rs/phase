@@ -1335,12 +1335,10 @@ function GamePageContent({
     multiplayerBoardLayout === "focused" &&
     !untapForcedSplit &&
     !multiplayerSplitLayoutNudgeDismissed;
-  // Hoisted above the hook call (its own declaration below this point reuses
-  // it) - the resolver must reserve this before the battlefield frame is laid
-  // out, not after (Sol-adjacent regression: this PR dropped the `paddingTop`
-  // main used for the same reservation; see `topOverlay` on `gameLayout.ts`).
+  // Only viewport-relative CSS needs the offset. The grid is already
+  // measured below the in-flow reconnect banner.
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
-  const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight, topOverlayOffsetPx);
+  const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight);
   const { plan } = layout;
   usePublishBoardInsets(layout.battlefield, overlayRootRef, plan.gridTemplateColumns);
   const { gridTemplateRows, gridTemplateColumns, stack, rail } = plan;
@@ -1977,8 +1975,8 @@ function GamePageContent({
           data-flex-zone="player-row"
         >
           <div
-            className={`absolute inset-x-0 ${isMobile ? "overflow-clip" : ""}`}
-            style={{ bottom: 0, height: plan.fanAnchor }}
+            className={`absolute inset-x-0 ${isMobile && !cardCarried ? "overflow-clip" : ""}`}
+            style={{ bottom: plan.fanLift, height: plan.fanAnchor }}
           >
             <div
               className="flex items-end justify-center"

@@ -543,7 +543,7 @@ describe("useFitSeatZoom", () => {
         else nativePointer(live, "pointerup", id);
       }
       const target = where === "picture" ? hold()!.querySelector("button")! : live;
-      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
       expect(seen).toEqual(["pointerdown:21", "pointerdown:22", "pointerup:21", "pointerup:22"]);
       // Check before the next 900ms refit creates another picture.
       await pass(110);

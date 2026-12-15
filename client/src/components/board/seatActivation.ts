@@ -60,6 +60,7 @@ interface LivePress {
 
 interface Activation {
   id: number;
+  seatId: string | undefined;
   live: LivePress | null;
   released: boolean;
   expiry?: number;
@@ -107,12 +108,14 @@ function onNativeEnd(event: MouseEvent) {
   if (target?.closest("[data-seat-hold]")) return;
   const click = event.type === "click";
   const compatible = click && !("pointerId" in event);
-  const surface = compatible && target?.closest("[data-play-surface]");
+  if (compatible && event.detail === 0) return;
+  const surface = target?.closest<HTMLElement>("[data-play-surface]");
   if (compatible && !surface) return;
-  // A pending release elsewhere cannot make this seat ambiguous. Retain
-  // cancelled presses without a live seat so stale clicks still fail closed.
+  // Cancellation drops live DOM references. Preserve the seat identity so
+  // a stale click is still rejected without blocking another seat.
   const press = compatible
-    ? uniqueRelease([...active.values()].filter(({ live }) => !live || live.content.parentElement === surface))
+    ? uniqueRelease([...active.values()].filter(({ live, seatId }) =>
+      live ? live.content.parentElement === surface : seatId === surface?.dataset.playSurface))
     : active.get((event as PointerEvent).pointerId ?? 0);
   if (press === undefined) return;
   if (press === null) {
@@ -191,7 +194,7 @@ export function trackSeatActivations(content: HTMLElement) {
     if (clicks.get(control)?.paired) clicks.delete(control);
     watchWindow();
     active.set(id, {
-      id, released: false,
+      id, seatId: seat.dataset.playSurface, released: false,
       live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null },
     });
   };

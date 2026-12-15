@@ -116,8 +116,8 @@ export function BattlefieldZoneOverflow({
   const collapseSupport = usePreferencesStore((s) => s.collapseSupport);
   const collapseMode: ZoneCollapseMode =
     zone === "lands" ? collapseLands : zone === "support" ? collapseSupport : "auto";
-  const collapsed = collapseMetric > capacity || collapseMode === "on"
-    || (collapseMode === "auto" && collapseMetric > threshold);
+  const collapsed = collapseMode === "on"
+    || (collapseMode === "auto" && (collapseMetric > capacity || collapseMetric > threshold));
 
   useEffect(() => {
     if (!open) return;
