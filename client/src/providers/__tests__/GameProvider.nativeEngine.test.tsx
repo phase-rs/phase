@@ -1641,7 +1641,10 @@ describe("GameProvider native AI routing", () => {
       expect(saveActiveGame).toHaveBeenCalledOnce();
       expect(ensureNativeEngine).toHaveBeenCalledOnce();
       expect(gameStoreState.setEngineMode).toHaveBeenCalledWith("native");
-      expect(wasmAdapters).toHaveLength(0);
+      // Deck preparation can consult the shared card database even on native.
+      expect(nativeAdapters).toHaveLength(1);
+      expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+      expect(gameStoreState.adapter).toBe(nativeAdapters[0]);
     } else {
       if (route === "saved") {
         await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledWith(

@@ -128,7 +128,7 @@ describe("engine recovery from the trusted save", () => {
     useGameStore.setState({ adapter, gameMode: "local", gameState: null, gameId, gameSessionGeneration: 1 });
     const request = refuseFirstRead();
     try {
-      await expect(attemptStateRehydrate()).resolves.toBe(true);
+      expect(await attemptStateRehydrate()).toBe(true);
       expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
       expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
       expect(useGameStore.getState().gameState?.turn_number).toBe(4);
@@ -985,7 +985,7 @@ describe("engine recovery session fencing", () => {
     resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(restored, false));
     const request = refuseFirstRead();
     try {
-      await expect(attemptStateRehydrate(binding)).resolves.toMatchObject({ kind: "installed" });
+      expect(await attemptStateRehydrate(binding)).toMatchObject({ kind: "installed" });
       expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
       expect(resume.mock.calls[2][0]).toEqual(restored.state);
       expect(useGameStore.getState().gameState).toBe(restored.state);
