@@ -1174,6 +1174,7 @@ const HandCard = memo(function HandCard({
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
   // centred view as that hook and closes when it lifts; a mouse hold keeps
   // today's sticky preview untouched.
+  const phonePress = useRef<number | null>(null);
   const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       // A deliberate request: it waits out a refusal instead of being dropped.
@@ -1197,6 +1198,11 @@ const HandCard = memo(function HandCard({
     useUiStore.getState().endTouchHold(objectId);
   }, [objectId, slimBar, isMobile, cancelLongPress]);
 
+  const finishPhonePress = (event: React.PointerEvent) => {
+    if (event.pointerId !== phonePress.current) return;
+    phonePress.current = null;
+    longPressFired.current = false;
+  };
   // The open chooser's ring replaces the playable glow and selection ring: all
   // three are cyan, and the ring is the one that says "this card is asking".
   const choosing = useAbilityChoiceRing(objectId);
@@ -1393,7 +1399,11 @@ const HandCard = memo(function HandCard({
       {...(isMobile ? {
         // A tablet hold can outlive the layout switch. Only its own click
         // is suppressed. A new phone tap belongs to the drawer.
-        onPointerDown: () => { longPressFired.current = false; },
+        onPointerDown: (event: React.PointerEvent) => {
+          if (event.isPrimary) phonePress.current = event.pointerId;
+        },
+        onPointerUp: finishPhonePress,
+        onPointerCancel: finishPhonePress,
       } : {
         ...longPressHandlers,
         // In the slim hand the layer is the hover surface, so the patch (a DOM

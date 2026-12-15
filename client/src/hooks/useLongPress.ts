@@ -166,6 +166,8 @@ export function useLongPress(
     consumeClick(event: React.MouseEvent) {
       if (!firedRef.current || event.detail === 0) return false;
       const native = event.nativeEvent;
+      if (!("pointerId" in native) && holdRef.current && pointerIdRef.current !== null
+        && pointerTypeRef.current !== "mouse") return false;
       if ("pointerId" in native && typeof native.pointerId === "number"
         && native.pointerId > 0 && native.pointerId !== firedPointer.current) return false;
       firedRef.current = false;

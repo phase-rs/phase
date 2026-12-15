@@ -607,6 +607,11 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const onClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.detail === 0) return; // Keyboard/assistive activation is not a pointer press.
     if (event.detail === 1) blockedClickInSequenceRef.current = false;
+    // Older mouse clicks carry no id. A mouse press on this same card
+    // can finish while the cancelled finger still owns its click guard.
+    const press = pressRef.current;
+    if (pointerIdOf(event.nativeEvent) == null && press?.pointerType === "mouse"
+      && typeof clickGuardRef.current === "number" && press.pointerId !== clickGuardRef.current) return;
     if (!matchesClick(clickGuardRef.current, event)) return;
     clickGuardRef.current = null;
     blockedClickInSequenceRef.current = true;
@@ -662,6 +667,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         }
         // There can be only one primary press of this pointer type. A new one
         // means we missed the old up/cancel (for example while hidden).
+        window.removeEventListener("pointermove", cancelForeignPan, true);
         if (!press.cancelled) cancelGesture(false);
         press.down = false;
       }
