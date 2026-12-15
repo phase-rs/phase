@@ -2617,7 +2617,7 @@ test("compact opponent: Invasion's stack arc tracks the visible Needle or the bo
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="121"]');
   const arrow = page.locator('path[marker-end*="stack-arrow-"]');
-  await expect(page.locator('[data-stack-entry="400"]')).toContainText("Invasion of Kamigawa");
+  await expect(page.locator('[data-stack-entry="400"]')).toHaveAccessibleName(/Invasion of Kamigawa/);
   await expect(arrow).toHaveCount(1); // Real WASM-derived chosen target reached the renderer.
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await rows.evaluate((element) => { element.scrollTop = 0; });
