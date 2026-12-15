@@ -609,7 +609,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
     const companion: CompanionInfo = { card: { card: { name: "Alpha", scryfall_oracle_id: ORACLE }, count: 1 },
       used: false, printing: printingA };
     const props = { canActivate: false, theme: ZONE_THEME.companion, rotation: 0, arcOffset: 0,
-      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1 };
+      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1, slimBar: false, expanded: false };
     const surface = render(<CompanionFanCard companion={companion} {...props} />);
     await toggleCycle(env, surface.container);
     // Owner admission needs the printing AND the face's Oracle id; the hook never

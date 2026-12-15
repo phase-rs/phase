@@ -67,6 +67,7 @@ pub fn resolve(
 
 /// Find the first Army creature controlled by `controller` on the battlefield.
 /// CR 701.47a: If multiple Armies exist, auto-select deterministically by ObjectId.
+#[expect(clippy::disallowed_methods, reason = "lowest object id")]
 fn find_army(state: &GameState, controller: crate::types::player::PlayerId) -> Option<ObjectId> {
     state
         .battlefield
@@ -259,7 +260,7 @@ fn create_army_token(
                     ability: Box::new(ability.clone()),
                 }],
             );
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             None
         }
     }

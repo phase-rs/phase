@@ -90,7 +90,10 @@ fn cast_face_down_and_flip(oracle_text: &str, mana: u32) -> FlipOutcome {
         .map(|o| o.id)
         .expect("a face-down 2/2 must be on the battlefield");
 
-    let flip = runner.act(GameAction::TurnFaceUp { object_id, x: 0 });
+    let flip = runner.act(GameAction::TurnFaceUp {
+        object_id,
+        x: Some(0),
+    });
     assert!(flip.is_ok(), "the paid turn-up must be legal: {flip:?}");
 
     let mut settled = false;
@@ -360,7 +363,7 @@ fn a_paused_megamorph_payment_still_places_the_counter() {
     let paused = runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("the source's own cost pauses the payment rather than failing it");
     assert!(

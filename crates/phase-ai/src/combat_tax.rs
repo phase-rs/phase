@@ -7,7 +7,8 @@
 //! declaring seat intends to. [`plan_attack_tax`] and [`plan_block_tax`] make that
 //! call BEFORE the declaration is submitted and return a
 //! [`CombatTaxPosture`]: `Accept` keeps the taxed creatures, `Refuse` lets the
-//! engine substitute its tax-free witness.
+//! engine substitute its tax-free witness, or an affordable taxed block when no
+//! tax-free one is legal.
 //!
 //! The payment prompt that follows an `Accept` is answered by the engine-owned
 //! `combat::pending_combat_tax_is_affordable`, not by a second judgement here.

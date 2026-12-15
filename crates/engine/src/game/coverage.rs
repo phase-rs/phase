@@ -37,13 +37,13 @@ use crate::types::ability::{
     EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
     LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
-    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
-    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
-    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
+    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
+    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
+    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
@@ -2176,6 +2176,9 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::InstructionResultAmount { producer } => {
+            format!("instruction result amount {producer:?}")
+        }
         QuantityRef::PreviousEffectAmount { channel, aggregate } => match (channel, aggregate) {
             // Byte-identical to the pre-change string, so no existing card's
             // coverage signature moves. Must stay FIRST: the Excess-channel
@@ -2212,6 +2215,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             )
         }
         QuantityRef::EventContextAmount => "event amount".into(),
+        QuantityRef::PreventionDamageAmount { basis } => match basis {
+            crate::types::ability::PreventionDamageBasis::Offered => "damage offered to prevention",
+            crate::types::ability::PreventionDamageBasis::Prevented => "damage prevented",
+        }
+        .into(),
         QuantityRef::SpellsCast {
             scope,
             filter,
@@ -3624,8 +3632,8 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 .map_or_else(|| "all".to_string(), |counter| counter.into_owned());
             d.push(("counter".into(), format!("{} {counter}", fmt_qty(count))));
             let subject_key = match scope {
-                EffectScope::Single => "target",
-                EffectScope::All => "filter",
+                crate::types::ability::CounterRemovalScope::Single => "target",
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => "filter",
             };
             d.push((subject_key.into(), fmt_target(target)));
         }
@@ -5096,13 +5104,15 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     // Incubate def carries that repeat count, so admitting it moves only the cards the
     // suffix lift newly reaches; other effects' `EventContextAmount` repeats (rider
     // forms) stay unprojected for the same global-migration reason.
+    // Also expose the damage basis on repeated counter placement in prevention
+    // riders. The basis distinguishes offered damage from damage actually prevented.
     // COUPLING: if either lift's eligible quantity or effect set ever widens (e.g. the
     // Gap B leading-adjective fix for `for_each_repeatable_repeat_for`, or a new
     // effect reaching `strip_repeat_count_suffix` with "that many times"), this scope
     // MUST widen in lockstep, or the new lift class becomes false-green in the
     // parse-diff.
     if let Some(rf) = &def.repeat_for {
-        let is_lift_shape = matches!(
+        let projects_repeat = matches!(
             (&*def.effect, rf),
             (
                 Effect::Investigate,
@@ -5114,9 +5124,14 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
                 QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
                 },
+            ) | (
+                Effect::PutCounter { .. },
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PreventionDamageAmount { .. },
+                },
             )
         );
-        if is_lift_shape {
+        if projects_repeat {
             d.push(("repeat_for".into(), fmt_quantity(rf)));
         }
     }
@@ -6242,7 +6257,19 @@ fn generic_effect_label(statics: &[StaticDefinition]) -> String {
 /// Extract detail pairs from a `StaticDefinition`.
 fn static_details(stat: &StaticDefinition) -> Vec<(String, String)> {
     let mut d = Vec::new();
-    if let Some(affected) = &stat.affected {
+    if let StaticMode::DamagePreventionDisabled { combat_scope } = &stat.mode {
+        use crate::types::ability::CombatDamageScope;
+
+        let scope = match combat_scope {
+            None => "all damage",
+            Some(CombatDamageScope::CombatOnly) => "combat damage",
+            Some(CombatDamageScope::NoncombatOnly) => "noncombat damage",
+        };
+        d.push(("damage scope".into(), scope.into()));
+        if let Some(filter) = &stat.affected {
+            d.push(("damage source".into(), fmt_target(filter)));
+        }
+    } else if let Some(affected) = &stat.affected {
         d.push(("affects".into(), fmt_target(affected)));
     }
     // CR 601.2f: a cost modifier's dynamic multiplier is parse-significant but
@@ -6357,6 +6384,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(scope) = &repl.combat_scope {
         d.push(("combat".into(), format!("{scope:?}")));
+    }
+    let scope = repl.prevention_application_scope;
+    if scope != PreventionApplicationScope::default() {
+        d.push(("prevention application scope".into(), format!("{scope:?}")));
     }
     if let Some(dm) = &repl.damage_modification {
         d.push(("damage mod".into(), format!("{dm:?}")));
@@ -7603,6 +7634,7 @@ fn swallowed_clause_excerpt<'a>(detector: &str, oracle_text: &'a str) -> Option<
     };
 
     let lower = oracle_text.to_ascii_lowercase();
+    #[expect(clippy::disallowed_methods, reason = "earliest text position")]
     let (marker_start, marker) = markers
         .iter()
         .filter_map(|marker| lower.find(marker).map(|index| (index, *marker)))
@@ -8536,6 +8568,17 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
     }
 }
 
+/// Coverage-tooling detail (not a game rule): an unrecognized face keyword
+/// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
+/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// so it stays out of the executable spell chain. It counts as an unimplemented
+/// part so precon playability cannot read such a card as supported.
+///
+/// Parity: `unimplemented_mechanics` (the in-game warning) and the face
+/// support check flag exactly `Keyword::Unknown`, so this predicate flags the
+/// same set. Using `!keyword_supported` for every keyword would be stricter
+/// than the in-game warning and would also flip other cards (unsupported
+/// CumulativeUpkeep/Morph/Protection costs), which is a separate decision.
 pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
     ability_definitions_have_unimplemented_parts(&face.abilities)
         || face
@@ -8551,6 +8594,10 @@ pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
             .static_abilities
             .iter()
             .any(static_has_unimplemented_parts)
+        || face
+            .keywords
+            .iter()
+            .any(|kw| matches!(kw, Keyword::Unknown(_)))
 }
 
 fn static_has_unimplemented_parts(def: &StaticDefinition) -> bool {
@@ -12598,6 +12645,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -12635,6 +12683,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
@@ -13177,6 +13226,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
+        QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
         QuantityRef::TrackedSetSize => ("TrackedSetSize", Handled),
         QuantityRef::FilteredTrackedSetSize { .. } => ("FilteredTrackedSetSize", Handled),
@@ -13190,6 +13240,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
         } => ("LifeLostLastTurn", Handled),
         QuantityRef::EventContextAmount => ("EventContextAmount", Handled),
+        QuantityRef::PreventionDamageAmount { basis: _ } => ("PreventionDamageAmount", Handled),
         QuantityRef::SpellsCast {
             window: TurnWindow::ThisTurn,
             ..
@@ -13455,8 +13506,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         // `combat.attackers` set. Every static-condition consumer (layers, combat's
         // `evaluate_condition_with_recipient` callers, `functioning_abilities`)
         // routes through that evaluator, and combat membership edits mark layers
-        // dirty. `OpponentPoisonAtLeast` / `CompletedADungeon` stay `Unhandled`:
-        // poison and dungeon-completion writes do not mark layers dirty.
+        // dirty.
         StaticCondition::SourceAttackingAlone => ("SourceAttackingAlone", Handled),
         // CR 508.1k / 509.1g / 509.1h: runtime-evaluated against the live combat
         // attacker/blocker sets (conditions.rs:81 / layers.rs:1118 / layers.rs:1123).
@@ -13473,11 +13523,17 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::IsMonarch { .. } => ("IsMonarch", Unhandled),
         // CR 122.1f: same subject rule as the monarch arm above — the layer
         // evaluator binds the source ("you") and recipient ("that creature's
-        // controller") subjects, and rejects any other scope at the entry
-        // gate. The unbound arm keeps a DISTINCT key so mixed scopes on one
+        // controller") subjects. The unbound arm keeps a DISTINCT key so mixed scopes on one
         // card resolve by restriction rather than HashMap insertion order.
         StaticCondition::PlayerIsPoisoned {
             player: PlayerScope::Controller | PlayerScope::RecipientController,
+        } => ("PlayerIsPoisoned", Handled),
+        // CR 122.1f: the layer evaluator reads "an opponent is poisoned" over every opponent.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
         } => ("PlayerIsPoisoned", Handled),
         StaticCondition::PlayerIsPoisoned { .. } => ("PlayerIsPoisonedUnboundScope", Unhandled),
         // CR 508.5: same scope rule as the monarch — the layers subject
@@ -20508,6 +20564,33 @@ mod tests {
     }
 
     #[test]
+    fn counter_placement_signature_exposes_prevention_damage_repeat_basis() {
+        use crate::types::ability::PreventionDamageBasis;
+        use crate::types::counter::CounterType;
+
+        let mut rider = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+            },
+        );
+        for (basis, expected) in [
+            (
+                PreventionDamageBasis::Offered,
+                "damage offered to prevention",
+            ),
+            (PreventionDamageBasis::Prevented, "damage prevented"),
+        ] {
+            rider.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::PreventionDamageAmount { basis },
+            });
+            assert!(ability_details(&rider).contains(&("repeat_for".into(), expected.into())));
+        }
+    }
+
+    #[test]
     fn investigate_signature_exposes_repeat_for() {
         // ASK 2 + #6110 3rd review: a lifted "[once] for each ⟨set⟩" multiplier
         // (`def.repeat_for = Some(PlayerCount/ObjectCount)`) must be visible in the
@@ -20815,6 +20898,30 @@ mod tests {
             !unscoped.iter().any(|(k, _)| k == "scope"),
             "an absent valid_card must not appear, so unqualified signatures stay stable",
         );
+    }
+
+    #[test]
+    fn replacement_signature_exposes_prevention_application_scope() {
+        let mut face = make_face();
+        face.replacements = vec![ReplacementDefinition::new(ReplacementEvent::DealtDamage)
+            .prevention_shield(PreventionAmount::All)];
+        let default = build_parse_details_for_face(&face);
+        face.replacements[0].prevention_application_scope = PreventionApplicationScope::PerSource;
+        let source_scoped = build_parse_details_for_face(&face);
+
+        let replacement = |items: Vec<ParsedItem>| {
+            items
+                .into_iter()
+                .find(|item| item.category == ParseCategory::Replacement)
+                .expect("replacement item must be projected")
+                .details
+        };
+        let mut expected = replacement(default);
+        assert!(!expected
+            .iter()
+            .any(|(key, _)| key == "prevention application scope"));
+        expected.push(("prevention application scope".into(), "PerSource".into()));
+        assert_eq!(replacement(source_scoped), expected);
     }
 
     #[test]
@@ -28618,7 +28725,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 counter_type: Some(CounterType::Generic("depletion".to_string())),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         );
         face.triggers.push(
@@ -30217,6 +30324,37 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 FeatureSupport::Unhandled,
             );
             assert!(!StaticMode::CantUntap.binds_designation_scope(&scope));
+        }
+    }
+
+    /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent
+    /// aggregates stay unhandled.
+    #[test]
+    fn viridian_betrayers_opponent_poison_condition_is_supported() {
+        let face = max_speed_matrix_face(
+            "Viridian Betrayers",
+            "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)",
+            &[],
+            &["Creature"],
+            &["Phyrexian", "Elf", "Warrior"],
+        );
+        let mut features = HashMap::new();
+        extract_card_features(&face, &mut features);
+        assert_eq!(
+            features.get("static_condition:PlayerIsPoisoned"),
+            Some(&FeatureSupport::Handled),
+            "{features:?}"
+        );
+        let card = coverage_result_for_face(face);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+
+        for aggregate in [AggregateFunction::Min, AggregateFunction::Sum] {
+            assert_eq!(
+                static_condition_feature(&StaticCondition::PlayerIsPoisoned {
+                    player: PlayerScope::Opponent { aggregate },
+                }),
+                ("PlayerIsPoisonedUnboundScope", FeatureSupport::Unhandled),
+            );
         }
     }
 

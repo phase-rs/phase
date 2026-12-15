@@ -154,9 +154,9 @@ export function playOrCastActionsForObject(
 }
 
 /**
- * The actions a zone surface (library pile, zone viewer, hand-fan graveyard /
- * exile wings) offers for a card: every engine-reported action except mana
- * payments (CR 605.1a), which the delve/convoke flow handles instead.
+ * The actions offered by zone piles and hand-fan graveyard/exile wings.
+ * These surfaces exclude mana actions (CR 605.1a); the zone viewer can
+ * surface them directly from the engine bucket.
  *
  * Engine authority — includes the play-or-cast family and activated abilities
  * that function from the card's zone, such as Unearth / Scavenge / Encore from

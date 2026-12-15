@@ -69,8 +69,9 @@ pub fn resolve(
             // here. Take that parked event back into the draw-sequence authority
             // before the generic replacement resume delivers it as one batch.
             let Some(pending) = state.pending_replacement.take() else {
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             };
             if matches!(&pending.proposed, ProposedEvent::Draw { .. }) {
@@ -78,8 +79,9 @@ pub fn resolve(
                 return Ok(());
             }
             state.pending_replacement = Some(pending);
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
     }
@@ -102,7 +104,9 @@ fn resolve_scry_substituted_draw(
     if let ReplacementResult::NeedsChoice(player) =
         apply_scry_after_replacement_with_source(state, source_id, event, events)
     {
-        state.waiting_for = crate::game::replacement::replacement_choice_waiting_for(player, state);
+        state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+            player, state,
+        ));
     }
 }
 
@@ -211,10 +215,10 @@ fn apply_scry_after_replacement_without_draw(
         .copied()
         .collect::<Vec<_>>();
 
-    state.waiting_for = WaitingFor::ScryChoice {
+    state.set_waiting_for(WaitingFor::ScryChoice {
         player: player_id,
         cards,
-    };
+    });
 
     ReplacementResult::Execute(ProposedEvent::Scry {
         player_id,

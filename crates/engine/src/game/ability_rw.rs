@@ -106,7 +106,7 @@ use crate::types::ability::FilterProp;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AttachCardinality, AttachSelection, AttachmentReferent,
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
-    ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect, EffectScope,
+    ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect,
     GuessSubject, KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec,
     NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
     QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
@@ -926,6 +926,15 @@ impl RwProfile {
     /// `if s.same_event && p.reads_member_bound()`).
     pub(crate) fn reads_member_bound(&self) -> bool {
         self.member_binding.is_per_member()
+    }
+
+    /// Whether the profile reads or writes its triggering event's object: a live read, a
+    /// per-member binding, a legacy event-context ref, or an event-object write.
+    pub(crate) fn reads_event(&self) -> bool {
+        self.reads_event_live
+            || self.reads_member_bound()
+            || self.legacy_batch_prompt
+            || self.writes_event_object.any()
     }
 
     /// CR 603.10a: record a per-member binding read.
@@ -2366,7 +2375,8 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         }
         | QuantityRef::ObjectTypelineComponentCount { scope, .. }
         | QuantityRef::ManaSymbolsInManaCost { scope, .. } => legacy_object_scope(scope),
-        QuantityRef::HandSize { .. }
+        QuantityRef::PreventionDamageAmount { basis: _ }
+        | QuantityRef::HandSize { .. }
         | QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::StartingLifeTotal { .. }
@@ -2408,6 +2418,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
             stickers: NameStickerSet::ThatSticker,
             letters: _,
         }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TurnsTaken
@@ -5665,7 +5676,7 @@ fn rw_effect(
             let (mut p, sc) = obj(StateKind::ObjectCounters, target);
             p.merge(rw_quantity_expr(count));
             match scope {
-                EffectScope::Single => {}
+                crate::types::ability::CounterRemovalScope::Single => {}
                 // CR 608.2h + CR 609.3: a mass removal's population is every
                 // battlefield object the filter matches when it resolves (a live
                 // membership census), and what it removes from each is bounded by
@@ -5675,7 +5686,7 @@ fn rw_effect(
                 // membership, counters and P/T (counters change P/T, CR 613.4c, as
                 // for a present-tense `TargetMatchesFilter`); other mutable filter
                 // predicates (e.g. tapped state) are not recorded here.
-                EffectScope::All => {
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => {
                     p.merge(board_value_aggregate_read(target, StateKind::ObjectCounters));
                     p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
                     // CR 608.2h: the membership test also evaluates the filter's
@@ -7537,7 +7548,8 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
-        | QuantityRef::VoteCount { .. } => {
+        | QuantityRef::VoteCount { .. }
+        | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
             p.bind_per_member();
             p
@@ -7659,6 +7671,8 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // TimesCostPaidThisResolution twin — event-live, NOT a frozen D5 carrier,
         // so no `legacy_batch_prompt` (that would be `legacy_ref()`).
         QuantityRef::EventContextSourceModesChosen => reads_event_live(),
+        // CR 615.5: the prevention application has already captured the amount.
+        QuantityRef::PreventionDamageAmount { basis: _ } => frozen_source_read(),
         // D5 carriers.
         QuantityRef::EventContextAmount
         | QuantityRef::EventContextSourceCostX
@@ -9236,7 +9250,7 @@ mod tests {
             counter_type: None,
             count: qfix(1),
             target,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         }
     }
     fn gain_life(amount: QuantityExpr) -> Effect {
@@ -10274,11 +10288,15 @@ mod tests {
             counter_type: charge.clone(),
         };
 
-        let mass = ability_rw_profile(&ra(removal(EffectScope::All)));
+        let mass = ability_rw_profile(&ra(removal(
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(mass.reads_board.object_counters, "{mass:?}");
         assert!(mass.reads_board.set_membership, "{mass:?}");
         assert!(mass.reads_board.object_pt, "{mass:?}");
-        let single = ability_rw_profile(&ra(removal(EffectScope::Single)));
+        let single = ability_rw_profile(&ra(removal(
+            crate::types::ability::CounterRemovalScope::Single,
+        )));
         assert!(
             single.reads_board.is_empty(),
             "the single scope's profile is unchanged: {single:?}"
@@ -10286,10 +10304,14 @@ mod tests {
 
         // CodeRabbit's trace (A=2, B=1 charge): removing from each artifact with
         // two or more, then charging its own source, ends differently by order.
-        let mass_then_charge = ra(removal(EffectScope::All)).sub_ability(ra(put_on_source));
+        let mass_then_charge = ra(removal(crate::types::ability::CounterRemovalScope::All))
+            .sub_ability(ra(put_on_source));
         assert!(conflicts(&mass_then_charge, &se_phase()));
         // The bare mass removal is one shared function of the board.
-        assert!(!conflicts(&ra(removal(EffectScope::All)), &se_phase()));
+        assert!(!conflicts(
+            &ra(removal(crate::types::ability::CounterRemovalScope::All)),
+            &se_phase()
+        ));
     }
 
     /// CR 208.1 + CR 608.2h: a mass removal whose filter compares against the
@@ -10310,14 +10332,23 @@ mod tests {
             }),
         };
         for prop in [FilterProp::PowerGTSource, nested] {
-            let mass = ability_rw_profile(&ra(removal(prop.clone(), EffectScope::All)));
+            let mass = ability_rw_profile(&ra(removal(
+                prop.clone(),
+                crate::types::ability::CounterRemovalScope::All,
+            )));
             assert!(mass.reads_src.object_pt, "{prop:?}: {mass:?}");
             assert!(!mass.source_independent(), "{prop:?}: {mass:?}");
-            let single = ability_rw_profile(&ra(removal(prop.clone(), EffectScope::Single)));
+            let single = ability_rw_profile(&ra(removal(
+                prop.clone(),
+                crate::types::ability::CounterRemovalScope::Single,
+            )));
             assert!(single.reads_src.is_empty(), "{prop:?}: {single:?}");
         }
         // Control: a source-free predicate in the same position reads no source.
-        let tapped = ability_rw_profile(&ra(removal(FilterProp::Tapped, EffectScope::All)));
+        let tapped = ability_rw_profile(&ra(removal(
+            FilterProp::Tapped,
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(tapped.reads_src.is_empty(), "{tapped:?}");
     }
 
@@ -10348,13 +10379,22 @@ mod tests {
             scope,
         };
 
-        let mass = ability_rw_profile(&ra(removal(qref(counters_src()), EffectScope::All)));
+        let mass = ability_rw_profile(&ra(removal(
+            qref(counters_src()),
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(mass.reads_src.object_counters, "{mass:?}");
         assert!(!mass.source_independent(), "{mass:?}");
-        let single = ability_rw_profile(&ra(removal(qref(counters_src()), EffectScope::Single)));
+        let single = ability_rw_profile(&ra(removal(
+            qref(counters_src()),
+            crate::types::ability::CounterRemovalScope::Single,
+        )));
         assert!(single.reads_src.is_empty(), "{single:?}");
         // Control: a fixed threshold in the same position reads no source.
-        let fixed = ability_rw_profile(&ra(removal(qfix(2), EffectScope::All)));
+        let fixed = ability_rw_profile(&ra(removal(
+            qfix(2),
+            crate::types::ability::CounterRemovalScope::All,
+        )));
         assert!(fixed.reads_src.is_empty(), "{fixed:?}");
     }
 

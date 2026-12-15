@@ -154,7 +154,6 @@ fn force_next_roll(runner: &mut GameRunner, sides: u8, face: u8) {
     let seed = seed_for_face(sides, face);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -614,7 +613,7 @@ fn row_body_chain_face_three_removes_one_loyalty_then_returns_a_cheap_card() {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }
         ),
         "{def:#?}"
@@ -666,7 +665,7 @@ fn row_body_chain_faces_four_and_five_deal_damage_then_remove_two_loyalty() {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: 2 },
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }
         ),
         "{def:#?}"

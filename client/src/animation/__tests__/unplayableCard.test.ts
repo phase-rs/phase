@@ -42,3 +42,4 @@ describe("unplayable card refusal frames", () => {
     );
   });
 });
+

@@ -63,7 +63,7 @@ fn process_combat_damage_triggers(
     damage_events: &[GameEvent],
     all_events: &mut Vec<GameEvent>,
     include_phase_event: bool,
-) {
+) -> Option<WaitingFor> {
     // Step 1: Collect triggers from damage events while creatures are still alive.
     // CR 603.2: Triggers fire at the moment the event occurs — process_triggers
     // scans state.battlefield, so this must run before SBAs remove dying objects.
@@ -74,12 +74,23 @@ fn process_combat_damage_triggers(
         });
     }
     before_priority_events.extend_from_slice(damage_events);
-    let mut pending =
-        triggers::collect_combat_damage_batch_triggers(state, &before_priority_events);
+    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
+    // mana-drain observers from DeclareBlockers ending) join combat damage's
+    // first APNAP batch.
+    let mut pending = if triggers::should_drain_deferred_triggers_now(state) {
+        triggers::take_turn_based_action_trigger_batch(state)
+    } else {
+        Vec::new()
+    };
+    pending.extend(triggers::collect_combat_damage_batch_triggers(
+        state,
+        &before_priority_events,
+    ));
 
     // Steps 2-4: SBA/trigger loop per CR 704.3.
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger
     // processing (dies triggers). Repeat until no new SBAs and no new triggers.
+    let waiting_before_sba = state.waiting_for.clone();
     loop {
         let events_before = all_events.len();
         // CR 704.3 + CR 510.3a + CR 704.5v: SBAs run before this batch is put
@@ -95,12 +106,12 @@ fn process_combat_damage_triggers(
             // collected, once, against the observers as they were immediately
             // before it, and its occurrences claimed: its triggers join this
             // batch and the scans below skip the claimed events.
-            let departure_triggers = state.deferred_triggers.split_off(
-                state
-                    .deferred_triggers
-                    .len()
-                    .saturating_sub(departure_queued),
-            );
+            let first_departure = state
+                .deferred_triggers
+                .len()
+                .saturating_sub(departure_queued);
+            let departure_triggers =
+                triggers::withdraw_deferred(state, |index, _| index >= first_departure);
             pending.extend(departure_triggers);
             let consumed = state.consumed_before_priority_trigger_events.clone();
             let new_events = triggers::filter_already_collected_trigger_events_from(
@@ -123,25 +134,63 @@ fn process_combat_damage_triggers(
         } else {
             break;
         }
+        // CR 704.3 + CR 903.9a + CR 704.5j + CR 310.11: stop re-running SBAs
+        // once a pass opens an interactive SBA or replacement prompt (or ends
+        // the game) — remaining SBAs resume once that prompt is answered.
+        if state.waiting_for != waiting_before_sba
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
     }
 
     if matches!(
         state.waiting_for,
         crate::types::game_state::WaitingFor::GameOver { .. }
     ) {
-        return;
+        return Some(state.waiting_for.clone());
     }
     // CR 800.4a: If combat-damage SBAs eliminated a player before this
     // collect-only batch is put on the stack, drop triggers controlled by that
     // player before constructing the APNAP ordering pass.
     pending.retain(|ctx| crate::game::players::is_alive(state, ctx.pending.controller));
 
-    triggers::process_collected_triggers_with_delayed_events(
+    if state.waiting_for != waiting_before_sba
+        && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
+        // CR 117.5 + CR 510.3 + CR 510.3a + CR 603.3b + CR 603.7a + CR 704.3 + CR 903.9a:
+        // State-based actions must finish before triggered abilities are put on
+        // the stack. Park the collected normal and delayed combat-damage
+        // triggers behind the SBA prompt and preserve the living active
+        // priority seat so answering the SBA prompt(s) and any subsequent
+        // trigger prompts hands first ordinary priority in this step to the
+        // active player.
+        let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
+        triggers::queue_parked_trigger_contexts(state, pending, origin);
+        triggers::collect_parked_delayed_triggers_into_deferred(
+            state,
+            &before_priority_events,
+            origin,
+        );
+        triggers::stamp_priority_boundary_batch(state, origin);
+        let wf = state.waiting_for.clone();
+        triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Some(wf);
+    }
+
+    let outcome = triggers::process_collected_triggers_with_delayed_events(
         state,
         pending,
         &before_priority_events,
         all_events,
     );
+    let prompt = outcome
+        .prompt
+        .filter(|wf| !matches!(wf, WaitingFor::Priority { .. }));
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
 }
 
 /// Resolve combat damage with first strike / double strike support (CR 510.1).
@@ -342,16 +391,16 @@ fn finish_combat_damage_sub_step(
             }
 
             // CR 510.4: SBAs and triggers run between first-strike and regular damage sub-steps.
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-
-            // CR 510.4 + CR 603.3b: if the first-strike sub-step produced a same-
-            // controller trigger-ordering prompt, surface it now — before the regular
-            // sub-step's own trigger processing clobbers/orphans it. Returning here
-            // leaves `regular_damage_done == false`; the mandatory second (regular)
+            // CR 510.4 + CR 603.3b + CR 603.3d: surface any trigger-ordering,
+            // trigger-construction, or game-over wait produced by the first-strike
+            // batch before the regular sub-step runs. Returning here leaves
+            // `regular_damage_done == false`; the mandatory second (regular)
             // combat-damage sub-step is resumed by the priority-pass completeness gate
-            // in priority.rs, which re-enters this function once the order is submitted
-            // and the resulting triggers resolve.
-            if let Some(waiting_for) = pending_combat_damage_waiting(state) {
+            // in priority.rs once the prompt and resulting triggers resolve.
+            if let Some(waiting_for) =
+                process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                    .or_else(|| pending_combat_damage_waiting(state))
+            {
                 return Some(waiting_for);
             }
 
@@ -384,8 +433,8 @@ fn finish_combat_damage_sub_step(
                 c.damage_step_index = None;
             }
 
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-            pending_combat_damage_waiting(state)
+            process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                .or_else(|| pending_combat_damage_waiting(state))
         }
     }
 }
@@ -3297,7 +3346,7 @@ pub(crate) fn apply_combat_damage(
         batch_events: events,
         damage_to_players: Vec::new(),
         prevention_tally: Vec::new(),
-        unpreventable_counter_riders: Vec::new(),
+        unpreventable_damage_riders: Vec::new(),
         sub_step,
         replacement: None,
         phase_c_remnant: None,
@@ -3350,14 +3399,14 @@ fn run_combat_damage_replacements(
             // reading (CR 608.2f). The tally is sorted so a parked state
             // serializes identically however the map iterated.
             record.prevention_tally = sorted_prevention_entries(pass.tally);
-            record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+            record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
                 entries: pass.entries,
                 resolved: pass.resolved,
                 one_shot_applications: pass.one_shot_applications,
                 settled_guards: pass.settled_guards,
             });
-            state.waiting_for = (*waiting_for).clone();
+            state.set_waiting_for((*waiting_for).clone());
             let events = record.batch_events.clone();
             state.pending_combat_lifelink = Some(Box::new(record));
             CombatDamageBatch::Paused {
@@ -3385,7 +3434,7 @@ fn resume_combat_damage_replacements(
         entries: parked.entries,
         resolved: parked.resolved,
         tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
-        unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
+        unpreventable_damage_riders: std::mem::take(&mut record.unpreventable_damage_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
@@ -3433,7 +3482,7 @@ fn apply_combat_damage_survivors(
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
     let prevention_tally = sorted_prevention_entries(pass.tally);
-    record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+    record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
     // Owned legs so a leg pause parks the unapplied tail in the remnant and the
@@ -3667,9 +3716,9 @@ fn drain_combat_lifelink(
             }
         }
     }
-    // CR 615.12: the selected actions follow the batch results. Their amount
-    // and recipient were fixed while Phase B settled each damage proposal.
-    let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
+    // CR 615.5 + CR 615.12: the selected actions follow the batch results.
+    // Phase B bound each recipient and accumulated the offered and prevented amounts.
+    let mut riders = std::mem::take(&mut record.unpreventable_damage_riders);
     let rank = apnap_ranker(state);
     riders.sort_by_key(|rider| rank(rider.authority));
     let mut riders = riders.into_iter();
@@ -3685,7 +3734,7 @@ fn drain_combat_lifelink(
             )
         {
             if state.game_end.is_none() {
-                record.unpreventable_counter_riders = riders.collect();
+                record.unpreventable_damage_riders = riders.collect();
                 let events = record.batch_events.clone();
                 state.pending_combat_lifelink = Some(Box::new(record));
                 return CombatDamageBatch::Paused {
@@ -3822,11 +3871,6 @@ pub(crate) fn fire_batch_prevention_riders(
         // Every group counts exactly once — resolved means events pushed (or
         // standing-behavior skipped), whether or not a rider dispatched.
         published_entries += group.len();
-        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
-        if total_prevented <= 0 {
-            continue;
-        }
-
         // CR 702.16e + CR 615.13 (Matt F4): protection prevention aggregates
         // under its own key — no registry shield, no rider, never a
         // `ReplacementId`. Publish the aggregate application and resolve the
@@ -3837,9 +3881,16 @@ pub(crate) fn fire_batch_prevention_riders(
         }
         let rid = group[0].key.as_replacement_id();
 
+        // CR 122.1c + CR 615.12: a shield counter is removed even if the
+        // application prevented zero damage. Only positive amounts are published.
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
             push_prevented_events(group, rid.source, origin, events);
+            continue;
+        }
+
+        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
+        if total_prevented <= 0 {
             continue;
         }
 
@@ -3913,6 +3964,9 @@ pub(crate) fn fire_batch_prevention_riders(
             .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
         {
             drain.event_amount = u32::try_from(total_prevented).ok();
+            // CR 615.5: each portion in this all-damage shield's tally was
+            // completely prevented, so the offered and prevented totals agree.
+            drain.damage_offered = drain.event_amount;
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
             }
@@ -3948,9 +4002,8 @@ fn push_prevented_events(
 ) {
     for entry in group {
         // CR 120.8 + CR 615.13: a prevention that prevented nothing for this
-        // recipient is not a prevention event. The group total is already known
-        // positive, so this guard only ever suppresses a zero recipient sharing a
-        // batch with a nonzero one.
+        // recipient is not a prevention event. A shield-counter application
+        // can owe its removal even when its entire group prevented zero.
         if entry.amount <= 0 {
             continue;
         }
@@ -4194,7 +4247,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: remnant.then(|| PendingCombatPhaseCRemnant {
                 remaining: Vec::new(),
                 lifelink_by_source: Vec::new(),
@@ -5459,6 +5512,7 @@ mod tests {
                 duration: Duration::UntilEndOfTurn,
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![
                     ContinuousModification::AddPower { value: 1 },
                     ContinuousModification::AddToughness { value: 1 },

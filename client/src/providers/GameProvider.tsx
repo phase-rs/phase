@@ -45,6 +45,7 @@ import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
 import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
 import { createGameLoopController } from "../game/controllers/gameLoopController";
@@ -53,6 +54,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
@@ -294,7 +296,24 @@ function setupHordeAvatars(
 }
 
 function setupDraftMatchAvatars(seed: string) {
-  const { matchPairing, commanderLaunch, commanderSeat } = useMultiplayerDraftStore.getState();
+  const { matchPairing, commanderLaunch, commanderSeat, transport, nativeMatchSeat } = useMultiplayerDraftStore.getState();
+
+  // A native seat's game is seated only from the match the server announced
+  // and started for it, and only for that match's game: the seats are the
+  // server's `your_player` and `opponent_player`, never the 1v1 derivation
+  // below. A native session with no binding for this game writes nothing (as
+  // the Commander branch: a missing seat is never 0).
+  if (transport === "native") {
+    if (nativeMatchSeat?.gameId === seed) {
+      writeOneVsOneDraftMatchSeats(
+        seed,
+        nativeMatchSeat.yourPlayer,
+        nativeMatchSeat.opponentPlayer,
+        nativeMatchSeat.opponentName,
+      );
+    }
+    return;
+  }
 
   // CR 903.13a: a Commander pod launches ONE shared N-seat game, so none of the
   // pairwise derivation below applies — `matchPairing` is null by design and
@@ -322,23 +341,42 @@ function setupDraftMatchAvatars(seed: string) {
     return;
   }
 
+  // A P2P pod's match game has two players, 0 and 1, and this client knows
+  // its own from its pairing: the opponent is the other one.
+  const localPlayerId = matchPairing?.type === "HumanGuest" ? 1 : 0;
+  const opponentName = matchPairing
+    ? matchPairing.type === "Bot"
+      ? matchPairing.botName
+      : matchPairing.opponentName
+    : null;
+  writeOneVsOneDraftMatchSeats(seed, localPlayerId, localPlayerId === 0 ? 1 : 0, opponentName);
+}
+
+/**
+ * The seat, names and avatars of a 1v1 draft-match game: this client plays
+ * `localPlayerId`, its opponent `opponentPlayerId` (each as the caller's
+ * authority assigned them), named `knownOpponentName` (a seeded random name
+ * when none is known).
+ */
+function writeOneVsOneDraftMatchSeats(
+  seed: string,
+  localPlayerId: number,
+  opponentPlayerId: number,
+  knownOpponentName: string | null,
+) {
   const randomAvatars = assignRandomAvatars(2, seed);
   const names = new Map<number, string>();
 
-  const localPlayerId = matchPairing?.type === "HumanGuest" ? 1 : 0;
-  const opponentPlayerId = localPlayerId === 0 ? 1 : 0;
-  let opponentName = randomAvatars[1]?.name ?? "Opponent";
-  if (matchPairing) {
-    opponentName = matchPairing.type === "Bot"
-      ? matchPairing.botName
-      : matchPairing.opponentName;
-  }
+  const opponentName = knownOpponentName ?? randomAvatars[1]?.name ?? "Opponent";
   names.set(localPlayerId, "You");
   names.set(opponentPlayerId, opponentName);
 
   const avatarCards = new Map<number, string | undefined>([
     [localPlayerId, randomAvatars[localPlayerId]?.cardName ?? randomAvatars[0]?.cardName],
-    [opponentPlayerId, avatarCardNameForName(opponentName) ?? randomAvatars[opponentPlayerId]?.cardName],
+    [
+      opponentPlayerId,
+      avatarCardNameForName(opponentName) ?? randomAvatars[opponentPlayerId]?.cardName ?? randomAvatars[1]?.cardName,
+    ],
   ]);
   const playerAvatars = new Map<number, PlayerAvatarIdentity>();
   for (const [playerId, cardName] of avatarCards) {
@@ -476,6 +514,7 @@ function saveWasmAiResumePointer(
   fallbackDifficulty: string | undefined,
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
+  pile: string | undefined,
 ): void {
   // A start flow that already wrote this game's seat snapshot (Host Game's
   // all-AI path) owns the per-seat difficulty and deck: keep it rather than
@@ -488,6 +527,7 @@ function saveWasmAiResumePointer(
       difficulty: existing.aiSeats[0].difficulty,
       aiSeats: existing.aiSeats,
       formatConfig: existing.formatConfig ?? formatConfig,
+      pile,
     });
     return;
   }
@@ -506,6 +546,7 @@ function saveWasmAiResumePointer(
     difficulty: seats[0]?.difficulty ?? fallbackDifficulty ?? "Medium",
     aiSeats: seats,
     formatConfig,
+    pile,
   });
 }
 
@@ -1709,6 +1750,9 @@ export function GameProvider({
           }
         });
 
+        // A reload rejoins through `tryReconnect`, which loads this game with no
+        // store action: its first board is the load.
+        let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
@@ -1737,6 +1781,10 @@ export function GameProvider({
             const needAdapter = !useGameStore.getState().adapter && wsAdapter;
             if (needAdapter) {
               useGameStore.setState({ adapter: wsAdapter });
+            }
+            if (rejoinedOn !== undefined) {
+              adoptLoadedReturnMode(event.snapshot.state, getPlayerId(), rejoinedOn);
+              rejoinedOn = undefined;
             }
             processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets).catch((err) => {
               debugLog(`remote update failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -2539,6 +2587,7 @@ export function GameProvider({
                         }))
                       : undefined,
                     formatConfig,
+                    pile,
                     nativeSession: session,
                   },
             );
@@ -2579,7 +2628,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
           await setupLocal(deckList);
         }
       };

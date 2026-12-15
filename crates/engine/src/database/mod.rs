@@ -1,3 +1,6 @@
+// Card-data synthesis answers no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
 pub mod augment;
 pub mod bracket_lists;
 pub mod card_data_provenance;
@@ -54,7 +57,8 @@ pub use search::{CardSearchQuery, CardSearchResult, CardSearchResults};
 /// any other tooling that needs the same guarantee the runtime face index
 /// provides. Vanilla creatures and basic lands (zero abilities) are playable;
 /// cards with abilities are playable only when none of those abilities contain
-/// an `Effect::Unimplemented` or other unimplemented-marker part.
+/// an `Effect::Unimplemented` or other unimplemented-marker part, or an
+/// unrecognized keyword (`Keyword::Unknown`).
 pub fn is_card_playable(db: &CardDatabase, name: &str) -> bool {
     match db.get_face_by_name(name) {
         Some(face) => !crate::game::coverage::card_face_has_unimplemented_parts(face),

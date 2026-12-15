@@ -280,6 +280,7 @@ pub fn resolve(
                 duration_subject: matches!(duration, Duration::ForAsLongAs { .. })
                     .then_some(recipient),
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
         if installed.is_none() {

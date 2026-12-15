@@ -24,12 +24,14 @@ use crate::types::ability::{
     TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{
-    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost,
-    EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, FlashbackCost, Keyword,
-    ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
+    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
+    CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
+    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
-use crate::types::text_grammar::craft_materials_from_typed_filter;
+use crate::types::text_grammar::{
+    craft_materials_from_typed_filter, parse_companion_creature_restriction,
+};
 
 /// CR 702.16 + CR 702.11f: Expand compound "X from A and from B" keyword lines.
 /// Handles both "protection from X and from Y" and "hexproof from X and from Y"
@@ -427,6 +429,27 @@ fn parse_keyword_list_with_policy(
         return parse_router_keyword_line(line).map(|routed| routed.keyword.into_iter().collect());
     }
 
+    // CR 702.139a: Commas inside a creature subtype condition belong to the
+    // Companion declaration. Other condition grammars use the existing route.
+    if let Ok((condition, _)) = (
+        tag_no_case::<_, _, OracleError<'_>>("companion"),
+        space0,
+        alt((tag("—"), tag("–"), tag("-"))),
+        space0,
+    )
+        .parse(line)
+    {
+        match parse_companion_creature_restriction(condition) {
+            Ok((_, subtypes)) => {
+                return Some(vec![Keyword::Companion(
+                    CompanionCondition::CreatureTypeRestriction(subtypes),
+                )]);
+            }
+            Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+            Err(nom::Err::Error(_)) => {}
+        }
+    }
+
     if mtgjson_keyword_names.is_empty() {
         return parse_mtgjson_missing_standalone_keyword_line(line, policy);
     }
@@ -605,6 +628,11 @@ fn parse_mtgjson_missing_standalone_keyword_line(
         // CR 702.22: "Bands with other [quality]" carries the quality in Oracle
         // text; MTGJSON's keyword list has no typed payload to preserve it.
         Keyword::BandsWithOther(_) => Some(vec![keyword]),
+        // CR 702.14a: the landwalk qualifier is carried inside the printed word
+        // ("islandwalk", "desertwalk"), and MTGJSON may report only the generic
+        // "Landwalk" parent. The typed qualifier therefore survives solely on
+        // the Oracle line, so a standalone landwalk line is recovered here.
+        Keyword::Landwalk(_) => Some(vec![keyword]),
         _ => None,
     }
 }
@@ -2162,8 +2190,12 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     // unknown "gift an [something]" must keep falling THROUGH to the outer scan
     // exactly as it does today. CR 702.174i's Octopus is the live case
     // (Octomancer, #5975) and has no `GiftKind` yet; folding it into the block
-    // below would turn its silent-`Card` parse into no keyword at all, which is
-    // a different wrong answer, in a card this change has no business touching.
+    // below would change its parse in a card this change has no business
+    // touching. Left untyped here, the line is picked up by
+    // `parse_untyped_gift_declaration` (called from the oracle line loop before
+    // the spell/permanent catch-alls) as a `Keyword::Unknown` gap marker, and the
+    // keyword merge drops MTGJSON's bare Gift rather than default it to `Card`
+    // (`merge_extracted_keywords`).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift an ").parse(text) {
         use crate::types::keywords::GiftKind;
         if let Ok((remainder, _)) = terminated(
@@ -2756,6 +2788,25 @@ pub(crate) fn parse_router_keyword_fragment(lower: &str) -> Option<Keyword> {
     let (keyword, unconsumed) = parse_keyword_line_core(lower)?;
     let (modifiers, _had_terminal_punctuation) = parse_permitted_keyword_tail(unconsumed)?;
     apply_keyword_line_modifiers(keyword, &modifiers)
+}
+
+/// CR 702.174a: a printed "Gift a/an [something]" line whose [something] the router
+/// cannot type (`GiftKind` has no "Octopus", CR 702.174i, or "Rhystic Study").
+/// Returns `Keyword::Unknown` carrying the printed line, so the declaration stays a
+/// coverage gap without becoming a spell instruction.
+pub(crate) fn parse_untyped_gift_declaration(line: &str) -> Option<Keyword> {
+    let printed = strip_reminder_text(line.trim()).trim().to_string();
+    let lower = printed.to_lowercase();
+    preceded(
+        tag::<_, _, OracleError<'_>>("gift "),
+        alt((tag("an "), tag("a "))),
+    )
+    .parse(lower.as_str())
+    .ok()?;
+    if parse_router_keyword_line(line).is_some() {
+        return None;
+    }
+    Some(Keyword::Unknown(printed))
 }
 
 /// A candidate prefix matches only at a WORD BOUNDARY: the prefix must be followed
@@ -3441,6 +3492,63 @@ mod tests {
     use crate::types::mana::ManaCost;
     use crate::types::player::PlayerCounterKind;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn companion_creature_restriction_routes_printed_declaration() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+            "Kaheera, the Orphanguard",
+            &["Companion".to_owned()],
+            &["Creature".to_owned()],
+            &["Cat".to_owned(), "Beast".to_owned()],
+        );
+        assert_eq!(
+            parsed.extracted_keywords,
+            vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(
+                    ["Cat", "Elemental", "Nightmare", "Dinosaur", "Beast"]
+                        .map(str::to_owned)
+                        .to_vec()
+                )
+            )]
+        );
+        assert!(parsed
+            .abilities
+            .iter()
+            .all(|ability| { !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. }) }));
+    }
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_router_accepts_an() {
+        let line = "Companion — Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            parse_router_keyword_list(line, &["companion".to_owned()]),
+            Some(vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(vec!["Elf".to_owned()])
+            )])
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_router_rejects_malformed_declarations() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let line = format!("Companion — Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                parse_router_keyword_list(&line, &["companion".to_owned()]),
+                None,
+                "{line}"
+            );
+        }
+    }
 
     // SHAPE: CR 702.5a: public full-card ingestion preserves each printed
     // Enchant restriction; unrelated sibling abilities are not claimed fixed.
@@ -4839,6 +4947,42 @@ mod tests {
     #[test]
     fn parse_granted_keyword_fragment_gift_an_octopus_is_unchanged() {
         assert_eq!(parse_granted_keyword_fragment("gift an octopus"), None);
+    }
+
+    /// CR 702.174a: a printed "Gift a/an [something]" line the router cannot type
+    /// becomes a `Keyword::Unknown` carrying the printed line (reminder text
+    /// stripped): Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
+    /// Octopus (...)". A line the router types keeps its typed route, and a
+    /// non-gift line is never captured.
+    #[test]
+    fn parse_untyped_gift_declaration_captures_only_untyped_gift_lines() {
+        assert_eq!(
+            parse_untyped_gift_declaration("Gift a Rhystic Study"),
+            Some(Keyword::Unknown("Gift a Rhystic Study".to_string()))
+        );
+        assert_eq!(
+            parse_untyped_gift_declaration(
+                "Gift an Octopus (You may promise an opponent a gift as you cast this \
+                 spell. If you do, when it enters, they create an 8/8 blue Octopus \
+                 creature token.)"
+            ),
+            Some(Keyword::Unknown("Gift an Octopus".to_string()))
+        );
+        for typed in [
+            "Gift a card (You may promise an opponent a gift as you cast this spell. If you do, they draw a card before its other effects.)",
+            "Gift a Treasure",
+            "Gift a tapped Fish",
+            "Gift an extra turn",
+        ] {
+            assert_eq!(
+                parse_untyped_gift_declaration(typed),
+                None,
+                "{typed}: the router types it, so it keeps its typed route"
+            );
+        }
+        for other in ["Gifted Aetherborn", "Draw a card."] {
+            assert_eq!(parse_untyped_gift_declaration(other), None, "{other}");
+        }
     }
 
     #[test]

@@ -128,7 +128,6 @@ fn die_seed(result: u8) -> u64 {
 fn pin(runner: &mut GameRunner, seed: u64) {
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 

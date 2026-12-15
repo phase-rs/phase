@@ -5046,7 +5046,7 @@ pub enum ForceBlockAttackerRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum GameRestriction {
-    /// CR 614.16: Damage prevention effects are suppressed.
+    /// CR 615.12: Damage can’t be prevented within the restriction’s scope.
     DamagePreventionDisabled {
         source: ObjectId,
         expiry: RestrictionExpiry,
@@ -5822,6 +5822,13 @@ pub enum CastingPermission {
         /// printed invalidation event occurs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<PlayPermissionInvalidation>,
+        /// CR 601.3 + CR 611.2a: "During any turn <condition>, you may play/cast
+        /// that card" — a play window. The permission authorizes a play only
+        /// while the window's condition holds for the current turn; a false
+        /// condition never ends the effect (that is `Duration::ForAsLongAs`,
+        /// CR 611.2b). `None`: unconditioned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        play_window: Option<PlayWindow>,
         /// CR 305.1 + CR 406.3b + CR 118.9a: what kind of grant this is — a
         /// self-standing impulse-class permission, a land-play/look companion
         /// for an alternative-cost grant, or an Adventure-only graveyard grant. See
@@ -6156,6 +6163,19 @@ pub enum PlayPermissionInvalidation {
     /// the same source to the same player replaces earlier grants from that
     /// source without touching unrelated impulse permissions.
     UntilNextGrantFromSameSource,
+}
+
+/// CR 601.3 + CR 611.2a: a "During any turn <condition>, you may play/cast
+/// that card" window (see the PlayFromExile field doc for the semantics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayWindow {
+    pub condition: StaticCondition,
+    /// CR 400.7: the incarnation of the permission's `source_id` when the grant
+    /// was made, so a condition naming the source ("you attacked with this
+    /// creature") reads only that object's history. `None` until
+    /// `grant_permission::resolve` stamps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<u64>,
 }
 
 /// CR 609.4b: Permission modifying how mana may be spent to pay a cost.
@@ -10973,6 +10993,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -10981,6 +11002,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -11853,6 +11875,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -11861,6 +11884,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -13065,7 +13089,7 @@ pub fn mass_population_target(effect: &Effect) -> Option<&TargetFilter> {
         // CR 122.1 + CR 115.10a: a mass counter removal's population is a
         // resolution-time scan, the removal twin of `PutCounterAll`.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -13200,6 +13224,25 @@ impl EffectScope {
     /// field that defaults to it can be omitted from the payload.
     pub fn is_single(&self) -> bool {
         matches!(self, EffectScope::Single)
+    }
+}
+
+/// CR 122.1 + CR 608.2d: How a removal instruction allocates its count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CounterRemovalScope {
+    /// Remove from a single designated object.
+    #[default]
+    Single,
+    /// Apply the count to every matching object.
+    All,
+    /// Choose a distribution across matching objects.
+    Among,
+}
+
+impl CounterRemovalScope {
+    pub fn is_single(&self) -> bool {
+        matches!(self, Self::Single)
     }
 }
 
@@ -14266,6 +14309,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         // likewise consult ability-carried records.
         QuantityRef::Variable { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
         QuantityRef::PropertyAggregate(aggregate) => {
@@ -14377,6 +14421,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
@@ -15202,10 +15247,22 @@ impl PowerTargetSlot {
     }
 }
 
+/// CR 615.5 + CR 615.12: The two amounts a prevention rider can refer to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PreventionDamageBasis {
+    Offered,
+    Prevented,
+}
+
 /// A dynamic game quantity — a runtime lookup into the game state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum QuantityRef {
+    /// CR 608.2h: A settled scalar from a named instruction in this occurrence.
+    InstructionResultAmount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        producer: Option<ReturnResultId>,
+    },
     /// CR 402: Number of cards in `player`'s hand. `PlayerScope::Controller`
     /// is the default reading; `Target`, `Opponent { .. }`, and `AllPlayers`
     /// cover targeted-player and cross-player aggregate variants.
@@ -15783,6 +15840,8 @@ pub enum QuantityRef {
     /// CR 603.7c: Numeric value from the triggering event.
     /// Extracts amount/count from DamageDealt, LifeChanged, CardsDrawn, CounterAdded, etc.
     EventContextAmount,
+    /// CR 615.5 + CR 615.12: Damage measured at this prevention's application.
+    PreventionDamageAmount { basis: PreventionDamageBasis },
     /// CR 120.1 + CR 603.2c + CR 608.2c: Count distinct players named by the
     /// current triggering event batch, after applying a player filter relative
     /// to the resolving ability's controller. Used by "for each opponent dealt
@@ -16367,10 +16426,12 @@ impl QuantityRef {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -16531,6 +16592,7 @@ impl QuantityRef {
                 stickers: NameStickerSet::ThatSticker,
                 letters: _,
             }
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::LifeLost { .. }
@@ -16538,6 +16600,7 @@ impl QuantityRef {
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::Speed { .. }
             | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
             | QuantityRef::EventContextSourceModesChosen
@@ -16645,10 +16708,12 @@ impl QuantityRef {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -17580,8 +17645,10 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::PlayerCounter { .. } | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. } | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectCount | QuantityRef::UnspentMana { .. }
-        | QuantityRef::EventContextAmount | QuantityRef::EventContextSourceCostX
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ } | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
@@ -20152,6 +20219,12 @@ impl StaticCondition {
                 StaticCondition::SourceHasDealtDamage { kind } if *kind != DamageKindFilter::Any
             )
         })
+    }
+
+    /// CR 120.2a + CR 120.2b: true when some leaf of this condition reads whether its source has
+    /// dealt damage, of any kind (`SourceHasDealtDamage`).
+    pub fn reads_dealt_damage(&self) -> bool {
+        self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
@@ -25574,7 +25647,7 @@ pub enum Effect {
         count: QuantityExpr,
         /// CR 115.1: For `scope: Single`, the selectable target filter or a
         /// context anaphor (`SelfRef`, `ParentTarget`, ...). For `scope: All`,
-        /// the non-targeting population filter.
+        /// the non-targeting population filter, as it is for `Among`.
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
         /// CR 122.1 + CR 115.10a + CR 608.2h: `Single` removes counters from one
@@ -25583,13 +25656,10 @@ pub enum Effect {
         /// control") names no target: `target` is a population whose members
         /// are fixed once, when the effect applies, and `target_filter()`
         /// exposes no target slot for it. `count` keeps its per-object meaning
-        /// in both scopes. Omitted from serialized `Single` payloads so they
-        /// stay byte-identical to the pre-scope shape.
-        #[serde(
-            default = "default_effect_scope_single",
-            skip_serializing_if = "EffectScope::is_single"
-        )]
-        scope: EffectScope,
+        /// in those two scopes. `Among` chooses a total across the population.
+        /// The default `Single` is omitted to preserve the existing wire form.
+        #[serde(default, skip_serializing_if = "CounterRemovalScope::is_single")]
+        scope: CounterRemovalScope,
     },
     Sacrifice {
         #[serde(default = "default_target_filter_any")]
@@ -27532,7 +27602,7 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 614.16: Apply a game-level restriction (e.g., disable damage prevention).
+    /// Apply a game-level restriction (e.g., disable damage prevention per CR 615.12).
     AddRestriction {
         restriction: GameRestriction,
     },
@@ -29391,7 +29461,7 @@ pub fn mass_all_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         // CR 122.1 + CR 115.10a: mass counter removal ("remove all counters
         // from all permanents") reads its population at resolution.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -30603,7 +30673,7 @@ fn effect_references_parent_target_combat_relation(effect: &Effect) -> bool {
             ..
         }
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -30782,11 +30852,15 @@ pub fn effect_target_slot_filter(effect: &Effect) -> Option<QuantitySlotDerivati
         }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All,
             target,
             ..
         }
         | Effect::DoublePTAll { target, .. } => filter_target_slot_filter(target),
+        Effect::RemoveCounter {
+            scope: CounterRemovalScope::Single | CounterRemovalScope::Among,
+            ..
+        } => None,
         _ => None,
     }
 }
@@ -31448,10 +31522,12 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -33950,18 +34026,27 @@ impl TargetFilter {
         &mut self,
         concrete: crate::types::identifiers::TrackedSetId,
     ) {
+        self.rebind_tracked_set(crate::types::identifiers::TrackedSetId(0), concrete);
+    }
+
+    /// CR 608.2c: every tracked-set reference naming `from` names `to` instead.
+    pub fn rebind_tracked_set(
+        &mut self,
+        from: crate::types::identifiers::TrackedSetId,
+        to: crate::types::identifiers::TrackedSetId,
+    ) {
         match self {
             TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }
-                if *id == crate::types::identifiers::TrackedSetId(0) =>
+                if *id == from =>
             {
-                *id = concrete;
+                *id = to;
             }
             TargetFilter::Or { filters } | TargetFilter::And { filters } => {
                 for f in filters {
-                    f.rebind_tracked_set_sentinel(concrete);
+                    f.rebind_tracked_set(from, to);
                 }
             }
-            TargetFilter::Not { filter } => filter.rebind_tracked_set_sentinel(concrete),
+            TargetFilter::Not { filter } => filter.rebind_tracked_set(from, to),
             _ => {}
         }
     }
@@ -35491,12 +35576,12 @@ impl Effect {
             // all counters from all permanents") names no target: its population
             // filter is read when the effect applies and builds no slot.
             Effect::RemoveCounter {
-                scope: EffectScope::Single,
+                scope: CounterRemovalScope::Single,
                 target,
                 ..
             } => Some(target),
             Effect::RemoveCounter {
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All | CounterRemovalScope::Among,
                 ..
             } => None,
 
@@ -36054,12 +36139,12 @@ impl Effect {
             // all counters from all permanents") names no target: its population
             // filter is read when the effect applies and builds no slot.
             Effect::RemoveCounter {
-                scope: EffectScope::Single,
+                scope: CounterRemovalScope::Single,
                 target,
                 ..
             } => Some(target),
             Effect::RemoveCounter {
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All | CounterRemovalScope::Among,
                 ..
             } => None,
 
@@ -40268,16 +40353,20 @@ pub struct ReturnResultReadSpec {
 
 /// CR 608.2c: Kind and parse-local key of an instruction's publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum InstructionResultDeclaration {
+    Amount(ReturnResultId),
+    #[serde(untagged)]
     ZoneChanges(ReturnResultId),
-    Choice { id: ReturnResultId },
+    #[serde(untagged)]
+    Choice {
+        id: ReturnResultId,
+    },
 }
 
 impl InstructionResultDeclaration {
     pub fn id(self) -> ReturnResultId {
         match self {
-            Self::ZoneChanges(id) | Self::Choice { id } => id,
+            Self::ZoneChanges(id) | Self::Choice { id } | Self::Amount(id) => id,
         }
     }
 }
@@ -40292,10 +40381,14 @@ pub enum ChoiceResultSide {
 /// CR 608.2c: The instruction result expected by a consumer.
 /// The zone-change form preserves the existing card-data representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum InstructionResultRead {
+    Amount,
+    #[serde(untagged)]
     ZoneChanges(ReturnResultReadSpec),
-    Choice { side: ChoiceResultSide },
+    #[serde(untagged)]
+    Choice {
+        side: ChoiceResultSide,
+    },
 }
 
 /// A trigger's ordinal among the characteristic triggers of its printed face.
@@ -46923,13 +47016,13 @@ pub struct StaticDefinition {
     /// uses the same axis). `None` means the creature cannot attack at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_defended: Option<crate::types::triggers::AttackTargetFilter>,
-    /// Optional installing-player anchor for the grafted combat modes that
+    /// Optional installing-player anchor for the grafted modes that
     /// explicitly materialize one. `GrantStaticAbility` sets it only for an
     /// unconditional, bare-`SelfRef` `CantAttack` / `CantAttackOrBlock` with an
     /// eligible controller-relative defended scope. `AddStaticMode` separately
     /// sets it for controller-relative `MustBeBlocked*` filters and
-    /// `MustAttackAwayFromSource`. `AddStaticMode` also copies an
-    /// installer-bound transient's `bound_actor` here, so an actor-scoped
+    /// `MustAttackAwayFromSource`. `AddStaticMode` also copies an installer-bound
+    /// transient's `bound_actor` here, so an actor-scoped
     /// prohibition graft (Call for Aid) carries its exact bound player while
     /// object-wide grafts stay `None`. Other granted statics, including quoted
     /// statics with a nontrivial scope or condition, retain the carrier
@@ -47576,11 +47669,20 @@ pub enum DamageTargetFilter {
     },
 }
 
-/// CR 614.1a: Restricts whether a damage replacement applies to combat, noncombat, or all damage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 614.1a + CR 615.12: Restricts a damage rule to combat or noncombat damage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CombatDamageScope {
     CombatOnly,
     NoncombatOnly,
+}
+
+impl CombatDamageScope {
+    pub fn matches(&self, is_combat: bool) -> bool {
+        match self {
+            Self::CombatOnly => is_combat,
+            Self::NoncombatOnly => !is_combat,
+        }
+    }
 }
 
 /// CR 121.2 + CR 616.1g: Which stage of a draw a `ReplacementEvent::Draw`
@@ -47777,6 +47879,22 @@ pub enum ReplacementPurpose {
     CastGrantedGraveyardRedirect,
 }
 
+/// CR 700.1 + CR 615.5: the event that a prevention rider applies to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreventionApplicationScope {
+    /// Damage dealt to the same recipient in one event.
+    #[default]
+    PerRecipient,
+    /// Each source's damage to the recipient in that event.
+    PerSource,
+}
+
+impl PreventionApplicationScope {
+    fn is_per_recipient(&self) -> bool {
+        *self == Self::PerRecipient
+    }
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -47857,6 +47975,13 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 700.1: how often the prevention's additional effect applies within
+    /// a damage event. The source filter independently determines eligibility.
+    #[serde(
+        default,
+        skip_serializing_if = "PreventionApplicationScope::is_per_recipient"
+    )]
+    pub prevention_application_scope: PreventionApplicationScope,
     /// CR 614.1a: Restricts which damage target this replacement matches.
     /// Dedicated enum because TargetRef can be Player (not handled by matches_target_filter).
     /// None = any target.
@@ -48225,6 +48350,7 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
             combat_scope: None,
@@ -49203,9 +49329,12 @@ pub enum ContinuousModification {
     /// so the cycle continues each turn.
     ///
     /// Applied at Layer 1 because CR 707.9a states the granted ability "becomes
-    /// part of the copiable values for the copy". The runtime reads the source
-    /// object's `base_trigger_definitions[source_trigger_index]` and pushes a
-    /// clone onto the affected object's `trigger_definitions`.
+    /// part of the copiable values for the copy". The engine binds "this
+    /// ability" at resolution to the resolving ability's own identity (its
+    /// trigger occurrence) and folds it into the copy's copiable values, so a
+    /// copy of a copy keeps it too. `source_trigger_index` is the printed slot
+    /// on the authoring card; the engine reads it only for copy effects
+    /// installed before that binding existed.
     RetainPrintedTriggerFromSource {
         source_trigger_index: usize,
     },
@@ -49216,9 +49345,13 @@ pub enum ContinuousModification {
     /// activated ability containing the BecomeCopy effect.
     ///
     /// Applied at Layer 1 because CR 707.9a states the granted ability
-    /// "becomes part of the copiable values for the copy". The runtime reads
-    /// the source object's `base_abilities[source_ability_index]` and pushes
-    /// a clone onto the affected object's `abilities`.
+    /// "becomes part of the copiable values for the copy". The engine binds
+    /// "this ability" at the activation's announcement to the text of the
+    /// announced ability (CR 602.2a) and folds it into the copy's copiable
+    /// values, so a copy of a copy keeps it too.
+    /// `source_ability_index` is the printed slot on the authoring card; the
+    /// engine reads it only for copy effects installed before that binding
+    /// existed.
     RetainPrintedAbilityFromSource {
         source_ability_index: usize,
     },
@@ -59600,5 +59733,35 @@ mod single_damage_source_serde_tests {
             serde_json::from_str::<Effect>(&encoded).expect("EventTarget deserializes"),
             event_target
         );
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_scope_tests {
+    use super::*;
+
+    #[test]
+    fn counter_removal_all_preserves_existing_wire_payload() {
+        // Aether Snap from the existing generated card data.
+        let legacy = r#"{"type":"RemoveCounter","counter_type":null,"count":{"type":"Fixed","value":-1},"target":{"type":"Typed","type_filters":["Permanent"],"controller":null,"properties":[]},"scope":{"type":"All"}}"#;
+        let effect: Effect = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            effect,
+            Effect::RemoveCounter {
+                scope: CounterRemovalScope::All,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&effect).unwrap(), legacy);
+        let single: Effect =
+            serde_json::from_str(&legacy.replace(r#","scope":{"type":"All"}"#, "")).unwrap();
+        assert!(matches!(
+            single,
+            Effect::RemoveCounter {
+                scope: CounterRemovalScope::Single,
+                ..
+            }
+        ));
+        assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
     }
 }

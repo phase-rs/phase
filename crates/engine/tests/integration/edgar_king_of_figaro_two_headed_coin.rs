@@ -71,7 +71,6 @@ fn seed_for(outcomes: &[bool]) -> u64 {
 fn pin(state: &mut GameState, outcomes: &[bool]) {
     let seed = seed_for(outcomes);
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
@@ -899,13 +898,13 @@ fn a_fixed_flip_consumes_the_same_rng_as_an_unfixed_one() {
             let cast = runner.cast(stitch).commit();
             drop(cast);
             pin(runner.state_mut(), &[L]);
-            let before = runner.state().rng_word_pos;
+            let before = runner.state().rng.high_water();
             let expected = if with_edgar { W } else { L };
             assert_eq!(
                 flips(&drive_to_rest(&mut runner).events),
                 vec![(P0, expected)]
             );
-            runner.state().rng_word_pos - before
+            runner.state().rng.high_water() - before
         })
         .collect();
     assert_eq!(positions[0], positions[1], "same draw consumption");

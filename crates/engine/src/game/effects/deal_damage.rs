@@ -41,6 +41,7 @@ use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
 use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
+use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -734,7 +735,7 @@ pub(crate) fn apply_damage_to_target(
             park_damage_context(state, ctx);
             // Only set waiting_for for non-combat damage; combat damage cannot pause mid-resolution.
             if !is_combat {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             }
             Ok(DamageResult::NeedsChoice)
         }
@@ -1053,12 +1054,23 @@ pub(crate) fn apply_damage_after_replacement(
                     }
                 }
             } else if is_creature {
-                if let Some(target_obj) = state.objects.get_mut(obj_id) {
+                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
                     // CR 120.3e: Damage to a creature marks damage.
-                    target_obj.damage_marked += primary_amount;
+                    crate::game::object_state::resolve_and_apply_marked_damage(
+                        state,
+                        *obj_id,
+                        marked + primary_amount,
+                    )
+                    .expect("a present creature accepts its marked damage");
                     // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
                     if ctx.has_deathtouch && actual_amount > 0 {
-                        target_obj.dealt_deathtouch_damage = true;
+                        crate::game::object_state::resolve_and_apply_object_edit(
+                            state,
+                            *obj_id,
+                            ResolvedObjectStatus::DealtDeathtouchDamage,
+                            true,
+                        )
+                        .expect("a present creature accepts the deathtouch flag");
                     }
                 }
             }
@@ -1753,78 +1765,40 @@ fn emit_damage_dealt_at_recipient(
                 }
             }
         }
-        state.damage_dealt_this_turn.push_back(record);
-        // CR 120.3 + CR 702.11b + CR 613.1f: Mark the source as having
-        // actually dealt damage (this branch is gated on `dealt_amount > 0`, i.e.
-        // a nonzero amount actually dealt per CR 120.3, not the would-be amount
-        // before replacement/prevention modification, CR 120.4b). Only
-        // battlefield-resident sources carry this sticky flag, since the reset in
-        // `apply_zone_exit_cleanup` is gated on a battlefield exit. When the id is NEWLY inserted, mark layers fully dirty
-        // so `flush_layers` recomputes the materialized keyword set that
-        // `has_hexproof` reads — otherwise the conditional hexproof grant for
-        // "has hexproof if it hasn't dealt damage yet" would never drop at the
-        // targeting check (a Clean `layers_dirty` no-ops `flush_layers`).
-        //
-        // CR 120.2a / CR 120.2b: the same battlefield guard also records the
-        // damage KIND on the source object's `dealt_damage_kinds` latch (read by
-        // the "hasn't dealt combat damage yet" gate), so a non-battlefield source
-        // leaves neither store stale. Both stores are written by the two `let`s
-        // below; the dirty flag must OR both, because `newly_any` alone misses
-        // the first combat hit after noncombat damage. `|` (not `||`) so both
-        // stores are always written. The kind latch is read before `get_mut`:
-        // `ObjectMap::get_mut` unshares a copy-on-write object, so a repeat
-        // same-kind hit (latch already set) must not take a mutable borrow.
-        //
-        // CR 400.7: both sticky stores belong to the source INCARNATION that
-        // dealt the damage. When the context captured an incarnation and the
-        // object has since left and returned (a blink while the damage
-        // ability waited on the stack), the live object is a new object that
-        // dealt nothing: neither store is written for it (the occurrence,
-        // `DamageDealt` and the record above, still carries the old
-        // incarnation). `None` (a fallback context, or a snapshot saved before
-        // the field existed) has nothing to compare and keeps the zone check.
-        let (source_is_live_incarnation, kind_pending) =
-            state.objects.get(&source_id).map_or((false, false), |obj| {
-                (
-                    obj.zone == crate::types::zones::Zone::Battlefield
-                        && source_incarnation
-                            .is_none_or(|incarnation| obj.incarnation == incarnation),
-                    obj.dealt_damage_kinds.would_record(is_combat),
-                )
-            });
-        if source_is_live_incarnation {
-            let newly_any = state.objects_that_dealt_damage.insert(source_id);
-            let newly_kind = kind_pending
-                && state
-                    .objects
-                    .get_mut(&source_id)
-                    .is_some_and(|obj| obj.dealt_damage_kinds.record(is_combat));
-            if newly_any | newly_kind {
-                state.layers_dirty.mark_full();
-            }
-        }
+        // CR 120.3 + CR 120.6: gated on damage actually dealt (`dealt_amount > 0`),
+        // not CR 120.1a's would-be amount.
+        let expected_len = u32::try_from(state.damage_dealt_this_turn.len())
+            .expect("a turn's damage history fits in u32");
+        crate::game::ledger::resolve_and_apply_ledger_edit(
+            state,
+            crate::types::resolved_commands::ResolvedLedgerEdit::DamageDealt {
+                record: Box::new(record),
+                expected_len,
+            },
+        )
+        .expect("damage history length is read from the live ledger");
     }
 }
 
 /// CR 120.2a + CR 120.2b + CR 611.3a + CR 707.2a + CR 400.11b: whether anything
-/// the game can bring into play reads a per-kind damage history. Every object
-/// in any zone counts, and so does every card outside the game that an effect
-/// can fetch (a Wish from the sideboard, a companion): those live as
+/// the game can bring into play has a static condition for which `reads` holds.
+/// Every object in any zone counts, and so does every card outside the game that
+/// an effect can fetch (a Wish from the sideboard, a companion): those live as
 /// `DeckEntry`s in `deck_pools`, not in `state.objects`.
-fn game_has_damage_kind_reader(state: &GameState) -> bool {
-    let reads = |def: &crate::types::ability::StaticDefinition| {
-        def.condition
-            .as_ref()
-            .is_some_and(|condition| condition.reads_damage_kind())
-    };
+pub(crate) fn game_has_damage_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
     state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(reads)
-            || obj.base_static_definitions.iter().any(reads)
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
     }) || state.deck_pools.iter().any(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(reads))
+            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
     })
 }
 
@@ -1836,8 +1810,8 @@ fn game_has_damage_kind_reader(state: &GameState) -> bool {
 /// latch. Returns whether any latch changed.
 ///
 /// Trigger (idempotence): an object on the battlefield, in
-/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The writer
-/// above sets both stores under one guard and retirement clears both
+/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The ledger's
+/// `DamageDealt` applier sets both stores under one guard and retirement clears both
 /// (CR 400.7), so a current-format state never matches and this is a no-op on it;
 /// the recovered latch serializes as an ordinary latch, so a second restore is
 /// a no-op too.
@@ -1874,7 +1848,10 @@ pub(crate) fn recover_legacy_dealt_damage_kinds(
     // ability later (a copy of Ruric Thar), but the source must already be in
     // the game (any zone), so one pass over every object decides for the whole
     // restore. A game with no kind reader loads as it always did.
-    let kind_reader_in_game = game_has_damage_kind_reader(state);
+    let kind_reader_in_game = game_has_damage_history_reader(
+        state,
+        crate::types::ability::StaticCondition::reads_damage_kind,
+    );
     let mut changed = false;
     for id in candidates {
         let Some(obj) = state.objects.get(&id) else {
@@ -2089,13 +2066,15 @@ pub(crate) fn wither_infect_post_counter_core(
     };
 
     if let TargetRef::Object(obj_id) = target {
-        if is_creature {
-            if let Some(target_obj) = state.objects.get_mut(obj_id) {
-                // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
-                if ctx.has_deathtouch && actual_amount > 0 {
-                    target_obj.dealt_deathtouch_damage = true;
-                }
-            }
+        // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
+        if is_creature && ctx.has_deathtouch && actual_amount > 0 {
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *obj_id,
+                ResolvedObjectStatus::DealtDeathtouchDamage,
+                true,
+            )
+            .expect("a present creature accepts the deathtouch flag");
         }
     }
 
@@ -2621,6 +2600,7 @@ fn run_damage_batch_phases(
         // CR 614.9: a capped redirect's split-off part (`SplitDamagePortion`) is a portion too,
         // carried through its automatic replacements before any choice is asked.
         let next = portions.pop_front().or_else(|| split.pop_front());
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let (portion, parked_choice) = match next {
             Some(portion) => (portion, None),
             None => match deferred
@@ -2749,7 +2729,7 @@ fn run_damage_batch_phases(
                 // CR 616.1e: this portion's replacements need an order. The answer hands its
                 // replaced event back to the parked batch (`return_answered_portion_to_batch`),
                 // which finishes the other portions' replacement before any delivery.
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 let remaining = park_waiting(portions, waiting, split);
                 let awaiting = state
                     .pending_replacement
@@ -3289,6 +3269,7 @@ fn stage_split_gains_before_result(
         })
     });
     loop {
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let next = results
             .remaining
             .iter()
@@ -3647,8 +3628,11 @@ fn damage_instruction_schedule(
     ctx: &DamageContext,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
-        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id)
-    {
+        && replacement::damage_may_have_unpreventable_rider(
+            state,
+            ctx.source_id,
+            ctx.source_incarnation,
+        ) {
         DamagePauseObservers::All
     } else {
         DamagePauseObservers::None
@@ -3993,6 +3977,7 @@ pub(crate) fn defer_choice_behind_earlier_players(
     {
         return false;
     }
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
     let earliest_outstanding = remaining
         .iter()
         .map(|portion| affected_rank(state, &order, &portion.target))
@@ -4180,7 +4165,7 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> Option<DamageD
     });
     let (source, incarnation, owner) = identity?;
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
-        || !replacement::damage_may_have_unpreventable_rider(state, source)
+        || !replacement::damage_may_have_unpreventable_rider(state, source, Some(incarnation))
     {
         return None;
     }
@@ -4519,6 +4504,14 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         .parked_damage_batch
         .as_ref()
         .and_then(|parked| parked.awaited_context.clone());
+    // CR 700.1 + CR 615.5: the answer joins riders selected by earlier
+    // portions, including riders from previous replacement-order answers.
+    let held = batch
+        .context
+        .parked_damage_batch
+        .as_deref_mut()
+        .map(|parked| std::mem::take(&mut parked.held))
+        .unwrap_or_default();
     // CR 608.2f + CR 700.1: the answer re-scans its portion under the guards its batch read
     // (`replacement::continue_replacement` reads them off the parked record only when no ledger
     // is open, so this one carries them).
@@ -4535,7 +4528,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         },
     };
     state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
-        held_riders: Some(Vec::new()),
+        held_riders: Some(held),
         split_portions: Some(Vec::new()),
         unpreventable_combat_riders: None,
         damage_instruction_result,
@@ -4565,7 +4558,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
                 .context
                 .parked_damage_batch
                 .get_or_insert_with(Default::default);
-            parked.held.extend(held);
+            parked.held = held;
             if !split.is_empty() {
                 parked.schedule.split = DamageBatchSplit::Split;
             }
@@ -5012,7 +5005,11 @@ pub(super) fn prepare_joined_damage_run(
         return None;
     }
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
-    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id) {
+    if !replacement::damage_may_have_unpreventable_rider(
+        state,
+        source.source_id,
+        source.source_incarnation,
+    ) {
         return None;
     }
 
@@ -5361,7 +5358,7 @@ fn pause_for_resolution_division(
     node.sub_ability = None;
     node.else_ability = None;
     node.context.damage_delivery_owner = current_damage_delivery_owner();
-    state.waiting_for = crate::types::game_state::WaitingFor::DistributeAmong {
+    state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
         targets: candidates.into_iter().map(TargetRef::Object).collect(),
@@ -5369,7 +5366,7 @@ fn pause_for_resolution_division(
         scope: crate::types::game_state::DistributionScope::ResolutionCandidates {
             pending_effect: Box::new(node),
         },
-    };
+    });
     Ok(())
 }
 
@@ -6762,14 +6759,8 @@ fn collect_matching_players(
                         )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -7213,14 +7204,8 @@ fn collect_each_player_damage<'a>(
                             )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -10968,7 +10953,7 @@ mod tests {
                                 qty: QuantityRef::EventContextAmount,
                             },
                             target: TargetFilter::SelfRef,
-                            scope: crate::types::ability::EffectScope::Single,
+                            scope: crate::types::ability::CounterRemovalScope::Single,
                         },
                     ))
                     .description("Protean Hydra prevention shield".to_string()),
