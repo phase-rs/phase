@@ -3801,7 +3801,7 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config },
+      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
     });
   };
 
