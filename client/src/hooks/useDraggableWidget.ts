@@ -99,10 +99,13 @@ function placementBounds(el: HTMLElement, savedY?: number): WidgetOffsetBounds {
     const panel = dock?.querySelector('[data-flex-zone="stackPanel"]')?.getBoundingClientRect();
     const y = box.top + (Math.max(top, Math.min(bottom, savedY)) - (matrix?.f ?? 0)) * zoom;
     if (dock && panel?.width && panel.height && y < panel.bottom && y + box.height > panel.top) {
+      // Round toward the free space so a serialized transform never
+      // leaves the HUD fractionally inside the panel.
+      const x = matrix?.e ?? 0;
       if (dock.dataset.reservedStackSide === "right") {
-        bounds.right = Math.max(left, Math.min(right, (matrix?.e ?? 0) + (panel.left - box.right) / zoom));
+        bounds.right = Math.max(left, Math.min(right, Math.floor(x + (panel.left - box.right) / zoom)));
       } else {
-        bounds.left = Math.min(right, Math.max(left, (matrix?.e ?? 0) + (panel.right - box.left) / zoom));
+        bounds.left = Math.min(right, Math.max(left, Math.ceil(x + (panel.right - box.left) / zoom)));
       }
     }
   }
