@@ -81,7 +81,8 @@ export interface DraftWorkspacePartition {
  * occupies. After registration every added copy is a registered one, so this
  * is a Bo3 game's partition -- a registered addition sided out between games
  * (CR 100.4b) stays in its sideboard. Before registration use
- * `projectWorkspaceSubmission`, whose sideboard is the registration's.
+ * `projectWorkspaceRegistration` to obtain the engine-resolved main deck and
+ * sideboard.
  */
 export function projectWorkspacePartition(
   state: DraftWorkspaceState,

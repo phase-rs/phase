@@ -46,6 +46,15 @@ const CASES: Array<[string, DraftRegistrationRequest]> = [
     pool: POOL,
     main_deck: [{ kind: "named", name: "Twin" }, { kind: "named", name: "Forest" }, { kind: "named", name: "Plains" }],
   }],
+  ["a name whose first copy is registered", {
+    route: "names",
+    pool: [
+      { instance_id: "forest-1", name: "Forest" },
+      { instance_id: "island-1", name: "Island" },
+      { instance_id: "forest-2", name: "Forest" },
+    ],
+    main_deck: [{ kind: "named", name: "Forest" }],
+  }],
   ["a drafted Forest in the Deck beside an added one", {
     route: "names",
     pool: POOL,

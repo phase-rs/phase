@@ -399,8 +399,9 @@ pub struct DraftRegistration {
 /// accounts for an unclaimed drafted copy of the same card first, in pool
 /// order (that copy stands in for an added one), so a names-only main-deck
 /// Forest beside a drafted Forest registers as the drafted one. The names
-/// route's sideboard groups its copies by name in first-pool order, the order
-/// names-only launches have always used.
+/// route's sideboard groups its copies by name in the order each name first
+/// appears in the complete pool (even when that first copy is in the main
+/// deck), the order names-only launches have always used.
 pub fn resolve_deck_registration(request: &DraftRegistrationRequest) -> DraftRegistration {
     let mut claimed: HashSet<&str> = HashSet::new();
     let pool_ids: HashSet<&str> = request
@@ -477,18 +478,20 @@ pub fn resolve_deck_registration(request: &DraftRegistrationRequest) -> DraftReg
     let ordered: Vec<&DraftRegistrationCopy> = match request.route {
         DeckRegistrationRoute::ExactCopies => outside,
         DeckRegistrationRoute::Names => {
-            // Grouped by name, groups in first-pool order (by hashing: the
-            // pool may arrive from a peer).
+            // Grouped by name, groups in the order each name first appears in
+            // the complete pool -- a name whose first copy is in the main deck
+            // keeps its place -- then filled with that name's unclaimed copies
+            // (by hashing: the pool may arrive from a peer).
             let mut order: Vec<&str> = Vec::new();
             let mut groups: HashMap<&str, Vec<&DraftRegistrationCopy>> = HashMap::new();
+            for copy in &request.pool {
+                groups.entry(copy.name.as_str()).or_insert_with(|| {
+                    order.push(copy.name.as_str());
+                    Vec::new()
+                });
+            }
             for copy in outside {
-                groups
-                    .entry(copy.name.as_str())
-                    .or_insert_with(|| {
-                        order.push(copy.name.as_str());
-                        Vec::new()
-                    })
-                    .push(copy);
+                groups.entry(copy.name.as_str()).or_default().push(copy);
             }
             order
                 .into_iter()
@@ -969,6 +972,37 @@ mod tests {
             names(&["bear-1", "bear-2", "twin-2"])
         );
         assert!(host.stand_ins.is_empty());
+    }
+
+    #[test]
+    fn a_names_registration_keeps_a_name_in_place_when_its_first_copy_is_in_the_deck() {
+        // The first Forest registers, whether by name or as the drafted copy
+        // itself; the remaining Forest still leads the sideboard, as the name
+        // first appears in the pool.
+        for first_forest in [
+            DraftRegistrationSlot::Named {
+                name: "Forest".into(),
+            },
+            DraftRegistrationSlot::Drafted {
+                instance_id: "forest-1".into(),
+            },
+        ] {
+            let registration = resolve_deck_registration(&DraftRegistrationRequest {
+                route: DeckRegistrationRoute::Names,
+                pool: vec![
+                    drafted_copy("forest-1", "Forest"),
+                    drafted_copy("island-1", "Island"),
+                    drafted_copy("forest-2", "Forest"),
+                ],
+                main_deck: vec![first_forest],
+            });
+            assert_eq!(registration.main_deck, names(&["Forest"]));
+            assert_eq!(registration.sideboard, names(&["Forest", "Island"]));
+            assert_eq!(
+                registration.sideboard_instance_ids,
+                names(&["forest-2", "island-1"])
+            );
+        }
     }
 
     /// A names-only host's input: an interleaved pool and a main deck by name.

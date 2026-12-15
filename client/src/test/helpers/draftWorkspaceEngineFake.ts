@@ -272,8 +272,10 @@ export function resolveDeckRegistrationFake(request: DraftRegistrationRequest): 
   const outside = request.pool.filter((copy) => !claimed.has(copy.instance_id));
   let ordered: DraftRegistrationCopy[] = outside;
   if (request.route === "names") {
+    // Groups in the order each name first appears in the complete pool.
     const groups = new Map<string, DraftRegistrationCopy[]>();
-    for (const copy of outside) groups.set(copy.name, [...(groups.get(copy.name) ?? []), copy]);
+    for (const copy of request.pool) if (!groups.has(copy.name)) groups.set(copy.name, []);
+    for (const copy of outside) groups.get(copy.name)?.push(copy);
     ordered = [...groups.values()].flat();
   }
   return {
