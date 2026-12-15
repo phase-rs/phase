@@ -113,7 +113,7 @@ pub(crate) fn propose_connive(
             Ok(())
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             Ok(())
         }
     }
@@ -200,7 +200,7 @@ pub(crate) fn apply_connive_tail(
     } else {
         // Player must choose which cards to discard
         let source_id = conniver.object_id();
-        state.waiting_for = WaitingFor::ConniveDiscard {
+        state.set_waiting_for(WaitingFor::ConniveDiscard {
             player: controller,
             conniver,
             // CR 701.50b: metadata only (the discard handler ignores this field);
@@ -208,7 +208,7 @@ pub(crate) fn apply_connive_tail(
             source_id,
             cards: hand_cards,
             count: discard_count,
-        };
+        });
         // Don't emit EffectResolved yet — it will be emitted when the choice is made
         return;
     }
@@ -240,8 +240,10 @@ pub(crate) fn discard_all_and_count_nonlands(
                 state, card_id, player, None, events,
             )
         {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
             return None;
         }
         if is_nonland {

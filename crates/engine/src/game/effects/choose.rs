@@ -194,7 +194,7 @@ pub fn resolve(
     } else {
         Vec::new()
     };
-    state.waiting_for = WaitingFor::NamedChoice {
+    state.set_waiting_for(WaitingFor::NamedChoice {
         purpose: None,
         prior_quality_choices,
         substituted_quality: None,
@@ -214,7 +214,7 @@ pub fn resolve(
         // fan-out (Khans Siege), `scoped_player` is `None`, so this stays `None`
         // and the exact-object source binding is preserved unchanged.
         persist_player,
-    };
+    });
     // CR 800.4g: a queued seat can leave before its choice comes due.
     if ability.context.table_quality_choice_seat.is_some() {
         crate::game::elimination::reconcile_table_quality_choice(state);

@@ -2150,7 +2150,7 @@ fn snapshot_quantity_expr(
     });
 }
 
-fn snapshot_quantity_leaves(
+pub(super) fn snapshot_quantity_leaves(
     expr: &mut QuantityExpr,
     snapshot: &dyn Fn(&QuantityRef) -> Option<i32>,
 ) {

@@ -385,9 +385,9 @@ fn offered_count_and_ceiling(
     }
 }
 
-/// CR 732.2c / CR 701.34a: the accepted Kilo proliferate ∞-charge loop is observed growth, so its
-/// take performs it: EXACTLY N more charge counters on Pentad Prism at the accept, driven
-/// end-to-end through the public `apply()` boundary from the real 4p dump.
+/// CR 732.2c / CR 701.34a: the take of the accepted Kilo proliferate ∞-charge loop performs EXACTLY
+/// N more charge counters on Pentad Prism at the accept, and Pentad's charge row reads ∞ (CR 732.2a),
+/// driven end-to-end through the public `apply()` boundary from the real 4p dump.
 #[test]
 fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
     use engine::game::derived_views::{
@@ -427,12 +427,14 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
         "the accepted ∞-charge loop delivers EXACTLY baseline+N charge counters at the take"
     );
 
-    // (3) Nothing is left for the step end: no stash, no ∞ counter target, and the pill renders
-    // the real count.
+    // (3) Pentad's charge is the take's ∞ counter target, and its pill carries the real count.
     assert!(
-        !state.pending_unbounded_materialization.contains_key(&P0)
-            && !state.unbounded_counter_targets.contains_key(&P0),
-        "the performed take leaves no ∞ counter target or stash for P0"
+        state
+            .unbounded_counter_targets
+            .get(&P0)
+            .is_some_and(|targets| targets.contains(&(PENTAD, charge.clone()))),
+        "the take marks Pentad's charge for P0, got {:?}",
+        state.unbounded_counter_targets
     );
     assert_eq!(
         derive_views(&state, None).counter_display.get(&PENTAD),
@@ -440,11 +442,11 @@ fn kilo_accept_delivers_exactly_n_counters_at_the_take() {
             pills: vec![CounterRowView {
                 counter: charge.clone(),
                 count: baseline + N,
-                magnitude: DisplayMagnitude::Finite,
+                magnitude: DisplayMagnitude::Unbounded,
             }],
             loyalty: None,
         }),
-        "Pentad renders EXACTLY one FINITE row carrying the real count"
+        "Pentad renders EXACTLY one ∞ row carrying the real count"
     );
 
     // (4) CR 732.2a: the take closed at its ending point — a place where a player has priority.

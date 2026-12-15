@@ -1,3 +1,6 @@
+// AI search scores answer no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
 mod candidates;
 mod combat_withdrawal;
 mod context;
@@ -57,8 +60,9 @@ pub use combat_withdrawal::{
     CombatWithdrawalFact, CombatWithdrawalTargetRole,
 };
 pub use context::{
-    apply_ai_action_proposal, build_decision_context, build_decision_context_for_semantic_owner,
-    AiDecisionContext, AiDecisionContract, AiProposalApplication,
+    ai_decision_state, apply_ai_action_proposal, build_decision_context,
+    build_decision_context_for_semantic_owner, AiDecisionContext, AiDecisionContract,
+    AiProposalApplication,
 };
 pub use copy::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling,
@@ -1748,20 +1752,89 @@ pub fn has_meaningful_priority_action(state: &GameState, actions: &[GameAction])
 /// layers flushed, plus that state's flat priority actions. Mirrors
 /// `game::engine`'s `no_living_player_has_meaningful_priority_action` recipe,
 /// scoped to the single polled player.
-pub fn shortcut_probe(
+fn shortcut_probe(
     state: &GameState,
     polled_player: PlayerId,
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
     let mut probe_state = state.clone();
     probe_state.auto_pass.clear();
-    probe_state.priority_player = polled_player;
-    probe_state.waiting_for = WaitingFor::Priority {
-        player: polled_player,
-    };
+    // CR 723.5: the polled player holds priority; their controller submits.
+    crate::game::public_state::sync_waiting_for(
+        &mut probe_state,
+        &WaitingFor::Priority {
+            player: polled_player,
+        },
+    );
     layers::flush_layers(&mut probe_state);
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
     (probe, actions)
+}
+
+/// Which of the actions available at the probed place a Shorten gate counts as "a different
+/// choice" than the proposed pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceReading {
+    /// The loop family's reading: only a meaningful priority action counts, so mana-only and
+    /// pass-equivalent activations never make a loop shortenable at every mana tap.
+    LoopFirewall,
+    /// The pre-cast family's reading: every legal action other than the pass counts: the
+    /// meaningful ones, any other validated entry of the flat priority list (a hand- or
+    /// graveyard-zone mana ability such as Elvish Spirit Guide's), and a mana ability on the
+    /// board map.
+    EveryLegalAction,
+}
+
+/// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// proposed for it (CR 117.3d). The one body both Shorten gates read; `reading` says which actions
+/// count, and nothing else differs between the two readings. `LoopFirewall` is the meaningful-action
+/// test alone, as before; `EveryLegalAction` is a superset of it.
+fn has_different_choice(at: &GameState, seat: PlayerId, reading: ChoiceReading) -> bool {
+    let (probe, actions) = shortcut_probe(at, seat);
+    let meaningful = has_meaningful_priority_action(probe.state(), &actions);
+    match reading {
+        ChoiceReading::LoopFirewall => meaningful,
+        ChoiceReading::EveryLegalAction => {
+            meaningful
+                || flat_list_holds_a_non_pass_action(&actions)
+                || has_activatable_mana_action(probe.state())
+        }
+    }
+}
+
+/// True when the validated flat priority list holds any action other than the pass. The list is
+/// the one the candidate generator built for the probed seat, so this reads the generator's own
+/// authority for off-battlefield mana abilities (hand: CR 605.1a + CR 113.6b, an ability that states
+/// its zone functions only there) instead of a second predicate.
+fn flat_list_holds_a_non_pass_action(actions: &[GameAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| classify_flat_priority_action(action) != FlatPriorityActionClass::Pass)
+}
+
+/// True when the seat at `state`'s priority has an untapped, usable mana ability on the grouped
+/// board map (`activatable_object_mana_actions`, the list the board offers and
+/// `interaction::actor_candidates` adds as explicit mana).
+fn has_activatable_mana_action(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !activatable_object_mana_actions(state).is_empty()
+}
+
+/// The loop family's reading of CR 732.2b: a different choice is a meaningful priority action, and
+/// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
+/// unchanged by the pre-cast reading below.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::LoopFirewall)
+}
+
+/// The pre-cast family's reading of CR 732.2b: any validated priority action other than the pass
+/// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
+/// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
+/// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
+/// Undoing a mana tap is a takeback, not counted here. A payable turn-up counts with
+/// or without X: the player can announce X through the offered action (CR 107.3d).
+pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
@@ -2578,6 +2651,9 @@ fn with_flat_legal_actions<R>(
                 Some(&priority_probe_storage),
             )
         }
+        // These candidates are protocol answers, not actions on the current
+        // board. The admission gate replays its own boundary and needs the live memo.
+        WaitingFor::RespondToPrecastCopyShortcut { .. } => (state, None),
         _ if state.layers_dirty.is_dirty() => {
             flushed_storage = {
                 let mut state = state.clone();
@@ -2601,6 +2677,12 @@ fn with_flat_legal_actions<R>(
             target_selection_actions_without_simulation(state)
                 .unwrap_or_else(|| flat_priority_actions_with_probe(state, priority_probe))
         };
+
+    // Withdrawal is a human escape, not a tactical answer: offering it to
+    // search would permit an endless open/cancel cycle at a shortened place.
+    if state.waiting_for.is_turn_face_up_announcement() {
+        actions.push(GameAction::CancelCast);
+    }
 
     // This preference-setting action is intentionally excluded from AI candidate
     // generation: it changes future prompt behavior rather than making a tactical
@@ -3845,7 +3927,7 @@ mod tests {
             GameAction::PassPriority,
             GameAction::TurnFaceUp {
                 object_id: ObjectId(999),
-                x: 0,
+                x: Some(0),
             },
         ]
     }

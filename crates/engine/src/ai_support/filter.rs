@@ -105,8 +105,8 @@ pub trait CandidateFilter {
 /// - CR 601.2: casting/activation announcement steps (mode count, phyrexian
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
-/// - CR 732.2b: a loop-shortcut responder's `Shorten` at a place `shorten_refusal`
-///   refuses.
+/// - CR 732.2b: loop `Shorten` uses the measured `shorten_refusal`; the
+///   pre-cast `Shorten` asks the live admission gate in [`SimulationFilter`].
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
 /// the four named sub-filters originally planned: `ManaAvailabilityFilter`,
@@ -149,6 +149,9 @@ impl CandidateFilter for SimulationFilter {
         if structurally_valid_pass_priority(state, candidate) {
             return true;
         }
+        if structurally_valid_turn_up_x(state, candidate) {
+            return true;
+        }
         if super::structurally_valid_prompt_answer(state, &candidate.action) {
             return true;
         }
@@ -173,6 +176,9 @@ impl CandidateFilter for SimulationFilter {
         if structurally_valid_pass_priority(state, candidate) {
             return true;
         }
+        if structurally_valid_turn_up_x(state, candidate) {
+            return true;
+        }
         if super::structurally_valid_prompt_answer(state, &candidate.action) {
             return true;
         }
@@ -189,8 +195,50 @@ impl CandidateFilter for SimulationFilter {
     }
 }
 
+/// CR 107.3d: the turn-face-up prompt takes its range from the payment preview
+/// (`morph::begin_turn_face_up`, re-derived after a departure). An amount in that range is listed
+/// without trying the turn-up once per amount. The reducer still validates and pays the one
+/// submitted, and can refuse it where the preview misses something the payment does.
+fn structurally_valid_turn_up_x(state: &GameState, candidate: &CandidateAction) -> bool {
+    matches!(
+        (&state.waiting_for, &candidate.action),
+        (
+            WaitingFor::PayAmountChoice { min, max, .. },
+            GameAction::SubmitPayAmount { amount },
+        ) if state.waiting_for.is_turn_face_up_announcement() && (*min..=*max).contains(amount)
+    )
+}
+
 impl SimulationFilter {
     fn fallback_simulation(&self, state: &GameState, candidate: &CandidateAction) -> bool {
+        if let GameAction::PrecastCopyShortcut {
+            epoch,
+            response: crate::types::actions::PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+        } = &candidate.action
+        {
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                player,
+                breakpoint_ids,
+                ..
+            } = &state.waiting_for
+            else {
+                return false;
+            };
+            let actor = candidate
+                .metadata
+                .actor
+                .unwrap_or_else(|| turn_control::authorized_submitter_for_player(state, *player));
+            return breakpoint_ids.contains(breakpoint_id)
+                && crate::game::engine::check_actor_authorization(state, actor, &candidate.action)
+                    .is_ok()
+                && crate::game::precast_copy_shortcut::admits_issued_shorten(
+                    state,
+                    *player,
+                    *epoch,
+                    *breakpoint_id,
+                );
+        }
+
         let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
             crate::game::perf_counters::LegalityClonePhase::RawValidation,
         );

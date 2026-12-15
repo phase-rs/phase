@@ -269,11 +269,11 @@ pub(crate) fn arm_parked_encode_offer(state: &mut GameState, events: &mut Vec<Ga
         frame.stage = crate::types::resolution::CipherEncodeStage::Armed;
         frame.creatures = creatures.clone();
     }
-    state.waiting_for = WaitingFor::CipherEncodeChoice {
+    state.set_waiting_for(WaitingFor::CipherEncodeChoice {
         player,
         card_id,
         creatures,
-    };
+    });
 }
 
 /// CR 702.99a–b: Resolve the encode choice. `creature = Some(id)` encodes the
