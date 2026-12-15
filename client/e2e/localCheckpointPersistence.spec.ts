@@ -202,10 +202,11 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   // The resume reply already contains its own capture. Hold later capture
   // requests so an ordinary autosave cannot stand in for the resume write.
   await other.addInitScript(() => {
-    const send = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
-      if (args[0]?.type !== "captureLocalCheckpoint") Reflect.apply(send, this, args);
-    };
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(send, receiver, args) {
+        if (args[0]?.type !== "captureLocalCheckpoint") Reflect.apply(send, receiver, args);
+      },
+    });
   });
   await other.reload();
   await expect(other.getByTestId("player-area-0")).toBeVisible();
