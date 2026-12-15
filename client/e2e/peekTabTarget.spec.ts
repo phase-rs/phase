@@ -552,8 +552,13 @@ test.describe("square Restore with Un-actions and the open log", () => {
     await page.getByLabel(PEEK).tap();
     const log = await openLog(page);
     const launcher = launcherOf(page);
-    const button = (await launcher.boundingBox())!;
-    expect(button.y + button.height).toBeLessThanOrEqual((await log.boundingBox())!.y);
+    for (const name of ["Copy", "Export", "Close game log"]) {
+      const control = log.getByRole("button", { name: new RegExp(`^${name}`, "i") }).first();
+      expect(await control.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      }), name).toBe(true);
+    }
     await launcher.tap();
     await expect(page.getByRole("menu")).toBeVisible();
     await page.getByRole("button", { name: "Close Un-actions menu" }).tap();
@@ -1427,12 +1432,12 @@ async function openLog(page: Page) {
 
 // With the log open the board is the top half of a short screen, and a grouped pile's count sits in
 // its outer column.
-for (const side of [0, 44]) {
-  test.describe(`coarse 812x375 land pile under a moved-aside dialog, game log open, side inset ${side}`, () => {
-    test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0]] as const) {
+  test.describe(`coarse ${width}x${height} land pile under a moved-aside dialog, game log open, side inset ${side}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true });
 
     test("a touch on the pile's count expands it, and the dialog stays moved aside", async ({ page, context }) => {
-      const panics = await load(page, abradeModes);
+      const panics = await load(page, width === 568 ? withGesture(abradeModes) : abradeModes);
       const cdp = await context.newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom: side ? 21 : 0 } });
       await page.getByLabel(PEEK).tap();
@@ -1446,6 +1451,10 @@ for (const side of [0, 44]) {
       const count = (await page.getByRole("button", { name: "Expand Mountain group", exact: true }).boundingBox())!;
       await page.touchscreen.tap(count.x + count.width / 2, count.y + count.height / 2);
       await expect(page.getByRole("button", { name: "Collapse Mountain group", exact: true }), "the pile expands").toBeVisible();
+      if (width === 568) {
+        await launcherOf(page).tap();
+        await expect(page.getByRole("menu")).toBeVisible();
+      }
       await expect(page.getByLabel(RESTORE), "and the dialog stays moved aside").toHaveCount(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
