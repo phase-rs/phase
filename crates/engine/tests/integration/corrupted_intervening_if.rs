@@ -103,6 +103,77 @@ fn grafter_end_step() {
 }
 
 #[test]
+fn grafter_two_headed_giant() {
+    use engine::types::format::FormatConfig;
+
+    let db = shared_card_db().expect("integration cards");
+    for (casts, team_poison) in [(1usize, 2u32), (2, 4)] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        scenario.at_phase(Phase::PostCombatMain);
+        let source = scenario.add_real_card(P0, "Contaminant Grafter", Zone::Battlefield, db);
+        let top = scenario.add_card_to_library_top(P0, "Grizzly Bears");
+        let mut prologues = Vec::new();
+        for _ in 0..casts {
+            prologues.push(scenario.add_real_card(P0, "Prologue to Phyresis", Zone::Hand, db));
+            scenario.add_basic_land(P0, ManaColor::Blue);
+            scenario.add_basic_land(P0, ManaColor::Blue);
+            scenario.add_card_to_library_top(P0, "Grizzly Bears");
+        }
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        for spell in prologues {
+            runner.cast(spell).commit();
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            assert_window(&runner, None);
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        }
+
+        // CR 810.10: each opposing seat gets a counter per Prologue.
+        let players = &runner.state().players;
+        assert_eq!(players[0].poison_counters, 0);
+        assert_eq!(players[1].poison_counters, 0);
+        assert_eq!(players[2].poison_counters, team_poison / 2);
+        assert_eq!(players[3].poison_counters, team_poison / 2);
+        assert_eq!(runner.state().phase, Phase::PostCombatMain);
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().phase, Phase::End);
+        assert_eq!(runner.state().active_player, P0);
+        let controller = &runner.state().players[0];
+        assert_eq!(controller.hand.len(), casts);
+        assert_eq!(controller.library.len(), 1);
+        assert_eq!(controller.library[0], top);
+        assert_eq!(runner.state().objects[&top].zone, Zone::Library);
+
+        // CR 810.10a + CR 603.4: two shared counters fail, four qualify
+        // both when the ability triggers and when it resolves.
+        if team_poison == 2 {
+            assert_window(&runner, None);
+            continue;
+        }
+        assert_window(&runner, Some(source));
+        runner.resolve_top();
+        if let WaitingFor::OptionalEffectChoice {
+            player: P0,
+            source_id,
+            ..
+        } = runner.state().waiting_for
+        {
+            assert_eq!(source_id, source);
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap();
+        }
+        assert_window(&runner, None);
+        let controller = &runner.state().players[0];
+        assert!(controller.library.is_empty());
+        assert_eq!(controller.hand.len(), casts + 1);
+        assert!(controller.hand.contains(&top));
+        assert_eq!(runner.state().objects[&top].zone, Zone::Hand);
+    }
+}
+
+#[test]
 fn hatchery_upkeep() {
     let db = shared_card_db().expect("integration cards");
     for poison in [2, 3] {
