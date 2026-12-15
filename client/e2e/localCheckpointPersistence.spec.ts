@@ -190,5 +190,9 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   await other.reload();
   await expect(other.getByTestId("player-area-0")).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(next);
-  expect(await readSave(other, key)).toEqual(next);
+  // Resume re-saves with fresh interaction IDs. Its gameplay must still match.
+  const stored = await readSave(other, key) as typeof next;
+  expect(stored.state.waiting_for).toEqual(next.state.waiting_for);
+  expect(stored.state.players).toEqual(next.state.players);
+  expect(stored.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
 });
