@@ -594,6 +594,7 @@ test.describe("square Restore with Un-actions and the open log", () => {
 for (const { width, height, rootFont, log } of [
   { width: 640, height: 224, rootFont: 16, log: false },
   { width: 812, height: 300, rootFont: 20, log: true },
+  { width: 812, height: 320, rootFont: 40, log: true },
   { width: 932, height: 430, rootFont: 16, log: true },
   { width: 932, height: 430, rootFont: 40, log: true },
   { width: 568, height: 320, rootFont: 16, log: false },
@@ -627,8 +628,8 @@ for (const { width, height, rootFont, log } of [
         await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
         await expect(diagnostics).toHaveAttribute("aria-pressed", "true");
       }
-      // Its upper left, the part the tab used to take.
-      await page.touchscreen.tap(box.x + 14, box.y + 6);
+      // Check the centre at enlarged fonts and the old interception point otherwise.
+      await page.touchscreen.tap(box.x + (rootFont === 40 ? box.width / 2 : 14), box.y + (rootFont === 40 ? box.height / 2 : 6));
       await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the menu opens").toBeVisible();
       await expect(restore, "the dialog is still moved aside").toHaveCount(1);
       await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
