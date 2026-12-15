@@ -919,12 +919,19 @@ test("moving the lands and support divider adds the row's room for the rail and 
   await page.keyboard.press("Control+Shift+L");
   const splitter = page.locator("[data-flex-splitter='lands-support']");
   const drag = async (x: number) => {
-    await expect(splitter).toBeVisible();
+    // The padding change also moves the grip. Let the cell finish its
+    // layout animation and hit-test the new position before grabbing it.
+    await settledGeometry(page);
+    await splitter.hover();
     const box = (await splitter.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
+    await expect.poll(async () => {
+      const lands = (await page.locator("[data-flex-zone='lands-col']").boundingBox())!;
+      const support = (await page.locator("[data-flex-zone='support-col']").boundingBox())!;
+      return lands.width > support.width;
+    }).toBe(x > box.x);
   };
   const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
   for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {

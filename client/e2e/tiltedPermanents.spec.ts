@@ -954,6 +954,23 @@ for (const { name, viewport, seats, layout, display, tapped, maxLandLines } of s
   });
 }
 
+test("full-card Equipment with artwork keeps the width of its host", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, {
+    seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga",
+    creatures: 4, tapped: "none", equipment: 2, extras: { art: true },
+  });
+  const host = page.getByTestId("player-area-1").locator("[data-permanent-card]:has([data-attach-peek])").first();
+  await host.click();
+  const attachments = host.locator("[data-attach-peek] > [data-permanent-card]");
+  await expect(attachments).toHaveCount(2);
+  for (const card of await attachments.all()) {
+    await expect.poll(() => card.locator("img").first().evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    await expect.poll(async () => Math.abs((await card.boundingBox())!.width - (await host.boundingBox())!.width))
+      .toBeLessThan(0.5);
+  }
+});
+
 // A selected host fans out its attachments (22px, then 44px past its right edge): they are part of the host's paint, so they must not
 // reach into the next creature, whatever the tap state.
 // Pointer layouts only: on a phone a tap previews the card instead of selecting it, so the attachments stay collapsed there.
