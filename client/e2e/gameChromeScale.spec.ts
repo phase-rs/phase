@@ -4484,7 +4484,7 @@ for (const [name, bands] of [
   });
 }
 
-test("opponent command dock keeps the complete Spanish tax amount on a narrow card", async ({ page }) => {
+for (const paired of [false, true]) test(`opponent command dock keeps the complete Spanish tax amount on ${paired ? "partners" : "one narrow card"}`, async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 1366 });
   await page.addInitScript(() => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
@@ -4493,7 +4493,12 @@ test("opponent command dock keeps the complete Spanish tax amount on a narrow ca
     } }));
   });
   const state = boardState(2, false, "commanders");
-  Object.assign(state, { commander_cast_count: { 161: 5 } });
+  if (paired) {
+    state.objects[161] = boardObject("tymna the weaver", 161, 1, "Command", { is_commander: true });
+    state.objects[162] = boardObject("tana, the bloodsower", 162, 1, "Command", { is_commander: true });
+    state.command_zone.push(162);
+  }
+  Object.assign(state, { commander_cast_count: paired ? { 161: 5, 162: 5 } : { 161: 5 } });
   await loadBoard(page, { startAt: "menu" });
   await page.getByRole("button", { name: "Cargar estado de la partida", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
@@ -4508,6 +4513,13 @@ test("opponent command dock keeps the complete Spanish tax amount on a narrow ca
   expect(await ribbon.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   const amount = ribbon.getByText("+10", { exact: true });
   await expect(amount).toBeInViewport({ ratio: 1 });
+  if (paired) {
+    const other = page.locator('[data-flex-zone="opponentPiles"] [data-command-card="162"] .-bottom-1');
+    await expect(other).toHaveText("Impuesto: +10");
+    const next = (await other.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(next.x);
+    await expect(other.getByText("+10", { exact: true })).toBeInViewport({ ratio: 1 });
+  }
 });
 
 for (const signature of [false, true]) test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow`, async ({ page }) => {

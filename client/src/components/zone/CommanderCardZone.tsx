@@ -74,7 +74,7 @@ export function CommanderCardZone({ playerId, splitOverview = false, fitCard = f
   return (
     <div className="flex flex-row items-end gap-1">
       {commanders.map((cmd) => (
-        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} />
+        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} paired={commanders.length > 1} />
       ))}
     </div>
   );
@@ -84,10 +84,12 @@ function CommanderCard({
   commander,
   splitOverview,
   fitCard,
+  paired,
 }: {
   commander: GameObject;
   splitOverview: boolean;
   fitCard: boolean;
+  paired: boolean;
 }) {
   const { t } = useTranslation("game");
   const isSignatureSpell = commander.signature_spell != null;
@@ -185,7 +187,10 @@ function CommanderCard({
   const tightCost = wrapCost && cardSize === "small";
   // Keep long localized labels inside the raised dock's gutter. Give up
   // padding first on narrow faces. Keep the tax amount outside the ellipsis.
-  const ribbon = fitCard ? "w-max max-w-[calc(100%_+_8px)] truncate px-[clamp(1px,50%_-_23px,6px)]" : "px-1.5";
+  // Adjacent leaders share the gap, so keep their labels on their own faces.
+  const ribbon = fitCard
+    ? `w-max truncate px-[clamp(1px,50%_-_23px,6px)] ${paired ? "max-w-full" : "max-w-[calc(100%_+_8px)]"}`
+    : "px-1.5";
   const taxLabel = t("zone.tax", { tax });
   const amount = `+${tax}`;
   // canCast is engine-authoritative: the action is in legalActions only when
