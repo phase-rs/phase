@@ -272,7 +272,7 @@ fn names_the_period(state: &GameState, wanted: &[PeriodStep], resolves: bool) ->
                         ability_index,
                         ..
                     } => PeriodStep::Activate(*source_id, Some(*ability_index)),
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection } => {
                         PeriodStep::Activate(selection.source.object_id, selection.ability_index)
                     }
@@ -4431,6 +4431,9 @@ mod recorded_niv_table {
                     pins,
                 },
             },
+            // A shortcut materialization carries no spoken cost, so the host
+            // ingress instant is never consulted; 0 is the conventional stamp.
+            0,
         )
         .expect("the declaration is dispatched");
         assert_eq!(

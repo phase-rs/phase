@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "配置順",
+    "top": "1番目のカードがライブラリーの一番上になります。",
+    "bottom": "1番目のカードがこの束の一番上になり、最後のカードがオーナーのライブラリーの一番下になります。",
+    "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
+  },
   "priorZoneChoices": {
     "heading": "これまでの選択",
     "declined": "選択しなかった",
@@ -1603,7 +1609,7 @@
     "dig": {
       "titleReorder": "カードを並べ替え",
       "title": "カードを選択",
-      "subtitleReorder": "{{count}}枚すべてを上から下の順に選択",
+      "subtitleReorder": "カードを上から下の順に並べ替える",
       "subtitleExact_one": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleExact_other": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleUpTo_one": "最大{{count}}枚のカードを選択して{{destination}}",
@@ -2549,6 +2555,7 @@
     "searchPlaceholder": "名前で検索…",
     "noCardsFound": "カードが見つかりません",
     "buttonSubtitle": "選択肢を1つ選択",
+    "delegatedSubtitle": "{{player}}の代わりに選択してください。",
     "numberSubtitle": "{{min}}以上の整数を入力",
     "filterPlaceholder": "選択肢を絞り込み…",
     "noOptionsMatch": "一致する選択肢がありません"
@@ -2710,9 +2717,7 @@
     "appliedEarlier": "先に適用",
     "appliedLater": "後に適用",
     "composesNote": "すべての効果が適用され、順序によって組み合わせ方が変わります。",
-    "moveUpNamed": "{{name}}を前へ移動",
-    "moveDownNamed": "{{name}}を後へ移動",
-    "dragHandleNamed": "{{name}}をドラッグして並べ替え",
+    "dragHandleAtPosition": "位置{{position}}の{{card}}をドラッグして並べ替え",
     "positionAnnounce": "{{total}}個中{{position}}番目"
   },
   "retargetChoice": {
@@ -2766,8 +2771,6 @@
     "confirmOrder": "順序を確認",
     "resolvesLast": "最後に解決（スタックの下）",
     "resolvesFirst": "最初に解決（スタックの上）",
-    "moveUp": "上へ移動",
-    "moveDown": "下へ移動",
     "triggerFallback": "誘発{{number}}"
   },
   "unhandledWaitingFor": {
@@ -2957,8 +2960,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "順序を確定",
     "cancel": "キャンセル",
-    "moveUp": "上に移動",
-    "moveDown": "下に移動",
     "reductionFallback": "軽減 {{number}}",
     "floor": "コストを{{count}}マナ未満にはできない"
   },
@@ -3174,7 +3175,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "「{{phrase}}」と言う",
+      "sayTimes": "「{{phrase}}」を{{count}}回言う",
+      "progress": "{{required}}回中{{said}}回",
+      "quickly": "間をあけず、つまずかずに——1秒以内にクリック！",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

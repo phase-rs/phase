@@ -535,9 +535,8 @@ impl<'a> CastTimeTriggers<'a> {
 fn activation_source(action: &GameAction) -> Option<ObjectId> {
     match action {
         GameAction::ActivateAbility { source_id, .. } => Some(*source_id),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
-            Some(selection.source.object_id)
-        }
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => Some(selection.source.object_id),
         _ => None,
     }
 }
@@ -600,9 +599,10 @@ fn same_activation(
                 && same_definition(*source_id, *ability_index)
         }
         (
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana { selection, .. },
             GameAction::TapLandForMana {
                 selection: offered_selection,
+                ..
             },
         )
         | (

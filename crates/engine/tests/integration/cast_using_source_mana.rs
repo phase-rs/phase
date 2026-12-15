@@ -1702,6 +1702,7 @@ fn waterbend_x_excludes_a_permanent_that_cannot_tap() {
                         blocker_constraints: _,
                         must_be_blocked_targets: _,
                         block_capacities: _,
+                        block_draft_rooms: _,
                     } => GameAction::DeclareBlockers {
                         assignments: vec![],
                     },

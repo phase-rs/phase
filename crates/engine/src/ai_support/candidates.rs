@@ -33,6 +33,7 @@ use crate::types::mana::ManaType;
 use crate::types::match_config::DeckCardCount;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::un_actions::SayPhraseReport;
 use crate::types::zones::Zone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1165,13 +1166,35 @@ pub fn candidate_actions_broad_with_probe(
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
-        } => attacker_actions(
-            state,
-            *player,
-            valid_attacker_ids,
-            valid_attack_targets,
-            valid_attack_targets_by_attacker.as_ref(),
-        ),
+        } => {
+            // CR 805.10b: the combined attack declaration is team-owned —
+            // every living member needs the proposals with their own
+            // semantic owner, mirroring the Priority arm. Holder-stamped
+            // declarations are dropped from a teammate's contract by the
+            // owner filter, leaving an AI teammate no legal action (the
+            // driver then faults and wedges the game).
+            if crate::game::topology::side_takes_shared_turn(state, *player) {
+                let mut actions = Vec::new();
+                for member in crate::game::topology::team_members(state, *player) {
+                    actions.extend(attacker_actions(
+                        state,
+                        member,
+                        valid_attacker_ids,
+                        valid_attack_targets,
+                        valid_attack_targets_by_attacker.as_ref(),
+                    ));
+                }
+                actions
+            } else {
+                attacker_actions(
+                    state,
+                    *player,
+                    valid_attacker_ids,
+                    valid_attack_targets,
+                    valid_attack_targets_by_attacker.as_ref(),
+                )
+            }
+        }
         WaitingFor::DeclareBlockers {
             player,
             valid_blocker_ids,
@@ -3080,6 +3103,43 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )))
             .collect(),
+        // Un-card (no CR entry) + CR 118.12a: a TIMED spoken payment (Toy
+        // Boat's "Say \"Toy Boat\" quickly") is paid by host-stamped
+        // `GameAction::SayPhrase` observations. Offer the next saying and the
+        // explicit decline. The projected saying is a pure function of state —
+        // it never reads a clock, so the payload (and its interaction action
+        // id) is identical on every read and the projection runs on hosts with
+        // no `std` clock (browser WASM). `at_ms` is a placeholder: the
+        // authoritative submission boundary stamps the instant the action is
+        // submitted (`GameAction::stamped_by_host`). The sequence continues
+        // from the last ACCEPTED one, not from the count of sayings, so a
+        // number skipped by a lost attempt never makes the next saying stale.
+        WaitingFor::UnlessPayment { player, cost, .. }
+            if crate::game::un_actions::is_timed_saying(cost) =>
+        {
+            let payment = state.say_payment.as_ref();
+            let payment_id = payment.map_or(0, |p| p.id);
+            let next_seq = payment
+                .and_then(|p| p.last_seq)
+                .map_or(1, |seq| seq.saturating_add(1));
+            vec![
+                candidate(
+                    GameAction::SayPhrase {
+                        payment: payment_id,
+                        seq: next_seq,
+                        at_ms: 0,
+                        report: SayPhraseReport::Saying,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+                candidate(
+                    GameAction::PayUnlessCost { pay: false },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+            ]
+        }
         // CR 118.12: "Counter unless pays" — opponent chooses pay or decline.
         WaitingFor::UnlessPayment { player, .. } => {
             let mut answers = vec![candidate(
@@ -5857,21 +5917,11 @@ pub(super) fn suspend_payment_candidates_are_exhaustive(
         WaitingFor::ManaPayment {
             convoke_mode: None, ..
         } => actions.iter().all(|action| match action {
-            // Candidate mana activations use Auto. A nested mana leg can have
-            // a different manually funded route that this list doesn't offer.
-            GameAction::ActivateAbility { .. } => {
+            // Candidate mana activations, land taps included, use Auto. A nested
+            // mana leg can have a different manually funded route that this
+            // list doesn't offer.
+            GameAction::ActivateAbility { .. } | GameAction::TapLandForMana { .. } => {
                 casting::activates_mana_ability_without_mana_payment(state, action)
-            }
-            GameAction::TapLandForMana { selection } => {
-                selection.ability_index.is_none_or(|ability_index| {
-                    state
-                        .objects
-                        .get(&selection.source.object_id)
-                        .and_then(|source| source.abilities.get(ability_index))
-                        .is_some_and(|ability| {
-                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
-                        })
-                })
             }
             GameAction::PassPriority | GameAction::CancelCast => true,
             _ => false,
@@ -8454,6 +8504,55 @@ mod tests {
         assert_eq!(pass_actions, 2);
     }
 
+    /// CR 805.10b: the combined attack declaration is team-owned — every
+    /// proposal is stamped for every living member, mirroring the Priority
+    /// owners above. Pre-fix every declaration carried the holder alone, so
+    /// the owner filter dropped them all from a teammate's contract and an
+    /// AI teammate faulted instead of declaring.
+    #[test]
+    fn two_hg_declare_attackers_actions_offer_every_proposal_per_living_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let make_attacker = |state: &mut GameState, card: u64| -> ObjectId {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                format!("Attacker {card}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.summoning_sick = false;
+            id
+        };
+        let a1 = make_attacker(&mut state, 1);
+        let a2 = make_attacker(&mut state, 2);
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: PlayerId(0),
+            valid_attacker_ids: vec![a1, a2],
+            valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+
+        let mut owners: Vec<Option<PlayerId>> = candidate_actions(&state)
+            .iter()
+            .filter(|candidate| matches!(candidate.action, GameAction::DeclareAttackers { .. }))
+            .map(|candidate| candidate.metadata.semantic_owner)
+            .collect();
+        assert!(
+            !owners.is_empty(),
+            "the window must yield declaration candidates"
+        );
+        owners.sort();
+        owners.dedup();
+        assert_eq!(owners, vec![Some(PlayerId(0)), Some(PlayerId(1))]);
+    }
+
     // CR 702.xxx: Prepare (Strixhaven) — the AI candidate enumerator must
     // surface a `CastPreparedCopy` action for every prepared creature under
     // the acting player's control while they hold priority. Without this an
@@ -9388,6 +9487,9 @@ mod tests {
         names.extend((0..10_000).map(|i| format!("Bulk Card {i}")));
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9412,6 +9514,9 @@ mod tests {
     fn card_name_prompt(mut state: GameState, names: Vec<String>) -> GameState {
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -10118,14 +10223,14 @@ mod tests {
         assert!(actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island
             )
         }));
         assert!(!actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == blank_land
             )
         }));

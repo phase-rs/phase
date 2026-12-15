@@ -1950,7 +1950,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -2347,6 +2347,9 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),

@@ -647,7 +647,12 @@ pub(crate) fn prevention_rider_choice_rank(
     let quantity = |expr| {
         crate::game::quantity::resolve_quantity_with_targets(state, expr, rider).max(0) as u32
     };
-    crate::game::quantity::with_replacement_action_scope(Some(amount), || match &rider.effect {
+    // CR 615.5: the aggregate owns both quantities for these fully prevented portions.
+    let scope = crate::types::game_state::ReplacementActionScope {
+        amount: Some(amount),
+        damage_offered: Some(amount),
+    };
+    crate::game::quantity::with_captured_replacement_action(scope, || match &rider.effect {
         Effect::PutCounter { .. } => {
             for addition in effects::counters::resolved_counter_additions(state, rider) {
                 let PendingCounterAddition::Object {

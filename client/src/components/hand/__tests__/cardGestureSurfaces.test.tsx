@@ -137,6 +137,7 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 }));
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
+import { CARD_CARRY_REFAN_DURATION_S } from "../../../animation/cardCarry.ts";
 import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
@@ -403,6 +404,15 @@ describe("hand card surface", () => {
       layout: false,
       transition: { duration: 0 },
       whileDrag: { scale: 1 },
+    });
+  });
+
+  it("scales the hand fan's movement and stagger by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    const { hand } = setupFan();
+    const third = hand.querySelectorAll("[data-hand-card]")[2];
+    expect(dragDouble.motionProps.get(third)).toMatchObject({
+      transition: { delay: 2 * 0.06, duration: 2 * CARD_CARRY_REFAN_DURATION_S, layout: { duration: 2 * 0.15 } },
     });
   });
 
@@ -1052,6 +1062,13 @@ describe("hand card surface", () => {
 });
 
 describe("wing card surface", () => {
+  it("scales its movement by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    expect(dragDouble.motionProps.get(setup())).toMatchObject({
+      transition: { duration: 2 * 0.25, layout: { duration: 2 * 0.15 } },
+    });
+  });
+
   function setup({
     disabled = false,
     wing = gameObjectFactory.instant().withId(WING_CARD).inGraveyard().named("Think Twice").build(),
@@ -1213,6 +1230,13 @@ describe("companion surface", () => {
     hover("onHoverEnd");
     rerender(view(false));
     expect(card.style.zIndex).toBe(rest);
+  });
+
+  it("scales the companion fan's movement by the animation speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    expect(dragDouble.motionProps.get(setup())).toMatchObject({
+      transition: { duration: 2 * 0.25, layout: { duration: 2 * 0.15 } },
+    });
   });
 
   it.each(["zero speed", "reduced motion"])("snaps the companion fan and keeps drag scale neutral at %s", (mode) => {
