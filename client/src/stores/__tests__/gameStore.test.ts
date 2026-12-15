@@ -693,7 +693,9 @@ describe("resuming local match checkpoints", () => {
     expect(useGameStore.getState().turnCheckpoints).toEqual(
       pruned.map((state) => ({ state, scope: mockLocalPosition(next).scope })),
     );
-    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith("match-resume", { state: next }, expect.any(Function), pruned);
+    expect(saveOwnedLocalGame).toHaveBeenLastCalledWith(
+      "match-resume", { state: next }, expect.any(Function), pruned, getLocalGameBinding()!.retirement.signal,
+    );
   });
 });
 
