@@ -114,7 +114,12 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   },
 }));
 
-import { isHostedPodRecoveryInFlight, useDraftPodStore } from "../draftPodStore";
+import {
+  isHostedPodRecoveryInFlight,
+  POD_SETUP_DISPLAY_NAME_ERROR,
+  POD_SETUP_SELECT_SET_ERROR,
+  useDraftPodStore,
+} from "../draftPodStore";
 import type { DraftSessionOpenOutcome, HostedDraftRecoveryOutcome } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import {
@@ -2121,7 +2126,7 @@ describe("draftPodStore", () => {
       await useDraftPodStore.getState().createPod();
 
       expect(mocks.multiplayerState.hostDraft).not.toHaveBeenCalled();
-      expect(useDraftPodStore.getState().configError).toBe("Select a set first");
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_SELECT_SET_ERROR);
     });
 
     it("stops creation when loadProcedure fails", async () => {
@@ -2623,7 +2628,7 @@ describe("draftPodStore", () => {
       await useDraftPodStore.getState().createPod();
 
       expect(mocks.multiplayerConfig.rememberPodListingPublic).not.toHaveBeenCalled();
-      expect(useDraftPodStore.getState().configError).toBe("Enter a display name");
+      expect(useDraftPodStore.getState().configError).toBe(POD_SETUP_DISPLAY_NAME_ERROR);
     });
 
     it.each(SUPPORTED_LNGS)(

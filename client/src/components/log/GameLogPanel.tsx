@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
@@ -59,9 +59,6 @@ export function GameLogPanel() {
   const logPanelLastChoice = usePreferencesStore((s) => s.logPanelLastChoice);
   const isGameOver = useGameStore((s) => s.gameState?.waiting_for?.type === "GameOver");
   const isOpen = useUiStore((s) => s.logPanelOpen);
-  // A carried card passes over the log: the panel steps under the board instead of the board
-  // rising over dialogs.
-  const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   const setLogPanelOpen = useUiStore((s) => s.setLogPanelOpen);
   const setLogPanelOpenByUser = useUiStore((s) => s.setLogPanelOpenByUser);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
@@ -254,13 +251,12 @@ export function GameLogPanel() {
         <aside
           role="region"
           aria-label={t("log.panelLabel")}
-          // Only a log docked beside the board drops below it during a carry (the board sits at
-          // GAME_Z.handReturn). Stacked under the board it stays above, or resting fan cards
-          // would cover its header.
-          style={cardCarried ? ({ "--log-carry-z": GAME_Z.handReturn - 1 } as CSSProperties) : undefined}
+          // Above the board at all times: a carried card passes behind the log, and nothing that
+          // overhangs the board can take its pointer.
+          style={{ zIndex: GAME_Z.gameLog }}
           // In the half-height log, keep the header and view targets at 44px
           // and the event text within its 20px line even at a large root font.
-          className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${cardCarried ? "lg:z-[var(--log-carry-z)]" : ""}`}
+          className="relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))]">
             <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>

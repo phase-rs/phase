@@ -45,7 +45,7 @@ describe("ReplacementModal", () => {
     seed(prompt());
     render(<ReplacementModal />);
     fireEvent.click(screen.getByRole("checkbox", { name: "Remember this choice this game" }));
-    screen.getByRole("button", { name: "Move Add one earlier" }).focus();
+    screen.getByRole("button", { name: "Move Add one at position 2 earlier" }).focus();
     await user.keyboard("{Enter}");
     fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacementAndRemember", data: { choice: { type: "Order", data: { order: [1, 0, 2] } } } });
@@ -66,7 +66,7 @@ describe("ReplacementModal", () => {
   it("keeps the ordinary choose-first action when unchecked", () => {
     seed(prompt());
     render(<ReplacementModal />);
-    fireEvent.click(screen.getByRole("button", { name: "Move Add one earlier" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Add one at position 2 earlier" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
     expect(dispatchMock).toHaveBeenCalledWith({ type: "ChooseReplacement", data: { index: 1 } });
   });

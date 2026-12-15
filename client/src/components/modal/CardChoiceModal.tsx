@@ -89,6 +89,8 @@ import {
 } from "./cardChoice/shared.tsx";
 import { manaValueOfObject } from "./cardChoice/manaValue.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
+import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
+import { isReorderOf } from "./reorder/useReorderList";
 import { CardOrganizerToolbar } from "./cardChoice/CardOrganizerToolbar.tsx";
 import { useCardOrganizer } from "./cardChoice/useCardOrganizer.ts";
 type SearchChoice = Extract<WaitingFor, { type: "SearchChoice" }>;
@@ -774,6 +776,15 @@ function SearchModal({ data }: { data: SearchChoice["data"] }) {
           );
         }}
       />
+      {isOrdered && (
+        <PlacementOrderStrip
+          order={selectedOrder}
+          onReorder={(next) =>
+            setSelectedOrder((current) => isReorderOf(current, next) ? next : current)
+          }
+          end="top"
+        />
+      )}
     </div>
   );
 
@@ -1454,7 +1465,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
   const isCompactHeight = useIsCompactHeight();
-  const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
+  const [selected, setSelected] = useState<ObjectId[]>([]);
   const isTapUntapChoice =
     data.effect_kind === "Untap" || data.effect_kind === "Tap";
   const isAttachChoice = data.effect_kind === "Attach";
@@ -1473,13 +1484,8 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const toggleSelect = useCallback(
     (id: ObjectId) => {
       setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-        } else if (next.size < data.count) {
-          next.add(id);
-        }
-        return next;
+        if (prev.includes(id)) return prev.filter((selectedId) => selectedId !== id);
+        return prev.length < data.count ? [...prev, id] : prev;
       });
     },
     [data.count],
@@ -1488,7 +1494,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const handleConfirm = useCallback(() => {
     dispatch({
       type: "SelectCards",
-      data: { cards: Array.from(selected) },
+      data: { cards: selected },
     });
   }, [dispatch, selected]);
 
@@ -1519,15 +1525,15 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
               ? "Exile"
               : "Battlefield";
   const visualClasses = EFFECT_ZONE_VISUAL_CLASSES[mode];
-  const selectedOrder = isLibraryOrder ? Array.from(selected) : [];
+  const selectedOrder = isLibraryOrder ? selected : [];
   const selectedOrderLabels = selectedOrder.map((_, index) =>
     isBottomdeck
       ? formatBottomdeckOrderLabel(index, selectedOrder.length, t)
       : formatTopdeckOrderLabel(index, t),
   );
   const isReady = isUpTo
-    ? selected.size >= minCount && selected.size <= data.count
-    : selected.size === data.count;
+    ? selected.length >= minCount && selected.length <= data.count
+    : selected.length === data.count;
   const subtitleKey: ParseKeys<"game"> = isUpTo
     ? minCount > 0
       ? `cardChoice.effectZone.subtitle${mode}Range`
@@ -1537,7 +1543,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const subtitle = t(subtitleKey, { min: minCount, count: data.count });
   // Skip or Decline when the prompt may end with nothing chosen.
   const declineLabel =
-    selected.size === 0 && isUpTo && minCount === 0
+    selected.length === 0 && isUpTo && minCount === 0
       ? isSacrifice
         ? t("cardChoice.effectZone.labelSkip")
         : t("cardChoice.effectZone.labelDecline")
@@ -1554,18 +1560,18 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
             order: selectedOrderLabels.join(" -> "),
           });
   const countLabel = t(EFFECT_ZONE_ACTION_LABEL_KEYS[mode], {
-    selected: selected.size,
+    selected: selected.length,
     count: data.count,
   });
   const actionLabel = declineLabel ?? orderLabel ?? countLabel;
 
-  const body = (
+  const choices = (
     <ChoiceCards
       cards={data.cards}
       renderCard={(id, entry) => {
         const obj = objects[id];
         if (!obj) return null;
-        const isSelected = selected.has(id);
+        const isSelected = selected.includes(id);
         const selectedIndex = selectedOrder.indexOf(id);
         const badgeLabel =
           isLibraryOrder && selectedIndex >= 0
@@ -1607,6 +1613,20 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
       }}
     />
   );
+  const position = data.library_position?.type;
+  const canReorderPlacement = isLibraryOrder && (position == null || position === "Top" || position === "Bottom");
+  const body = canReorderPlacement ? (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      {choices}
+      <PlacementOrderStrip
+        order={selectedOrder}
+        onReorder={(next) =>
+          setSelected((current) => isReorderOf(current, next) ? next : current)
+        }
+        end={isBottomdeck ? "bottom" : "top"}
+      />
+    </div>
+  ) : choices;
 
   // On a short screen (a landscape phone) every line of chrome takes height
   // from the cards. One header line carries the instruction alone: every
@@ -1696,18 +1716,13 @@ function DrawnThisTurnTopdeckModal({
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
-  const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
+  const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const toggleSelect = useCallback(
     (id: ObjectId) => {
       setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-        } else if (next.size < data.count) {
-          next.add(id);
-        }
-        return next;
+        if (prev.includes(id)) return prev.filter((selectedId) => selectedId !== id);
+        return prev.length < data.count ? [...prev, id] : prev;
       });
     },
     [data.count],
@@ -1716,23 +1731,23 @@ function DrawnThisTurnTopdeckModal({
   const handleConfirm = useCallback(() => {
     dispatch({
       type: "SelectCards",
-      data: { cards: Array.from(selected) },
+      data: { cards: selected },
     });
   }, [dispatch, selected]);
 
   if (!objects) return null;
 
-  const payments = data.count - selected.size;
+  const payments = data.count - selected.length;
   const actionLabel =
-    selected.size === 0
+    selected.length === 0
       ? t("cardChoice.drawnThisTurn.labelPayLife", {
           life: payments * data.life_payment,
         })
       : t("cardChoice.drawnThisTurn.labelConfirm", {
-          selected: selected.size,
+          selected: selected.length,
           count: data.count,
         });
-  const disabled = selected.size < data.min_count || selected.size > data.count;
+  const disabled = selected.length < data.min_count || selected.length > data.count;
 
   return (
     <ChoiceOverlay
@@ -1753,7 +1768,7 @@ function DrawnThisTurnTopdeckModal({
         {data.cards.map((id, index) => {
           const obj = objects[id];
           if (!obj) return null;
-          const isSelected = selected.has(id);
+          const isSelected = selected.includes(id);
           return (
             <motion.button
               key={id}
@@ -1785,6 +1800,13 @@ function DrawnThisTurnTopdeckModal({
           );
         })}
       </ScrollableCardStrip>
+      <PlacementOrderStrip
+        order={selected}
+        onReorder={(next) =>
+          setSelected((current) => isReorderOf(current, next) ? next : current)
+        }
+        end="top"
+      />
     </ChoiceOverlay>
   );
 }

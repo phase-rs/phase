@@ -19469,7 +19469,7 @@ fn try_parse_event(
         }
         match filter {
             TargetFilter::Typed(mut typed) => {
-                typed.properties.push(FilterProp::IsChosenColor);
+                typed.properties.push(FilterProp::CHOSEN_COLOR);
                 Some(TargetFilter::Typed(typed))
             }
             _ => None,
@@ -22844,7 +22844,7 @@ fn try_parse_controlled_chosen_type_enters(
     }
 
     // Build the valid_card filter with IsChosenCreatureType + controller + optional Another.
-    let mut props = vec![FilterProp::IsChosenCreatureType];
+    let mut props = vec![FilterProp::CHOSEN_CREATURE_TYPE];
     if another {
         props.push(FilterProp::Another);
     }

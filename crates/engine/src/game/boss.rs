@@ -1762,7 +1762,7 @@ fn apply_hero_damage_group(
     use crate::types::ability::TargetRef;
 
     if !matches!(steps.first(), Some(HeroEventApplyStep::Damage { .. }))
-        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id)
+        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id, None)
     {
         return None;
     }
