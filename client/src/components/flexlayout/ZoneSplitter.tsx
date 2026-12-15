@@ -1,6 +1,6 @@
 import { useRef } from "react";
 
-import { defaultFlexLayout, usePreferencesStore, type CappedTrack } from "../../stores/preferencesStore.ts";
+import { defaultFlexLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { screenScale } from "../../utils/screenScale.ts";
 import { bandPixels, canResizeBand, resizeBand, type BandLimits } from "./gridBandMath.ts";
 import { SplitterHandle } from "./SplitterHandle.tsx";
@@ -24,14 +24,14 @@ interface ZoneSplitterProps {
 
 /**
  * A thin horizontal grabber on a board row boundary. Dragging it resizes the
- * adjacent {@link CappedTrack} via {@link resizeBand}; the `1fr` middle row
+ * adjacent track via {@link resizeBand}; the `1fr` middle row
  * absorbs the change. Positioned by {@link FlexEditOverlay} at the measured
  * boundary, so it never needs to know the grid geometry itself.
  */
 export function ZoneSplitter({ side, top, left, width, size, bandHeight, limits }: ZoneSplitterProps) {
   const enabled = canResizeBand(limits, bandHeight);
   const setFlexBand = usePreferencesStore((s) => s.setFlexBand);
-  const startRef = useRef<{ y: number; track: CappedTrack; height: number; pointerId: number } | null>(null);
+  const startRef = useRef<{ y: number; size: number; pointerId: number } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
@@ -42,8 +42,7 @@ export function ZoneSplitter({ side, top, left, width, size, bandHeight, limits 
       pointerId: e.pointerId,
       // A content floor can exceed the stored intent. Start from the seam
       // under the pointer so the first movement has no dead zone.
-      track: { pct: size * 100 / bandHeight, pxCap: size / screenScale() },
-      height: bandHeight,
+      size,
     };
   };
 
@@ -58,9 +57,12 @@ export function ZoneSplitter({ side, top, left, width, size, bandHeight, limits 
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
     const deltaPx = side === "top" ? dragY : -dragY;
-    if (!enabled || bandHeight !== start.height) return;
+    if (!enabled) return;
     const scale = screenScale();
-    const track = resizeBand(start.track, deltaPx, bandHeight, DEFAULT_BANDS[side], scale, limits);
+    // A portrait stack can give back height during this drag. Express the
+    // original seam in the current grid before applying the total movement.
+    const origin = { pct: start.size * 100 / bandHeight, pxCap: start.size / scale };
+    const track = resizeBand(origin, deltaPx, bandHeight, DEFAULT_BANDS[side], scale, limits);
     const saved = usePreferencesStore.getState().flexLayout.gridBands[side];
     const visible = Math.max(limits.min, Math.min(limits.max, bandPixels(saved, bandHeight, scale, limits.compact)));
     // A drag into the content floor must not erase intent saved on a larger display.

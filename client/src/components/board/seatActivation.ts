@@ -107,19 +107,13 @@ function onNativeEnd(event: MouseEvent) {
   if (target?.closest("[data-seat-hold]")) return;
   const click = event.type === "click";
   const compatible = click && !("pointerId" in event);
-  const press = compatible ? uniqueRelease(active.values()) : active.get((event as PointerEvent).pointerId ?? 0);
-  // A programmatic click elsewhere is not the compatibility click of
-  // this seat. In particular it must not consume a pending release from a
-  // DIFFERENT seat - e.g. a keyboard Enter/Space click on one seat's control,
-  // arriving while another seat's touch release is still within its grace
-  // window, must not preventDefault/reject that unrelated click (Sol review
-  // finding 3). An ambiguous match (`press === null`) has no single origin to
-  // compare, so it falls through unchanged to the existing noise-suppression
-  // below.
-  if (compatible) {
-    const surface = target?.closest("[data-play-surface]");
-    if (!surface || (press && press.live && press.live.content.parentElement !== surface)) return;
-  }
+  const surface = compatible && target?.closest("[data-play-surface]");
+  if (compatible && !surface) return;
+  // A pending release elsewhere cannot make this seat ambiguous. Retain
+  // cancelled presses without a live seat so stale clicks still fail closed.
+  const press = compatible
+    ? uniqueRelease([...active.values()].filter(({ live }) => !live || live.content.parentElement === surface))
+    : active.get((event as PointerEvent).pointerId ?? 0);
   if (press === undefined) return;
   if (press === null) {
     event.preventDefault();

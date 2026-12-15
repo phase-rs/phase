@@ -27,12 +27,21 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
     const rail = row?.closest<HTMLElement>('[data-flex-zone="actionRail"]');
     const hud = playerHud?.closest<HTMLElement>('[data-flex-zone="playerHud"]');
     if (!compact || !row || !rail || !hud || !playerHud) return;
+    let side: Element | null = null;
     const measure = () => {
+      const column = playerHud.querySelector("[data-player-hud-side-controls][data-placement='side']");
+      if (column !== side) {
+        if (side) sizes.unobserve(side);
+        if (column) sizes.observe(column);
+        side = column;
+      }
       const plate = playerHud.getBoundingClientRect();
+      const controls = side?.getBoundingClientRect();
       const box = row.getBoundingClientRect();
       const scale = rail.getBoundingClientRect().width / rail.offsetWidth;
-      const room = (box.right - plate.right - 6) / scale;
-      const level = box.bottom > plate.top && box.top < plate.bottom;
+      const bounds = controls?.width && controls.height ? [plate, controls] : [plate];
+      const room = (box.right - Math.max(...bounds.map((part) => part.right)) - 6) / scale;
+      const level = bounds.some((part) => box.bottom > part.top && box.top < part.bottom);
       const limit = level && room > 0 ? `min(100%, ${Math.floor(room)}px)` : "";
       if (row.style.maxWidth !== limit) row.style.maxWidth = limit;
     };
@@ -43,6 +52,8 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       sizes.observe(el);
     }
     sizes.observe(row);
+    // The same column can move between the HUD and a portal in the rail.
+    moves.observe(playerHud, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-placement"] });
     // The in-flow edit toolbar moves the plate without resizing the widget.
     const field = hud.closest('[data-flex-zone="battlefield"]');
     if (field) sizes.observe(field);

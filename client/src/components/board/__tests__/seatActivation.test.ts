@@ -22,7 +22,11 @@ describe("seatActivation compatibility-click scoping", () => {
   it("matches simultaneous pending releases within the clicked seat", () => {
     const seats = [makeSeat("seat-a"), makeSeat("seat-b")];
     seats.forEach(({ content, control }, index) => {
-      disposers.push(trackSeatActivations(content).dispose);
+      const tracker = trackSeatActivations(content);
+      disposers.push(() => {
+        control.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: index + 1 }));
+        tracker.dispose();
+      });
       for (const type of ["pointerdown", "pointerup"]) {
         control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: index + 1, pointerType: "touch" }));
       }
