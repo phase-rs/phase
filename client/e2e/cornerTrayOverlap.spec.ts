@@ -721,6 +721,18 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
     JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
   // A tall rail gets its own side track. Its width must still leave room
   // for the piles and the minimum 265px bar, even with the log docked.
+  const checkRowFit = async () => {
+    const layout = await settledGeometry(page);
+    expect(layout.cardOverlaps).toEqual([]);
+    const width = await middle.evaluate((row) => row.clientWidth);
+    const fit = Math.min(1, (width - natural.fixed) / natural.width);
+    expect(before.cards.every((prior) => {
+      const scale = prior.name && natural.ids.includes(prior.name) ? fit : 1;
+      return layout.cards.some((card) => card.name === prior.name &&
+        card.width >= prior.width * scale - 0.5 && card.height >= prior.height * scale - 0.5);
+    })).toBe(true);
+    return layout;
+  };
   const checkScaledDock = async () => {
     await expect.poll(() => rail.evaluate((element) => {
       const { a, e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
@@ -733,15 +745,7 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
       };
     })).toEqual({ enlarged: true, moved: [0, 0], barFits: true });
     await checkDockedCorner(page);
-    const layout = await settledGeometry(page);
-    expect(layout.cardOverlaps).toEqual([]);
-    const width = await middle.evaluate((row) => row.clientWidth);
-    const fit = Math.min(1, (width - natural.fixed) / natural.width);
-    expect(before.cards.every((prior) => {
-      const scale = prior.name && natural.ids.includes(prior.name) ? fit : 1;
-      return layout.cards.some((card) => card.name === prior.name &&
-        card.width >= prior.width * scale - 0.5 && card.height >= prior.height * scale - 0.5);
-    })).toBe(true);
+    const layout = await checkRowFit();
     expect(layout).toMatchObject({ ...expectedClearance, phaseStops: 0 });
     await checkDrawers(page);
   };
@@ -774,6 +778,9 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   const reserve = () => page.evaluate(() =>
     parseFloat(getComputedStyle(document.querySelector("[data-game-board-column]")!).getPropertyValue("--corner-hand-reserve")));
   await expect.poll(reserve).toBe(0);
+  await page.keyboard.press("Escape");
+  expect((await checkRowFit()).railOverlaps).toEqual([]);
+  await page.keyboard.press("Control+Shift+L");
   await dragRail(46, 65);
   await expect.poll(translation).toEqual([0, 0]);
   // Redocking restores the reservation.

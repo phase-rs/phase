@@ -57,6 +57,12 @@ describe("choosePlateSpot", () => {
     expect(choosePlateSpot(plate, cards, [], 0, { top: 81, right: 300 })).toBeNull();
   });
 
+  it("can lift within the portrait seat when a lower hand is already clear", () => {
+    const cards = [box(0, 120, 300, 40)];
+    expect(choosePlateSpot(plate, cards, [box(50, 150, 90, 100)], 0, { top: 80, right: 300 }))
+      .toEqual({ left: 0, up: 20, scale: 1 });
+  });
+
   it("reports no spot when the battlefield itself leaves none", () => {
     expect(choosePlateSpot(plate, [box(0, 90, 400, 60)], [box(0, 200, 400, 100)], 0)).toBeNull();
   });

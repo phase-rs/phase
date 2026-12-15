@@ -2719,6 +2719,12 @@ test("a portrait HUD drag starts from the spot that clears the creature", async 
   const moved = async () => Math.round((await hud.boundingBox())!.x - from.x);
   await page.mouse.move(x, y);
   await page.mouse.down();
+  await page.mouse.move(x + dx / 8, y, { steps: 4 });
+  await expect.poll(moved).toBe(dx / 8);
+  await page.mouse.up();
+  await expect.poll(moved).toBe(0);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
   await page.mouse.move(x + dx, y, { steps: 14 });
   await expect.poll(moved).toBe(dx);
   await page.mouse.up();

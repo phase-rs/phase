@@ -858,7 +858,16 @@ for (const [name, viewport, hasTouch] of [["desktop mouse", sizes.desktop, false
           (window as unknown as { __down: string[] }).__down.push((event.target as Element).closest("[data-permanent-card]")?.getAttribute("data-permanent-card") ?? "none");
         }, true);
       });
-      const [x, y] = probes.inside[0].p;
+      // On the tablet the empty hand extends over a lower corner. Tap
+      // through that strip so the actual touch path covers the overlap.
+      const strip = await page.locator("[data-player-hand]").boundingBox();
+      const through = strip && probes.inside.find(({ p: [x, y] }) =>
+        x >= strip.x && x < strip.x + strip.width && y >= strip.y && y < strip.y + strip.height);
+      if (hasTouch) {
+        await expect(page.locator("[data-hand-card]")).toHaveCount(0);
+        expect(through).toBeTruthy();
+      }
+      const [x, y] = (through || probes.inside[0]).p;
       if (hasTouch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
       expect(await page.evaluate(() => (window as unknown as { __down: string[] }).__down[0])).toBe(probes.id);
     });
