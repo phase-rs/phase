@@ -403,7 +403,7 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
   }
   try {
     await withGameWriteLock(gameId, async () => {
-      if (await hasTerminalCleanup(gameId)) return;
+      if (await blocksLocalSave(gameId)) return;
       await set(GAME_KEY_PREFIX + gameId, state, getGameStore());
     });
   } catch (err) {
@@ -420,7 +420,7 @@ async function canAdmitLocalSave(gameId: string, retired: AbortSignal): Promise<
   const canceled = new Promise<boolean>((resolve) => { cancel = () => resolve(false); });
   retired.addEventListener("abort", cancel);
   try {
-    return await Promise.race([hasTerminalCleanup(gameId).then((pending) => !pending), canceled]);
+    return await Promise.race([blocksLocalSave(gameId).then((pending) => !pending), canceled]);
   } finally {
     retired.removeEventListener("abort", cancel);
   }
@@ -446,7 +446,7 @@ export async function saveOwnedLocalGame(
     if (!ownsWrite()) return false;
     const allowed = retired && globalThis.navigator?.locks
       ? await canAdmitLocalSave(gameId, retired)
-      : !await hasTerminalCleanup(gameId);
+      : !await blocksLocalSave(gameId);
     if (!allowed || retired?.aborted || !ownsWrite()) return false;
     if (typeof state === "string") {
       if (worker && worker === readyWorker) {
@@ -493,7 +493,7 @@ export async function saveResumableGameStrict(
     throw new Error("Refusing to retain a terminal game as resumable state");
   }
   await withGameWriteLock(gameId, async () => {
-    if (await hasTerminalCleanup(gameId)) {
+    if (await blocksLocalSave(gameId)) {
       throw new Error("Terminal cleanup is pending; gameplay cannot be resumed");
     }
     await set(GAME_KEY_PREFIX + gameId, state, getGameStore());
@@ -548,15 +548,31 @@ async function authoritativePersistenceState(
 const pendingDiscards = new Set<string>();
 const discardKey = (gameId: string) => "phase-conceded:" + gameId;
 
-export function markConceded(gameId: string): void {
+export async function markConceded(gameId: string): Promise<void> {
   // sessionStorage can survive a reload even if the origin-wide quota is full.
   pendingDiscards.add(gameId);
   for (const storage of ["localStorage", "sessionStorage"] as const) {
     try {
       window[storage].setItem(discardKey(gameId), "1");
-      return;
+      break;
     } catch { /* retain at least the current document's intent */ }
   }
+  // This small tombstone outlives deletion of the save. A different tab
+  // can still own a queued writer for this ID. A rematch gets a new UUID.
+  try {
+    await set(discardKey(gameId), true, getGameStore());
+  } catch (error) {
+    console.warn("[game persistence] could not record concession in IndexedDB", error);
+  }
+}
+
+async function wasConceded(gameId: string): Promise<boolean> {
+  return needsDiscard(gameId) || await get(discardKey(gameId), getGameStore()) === true;
+}
+
+async function blocksLocalSave(gameId: string): Promise<boolean> {
+  const [terminal, conceded] = await Promise.all([hasTerminalCleanup(gameId), wasConceded(gameId)]);
+  return terminal || conceded;
 }
 
 export function needsDiscard(gameId: string): boolean {
@@ -577,7 +593,7 @@ async function readCheckpoint<T>(gameId: string, read: () => Promise<T>): Promis
   return withCheckpointLock<T | typeof discarded>(gameId, "shared", async () => {
     if (needsDiscard(gameId)) return discarded;
     const value = await read();
-    return needsDiscard(gameId) ? discarded : value;
+    return value != null && await wasConceded(gameId) ? discarded : value;
   });
 }
 
@@ -882,7 +898,7 @@ export async function clearP2PHostSession(gameId: string): Promise<void> {
 export async function saveCheckpoints(gameId: string, checkpoints: PersistedGameState[]): Promise<void> {
   try {
     await withGameWriteLock(gameId, async () => {
-      if (await hasTerminalCleanup(gameId)) return;
+      if (await blocksLocalSave(gameId)) return;
       await set(GAME_CHECKPOINTS_PREFIX + gameId, checkpoints, getGameStore());
     });
   } catch { /* best effort */ }

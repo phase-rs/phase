@@ -168,6 +168,7 @@ export function useConcedeHandler({
     // user can resume it by navigating back.
     if (leaving.has(gameId)) return;
     const current = owner.current;
+    const mode = useGameStore.getState().gameMode;
     leaving.add(gameId);
     void useGameStore
       .getState()
@@ -184,7 +185,7 @@ export function useConcedeHandler({
           releaseCommanderPodState();
         }
         // A reload can cancel a queued lock request without running its catch.
-        markConceded(gameId);
+        if (mode === "ai" || mode === "local") await markConceded(gameId);
         try {
           await clearGameStrict(gameId);
         } catch (error) {
