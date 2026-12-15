@@ -5526,10 +5526,38 @@ mod tests {
             .expect("the fresh post-restart capability must remain usable");
     }
 
-    /// Existing server snapshots wrote a raw `GameState` at `state`. That
-    /// untrusted representation has no private shortcut transcript, so it
-    /// must deserialize and resume at ordinary priority rather than preserving
-    /// a protocol wait it cannot validate.
+    mod damage_restore {
+        include!("../../engine/tests/fixtures/player_damage/restore.rs");
+    }
+
+    #[test]
+    fn restore_player_damage_history_after_printed_refresh() {
+        let db = damage_restore::database();
+        damage_restore::assert_legacy_refresh(&db);
+        let (mgr, code, _, _) = setup_two_player_game();
+        let original = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&original).unwrap();
+        legacy["state"] = serde_json::from_str(damage_restore::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap()).err().expect("incomplete history");
+        assert!(error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"), "{error}");
+        assert_eq!(mgr.try_session(&code).unwrap().state_revision, original.state_revision);
+
+        for hit in [true, false] {
+            let mut current = original.clone();
+            current.state = PersistedGameState::capture(damage_restore::after_cleanup(&db, hit));
+            let restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+            damage_restore::assert_payoff(restored.state, hit);
+        }
+
+        let mut no_reader = serde_json::to_value(&original).unwrap();
+        no_reader["state"]["state"].as_object_mut().unwrap().remove("player_damage_history").unwrap();
+        assert!(restore(&serde_json::to_vec(&no_reader).unwrap()).unwrap().state.player_damage_history.is_empty());
+    }
+
     #[test]
     fn player_damage_history_survives_trusted_server_restore() {
         use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
@@ -5558,6 +5586,10 @@ mod tests {
         );
     }
 
+    /// Existing server snapshots wrote a raw `GameState` at `state`. That
+    /// untrusted representation has no private shortcut transcript, so it
+    /// must deserialize and resume at ordinary priority rather than preserving
+    /// a protocol wait it cannot validate.
     #[test]
     fn persisted_session_restores_legacy_raw_state_and_current_trusted_envelope() {
         let (mgr, code, _token0, _token1) = setup_two_player_game();

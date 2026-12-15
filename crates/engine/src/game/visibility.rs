@@ -6320,16 +6320,15 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             redact_public_zone_change_record(record, hidden_ids);
         }
     }
-    let lifetime = state
-        .player_damage_history
-        .iter()
-        .any(|record| hidden_ids.contains(&record.source_id))
-        .then(|| Arc::make_mut(&mut state.player_damage_history));
-    for record in state
-        .damage_dealt_this_turn
-        .iter_mut()
-        .chain(lifetime.into_iter().flat_map(im::Vector::iter_mut))
-    {
+    if state.player_damage_history.iter().any(|entry| hidden_ids.contains(&entry.source_id)) {
+        for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
+            if hidden_ids.contains(&entry.source_id) {
+                entry.source_name = HIDDEN_CARD_NAME.to_owned();
+                entry.source_core_types.clear();
+            }
+        }
+    }
+    for record in state.damage_dealt_this_turn.iter_mut() {
         if hidden_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }

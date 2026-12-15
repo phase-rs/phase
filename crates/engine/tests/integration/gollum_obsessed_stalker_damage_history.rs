@@ -6,7 +6,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{DamageRecord, GameState, WaitingFor};
+use engine::types::game_state::{DamageRecord, GameState, PlayerDamageHistoryEntry, WaitingFor};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -152,6 +152,10 @@ fn resolve_end_step_trigger(runner: &mut GameRunner, source: ObjectId) {
 
 fn hit(row: &DamageRecord, source: ObjectId, player: PlayerId, combat: bool) -> bool {
     row.source_id == source && row.target == TargetRef::Player(player) && row.is_combat == combat
+}
+
+fn lifetime_hit(row: &PlayerDamageHistoryEntry, source: ObjectId, player: PlayerId) -> bool {
+    row.source_id == source && row.recipient == player && row.is_combat()
 }
 
 fn turn_hit(state: &GameState, source: ObjectId, player: PlayerId, combat: bool) -> bool {
@@ -302,12 +306,12 @@ fn p5_prevented_hit_does_not_enter_either_ledger() {
         .state()
         .player_damage_history
         .iter()
-        .any(|row| hit(row, stalker, P2, true)));
+        .any(|row| lifetime_hit(row, stalker, P2)));
     assert!(runner
         .state()
         .player_damage_history
         .iter()
-        .any(|row| hit(row, stalker, P1, true)));
+        .any(|row| lifetime_hit(row, stalker, P1)));
 
     runner.cast(gain).resolve();
     let qualifies = runner.life(P1);
@@ -376,11 +380,12 @@ fn l1_repeat_hit_with_different_amount_keeps_the_first_record() {
 
     runner.cast(growth1).target_object(stalker).resolve();
     attack(&mut runner, &[(stalker, P1)]);
-    assert_eq!(runner.state().player_damage_history[0].amount, 4);
+    assert_eq!(runner.state().damage_dealt_this_turn[0].amount, 4);
 
     next_main(&mut runner, P2);
     attack(&mut runner, &[(other, P1)]);
     assert_eq!(runner.state().player_damage_history.len(), 2);
+    let history = runner.state().player_damage_history.clone();
     let facts = runner.state().player_damage_history_digest();
     next_main(&mut runner, P0);
     runner.cast(growth2).target_object(stalker).resolve();
@@ -394,12 +399,47 @@ fn l1_repeat_hit_with_different_amount_keeps_the_first_record() {
         .expect("partially prevented hit delivered");
     assert_eq!(repeat.amount, 1);
     assert_eq!(runner.state().player_damage_history.len(), 2);
-    assert_eq!(runner.state().player_damage_history[0].amount, 4);
+    assert_eq!(runner.state().player_damage_history, history);
     assert_eq!(runner.state().player_damage_history_digest(), facts);
     runner.cast(gain).resolve();
     let before = runner.life(P1);
     resolve_end_step_trigger(&mut runner, stalker);
     assert_eq!(runner.life(P1), before - 4);
+}
+
+    fn row(state: &GameState, source: ObjectId) -> &PlayerDamageHistoryEntry {
+        state
+            .player_damage_history
+            .iter()
+            .find(|row| lifetime_hit(row, source, P1))
+            .expect("combat hit recorded")
+    }
+
+#[test]
+fn equal_damage_sources_redact_independently_on_the_wire() {
+    use engine::types::card_type::CoreType;
+
+    let mut board = ffa(&[P0, P1]);
+    let hidden = board.add_creature_from_oracle(P0, BEARS, 2, 2, "").id();
+    let public = board.add_creature_from_oracle(P0, BEARS, 2, 2, "").id();
+    lands(&mut board, P0, ManaColor::Blue, 1);
+    let bounce = spell(&mut board, P0, "Unsummon", "{U}", true, "Return target creature to its owner's hand.");
+    let mut runner = board.build();
+    attack(&mut runner, &[(hidden, P1), (public, P1)]);
+    runner.cast(bounce).target_object(hidden).resolve().assert_zone(&[hidden], Zone::Hand);
+    let state = runner.state();
+    let before = state.player_damage_history.clone();
+    assert_eq!(before.len(), 2);
+    let bytes = serde_json::to_vec(&filter_state_for_viewer(state, P1)).unwrap();
+    let view: GameState = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(row(&view, hidden).source_name, view.objects[&hidden].name);
+    assert_ne!(row(&view, hidden).source_name, BEARS);
+    assert!(row(&view, hidden).source_core_types.is_empty());
+    assert_eq!(row(&view, public), row(state, public));
+    assert_eq!(row(&view, public).source_name, BEARS);
+    assert_eq!(row(&view, public).source_core_types, [CoreType::Creature]);
+    assert_eq!(state.player_damage_history, before);
+    assert_eq!(row(state, hidden).source_name, BEARS);
 }
 
 #[test]
@@ -450,13 +490,6 @@ fn v1_bounced_source_identity_is_redacted_after_cleanup() {
     let state = runner.state();
     assert!(state.damage_dealt_this_turn.is_empty());
     let view = filter_state_for_viewer(state, P1);
-    fn row(state: &GameState, source: ObjectId) -> &DamageRecord {
-        state
-            .player_damage_history
-            .iter()
-            .find(|row| hit(row, source, P1, true))
-            .expect("combat hit recorded")
-    }
     for source in [stalker, willbender] {
         assert_eq!(state.objects[&source].zone, Zone::Hand);
         assert_eq!(row(state, source).source_core_types, [CoreType::Creature]);

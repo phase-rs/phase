@@ -8387,11 +8387,15 @@ pub(crate) fn damage_record_matches_kind(
     record: &crate::types::game_state::DamageRecord,
     damage_kind: crate::types::ability::DamageKindFilter,
 ) -> bool {
+    damage_kind_matches(record.is_combat, damage_kind)
+}
+
+fn damage_kind_matches(is_combat: bool, damage_kind: crate::types::ability::DamageKindFilter) -> bool {
     use crate::types::ability::DamageKindFilter;
     match damage_kind {
         DamageKindFilter::Any => true,
-        DamageKindFilter::CombatOnly => record.is_combat,
-        DamageKindFilter::NoncombatOnly => !record.is_combat,
+        DamageKindFilter::CombatOnly => is_combat,
+        DamageKindFilter::NoncombatOnly => !is_combat,
     }
 }
 
@@ -11267,8 +11271,8 @@ pub(crate) fn opponent_dealt_damage_matches(
         };
         return crate::game::players::matches_relation(state, player, controller, relation)
             && state.player_damage_history.iter().any(|record| {
-                record.target == TargetRef::Player(player)
-                    && damage_record_matches_kind(record, kind)
+                record.recipient == player
+                    && damage_kind_matches(record.is_combat(), kind)
                     && record.source_core_types.contains(&CoreType::Creature)
                     && crate::game::filter::card_names_match(&record.source_name, name)
             });

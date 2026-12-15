@@ -4424,7 +4424,7 @@ pub struct DamageRecord {
 }
 
 /// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 enum DamageKind {
     Noncombat,
     Combat,
@@ -4440,74 +4440,46 @@ impl DamageKind {
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct PlayerDamageHistoryKey<'a> {
-    source_id: ObjectId,
-    source_controller: PlayerId,
-    target: &'a TargetRef,
-    target_controller: PlayerId,
-    target_incarnation: Option<u64>,
-    source_incarnation: Option<u64>,
+/// CR 608.2i: Damage-time characteristics plus provenance for viewer redaction.
+/// Distinct sources may become hidden independently, even for equal facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerDamageHistoryEntry {
+    pub recipient: PlayerId,
     kind: DamageKind,
-    source_name: &'a str,
-    source_core_types: &'a [CoreType],
-    source_subtypes: &'a [String],
-    source_supertypes: &'a [Supertype],
-    source_keywords: &'a [Keyword],
-    source_power: Option<i32>,
-    source_toughness: Option<i32>,
-    source_colors: &'a [ManaColor],
-    source_mana_value: u32,
-    source_controller_snapshot: PlayerId,
-    source_owner: PlayerId,
-    source_zone: Zone,
+    pub source_name: String,
+    pub source_core_types: Vec<CoreType>,
+    pub source_id: ObjectId,
+    pub source_incarnation: Option<u64>,
 }
 
-impl DamageRecord {
-    fn history_key(&self) -> PlayerDamageHistoryKey<'_> {
-        let Self {
-            source_id,
-            source_controller,
-            target,
-            target_controller,
-            target_incarnation,
-            source_incarnation,
-            amount: _,
-            is_combat,
-            source_name,
+impl PlayerDamageHistoryEntry {
+    fn from_record(record: &DamageRecord) -> Option<Self> {
+        let TargetRef::Player(recipient) = record.target else {
+            return None;
+        };
+        let mut source_core_types = record.source_core_types.clone();
+        source_core_types.sort_unstable();
+        source_core_types.dedup();
+        Some(Self {
+            recipient,
+            kind: DamageKind::from_combat_flag(record.is_combat),
+            source_name: record.source_name.clone(),
             source_core_types,
-            source_subtypes,
-            source_supertypes,
-            source_keywords,
-            source_power,
-            source_toughness,
-            source_colors,
-            source_mana_value,
-            source_controller_snapshot,
-            source_owner,
-            source_zone,
-            excess: _,
-        } = self;
-        PlayerDamageHistoryKey {
-            source_id: *source_id,
-            source_controller: *source_controller,
-            target,
-            target_controller: *target_controller,
-            target_incarnation: *target_incarnation,
-            source_incarnation: *source_incarnation,
-            kind: DamageKind::from_combat_flag(*is_combat),
-            source_name,
-            source_core_types,
-            source_subtypes,
-            source_supertypes,
-            source_keywords,
-            source_power: *source_power,
-            source_toughness: *source_toughness,
-            source_colors,
-            source_mana_value: *source_mana_value,
-            source_controller_snapshot: *source_controller_snapshot,
-            source_owner: *source_owner,
-            source_zone: *source_zone,
+            source_id: record.source_id,
+            source_incarnation: record.source_incarnation,
+        })
+    }
+
+    pub fn is_combat(&self) -> bool {
+        self.kind == DamageKind::Combat
+    }
+
+    fn fact(&self) -> PlayerDamageFact {
+        PlayerDamageFact {
+            recipient: self.recipient,
+            kind: self.kind,
+            source_name: self.source_name.to_lowercase(),
+            source_core_types: self.source_core_types.clone(),
         }
     }
 }
@@ -4523,14 +4495,14 @@ pub(crate) struct PlayerDamageFact {
 
 impl PlayerDamageFact {
     // Projected loop frames use the ordinary GameState equality machinery.
-    pub(crate) fn into_projected_record(self) -> DamageRecord {
-        DamageRecord {
-            target: TargetRef::Player(self.recipient),
-            target_controller: self.recipient,
-            is_combat: self.kind == DamageKind::Combat,
+    pub(crate) fn into_projected_record(self) -> PlayerDamageHistoryEntry {
+        PlayerDamageHistoryEntry {
+            recipient: self.recipient,
+            kind: self.kind,
+            source_id: ObjectId(0),
+            source_incarnation: None,
             source_name: self.source_name,
             source_core_types: self.source_core_types,
-            ..DamageRecord::default()
         }
     }
 }
@@ -4539,16 +4511,11 @@ impl GameState {
     /// CR 608.2i + CR 120.8: Records a committed, nonzero hit to a player in the
     /// game-long history, keeping only the first hit per distinct fact.
     pub(crate) fn record_player_damage_history(&mut self, record: &DamageRecord) {
-        if !matches!(record.target, TargetRef::Player(_)) {
+        let Some(entry) = PlayerDamageHistoryEntry::from_record(record) else {
             return;
-        }
-        let key = record.history_key();
-        if !self
-            .player_damage_history
-            .iter()
-            .any(|prior| prior.history_key() == key)
-        {
-            Arc::make_mut(&mut self.player_damage_history).push_back(record.clone());
+        };
+        if !self.player_damage_history.contains(&entry) {
+            Arc::make_mut(&mut self.player_damage_history).push_back(entry);
         }
     }
 
@@ -4559,20 +4526,7 @@ impl GameState {
         let mut facts: Vec<_> = self
             .player_damage_history
             .iter()
-            .filter_map(|record| {
-                let TargetRef::Player(recipient) = record.target else {
-                    return None;
-                };
-                let mut source_core_types = record.source_core_types.clone();
-                source_core_types.sort_unstable();
-                source_core_types.dedup();
-                Some(PlayerDamageFact {
-                    recipient,
-                    kind: DamageKind::from_combat_flag(record.is_combat),
-                    source_name: record.source_name.to_lowercase(),
-                    source_core_types,
-                })
-            })
+            .map(PlayerDamageHistoryEntry::fact)
             .collect();
         facts.sort_unstable();
         facts.dedup();
@@ -26210,6 +26164,10 @@ pub enum PersistedRestoreError {
     /// statics.
     #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
+    /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
+    /// from the current turn's journal or an object's per-kind latch.
+    #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
+    MissingPlayerDamageHistory,
     /// CR 603.3b: a save written before queued triggered abilities recorded
     /// their placement process holds a queue while a placement may be under
     /// way. The remainder of that process cannot be told from what triggered
@@ -26405,6 +26363,17 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // CR 608.2i: either board may become authoritative. The callback can
+        // introduce a reader that the saved definitions did not yet contain.
+        let missing = std::mem::take(&mut state.missing_player_damage_history);
+        let checkpoint_missing = state.payment_transaction.as_deref_mut()
+            .and_then(|tx| tx.recovered.as_deref_mut())
+            .is_some_and(|checkpoint| std::mem::take(&mut checkpoint.state.missing_player_damage_history));
+        if (missing || checkpoint_missing)
+            && !crate::game::player_damage_history::lifetime_damage_predicates(&state).is_empty()
+        {
+            return Err(PersistedRestoreError::MissingPlayerDamageHistory);
+        }
         // CR 613.1f: a recovery checkpoint whose printed faces the host just
         // refreshed carries each object's printed abilities until the layers
         // are applied again; an ability-removing effect (Humility) decides
@@ -36576,10 +36545,9 @@ declare_game_state! {
     pub damage_dealt_this_turn: im::Vector<DamageRecord>,
     /// CR 608.2i: First delivered hit for each distinct player damage fact.
     /// Cleanup leaves this game-long ledger intact.
-    /// An older save loads with empty history, so damage before the upgrade
-    /// cannot qualify. The shared vector keeps the inline state and clone cost small.
+    /// Always serialized, including known-empty history.
     #[serde(default)]
-    pub player_damage_history: Arc<im::Vector<DamageRecord>>,
+    pub player_damage_history: Arc<im::Vector<PlayerDamageHistoryEntry>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub creatures_exploited_this_turn: im::Vector<ExploitRecord>,
@@ -37940,6 +37908,11 @@ declare_game_state! {
     /// `PersistedGameState::prepare_for_restore`.
     #[serde(default, skip_serializing)]
     pub(crate) legacy_unmarked_placement_queue: bool,
+
+    /// Decode-only evidence, consumed after printed faces and pools are restored.
+    /// Never admit a serialized marker as authority for field presence.
+    #[serde(skip)]
+    pub(crate) missing_player_damage_history: bool,
 
     /// CR 601.2c + CR 601.2i: a spell announcement's trigger carrier, held here
     /// for the duration of ONE reducer action and returned to whichever
@@ -40722,6 +40695,7 @@ impl GameStateDecode {
         }
         // Defaults must not turn unknown old attack authority into a recorded
         // ended relation. Preserve these input-presence facts through decoding.
+        let missing_player_damage_history = value.get("player_damage_history").is_none();
         let attack_map_present = value
             .get("combat")
             .is_none_or(|combat| combat.is_null() || combat.get("attacked_permanents").is_some());
@@ -40739,6 +40713,7 @@ impl GameStateDecode {
         let mut state = serde_json::from_value::<ResolutionStateWire>(value)
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
+        state.missing_player_damage_history = missing_player_damage_history;
         state.validate_restored_life_setup()?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
@@ -48332,6 +48307,7 @@ impl GameState {
             pending_cast: None,
             legacy_unrouted_pending_casts: Vec::new(),
             legacy_unmarked_placement_queue: false,
+            missing_player_damage_history: false,
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
@@ -51845,11 +51821,12 @@ impl GameState {
         }
         // Full journal identity participates in the same pool as its event.
         // Do not prune or reorder damage-time look-back payload (CR 608.2i).
-        for record in self
-            .damage_dealt_this_turn
-            .iter()
-            .chain(self.player_damage_history.iter())
-        {
+        for entry in self.player_damage_history.iter() {
+            if let Some(epoch) = entry.source_incarnation {
+                present.entry(entry.source_id).or_default().push(epoch);
+            }
+        }
+        for record in &self.damage_dealt_this_turn {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation {
@@ -52315,13 +52292,14 @@ impl GameState {
                 *stamp = canonical(record.object_id, *stamp);
             }
         }
-        let lifetime = (!self.player_damage_history.is_empty())
-            .then(|| Arc::make_mut(&mut self.player_damage_history));
-        for record in self
-            .damage_dealt_this_turn
-            .iter_mut()
-            .chain(lifetime.into_iter().flat_map(im::Vector::iter_mut))
-        {
+        if !self.player_damage_history.is_empty() {
+            for entry in Arc::make_mut(&mut self.player_damage_history).iter_mut() {
+                if let Some(epoch) = &mut entry.source_incarnation {
+                    *epoch = canonical(entry.source_id, *epoch);
+                }
+            }
+        }
+        for record in self.damage_dealt_this_turn.iter_mut() {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation.as_mut() {
@@ -52970,6 +52948,7 @@ impl GameState {
             pending_cast: _,
             legacy_unrouted_pending_casts: _,
             legacy_unmarked_placement_queue: _,
+            missing_player_damage_history: _,
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
@@ -54448,6 +54427,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_cast: _,
         legacy_unrouted_pending_casts: _,
         legacy_unmarked_placement_queue: _,
+        missing_player_damage_history: _,
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,
@@ -73876,9 +73856,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!loop_states_equal(&fresh, &legacy));
     }
 
-    #[test]
-    fn restored_starting_life_validates_recovered_checkpoint() {
-        fn descriptor(mut state: GameState) -> GameState {
+        fn with_recovered_payment_board(mut state: GameState) -> GameState {
             state.waiting_for = WaitingFor::Priority {
                 player: PlayerId(0),
             };
@@ -73904,6 +73882,34 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }));
             state
         }
+
+    #[test]
+    fn missing_player_damage_history_on_recovered_board_is_checked_after_refresh() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::database::CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player_damage/gollum.json")
+        ).unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(P0, "Gollum, Obsessed Stalker", Zone::Library, &db);
+        let mut state = with_recovered_payment_board(GameState::new_two_player(42));
+        let checkpoint = state.payment_transaction.as_mut().unwrap().recovered.as_mut().unwrap();
+        *checkpoint.state = scenario.build().state().clone();
+        checkpoint.state.waiting_for = state.waiting_for.clone();
+        let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+        wire["state"]["payment_transaction"]["recovered"]["state"].as_object_mut().unwrap()
+            .remove("player_damage_history").unwrap();
+        let saved: PersistedGameState = serde_json::from_value(wire).unwrap();
+        let prepared = saved.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated).unwrap();
+        assert_eq!(prepared.finalize_after_rehydration(|state| {
+            assert!(!state.missing_player_damage_history);
+            assert!(state.payment_transaction.as_ref().unwrap().recovered.as_ref().unwrap().state.missing_player_damage_history);
+            Ok(())
+        }).unwrap_err(), PersistedRestoreError::MissingPlayerDamageHistory);
+    }
+
+    #[test]
+    fn restored_starting_life_validates_recovered_checkpoint() {
         let mut odd = FormatConfig::two_headed_giant();
         odd.starting_life = 31;
         for (config, reason) in [
@@ -73915,7 +73921,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 "Horde starting totals",
             ),
         ] {
-            let valid = descriptor(GameState::new(config, 4, 7));
+            let valid = with_recovered_payment_board(GameState::new(config, 4, 7));
             assert!(PersistedGameState::capture(valid.clone())
                 .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
                 .is_ok());
