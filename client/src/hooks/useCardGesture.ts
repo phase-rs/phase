@@ -619,6 +619,9 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     const guard = guardedPointer(clickGuards.current, lastRelease.current, event);
     if (guard === undefined) return;
     clickGuards.current.delete(guard);
+    // One release identifies one compatibility click. A delayed click
+    // from a second device still has its own guard after this one.
+    lastRelease.current = null;
     blockedClickInSequenceRef.current = true;
     event.preventDefault();
     event.stopPropagation();
@@ -665,6 +668,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     const onPointerDown = (event: PointerEvent) => {
       const press = pressRef.current;
       const primary = event.isPrimary && event.button === 0;
+      if (primary) clickGuards.current.delete(event.pointerId);
       if (press?.down) {
         if (!primary || event.pointerType !== press.pointerType) {
           if (press.pointerId !== event.pointerId) cancelGesture(true, true);
@@ -693,7 +697,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     };
     const onPointerEnd = (event: PointerEvent) => {
       // Compatibility clicks may carry no pointer id. They follow pointerup.
-      lastRelease.current = event.pointerId;
+      if (isGestureCancelEvent(event)) clickGuards.current.delete(event.pointerId);
+      else lastRelease.current = event.pointerId;
       if (pressedPointers.current.get(event.pointerType) === event.pointerId) {
         pressedPointers.current.delete(event.pointerType);
       }
