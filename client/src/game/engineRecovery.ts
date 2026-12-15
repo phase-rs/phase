@@ -204,7 +204,7 @@ export async function handleOwnedLocalEngineFailure(
 async function restoreSavedGame(
   adapter: EngineAdapter, gameId: string, admit: () => boolean, beforeCommit: () => void,
 ): Promise<FlightResult> {
-  const saved = await loadGame(gameId) ?? (await loadCheckpoints(gameId).catch((error: unknown) => {
+  const saved = await loadGame(gameId).catch(() => null) ?? (await loadCheckpoints(gameId).catch((error: unknown) => {
     debugLog(`engine-recovery: IDB checkpoint load failed: ${error}`, "warn");
     return [];
   })).at(-1);
