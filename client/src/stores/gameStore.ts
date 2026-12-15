@@ -630,6 +630,7 @@ type LocalDelivery = {
 };
 
 export interface LocalGameBinding {
+  readonly retirement: AbortController;
   claim: LocalInstallAttempt;
   adapter: EngineAdapter;
   gameId: string | null;
@@ -715,6 +716,7 @@ function createLocalGameBinding(
   trusted?: TrustedLocalCapture,
 ): LocalGameBinding {
   return {
+    retirement: new AbortController(),
     claim, adapter: claim.adapter, gameId: target.gameId, generation: target.gameSessionGeneration,
     rewindCount: target.rewindCount, installation: position.installation, position,
     lastVerifiedGameNumber: position.gameNumber, delivery: [], delivered: new WeakMap(),
@@ -794,6 +796,7 @@ export function localReplacementSaveDelivery(intent: LocalReplacementSave): "cur
 
 export function retireLocalGameBinding(binding = localBinding): void {
   if (!binding || localBinding !== binding) return;
+  binding.retirement.abort();
   binding.deferredCapture = undefined;
   binding.forward = undefined;
   binding.writing = undefined;
@@ -1219,7 +1222,7 @@ export async function captureOwnedLocalPosition(
           if (!ownsWrite()) return;
           // Publication can advance the replacement's checkpoint ring while this writer is parked.
           const checkpoints = prunedCheckpoints ?? replacement?.checkpoints;
-          const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints);
+          const saved = await saveOwnedLocalGame(gameId, state, ownsWrite, checkpoints, binding.retirement.signal);
           if (binding.writing === writer && !writer.waiting) {
             recordReplacement(saved
               ? { position: position.position, kind: "applied" }

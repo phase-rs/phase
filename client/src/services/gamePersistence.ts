@@ -391,12 +391,28 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
   }
 }
 
+// Retirement can interrupt the pre-admission lookup, never the posted save.
+// Otherwise a queued exclusive writer can keep a successor read behind a
+// canceled resume that still holds a shared lock.
+async function canAdmitLocalSave(gameId: string, retired: AbortSignal): Promise<boolean> {
+  if (retired.aborted) return false;
+  let cancel!: () => void;
+  const canceled = new Promise<boolean>((resolve) => { cancel = () => resolve(false); });
+  retired.addEventListener("abort", cancel);
+  try {
+    return await Promise.race([hasTerminalCleanup(gameId).then((pending) => !pending), canceled]);
+  } finally {
+    retired.removeEventListener("abort", cancel);
+  }
+}
+
 /** Write already-captured trusted bytes only while their local session owns the save. */
 export async function saveOwnedLocalGame(
   gameId: string,
   state: PersistedGameState | string,
   ownsWrite: () => boolean,
   prunedCheckpoints?: PersistedGameState[],
+  retired?: AbortSignal,
 ): Promise<boolean> {
   if (typeof state !== "string" && isTerminalPersistedState(state)) return false;
   // Choose before queuing: a worker becoming ready during a shared operation
@@ -407,7 +423,11 @@ export async function saveOwnedLocalGame(
     worker = readyWorker;
   }
   return withGameWriteLock(gameId, async () => {
-    if (!ownsWrite() || await hasTerminalCleanup(gameId) || !ownsWrite()) return false;
+    if (!ownsWrite()) return false;
+    const allowed = retired && globalThis.navigator?.locks
+      ? await canAdmitLocalSave(gameId, retired)
+      : !await hasTerminalCleanup(gameId);
+    if (!allowed || retired?.aborted || !ownsWrite()) return false;
     if (typeof state === "string") {
       if (worker && worker === readyWorker) {
         const id = ++nextSaveId;
