@@ -25,9 +25,8 @@ use crate::types::ability::{
     EffectError, EffectKind, EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity,
     NamedDamageSource, ParkedDamageBatch, PendingDamageRiderChoice, PendingDamageRiderChoices,
     PlayerFilter, PostReplacementContinuation, QuantityExpr, RawDamagePortion,
-    ReplacedDamagePortion, ResolvedAbility, SacrificeSelection, SplitDamagePortion,
-    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
-    TargetFilter, TargetRef,
+    ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion, SplitLifelinkResults,
+    SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -3672,16 +3671,9 @@ fn damage_rider_template(
     else {
         return None;
     };
-    let Effect::Sacrifice {
-        count:
-            SacrificeSelection::Count(QuantityExpr::Ref {
-                qty: crate::types::ability::QuantityRef::EventContextAmount,
-            }),
-        ..
-    } = definition.effect.as_ref()
-    else {
+    if !replacement::is_event_amount_sacrifice(definition) {
         return None;
-    };
+    }
     Some((definition, rider.drain.event_amount?))
 }
 
@@ -3892,10 +3884,13 @@ fn perform_damage_rider_sacrifices(
     state: &mut GameState,
     source: ObjectId,
     controller: PlayerId,
-    pending: PendingDamageRiderChoices,
+    mut pending: PendingDamageRiderChoices,
     delivery_events_start: usize,
     events: &mut Vec<GameEvent>,
 ) -> Result<super::PendingPlayerScopeSacrificeOutcome, EffectError> {
+    // CR 120.4c + CR 800.4a + CR 701.21a: a player may have left during
+    // a damage-result choice. All picks are settled, so only prune them.
+    reconcile_damage_rider_choices(state, &mut pending);
     let selections = pending
         .entries
         .into_iter()
@@ -3907,7 +3902,6 @@ fn perform_damage_rider_sacrifices(
                     .expect("all damage rider choices are settled"),
             )
         })
-        .filter(|(_, cards)| !cards.is_empty())
         .collect();
     let completion = PendingPlayerScopeSacrificeCompletion {
         effect_kind: Some(EffectKind::Sacrifice),

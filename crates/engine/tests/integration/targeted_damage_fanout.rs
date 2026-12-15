@@ -711,21 +711,12 @@ fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
     }
 }
 
-/// CR 614.6 + CR 603.10: answering the Ghoul's infect prompt must not let it
-/// observe damage before Dralnu's sacrifice, even when the next creature pauses.
-#[test]
-fn embermage_infect_triggers_nested_ghoul_only_when_dralnu_spares_it() {
-    use engine::types::ability::TargetRef;
-    use engine::types::counter::CounterType;
-    use engine::types::game_state::ReplacementChoiceKind;
+fn add_embermage_and_tainted_strike(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
     use engine::types::mana::parse_mtgjson_mana_cost;
 
     const EMBERMAGE: &str = "Radiance — {T}: This creature deals 1 damage to target creature and each other creature that shares a color with it.";
     const STRIKE: &str = "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)";
 
-    let db = shared_card_db().expect("printed card fixture");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
     let source = scenario
         .add_creature_from_oracle(P0, "Wojek Embermage", 1, 2, EMBERMAGE)
         .with_mana_cost(parse_mtgjson_mana_cost("{3}{R}"))
@@ -734,15 +725,30 @@ fn embermage_infect_triggers_nested_ghoul_only_when_dralnu_spares_it() {
         .add_spell_to_hand_from_oracle(P0, "Tainted Strike", true, STRIKE)
         .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
         .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
+    (source, strike)
+}
+
+/// CR 614.6 + CR 603.10: answering the Ghoul's infect prompt must not let it
+/// observe damage before Dralnu's sacrifice, even when the next creature pauses.
+#[test]
+fn embermage_infect_triggers_nested_ghoul_only_when_dralnu_spares_it() {
+    use engine::types::ability::TargetRef;
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::ReplacementChoiceKind;
+
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let (source, strike) = add_embermage_and_tainted_strike(&mut scenario);
     let ghoul = scenario.add_real_card(P1, "Nested Ghoul", Zone::Battlefield, db);
     let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
     let snake = scenario.add_real_card(P1, "Winding Constrictor", Zone::Battlefield, db);
     let season = scenario.add_real_card(P1, "Doubling Season", Zone::Battlefield, db);
     let land = scenario.add_basic_land(P1, ManaColor::Black);
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
-    );
     let mut setup = scenario.build();
     setup.cast(strike).target_object(source).resolve();
     let activation = setup.activate(source, 0).target_object(ghoul).resolve();
@@ -845,6 +851,85 @@ fn embermage_infect_triggers_nested_ghoul_only_when_dralnu_spares_it() {
             .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.controller == P1);
         assert_eq!(tokens.count(), 2 * expected);
     }
+}
+
+#[test]
+fn embermage_infect_drops_dralnu_sacrifice_when_borrower_concedes_during_counter_order() {
+    use engine::types::game_state::ReplacementChoiceKind;
+
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let aura = scenario
+        .add_enchantment_from_oracle(
+            P1,
+            "Control Magic",
+            "Enchant creature\nYou control enchanted creature.",
+        )
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let (source, strike) = add_embermage_and_tainted_strike(&mut scenario);
+    let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+    let snake = scenario.add_real_card(P2, "Winding Constrictor", Zone::Battlefield, db);
+    let season = scenario.add_real_card(P2, "Doubling Season", Zone::Battlefield, db);
+    scenario.add_real_card(P2, "Rest in Peace", Zone::Battlefield, db);
+    let colossus = scenario.add_real_card(P2, "Darksteel Colossus", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    // CR 613.1b: Control Magic gives P1 control of P2's Colossus.
+    engine::game::effects::attach::attach_to(runner.state_mut(), aura, colossus);
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&colossus].controller, P1);
+
+    runner.cast(strike).target_object(source).resolve();
+    runner.activate(source, 0).target_object(snake).resolve();
+    // CR 614.6: Dralnu replaces its damage with one sacrifice.
+    assert!(sacrifice_options(&runner, P1, 1).contains(&colossus));
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { source_id, .. } if source_id == dralnu
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![colossus],
+        })
+        .unwrap();
+
+    // CR 120.4c + CR 616.1: P2 orders the Constrictor's infect counters.
+    let season_index = |waiting: &WaitingFor| {
+        let WaitingFor::ReplacementChoice {
+            player: P2,
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = waiting
+        else {
+            panic!("expected P2's counter order, got {waiting:?}");
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().any(|c| c.source_id == snake));
+        candidates
+            .iter()
+            .position(|c| c.source_id == season)
+            .expect("Doubling Season")
+    };
+    season_index(&runner.state().waiting_for);
+    // CR 104.3a + CR 800.4a: P1 leaves and Control Magic ends immediately.
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(!engine::game::players::is_alive(runner.state(), P1));
+    assert_eq!(runner.state().objects[&colossus].controller, P2);
+    let index = season_index(&runner.state().waiting_for);
+    runner.act(GameAction::ChooseReplacement { index }).unwrap();
+
+    let state = runner.state();
+    // CR 701.21a: P1 cannot sacrifice the returned Colossus.
+    assert_eq!(state.objects[&colossus].controller, P2);
+    assert_eq!(state.objects[&colossus].zone, Zone::Battlefield);
+    assert!(state.sacrificed_permanents_this_turn.is_empty());
+    // CR 704.5f + CR 614.1a: Rest in Peace exiles the zero-toughness Constrictor.
+    assert_eq!(state.objects[&snake].zone, Zone::Exile);
+    // CR 608.2n + CR 117.3b: no Colossus graveyard choice interrupts completion.
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
 /// CR 608.2f + CR 614.6 + CR 615.5: both Dralnu substitutions happen together

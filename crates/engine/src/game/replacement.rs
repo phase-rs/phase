@@ -4574,18 +4574,24 @@ fn damage_execute_substitutes_event_type(state: &GameState, rid: ReplacementId) 
 fn damage_event_has_joined_sacrifice_action(state: &GameState, rid: ReplacementId) -> bool {
     stored_replacement_definition(state, rid).is_some_and(|repl| {
         is_damage_substitution(repl)
-            && repl.execute.as_deref().is_some_and(|execute| {
-                matches!(
-                    &*execute.effect,
-                    Effect::Sacrifice {
-                        count: SacrificeSelection::Count(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount,
-                        }),
-                        ..
-                    }
-                )
-            })
+            && repl
+                .execute
+                .as_deref()
+                .is_some_and(is_event_amount_sacrifice)
     })
+}
+
+/// CR 614.6 + CR 701.21a: the sacrifice count comes from the replaced event.
+pub(super) fn is_event_amount_sacrifice(definition: &AbilityDefinition) -> bool {
+    matches!(
+        definition.effect.as_ref(),
+        Effect::Sacrifice {
+            count: SacrificeSelection::Count(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
+            }),
+            ..
+        }
+    )
 }
 
 /// CR 614.1a + CR 614.6: the definition-level predicate behind
