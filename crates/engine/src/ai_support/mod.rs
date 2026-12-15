@@ -5385,7 +5385,7 @@ mod tests {
         assert!(!cheap_reject_candidate(&state, &empty));
     }
 
-    /// CR 107.1c: the shared `EffectZoneChoice` arm reads its `min_count` too
+    /// The shared `EffectZoneChoice` arm reads its `min_count` too (card text)
     /// ("sacrifice one or more creatures": the empty answer is below the floor).
     #[test]
     fn floored_effect_zone_choice_validity_honors_min_count() {

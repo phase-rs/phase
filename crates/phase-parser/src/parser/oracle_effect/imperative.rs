@@ -2489,7 +2489,7 @@ pub(super) fn parse_counted_discard<'a>(
                 up_to,
                 unless_filter,
                 filter,
-                // "up to N" is a cap with no floor (CR 701.9b).
+                // "up to N" caps the count with no floor (card text).
                 min_count: 0,
             },
             slot.where_x,

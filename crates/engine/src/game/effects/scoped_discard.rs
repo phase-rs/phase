@@ -71,7 +71,7 @@ enum ScopedDiscardStep {
         player: PlayerId,
         count: usize,
         up_to: bool,
-        /// CR 107.1c: the fewest cards the seat must choose when `up_to`.
+        /// The fewest cards the seat must choose when `up_to`: 0 for "any number" (CR 107.1c), 1 for "one or more" (card text).
         min_count: usize,
         cards: Vec<ObjectId>,
     },

@@ -2,8 +2,8 @@
 //! land cards. When you do, return up to that many target nonland permanent
 //! cards from your graveyard to your hand."
 //!
-//! CR 701.9b: "one or more" is a chosen discard of land cards with a
-//! floor of one; declining the "may" is the only way to discard zero. CR 603.12:
+//! CR 701.9b: the player chooses which land cards to discard; the floor of one
+//! comes from the card text ("one or more"); declining the "may" is the only way to discard zero. CR 603.12:
 //! the "When you do" is a reflexive trigger that exists only when lands were
 //! discarded. Ruling (2023-09-01): "You don't choose targets for Loamcrafter
 //! Faun's ability at the time it triggers. Rather, a second "reflexive" ability
