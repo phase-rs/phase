@@ -2154,12 +2154,11 @@ impl GameAction {
     /// capability grant authorizes the submitting connection — neither is such
     /// a choice, so controlling a player must not redirect either one.
     ///
-    /// Not `game::interaction::action_interaction_continuity`, which answers a
-    /// different question: this one decides whether an action may skip the seat
-    /// check, that one whether an action leaves an open interaction standing.
-    /// Every non-`Fresh` continuity implies this predicate (pinned by
-    /// `continuity_table_is_exhaustive_and_exact`), but not the reverse: `Debug`,
-    /// `SayGotcha` and `TouchObject` at Priority are submitter-scoped yet `Fresh`.
+    /// The non-`Fresh` entries in `game::interaction::kind_continuity` are
+    /// submitter-scoped (`continuity_table_is_exhaustive_and_exact`). At a
+    /// declaration, `SetAutoPass` can preserve the open interaction while
+    /// still requiring the normal seat check. `Debug`, `SayGotcha`, and
+    /// `TouchObject` at Priority are submitter-scoped with `Fresh` continuity.
     pub fn is_submitter_scoped(&self) -> bool {
         self.is_actor_scoped_preference()
             || matches!(

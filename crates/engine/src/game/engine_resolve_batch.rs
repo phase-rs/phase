@@ -580,7 +580,13 @@ pub fn resume_restored_stack_automation(
     let lifecycle = super::lifecycle::enter_action_frame();
     let entry = state.clone();
     let completed = (|| -> Result<RestoredStackAutomationResult, EngineError> {
-        Ok(match classify_restored_stack_automation(state) {
+        let check_reserve = |state: &GameState| {
+            state
+                .refuse_exhausted_rules_journal()
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))
+        };
+        check_reserve(state)?;
+        let result = match classify_restored_stack_automation(state) {
             RestoredStackAutomation::None => RestoredStackAutomationResult::Noop(
                 ActionResult::applied(Vec::new(), state.waiting_for.clone()),
             ),
@@ -596,7 +602,9 @@ pub fn resume_restored_stack_automation(
             RestoredStackAutomation::Repair => RestoredStackAutomationResult::ZeroResolutionRepair(
                 repair_restored_stack_automation(state),
             ),
-        })
+        };
+        check_reserve(state)?;
+        Ok(result)
     })();
     match completed {
         Ok(completed) => {
@@ -2099,6 +2107,41 @@ mod tests {
         assert_eq!(result.items_resolved, 2);
         assert_eq!(state.players[0].life_gained_this_turn, u32::MAX - 1);
         assert_delayed_installation_merged(parent, "fast-forward control");
+    }
+
+    #[test]
+    fn restored_resume_preserves_journal_reserve_and_discards_rejected_observations() {
+        let limit = u64::MAX - crate::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        for ordinal in [limit, u64::MAX] {
+            let mut state = ready_state(life_batch_entries());
+            let mut journal = serde_json::to_value(&state.resolved_rules_journal).unwrap();
+            journal["next_command_ordinal"] = ordinal.into();
+            state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+            assert_eq!(
+                state.refuse_exhausted_rules_journal().is_ok(),
+                ordinal == limit
+            );
+            assert_eq!(
+                classify_restored_stack_automation(&state),
+                RestoredStackAutomation::LegacyResolveAllReady
+            );
+            let entry = state.clone();
+            let parent = super::super::lifecycle::enter_action_frame();
+            let error = resume_restored_stack_automation(&mut state)
+                .expect_err("resume must leave enough journal capacity to restore again");
+            assert!(
+                error
+                    .to_string()
+                    .contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(state, entry);
+            assert_eq!(
+                state.resolved_rules_journal.next_command_ordinal().0,
+                ordinal
+            );
+            assert_no_delayed_installation(parent, "restored-resume journal exhaustion");
+        }
     }
 
     #[test]

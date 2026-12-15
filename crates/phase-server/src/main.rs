@@ -1081,8 +1081,9 @@ async fn restore_full_sessions(
 /// `SessionManager::restore_session` deliberately happens before the resume:
 /// it re-stamps process-owned hosting policy and revokes a persisted debug
 /// capability before the engine can make another transition. The session stays
-/// private behind the manager lock throughout. A changed non-terminal resume
-/// must win the database revision fence synchronously; an ended game uses the
+/// private behind the manager lock throughout. Contest settlement and stack
+/// automation changes must win the database revision fence synchronously
+/// before a non-terminal game becomes active. An ended game uses the
 /// same terminal transaction as a live Full game. Only an active result keeps
 /// the private insertion; failures leave the retained row for recovery and a
 /// terminal outcome leaves only its durable delivery artifact.
@@ -1098,7 +1099,8 @@ fn finish_restored_full_startup(
             "restored Full session game code does not match its persistence key".to_string(),
         );
     }
-    manager.restore_session(session);
+    let had_contest = session.contest_active();
+    manager.restore_session(session)?;
 
     let completion = (|| {
         // Restore-window access, two statements after `restore_session`: the
@@ -1126,7 +1128,7 @@ fn finish_restored_full_startup(
             return Ok(RestoredFullStartup::Terminal);
         }
 
-        if resumed.state_revision.is_some() {
+        if had_contest || resumed.state_revision.is_some() {
             let post_resume = session
                 .full_persist_snapshot()
                 .expect("restored Full session remains runtime-bound");
@@ -5458,6 +5460,67 @@ mod restored_full_startup_tests {
             &ComboTable::default(),
         )
         .expect("persisted test session restores")
+    }
+
+    #[test]
+    fn startup_restore_fences_contest_settlement_even_when_automation_is_idle() {
+        use engine::types::contest::{ContestConfig, ContestKind, ContestState};
+        use engine::types::identifiers::ObjectId;
+
+        let mut source_manager = SessionManager::new();
+        let (game_code, token) = source_manager.create_game(PlayerDeckPayload::default(), None);
+        let mut source = source_manager.try_session(&game_code).unwrap();
+        source.state.waiting_for = WaitingFor::PhysicalContest {
+            contest: Box::new(ContestState::new(
+                1,
+                ContestKind::Staring,
+                PlayerId(0),
+                PlayerId(1),
+                ContestConfig::default(),
+            )),
+            source_id: ObjectId(1),
+        };
+        let snapshot = snapshot_for(game_code.clone(), 1, &source);
+        let (_file, db) = test_db();
+        db.save_full_session(&snapshot).expect("seed contest");
+        let session = restore(&snapshot);
+        assert!(session.contest_active());
+        let mut manager = SessionManager::new();
+        assert_eq!(
+            finish_restored_full_startup(&mut manager, &db, &runtime_of(&snapshot), session)
+                .expect("settlement commits"),
+            RestoredFullStartup::Active
+        );
+        assert_eq!(manager.game_for_token(&token), Some(game_code.as_str()));
+        let settled = manager.try_session(&game_code).unwrap();
+        let revision = snapshot.mutation_revision + 1;
+        assert_eq!(settled.state_revision, revision);
+        assert!(matches!(
+            settled.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let rows = db.load_active_full_sessions().expect("read settled row");
+        assert_eq!(rows[0].mutation_revision, revision);
+        let reloaded = restore(&rows[0]);
+        assert_eq!(reloaded.state_revision, revision);
+        assert!(matches!(
+            reloaded.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+
+        db.save_full_session(&snapshot_for(game_code.clone(), 2, &source))
+            .expect("seed replacement generation");
+        let mut stale = SessionManager::new();
+        let error = finish_restored_full_startup(
+            &mut stale,
+            &db,
+            &runtime_of(&snapshot),
+            restore(&snapshot),
+        )
+        .expect_err("stale settlement cannot publish");
+        assert!(error.contains("superseded"), "{error}");
+        assert!(!stale.contains_game(&game_code));
+        assert_eq!(stale.game_for_token(&token), None);
     }
 
     #[test]
@@ -27677,7 +27740,9 @@ mod full_socket_authority_tests {
             activation_epoch: persisted.activation_epoch,
         });
         let mut restored_manager = SessionManager::new();
-        restored_manager.restore_session(restored);
+        restored_manager
+            .restore_session(restored)
+            .expect("install restored Full session");
         let state: SharedState = Arc::new(Mutex::new(restored_manager));
         let connections: SharedConnections = Arc::new(Mutex::new(HashMap::new()));
         let (tx, _rx) = crate::socket_mailbox::channel();

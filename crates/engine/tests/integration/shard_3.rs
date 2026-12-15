@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod empty_declaration_settlement;
 mod fizzle_resolution_outcome;
 pub mod support;
 
