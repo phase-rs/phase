@@ -427,7 +427,11 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
         rail.getByRole("button", { name: "Pass turn", exact: true }),
         rail.getByTestId("turn-status-line").filter({ visible: true }),
         rail.getByRole("button", { name: /^View full hand/ }),
-        ...(touch ? [rail.getByTestId("bar-mode-chip"), rail.getByTestId("bar-manual")] : []),
+        ...(touch ? [
+          rail.getByRole("button", { name: /^Priority control/ }),
+          rail.getByRole("button", { name: "Manual", exact: true }),
+          rail.getByRole("button", { name: /^Current phase/ }),
+        ] : []),
       ];
       // A hint that still works cannot stand in for a missing priority
       // button. Check the named controls and every other live trigger.
