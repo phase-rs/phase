@@ -946,6 +946,27 @@ test("the local commander stays at its edge across a resize when the hand gap cl
   }
 });
 
+test("a height-capped command row keeps horizontal clearance when a lift would clip the commander", async ({ page }) => {
+  await page.setViewportSize({ width: 1046, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
+  await expect(commander).toBeVisible();
+  await settledGeometry(page);
+  // Preserve space for the creature lane. The row can now shrink at its
+  // bottom, but cannot move its top when the fan needs more room.
+  const row = page.locator("[data-rail-yield]:has([data-seat-rows-scroller])");
+  await row.evaluate(el => {
+    const area = el.parentElement!;
+    const reserved = area.clientHeight - parseFloat(getComputedStyle(area).paddingTop) - 32 - el.clientHeight;
+    (el as HTMLElement).style.maxHeight = `calc(100% - ${reserved}px)`;
+    (el as HTMLElement).style.height = "100%";
+  });
+  await expect.poll(() => row.evaluate(el => el.hasAttribute("data-rail-padded"))).toBe(true);
+  await commander.scrollIntoViewIfNeeded();
+  await expect(commander).toBeInViewport({ ratio: 0.99 });
+  expect((await settledGeometry(page)).railOverlaps).toEqual([]);
+});
+
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   // The resting fan lifts this row above the default rail. Enlarge the
