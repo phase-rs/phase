@@ -132,6 +132,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const reach = Math.min(fromLeft, fromRight);
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
         row.style[side] = padding;
+        row.toggleAttribute("data-rail-left", !!padding && side === "paddingLeft");
         if (padding) row.dataset.railPadded = question;
         else delete row.dataset.railPadded;
         // Whatever changed may have left room for the support cards' own width again.
@@ -225,6 +226,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
+        delete row.dataset.railLeft;
         delete row.dataset.railCrowded;
       }
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");

@@ -258,7 +258,11 @@ export function BattlefieldRow({
       if (widest >= TIGHT_GAP_PX && breaks(linesOf(tapped, widest)) === breaks(upright)) gap = widest === rowGap ? null : widest;
     }
     setTapGapPx(gap);
-    setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
+    const lineWidth = slots * slot + gaps + extraPx + fanPx;
+    // fit-content alone drops the outside tilt margins when support loses
+    // its half of a rail-padded row. Keep the original pitch if it fits.
+    if (rowType === "support") row.style.setProperty("--support-line-width", `${Math.ceil(lineWidth)}px`);
+    setLineHasRoom(wrappedRoom || lineWidth <= available);
   });
 
   const tapAngleNow = permanentTapAngle(isCompactHeight, tapRotation);
