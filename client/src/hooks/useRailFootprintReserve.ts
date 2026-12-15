@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
+import { scrollportRect } from "../utils/visibleRect.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
@@ -38,11 +39,17 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   const { transform } = getComputedStyle(rail);
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   const docked = e === 0 && f === 0;
+  const dock = rail.closest("[data-action-dock]");
+  const clip = dock && getComputedStyle(dock).overflowY === "auto" ? scrollportRect(dock) : null;
   return Array.from(rail.querySelectorAll(RAIL_PARTS)).flatMap((part) => {
     const rect = part.getBoundingClientRect();
     // A first-run hint is transient: the board does not make room for it.
     if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];
-    const footprint = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    const footprint = clip ? {
+      left: Math.max(rect.left, clip.left), right: Math.min(rect.right, clip.right),
+      top: Math.max(rect.top, clip.top), bottom: Math.min(rect.bottom, clip.bottom),
+    } : { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    if (footprint.left >= footprint.right || footprint.top >= footprint.bottom) return [];
     const centre = (footprint.left + footprint.right) / 2;
     const onBoard = docked
       ? centre > area.left + area.width / 2 && footprint.left > area.left
