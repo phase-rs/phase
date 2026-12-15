@@ -65,7 +65,7 @@ export function UnActionsMenu() {
       <AnimatePresence>
         {open && (
           <motion.div
-            className="w-56 rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
+            className="w-56 [body:has([data-peek-tab])_&]:ml-[env(safe-area-inset-left,0px)] rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
             initial={{ opacity: 0, y: 12, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.95 }}

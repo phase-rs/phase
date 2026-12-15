@@ -1330,16 +1330,17 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
   for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
-    test("the tab stands clear of the log's controls, and a touch on Timeline selects it", async ({ page }) => {
+    test("the tab stands on the log's view row past its buttons, and a touch on Timeline selects it", async ({ page }) => {
       const panics = await load(page, scene);
       await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
       await page.getByLabel(PEEK).tap();
       const log = await openLog(page);
       const tab = await probe(page, RESTORE);
-      const top = (await log.boundingBox())!.y;
-      expect(tab.drawn.bottom + 4, "its whole touch area ends above the log").toBeLessThanOrEqual(top + 0.5);
-      const menu = (await page.getByRole("button", { name: "Game menu", exact: true }).boundingBox())!;
-      expect(tab.area.left, "and starts past the Game Menu button").toBeGreaterThanOrEqual(menu.x + menu.width);
+      const views = (await log.getByRole("group").first().boundingBox())!;
+      expect(tab.drawn.top - 4, "its whole touch area is on the log's view row").toBeGreaterThanOrEqual(views.y);
+      expect(tab.drawn.bottom + 4, "from top to bottom").toBeLessThanOrEqual(views.y + views.height + 0.5);
+      const last = (await log.getByRole("button", { name: "Diagnostics", exact: true }).boundingBox())!;
+      expect(tab.area.left, "past the view buttons").toBeGreaterThanOrEqual(last.x + last.width);
       expect(tab.reach.w, "the restore tab keeps 44px of width").toBeGreaterThanOrEqual(43);
       expect(tab.tall, "and of height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
@@ -1399,3 +1400,21 @@ for (const { width, height, rootFont } of [{ width: 320, height: 700, rootFont: 
     });
   }
 }
+
+test.describe("coarse 812x375 Un-actions menu beside a display cutout", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+  test("the menu starts inside the left safe area while a dialog is moved aside", async ({ page, context }) => {
+    await load(page, gotcha);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 44, right: 44, bottom: 21 } });
+    await page.getByLabel(PEEK).tap();
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+    await page.waitForTimeout(700);
+    await launcherOf(page).tap();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await page.waitForTimeout(500);
+    expect((await menu.boundingBox())!.x, "the menu clears the cutout").toBeGreaterThanOrEqual(44);
+  });
+});
