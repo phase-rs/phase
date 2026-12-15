@@ -205,9 +205,10 @@ async function load(page: Page, scene: Scene): Promise<string[]> {
   const size = page.viewportSize()!;
   if (size.height < 300) await page.setViewportSize({ width: size.width, height: 600 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  const portuguese = scene.preferences?.language === "pt";
+  await page.getByRole("button", { name: portuguese ? "Carregar Estado do Jogo" : "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(scene.save);
-  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await page.getByRole("button", { name: portuguese ? "Carregar" : "Load", exact: true }).click();
   if (size.height < 300) await page.setViewportSize(size);
   await scene.open(page);
   // Let the entrance settle so the box measured is the resting one.
@@ -1372,6 +1373,30 @@ for (const side of [0, 44]) {
     });
   });
 }
+
+test.describe("square Restore beside translated log buttons", () => {
+  test.use({ viewport: { width: 320, height: 700 }, hasTouch: true });
+  test("Portuguese view labels fit beside a 44px cutout", async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: 44 } });
+    const panics = await load(page, { ...discard(2), preferences: { language: "pt" } });
+    await page.getByLabel("Mover o diálogo para fora do caminho").tap();
+    await page.getByRole("button", { name: "Menu do jogo", exact: true }).tap();
+    await page.getByRole("button", { name: "Abrir o registro do jogo", exact: true }).tap();
+    const log = page.getByRole("region", { name: "Painel de registro do jogo" });
+    await expect(log).toBeVisible();
+    const tab = await probe(page, "Restaurar diálogo");
+    expect(tab.area.right).toBeLessThanOrEqual(276);
+    for (const name of ["Detalhes", "Diagnóstico", "Linha do tempo"]) {
+      const view = log.getByRole("button", { name, exact: true });
+      expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth), name).toBe(true);
+      await view.tap();
+      await expect(view).toHaveAttribute("aria-pressed", "true");
+    }
+    await page.getByLabel("Restaurar diálogo").tap();
+    expect(panics).toEqual([]);
+  });
+});
 
 // A narrow screen draws the square restore tab, and the open log takes its bottom half.
 for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }, { width: 320, height: 700, rootFont: 32 }, { width: 320, height: 700, rootFont: 40 }]) {
