@@ -4069,7 +4069,7 @@ pub(crate) mod tests {
     fn with_scoped_search_flag(state: &GameState) -> GameState {
         let mut scoped = state.clone();
         let tutor = object_named(state, "Demonic Tutor");
-        scoped.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
+        scoped.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
@@ -4087,7 +4087,7 @@ pub(crate) mod tests {
                 current_player: None,
             },
             after_scope: None,
-        }));
+        });
         scoped
     }
 

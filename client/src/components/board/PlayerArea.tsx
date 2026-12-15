@@ -32,6 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
+import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -454,6 +455,8 @@ export function PlayerArea({
     }).join(",") ?? "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
+  // The action rail docks over the viewer's board: its rows lay out beside it.
+  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
 
   if (!gameState) return null;
 
@@ -628,7 +631,7 @@ export function PlayerArea({
     // Command zone (CR 408) — `shrink-0` so it claims only its content width.
     // CommandDock renders null when empty, collapsing the cell to nothing.
     command: {
-      className: "z-10 flex shrink-0 items-center self-center pr-2",
+      className: "z-10 flex shrink-0 items-center self-center pr-2 has-[[data-command-card-carried]]:z-40",
       debugLabel: "Command",
       labelKey: "zone.commandZone",
       editClass: "ring-2 ring-amber-400/70 bg-amber-400/10",
@@ -745,7 +748,7 @@ export function PlayerArea({
       // it stops short of half, so the phase row stays inside the left edge.
       // Opponent HUDs keep the board centre.
       style={mode === "full"
-        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))))" }
+        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))", marginTop: "var(--rail-drop, 0px)" }
         : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
@@ -835,18 +838,22 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>
-            <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+            {(partitioned?.other.length ?? 0) > 0 && (
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
+                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+              </div>
+            )}
           </>
         )}
       </div>

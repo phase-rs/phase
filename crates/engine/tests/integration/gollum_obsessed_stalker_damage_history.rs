@@ -333,6 +333,7 @@ fn t1_two_headed_giant_teammate_is_not_an_opponent() {
 
     let mut runner = board.build();
     attack(&mut runner, &[(stalker, P2)]);
+    assert!(turn_hit(runner.state(), stalker, P2, true));
     next_main(&mut runner, P2);
     runner.cast(treason).target_object(stalker).resolve();
     assert_eq!(runner.state().objects[&stalker].controller, P2);

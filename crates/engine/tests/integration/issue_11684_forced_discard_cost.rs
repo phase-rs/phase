@@ -760,7 +760,7 @@ fn turn_face_up(runner: &mut GameRunner, raiders: ObjectId) {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: raiders,
-            x: 0,
+            x: Some(0),
         })
         .expect("the Raiders can be turned face up");
 }

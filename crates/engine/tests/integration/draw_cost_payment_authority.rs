@@ -23,9 +23,9 @@ use engine::types::ability::{
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PendingCostMoveResume,
-    PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind, UnpaidCostRemainder,
-    UnpaidCostSuffix, WaitingFor,
+    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PaymentTransactionRoot,
+    PendingCostMoveResume, PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind,
+    UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -33,6 +33,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 /// Alms Collector, verbatim Oracle text: an instruction-level CR 121.2a
@@ -2583,12 +2584,14 @@ fn checked_restore_drops_an_unbindable_restriction_inside_a_checkpoint() {
     };
     let runner = recovered_dredge_checkpoint();
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     state
         .payment_transaction
         .as_mut()
@@ -2685,12 +2688,14 @@ fn checked_restore_reads_a_checkpoints_handles_against_its_own_arenas() {
             state.replacement_continuations.is_empty(),
             "reach guard: the enclosing game's arena is empty"
         );
-        let source = state
+        let transaction = state
             .payment_transaction
             .as_ref()
-            .expect("reach guard: the payment is staged")
-            .root
-            .source_id;
+            .expect("reach guard: the payment is staged");
+        let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+            panic!("reach guard: the staged payment is a resolution root");
+        };
+        let source = root.source_id;
         let nested = &mut state
             .payment_transaction
             .as_mut()
@@ -2737,12 +2742,14 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
     let runner = recovered_dredge_checkpoint();
     checked_round_trip(runner.state()).expect("reach guard: the checkpoint restores");
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     let checkpoint = state
         .payment_transaction
         .as_mut()
@@ -3155,6 +3162,54 @@ fn recovered_second_leg_checkpoint(second: AbilityCost) -> GameRunner {
         "leg 2's prompt is parked on the recovery checkpoint"
     );
     runner
+}
+
+/// CR 104.3a + CR 118.12: once a departure parks the payment on its recovery checkpoint, the
+/// committed journal holds each later answer once, two equal answers at two equal prompts included.
+#[test]
+fn a_recovered_payment_journals_each_answer_after_the_departure_once() {
+    let mut runner = recovered_second_leg_checkpoint(draw_cost(1));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "reach guard: leg 2's Dredge prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseReplacement { index: 1 },
+    )
+    .expect("declining leg 2's Dredge accepts the draw");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach guard: the payment commits"
+    );
+    let answers: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Answer { prompt, answer } => {
+                    Some((prompt.clone(), answer.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for (prompt, answer) in &answers {
+        assert!(matches!(
+            prompt,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        assert_eq!(*answer, GameAction::ChooseReplacement { index: 1 });
+    }
 }
 
 /// The live save with every object its checkpoint's prompt lists moved to

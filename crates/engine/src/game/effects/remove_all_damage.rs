@@ -3,6 +3,8 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
+use crate::types::identifiers::ObjectId;
+use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
 
 /// CR 120.6 + CR 120.3: "Remove all damage from [creature]" clears the marked
@@ -38,10 +40,12 @@ pub fn resolve(
     };
 
     for obj_id in targets {
-        if let Some(obj) = state.objects.get_mut(&obj_id) {
-            if obj.zone == Zone::Battlefield {
-                heal_marked_damage(obj);
-            }
+        if state
+            .objects
+            .get(&obj_id)
+            .is_some_and(|obj| obj.zone == Zone::Battlefield)
+        {
+            heal_marked_damage(state, obj_id);
         }
     }
 
@@ -55,12 +59,19 @@ pub fn resolve(
 }
 
 /// CR 120.6 + CR 120.3: Clear all marked damage (and the deathtouch flag) from a
-/// creature. Single authority shared by the standalone `RemoveAllDamage`
-/// resolver and the Wolverine `dealt_damage_applier` heal, mirroring the
-/// umbra-armor / regeneration inline heal.
-pub(crate) fn heal_marked_damage(obj: &mut crate::game::game_object::GameObject) {
-    obj.damage_marked = 0;
-    obj.dealt_deathtouch_damage = false;
+/// present creature. Single authority for every heal: `RemoveAllDamage`, the
+/// Wolverine `dealt_damage_applier` heal, regeneration, umbra armor, the SBA
+/// redirect-stayed scrubs and cleanup.
+pub(crate) fn heal_marked_damage(state: &mut GameState, object_id: ObjectId) {
+    crate::game::object_state::resolve_and_apply_marked_damage(state, object_id, 0)
+        .expect("a present creature accepts its heal");
+    crate::game::object_state::resolve_and_apply_object_edit(
+        state,
+        object_id,
+        ResolvedObjectStatus::DealtDeathtouchDamage,
+        false,
+    )
+    .expect("a present creature accepts its heal");
 }
 
 #[cfg(test)]
