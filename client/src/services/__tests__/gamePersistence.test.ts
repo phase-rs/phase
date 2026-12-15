@@ -18,13 +18,14 @@ import type * as GamePersistence from "../gamePersistence";
 vi.mock("idb-keyval", () => ({
   createStore: vi.fn(() => ({})),
   del: vi.fn().mockResolvedValue(undefined),
+  delMany: vi.fn().mockResolvedValue(undefined),
   get: vi.fn().mockResolvedValue(undefined),
   keys: vi.fn().mockResolvedValue([]),
   set: vi.fn().mockResolvedValue(undefined),
   setMany: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { del as idbDel, get as idbGet, keys as idbKeys, set as idbSet, setMany as idbSetMany } from "idb-keyval";
+import { del as idbDel, delMany as idbDelMany, get as idbGet, keys as idbKeys, set as idbSet, setMany as idbSetMany } from "idb-keyval";
 import {
   clearFullTerminalCleanupStrict,
   clearGame,
@@ -98,6 +99,7 @@ describe("game persistence", () => {
     vi.clearAllMocks();
     localStorage.clear();
     vi.mocked(idbDel).mockResolvedValue(undefined);
+    vi.mocked(idbDelMany).mockReset().mockResolvedValue(undefined);
     vi.mocked(idbGet).mockReset();
     vi.mocked(idbGet).mockResolvedValue(undefined);
     vi.mocked(idbKeys).mockReset();
@@ -342,71 +344,18 @@ describe("game persistence", () => {
     });
   });
 
-  it("deletes the three exact game records in order before clearing matching active metadata", async () => {
+  it("waits for the three game records to commit together before clearing active metadata", async () => {
     saveActiveGame({ id: "target", mode: "ai", difficulty: "Medium" });
-    const keys = [GAME_CHECKPOINTS_PREFIX + "target", "phase-p2p-host:target", GAME_KEY_PREFIX + "target"];
-    const records = new Map<string, unknown>(keys.map((key) => [key, fixtureState()]));
-    vi.mocked(idbGet).mockImplementation(async (key) => records.get(String(key)));
-    const releases: Array<() => void> = [];
-    let settled = false;
-    vi.mocked(idbDel).mockImplementation((key) => new Promise((resolve) => {
-      releases.push(() => { records.delete(String(key)); resolve(); });
-    }));
+    let finish!: () => void;
+    vi.mocked(idbDelMany).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     const pending = clearGameStrict("target");
-    void pending.then(() => { settled = true; });
-    for (let index = 0; index < keys.length; index += 1) {
-      expect(idbDel).toHaveBeenCalledTimes(index + 1);
-      expect(idbDel).toHaveBeenNthCalledWith(index + 1, keys[index], expect.anything());
-      expect(localStorage.getItem(ACTIVE_GAME_KEY)).not.toBeNull();
-      expect(records.has(keys[2])).toBe(true);
-      expect(settled).toBe(false);
-      releases[index]();
-      await Promise.resolve();
-    }
+    expect(idbDelMany).toHaveBeenCalledExactlyOnceWith([
+      GAME_CHECKPOINTS_PREFIX + "target", "phase-p2p-host:target", GAME_KEY_PREFIX + "target",
+    ], expect.anything());
+    expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("target");
+    finish();
     await pending;
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
-    expect(keys.every((key) => !records.has(key))).toBe(true);
-    const calls = vi.mocked(idbDel).mock.calls;
-    expect(calls[0][1]).toBe(calls[1][1]);
-    expect(calls[1][1]).toBe(calls[2][1]);
-    expect(calls.map(([key]) => key)).toEqual(keys);
-  });
-
-  it.each([0, 1, 2])("retains the game sentinel after delete index %i rejects, then retries safely", async (failedIndex) => {
-    saveActiveGame({ id: "target", mode: "ai", difficulty: "Medium" });
-    const keys = [GAME_CHECKPOINTS_PREFIX + "target", "phase-p2p-host:target", GAME_KEY_PREFIX + "target"];
-    const otherKeys = keys.map((key) => key.replace("target", "other"));
-    const snapshot = fixtureState();
-    const records = new Map<string, unknown>([
-      [keys[0], [snapshot]], [keys[1], { roomCode: "ABCDE" }], [keys[2], snapshot],
-      [otherKeys[0], [snapshot]], [otherKeys[1], { roomCode: "OTHER" }], [otherKeys[2], snapshot],
-    ]);
-    vi.mocked(idbGet).mockImplementation(async (key) => records.get(String(key)));
-    const original = new Error(`delete ${failedIndex} failed`);
-    let rejectAt: number | null = failedIndex;
-    vi.mocked(idbDel).mockImplementation(async (key) => {
-      const index = vi.mocked(idbDel).mock.calls.length - 1;
-      if (index === rejectAt) throw original; // rejected IDB transaction did not commit
-      records.delete(String(key));
-    });
-    await expect(clearGameStrict("target")).rejects.toBe(original);
-    expect(vi.mocked(idbDel).mock.calls.map(([key]) => key)).toEqual(keys.slice(0, failedIndex + 1));
-    const calls = vi.mocked(idbDel).mock.calls;
-    expect(calls.every(([, store]) => store === calls[0][1])).toBe(true);
-    expect(records.has(keys[2])).toBe(true);
-    expect(records.has(keys[0])).toBe(failedIndex === 0);
-    expect(records.has(keys[1])).toBe(failedIndex < 2);
-    expect(localStorage.getItem(ACTIVE_GAME_KEY)).not.toBeNull();
-    await expect(loadGameStrict("target")).resolves.toEqual(snapshot);
-    expect(idbGet).toHaveBeenLastCalledWith(keys[2], calls[0][1]);
-    rejectAt = null;
-    vi.mocked(idbDel).mockClear();
-    await clearGameStrict("target");
-    expect(vi.mocked(idbDel).mock.calls.map(([key]) => key)).toEqual(keys);
-    expect(keys.every((key) => !records.has(key))).toBe(true);
-    expect(otherKeys.every((key) => records.has(key))).toBe(true);
-    expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
-    await expect(loadGameStrict("target")).resolves.toBeNull();
   });
 
   it("propagates a strict read error and distinguishes missing from migrated state", async () => {
@@ -438,10 +387,10 @@ describe("game persistence", () => {
     await clearGameStrict("target");
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("other");
     saveActiveGame({ id: "target", mode: "ai", difficulty: "Medium" });
-    vi.mocked(idbDel).mockRejectedValueOnce(new Error("IDB deletion failed"));
+    vi.mocked(idbDelMany).mockRejectedValueOnce(new Error("IDB deletion failed"));
     await expect(clearGame("target")).resolves.toBeUndefined();
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("target");
-    expect(idbDel).toHaveBeenCalledTimes(4); // No retry after admission.
+    expect(idbDelMany).toHaveBeenCalledTimes(2); // No retry after admission.
     await clearGame("target");
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
     vi.mocked(idbGet).mockRejectedValueOnce(new Error("IDB read failed"));
@@ -459,7 +408,7 @@ describe("game persistence", () => {
       vi.mocked(idbGet).mockImplementation(async (key) => key === GAME_KEY_PREFIX + "target" ? state : undefined);
       await clearGame("target");
       expect(request).toHaveBeenCalledTimes(2);
-      expect(idbDel).not.toHaveBeenCalled();
+      expect(idbDelMany).not.toHaveBeenCalled();
       expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("target");
       expect(await loadGameStrict("target")).toEqual(state);
     } finally {
@@ -676,6 +625,9 @@ describe("game persistence", () => {
     });
     saveActiveGame({ id: owner.gameId, mode: "p2p-host", difficulty: "" });
 
+    vi.mocked(idbDelMany).mockImplementation(async (keys) => {
+      for (const key of keys) records.delete(String(key));
+    });
     await saveFullTerminalCleanupStrict(owner);
     await clearGameStrict(owner.gameId);
     expect(records.has(cleanupKey)).toBe(true);
@@ -733,7 +685,7 @@ describe("game persistence", () => {
     it.each(clears)("%s keeps a pointer saved for another game while it awaits IndexedDB", async (_name, clear) => {
       saveActiveGame(pointer);
       let release!: () => void;
-      vi.mocked(idbDel).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
+      vi.mocked(idbDelMany).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
       const pending = clear("native-game");
       const replacement = { id: "rematch-game", mode: "ai" as const, difficulty: "Medium" };
       saveActiveGame(replacement);
@@ -745,7 +697,7 @@ describe("game persistence", () => {
     it.each(clears)("%s keeps a same-ID replacement pointer saved while it awaits IndexedDB", async (_name, clear) => {
       saveActiveGame(pointer);
       let release!: () => void;
-      vi.mocked(idbDel).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
+      vi.mocked(idbDelMany).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
       const pending = clear("native-game");
       const replacement = {
         id: "native-game",
@@ -761,7 +713,7 @@ describe("game persistence", () => {
 
     it.each(clears)("%s keeps a same-ID pointer first written while it awaits IndexedDB", async (_name, clear) => {
       let release!: () => void;
-      vi.mocked(idbDel).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
+      vi.mocked(idbDelMany).mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve(); }));
       const pending = clear("native-game");
       const fresh = { id: "native-game", mode: "ai" as const, difficulty: "Medium" };
       saveActiveGame(fresh);
@@ -771,13 +723,13 @@ describe("game persistence", () => {
     });
 
     it.each(clears)("%s preserves IndexedDB cleanup and resolves when pointer storage is denied", async (_name, clear) => {
-      vi.mocked(idbDel).mockClear();
+      vi.mocked(idbDelMany).mockClear();
       const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
         throw new DOMException("Access denied", "SecurityError");
       });
       try {
         await expect(clear("native-game")).resolves.toBeUndefined();
-        expect(idbDel).toHaveBeenCalled();
+        expect(idbDelMany).toHaveBeenCalled();
       } finally {
         getItemSpy.mockRestore();
       }
