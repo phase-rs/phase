@@ -61,6 +61,13 @@ interface DialogShellProps {
 // dialog would otherwise rest under it.
 const OVERLAY_CLASS = [
   "fixed inset-0 z-50 flex py-2 lg:py-6",
+  "pl-[max(env(safe-area-inset-left),0.5rem)] pr-[max(env(safe-area-inset-right),0.5rem)]",
+  "lg:pl-[max(env(safe-area-inset-left),1rem)] lg:pr-[max(env(safe-area-inset-right),1rem)]",
+].join(" ");
+
+// Only a side tab needs a gutter beyond the cutout for its overhang.
+const SIDE_PEEK_OVERLAY_CLASS = [
+  "fixed inset-0 z-50 flex py-2 lg:py-6",
   "pl-[calc(env(safe-area-inset-left,0px)_+_0.5rem)] pr-[calc(env(safe-area-inset-right,0px)_+_0.5rem)]",
   "lg:pl-[calc(env(safe-area-inset-left,0px)_+_1rem)] lg:pr-[calc(env(safe-area-inset-right,0px)_+_1rem)]",
 ].join(" ");
@@ -205,7 +212,7 @@ export function DialogShell({
     <AnimatePresence>
       <motion.div
         ref={constraintsRef}
-        className={OVERLAY_CLASS}
+        className={peek && !isNarrow ? SIDE_PEEK_OVERLAY_CLASS : OVERLAY_CLASS}
         data-card-preview-dock="side"
         initial={entranceDuration > 0 ? { opacity: 0 } : false}
         animate={{ opacity: 1, transition: { duration: entranceDuration } }}

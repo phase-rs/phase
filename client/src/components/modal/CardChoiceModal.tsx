@@ -2898,7 +2898,7 @@ function DiscardModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   const isCompactHeight = useIsCompactHeight();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
   const hasUnlessOption = data.unless_filter != null;

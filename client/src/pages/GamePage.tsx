@@ -3110,7 +3110,7 @@ function MulliganDecisionPrompt({
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   // Key the completion to the dealt hand, so redraws lock immediately even
   // when this prompt stays mounted (free reveals and Serum Powder included).
   // Buttons show once the last card lands, or at once for an empty hand.
@@ -3429,7 +3429,7 @@ function MulliganBottomCardsPrompt({
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   // Cards whose deal animation has finished, by id. Tracking ids rather than
   // the last display index keeps the lock order-independent: a card dragged to
   // the end mid-deal cannot strand it. A card stays landed while it stays in
