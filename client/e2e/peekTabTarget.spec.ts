@@ -1387,12 +1387,17 @@ test.describe("square Restore beside translated log buttons", () => {
     await expect(log).toBeVisible();
     const tab = await probe(page, "Restaurar diálogo");
     expect(tab.area.right).toBeLessThanOrEqual(276);
+    const close = log.getByRole("button", { name: "Fechar o registro do jogo" });
+    const box = (await close.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(276);
     for (const name of ["Detalhes", "Diagnóstico", "Linha do tempo"]) {
       const view = log.getByRole("button", { name, exact: true });
       expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth), name).toBe(true);
       await view.tap();
       await expect(view).toHaveAttribute("aria-pressed", "true");
     }
+    await close.tap();
+    await expect(log).toHaveCount(0);
     await page.getByLabel("Restaurar diálogo").tap();
     expect(panics).toEqual([]);
   });
