@@ -1387,6 +1387,12 @@ pub struct TriggerSourceContext {
     pub additional_cost_payment_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
+    /// CR 702.174a + CR 400.7d + CR 113.7a: the opponent chosen for the gift
+    /// as the spell was cast, latched with the other cast-payment stamps so a
+    /// permanent's gift trigger still gives the gift after its source leaves.
+    /// The live field is cleared at the battlefield-exit boundary (CR 400.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_recipient: Option<PlayerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
     /// CR 201.5a: the granter stamped on the trigger definition this context was handed with.
@@ -1470,6 +1476,7 @@ impl PartialEq for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope,
@@ -1518,6 +1525,7 @@ impl PartialEq for TriggerSourceContext {
             && kickers_paid == &other.kickers_paid
             && additional_cost_payment_count == &other.additional_cost_payment_count
             && additional_cost_payments == &other.additional_cost_payments
+            && gift_recipient == &other.gift_recipient
             && cast_cost_paid_object == &other.cast_cost_paid_object
             && granting_object == &other.granting_object
             && (crate::types::mana::rendering_strict()
@@ -1573,6 +1581,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
@@ -1649,8 +1658,11 @@ impl std::fmt::Debug for TriggerSourceContext {
                 "additional_cost_payment_count",
                 additional_cost_payment_count,
             )
-            .field("additional_cost_payments", additional_cost_payments)
-            .field("cast_cost_paid_object", cast_cost_paid_object);
+            .field("additional_cost_payments", additional_cost_payments);
+        if gift_recipient.is_some() {
+            debug.field("gift_recipient", gift_recipient);
+        }
+        debug.field("cast_cost_paid_object", cast_cost_paid_object);
         if granting_object.is_some() {
             debug.field("granting_object", granting_object);
         }
@@ -51078,6 +51090,7 @@ impl GameState {
                 kickers_paid: _,
                 additional_cost_payment_count: _,
                 additional_cost_payments: _,
+                gift_recipient: _,
                 cast_cost_paid_object,
                 granting_object,
                 subject_scope: _,
