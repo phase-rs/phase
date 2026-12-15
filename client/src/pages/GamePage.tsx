@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
 import { AnimatePresence, motion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
@@ -314,6 +314,7 @@ export function GamePage() {
   const { id: gameId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const location = useLocation();
+  const navigationType = useNavigationType();
   // `useBroker` is threaded through React Router's location state from
   // `MultiplayerPage` — intentionally not a URL param, so a hard refresh
   // re-evaluates broker reachability instead of pinning the "no lobby"
@@ -324,7 +325,7 @@ export function GamePage() {
   // Full-mode server would attempt `openBrokerClient` and surface an
   // "Expected LobbyOnly server, got Full" error to the user.
   const locationState = location.state as
-    | { useBroker?: boolean; formatConfig?: FormatConfig }
+    | { useBroker?: boolean; formatConfig?: FormatConfig; freshAiGameId?: string }
     | null;
   const cachedServerMode = useMultiplayerStore((s) => s.serverInfo?.mode);
   const useBroker = locationState?.useBroker ?? (cachedServerMode === "LobbyOnly");
@@ -921,6 +922,7 @@ export function GamePage() {
       serverUrl={serverParam}
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
+      freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={

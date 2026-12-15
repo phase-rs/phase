@@ -854,6 +854,8 @@ export interface GameProviderProps {
   serverUrl?: string;
   /** The saved-deck name the host picked as a `HostPile` format's pile; absent = the default pile. */
   pile?: string;
+  /** Only the Start Match push that allocated this ID, never reload or Back. */
+  freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
   onWsEvent?: (event: WsAdapterEvent) => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
@@ -886,6 +888,7 @@ export function GameProvider({
   serverUrl: originUrl,
   pile,
   launchDeck,
+  freshAiLaunch = false,
   onWsEvent,
   onP2PEvent,
   onReady,
@@ -2324,7 +2327,7 @@ export function GameProvider({
         // A storage refusal is not a native startup failure. Retry one strict
         // probe before deciding that this ID has no local checkpoint. Reuse
         // the verified save so a second lookup cannot turn a resume into init.
-        if (!nativeResume) {
+        if (!nativeResume && (!freshAiLaunch || activePointer?.id === gameId)) {
           let saved: PersistedGameState | null;
           try {
             saved = await loadGameStrict(gameId);
@@ -2635,7 +2638,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would
