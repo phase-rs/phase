@@ -1528,13 +1528,11 @@ function GamePageContent({
   }, []);
 
   // Auto-open graveyard/exile viewer when the engine is waiting for an object
-  // choice in that zone (e.g. SelectObjects for Reanimate / Regrowth).
+  // choice in that zone (e.g. SelectObjects for Reanimate / Regrowth), and
+  // close it once that pile stops offering one.
+  const choicePilesRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!objects) {
-      return;
-    }
-    const wf = engineWaitingFor;
-    if (!canActForWaitingState) {
       return;
     }
 
@@ -1542,7 +1540,10 @@ function GamePageContent({
     // graveyard when the effect can target either player's graveyard (e.g. Soul-Guide Lantern).
     const groups = new Set<string>();
     let firstHit: { zone: "graveyard" | "exile"; playerId: number } | null = null;
-    for (const objectId of getWaitingForObjectChoiceIds(wf)) {
+    const choiceIds = canActForWaitingState
+      ? getWaitingForObjectChoiceIds(engineWaitingFor)
+      : [];
+    for (const objectId of choiceIds) {
       const obj = objects[objectId];
       if (!obj) continue;
       const pile = getZoneViewerPile(gameState, obj);
@@ -1550,6 +1551,17 @@ function GamePageContent({
       groups.add(`${pile.zone}:${pile.playerId}`);
       if (!firstHit) firstHit = pile;
     }
+    const previousGroups = choicePilesRef.current;
+    choicePilesRef.current = groups;
+    // The viewer paints above every prompt, so leaving it up after its choice is
+    // answered hides the next step (e.g. the sacrifice cost that follows
+    // Slimefoot and Squee's graveyard target). A pile that never offered a
+    // choice is one the player is just browsing, so it stays open.
+    setViewingZone((current) => {
+      if (!current) return current;
+      const key = `${current.zone}:${current.playerId}`;
+      return previousGroups.has(key) && !groups.has(key) ? null : current;
+    });
     // Only auto-open when there's a single zone+owner to open. Otherwise the
     // zone control glow prompts the user to pick.
     if (groups.size === 1 && firstHit) {

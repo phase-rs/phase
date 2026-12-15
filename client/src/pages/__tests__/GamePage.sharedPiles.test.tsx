@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -16,6 +16,7 @@ import {
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
   buildTargetSelectionWaitingFor,
+  payCostWaitingForFactory,
 } from "../../test/factories/gameStateFactory.ts";
 import { GamePage } from "../GamePage.tsx";
 
@@ -170,6 +171,40 @@ function bothGraveyardsPrompt() {
   });
 }
 
+function ownGraveyardPrompt(currentSlot = 0) {
+  return buildTargetSelectionWaitingFor({
+    data: {
+      player: 0,
+      pending_cast: buildPendingCast(),
+      target_slots: [
+        buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] }),
+        buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] }),
+      ],
+      selection: buildTargetSelectionProgress({
+        current_slot: currentSlot,
+        current_legal_targets: [{ Object: 101 }],
+      }),
+    },
+  });
+}
+
+function sacrificeCostPrompt() {
+  return payCostWaitingForFactory.build({
+    data: { player: 0, kind: { type: "Sacrifice" }, choices: [401], count: 1, min_count: 1 },
+  });
+}
+
+/** The state after the graveyard target is chosen: a Saproling waits to be sacrificed. */
+function sacrificeCostState(): GameState {
+  const state = pileState({ shared: false, waitingFor: sacrificeCostPrompt() });
+  const saproling = buildGameObject({ id: 401, owner: 0, zone: "Battlefield", name: "Saproling" });
+  return {
+    ...state,
+    objects: { ...state.objects, ...buildObjectMap(saproling) },
+    battlefield: [401],
+  };
+}
+
 describe("GamePage shared piles", () => {
   afterEach(() => {
     cleanup();
@@ -213,5 +248,42 @@ describe("GamePage shared piles", () => {
     expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument();
     // Reach-guard: the prompt itself rendered.
     expect(screen.getByText("Choose a target")).toBeInTheDocument();
+  });
+
+  it("closes the graveyard viewer when its target is chosen and a sacrifice cost follows", async () => {
+    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt() }), 0);
+    render(gamePageTree());
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    seed(sacrificeCostState(), 0);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("Sacrifice 1 permanent")).toBeInTheDocument();
+  });
+
+  it("keeps the graveyard viewer open while the next target is in the same graveyard", async () => {
+    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt(0) }), 0);
+    render(gamePageTree());
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt(1) }), 0);
+
+    expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+  });
+
+  it("leaves a graveyard the player is browsing open when an unrelated prompt arrives", async () => {
+    seed(pileState({ shared: false }), 0);
+    render(gamePageTree());
+    const pile = document.querySelector('[data-graveyard-pile="0"]')!;
+    fireEvent.click(pile.closest("button") ?? pile.querySelector("button") ?? pile);
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    seed(sacrificeCostState(), 0);
+
+    // Reach-guard: the unrelated prompt itself rendered.
+    expect(screen.getByText("Sacrifice 1 permanent")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
   });
 });
