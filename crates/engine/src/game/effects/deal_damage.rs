@@ -3753,9 +3753,22 @@ pub(in crate::game) fn damage_rider_prompt(
     ))
 }
 
+/// CR 400.7 + CR 614.6 + CR 800.4a: the host may have left with its owner.
+/// Its departure proves identity only. The held rider still supplies the action.
+fn damage_rider_host_matches(state: &GameState, entry: &PendingDamageRiderChoice) -> bool {
+    state
+        .objects
+        .get(&entry.host.object_id)
+        .is_some_and(|host| {
+            host.zone == Zone::Battlefield && host.incarnation == entry.host.incarnation
+        })
+        || crate::types::game_state::exact_battlefield_departure_row(state, entry.host).is_some_and(
+            |row| row.departure.left_game() || !crate::game::players::is_alive(state, entry.player),
+        )
+}
+
 /// CR 614.6 + CR 800.4a: validate the applied substitution, including the
-/// original slots (which can have gaps after departures). A host that left
-/// with its owner cannot cancel or reassign the affected player's action.
+/// original slots (which can have gaps after departures).
 pub(in crate::game) fn damage_rider_choices_bind(
     state: &GameState,
     chain: &ResolvedAbility,
@@ -3781,12 +3794,10 @@ pub(in crate::game) fn damage_rider_choices_bind(
                 && rider
                     .host_incarnation
                     .is_none_or(|id| id == entry.host.incarnation)
-                && state.objects.get(&entry.source).is_none_or(|host| {
-                    !crate::game::players::is_alive(state, host.owner)
-                        || (host.zone == Zone::Battlefield
-                            && host.incarnation == entry.host.incarnation)
+                && damage_rider_host_matches(state, entry)
+                && damage_rider_template(rider).is_some_and(|(_, amount)| {
+                    entry.selected.is_some() || (!entry.up_to && entry.count == amount as usize)
                 })
-                && damage_rider_template(rider).is_some()
         })
 }
 
