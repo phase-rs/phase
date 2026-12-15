@@ -7,7 +7,9 @@
 //! so. CR 701.9c: "If a card is discarded, but an effect causes it to be put
 //! into a hidden zone instead of into its owner's graveyard without being
 //! revealed, all values of that card's characteristics are considered to be
-//! undefined." The card was still discarded (CR 701.9a).
+//! undefined." The card was still discarded: Library of Leng's replacement
+//! changes only its destination, and CR 701.9c calls such a card discarded.
+//! CR 701.9a names only the default destination (the graveyard).
 //!
 //! A reader that relies on the instruction's own noun ("that many" after
 //! "discard any number of land cards", "When you do" after "discard a nonland
@@ -263,8 +265,9 @@ fn nantuko_cultivator_counts_the_discarded_land() {
 
 // --- Miasma Demon: an unfiltered discard keeps membership ------------------
 
-/// CR 701.9a: "discard any number of cards" names no characteristic, so a card
-/// put on the library unrevealed still counts: "up to that many" is one.
+/// CR 701.9c: "discard any number of cards" names no characteristic, so a card
+/// Library of Leng puts on the library unrevealed (still discarded, per its
+/// "discard it, but ... instead") still counts: "up to that many" is one.
 #[test]
 fn miasma_demon_unfiltered_discard_counts_the_unrevealed_card() {
     let db = shared_card_db().expect("generated card data");
@@ -337,9 +340,10 @@ fn serum_core(
     (runner, chimera, hand, kami)
 }
 
-/// CR 701.9a + CR 701.9c: "When you discard a card this way" names no
-/// characteristic, so the card put on the library unrevealed was still
-/// discarded this way: 3 damage. `prompted` picks the prompt path (two nonland
+/// CR 701.9c: "When you discard a card this way" names no characteristic, and
+/// the card Library of Leng puts on the library unrevealed was still discarded
+/// this way (its replacement changes only the destination): 3 damage.
+/// `prompted` picks the prompt path (two nonland
 /// cards in hand) or the forced path (exactly one).
 fn serum_core_leng(prompted: bool, leng: bool) {
     let hand: &[&str] = if prompted {

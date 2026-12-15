@@ -14774,9 +14774,9 @@ mod counter_removal_projection_tests {
         );
     }
 
-    /// CR 701.9b + CR 107.1c: an up-to `DiscardChoice` projects its floor as
-    /// the count minimum ("discard one or more" = 1); floor 0 keeps the
-    /// "any number" range.
+    /// An up-to `DiscardChoice` projects its floor as the count minimum
+    /// ("discard one or more" = 1, a minimum set by the card's own text);
+    /// floor 0 keeps the "any number" range (CR 107.1c).
     #[test]
     fn up_to_discard_choice_projects_its_floor() {
         let mut state = GameState::new_two_player(42);

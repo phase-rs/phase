@@ -304,8 +304,9 @@ fn loamcrafter_faun_parses_fully_and_the_fixture_matches_the_source_parse() {
     );
 }
 
-/// CR 701.9b + CR 107.1c + CR 603.12: accepting the "may" offers a land-only
-/// discard with floor one; the empty answer and a nonland card are refused.
+/// CR 701.9b + CR 603.12: accepting the "may" offers a land-only discard with
+/// floor one (the card's own "one or more"); the empty answer and a nonland
+/// card are refused.
 /// Discarding both lands raises the reflexive with two target slots whose legal
 /// targets are exactly the nonland permanent cards in the graveyard (not the
 /// just-discarded lands, not the land or instant card), and the two chosen

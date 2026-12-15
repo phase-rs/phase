@@ -28157,10 +28157,12 @@ pub enum WaitingFor {
         /// CR 701.9b: When true, the player may discard 0..=count cards ("discard up to N").
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
-        /// CR 701.9b + CR 107.1c: When `up_to`, the fewest cards the player
-        /// must choose (`min_count..=count`): 0 for "up to N" / "any number
-        /// of", 1 for "one or more". Latched when the prompt is raised; the
-        /// answer is validated against this field. Ignored when `!up_to`.
+        /// CR 701.9b: the discarding player chooses the cards. When `up_to`,
+        /// the fewest cards the player must choose (`min_count..=count`): 0
+        /// for "up to N" / "any number of" (CR 107.1c: "any number" includes
+        /// zero), 1 for "one or more" (a minimum set by the card's own text).
+        /// Latched when the prompt is raised; the answer is validated against
+        /// this field. Ignored when `!up_to`.
         #[serde(default, skip_serializing_if = "is_zero_usize")]
         min_count: usize,
         /// CR 608.2c: "discard N unless you discard a [type]" — when set,

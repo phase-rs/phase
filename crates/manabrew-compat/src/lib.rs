@@ -6927,8 +6927,9 @@ mod tests {
         );
     }
 
-    /// CR 701.9b + CR 107.1c: an up-to discard keeps its floor ("discard one or
-    /// more" = 1) as the prompt's minimum; floor 0 keeps the empty answer.
+    /// An up-to discard keeps its floor as the prompt's minimum: 1 for
+    /// "discard one or more" (a minimum set by the card's own text); floor 0
+    /// keeps the empty answer ("any number", CR 107.1c).
     #[test]
     fn an_up_to_discard_prompt_carries_its_floor() {
         for (min_count, expected_min) in [(1, 1), (0, 0)] {

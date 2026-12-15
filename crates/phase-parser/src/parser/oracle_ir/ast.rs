@@ -1633,8 +1633,9 @@ pub(crate) enum TargetedImperativeAst {
         /// (e.g., "discard a creature card" — Dokuchi Silencer). `None` means
         /// any card in the discarding player's hand is legal.
         filter: Option<TargetFilter>,
-        /// CR 701.9b + CR 107.1c: Fewest cards the player may choose for an
-        /// `up_to` discard: 0 for "any number of", 1 for "one or more".
+        /// Fewest cards the player may choose for an `up_to` discard: 0 for
+        /// "any number of" (CR 107.1c: "any number" includes zero), 1 for "one
+        /// or more" (a minimum set by the card's own text).
         min_count: usize,
     },
     /// CR 701.9a: Back-reference discard — "discard that card" / "discard those

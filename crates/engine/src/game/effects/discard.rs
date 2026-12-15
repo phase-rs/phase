@@ -335,8 +335,12 @@ fn owns_discard_instruction(
 /// when it names none ("a card", "cards").
 ///
 /// A noun that names no characteristic cannot be failed by a card whose
-/// characteristics are undefined (CR 701.9c), and CR 701.9a says such a card
-/// was still discarded, so every delivered card counts. That is the plain
+/// characteristics are undefined (CR 701.9c), so every delivered card counts.
+/// A redirected card is still discarded: Library of Leng's replacement ("you
+/// may put it on top of your library instead of into your graveyard") changes
+/// only where the discarded card goes, and CR 701.9c calls a card put into a
+/// hidden zone this way discarded. CR 701.9a names only the default
+/// destination that the replacement displaces. That is the plain
 /// `Typed(card)` and the empty `Typed[]` ("a third of the cards in their hand",
 /// Pox), together with an absent filter. A controller on such a noun names no
 /// characteristic either (CR 109.3: an object's controller isn't one).
@@ -749,8 +753,9 @@ pub fn resolve(
                 }
             };
         let num_cards = discard_count(state, ability, discard_player);
-        // CR 701.9b + CR 107.1c: the fewest cards a chosen "up to" discard
-        // requires ("discard one or more" = 1); 0 for every other discard.
+        // The fewest cards a chosen "up to" discard requires: 1 for "discard
+        // one or more" (a minimum set by the card's own text); 0 for every
+        // other discard, including "any number" (CR 107.1c).
         let floor = discard_floor(&ability.effect);
 
         // CR 701.9b: For "up to N" discards, present the full N to the player.
@@ -1157,11 +1162,13 @@ pub(crate) fn optional_discard_is_infeasible(state: &GameState, ability: &Resolv
     }
 }
 
-/// CR 701.9b + CR 107.1c: the fewest cards a chosen "up to" discard lets the
-/// player select: `Effect::Discard::min_count` (1 for "discard one or more"),
-/// read only for a chosen discard whose count is `UpTo`. Every other discard
-/// (exact counts, random discards, non-discard effects) has floor 0 here; its
-/// required count is [`discard_count`].
+/// The fewest cards a chosen "up to" discard lets the player select (CR 701.9b:
+/// the discarding player chooses the cards): `Effect::Discard::min_count`, 1
+/// for "discard one or more" (a minimum set by the card's own text) and 0 for
+/// "any number" (CR 107.1c: "any number" includes zero), read only for a chosen
+/// discard whose count is `UpTo`. Every other discard (exact counts, random
+/// discards, non-discard effects) has floor 0 here; its required count is
+/// [`discard_count`].
 pub(crate) fn discard_floor(effect: &Effect) -> usize {
     match effect {
         Effect::Discard {
@@ -2147,9 +2154,11 @@ mod characteristic_noun_tests {
         serde_json::from_str(json).expect("a discard filter as the parser emits it")
     }
 
-    /// CR 701.9c + CR 701.9a: a noun naming no characteristic ("a card",
-    /// "cards", Pox's "a third of the cards in their hand") latches nothing;
-    /// a noun naming one does.
+    /// CR 701.9c: a noun naming no characteristic ("a card", "cards", Pox's "a
+    /// third of the cards in their hand") latches nothing, because a card
+    /// Library of Leng redirects ("instead of into your graveyard") is still
+    /// discarded; a noun naming one does. CR 701.9a names only the default
+    /// destination that replacement displaces.
     #[test]
     fn characteristic_noun_latches_only_a_named_characteristic() {
         assert_eq!(characteristic_noun(None), None, "no filter");
@@ -3412,9 +3421,10 @@ mod tests {
         );
     }
 
-    /// CR 701.9b + CR 107.1c: the floored discard raises a land-only prompt that
-    /// carries its floor, and the answer handler rejects fewer cards than the
-    /// floor (state untouched) and a non-eligible card, then accepts one land.
+    /// The floored discard ("one or more", a minimum set by the card's own
+    /// text) raises a land-only prompt that carries its floor, and the answer
+    /// handler rejects fewer cards than the floor (state untouched) and a
+    /// non-eligible card, then accepts one land.
     #[test]
     fn floored_discard_prompt_carries_floor_and_rejects_short_answers() {
         let mut state = GameState::new_two_player(42);
@@ -3502,8 +3512,9 @@ mod tests {
         );
     }
 
-    /// CR 701.9b + CR 107.1c: a recovered `DiscardChoice` is answerable only
-    /// when its named cards can meet the floor the handler enforces.
+    /// A recovered `DiscardChoice` is answerable only when its named cards can
+    /// meet the floor the handler enforces (the "one or more" minimum comes
+    /// from the card's own text).
     #[test]
     fn recovered_floored_discard_prompt_requires_the_floor() {
         use crate::types::game_state::recovered_prompt_names_live_objects;

@@ -2561,8 +2561,8 @@ mod tests {
         ))
     }
 
-    /// CR 701.9b + CR 107.1c: a two-card `DiscardChoice`, "up to" with floor
-    /// `min_count` or exact.
+    /// CR 701.9b: a two-card `DiscardChoice` (the discarding player chooses),
+    /// "up to" with floor `min_count` or exact.
     fn discard_choice(up_to: bool, min_count: usize) -> WaitingFor {
         WaitingFor::DiscardChoice {
             player: PlayerId(0),

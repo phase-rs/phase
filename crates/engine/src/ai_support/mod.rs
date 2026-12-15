@@ -5350,10 +5350,10 @@ mod tests {
         }
     }
 
-    /// CR 701.9b + CR 107.1c: a floored "discard one or more" prompt offers the
-    /// AI only selections of at least `min_count` cards and the cheap validity
-    /// check rejects the empty answer; the floor-0 control keeps the empty
-    /// selection.
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
     #[test]
     fn floored_discard_choice_candidates_and_validity_honor_min_count() {
         let mut state = GameState::new_two_player(42);
