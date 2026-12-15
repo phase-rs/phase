@@ -1913,6 +1913,29 @@ test("short landscape with the log open keeps a scrollable stack body and a reac
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
 });
 
+test("portrait stack: the bottom grip follows the hand through a continuous drag", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 1024 });
+  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed" });
+  await openCustomizeLayout(page);
+  const handle = page.locator('[data-flex-splitter="bottom"]');
+  const hand = page.locator('[data-flex-zone="player-row"]');
+  await expect(handle).toBeVisible();
+  const start = (await hand.boundingBox())!.y;
+  const grip = (await handle.boundingBox())!;
+  const x = grip.x + grip.width / 2;
+  await page.mouse.move(x, grip.y + grip.height / 2);
+  await page.mouse.down();
+  for (const distance of [32, 64]) {
+    await page.mouse.move(x, start - distance, { steps: 4 });
+    await expect.poll(async () => {
+      const box = (await handle.boundingBox())!;
+      const top = (await hand.boundingBox())!.y;
+      return Math.max(Math.abs(top - (start - distance)), Math.abs(box.y + box.height / 2 - top));
+    }).toBeLessThan(2);
+  }
+  await page.mouse.up();
+});
+
 for (const [width, height] of [[375, 812], [390, 844]]) {
   for (const seats of [2, 4] as const) {
     test(`portrait stack leaves a readable battlefield at ${width} × ${height}, ${seats} seats`, async ({ page }) => {

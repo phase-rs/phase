@@ -45,7 +45,7 @@ describe("ActionRailStatusRow", () => {
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
   });
 
-  it("leaves the Undo column clear when it extends beyond the plate", () => {
+  it.each([500, 350])("leaves the Undo column clear with the rail ending at %i", (right) => {
     const hud = document.createElement("div");
     hud.dataset.flexZone = "playerHud";
     const plate = document.createElement("div");
@@ -61,9 +61,10 @@ describe("ActionRailStatusRow", () => {
     const rail = row.closest<HTMLElement>("[data-flex-zone='actionRail']")!;
     Object.defineProperty(rail, "offsetWidth", { value: 200 });
     rail.getBoundingClientRect = () => new DOMRect(300, 100, 200, 100);
-    row.getBoundingClientRect = () => new DOMRect(300, 100, 200, 24);
+    row.getBoundingClientRect = () => new DOMRect(right - 200, 100, 200, 24);
     view.rerender(<div data-flex-zone="actionRail"><ActionRailStatusRow playerHud={plate} /></div>);
-    expect(row.style.maxWidth).toBe("min(100%, 130px)");
+    if (right === 500) expect(row.style.maxWidth).toBe("min(100%, 130px)");
+    else expect(row.style.bottom).toBe("30px");
   });
 
   it("shows compact chips on a short landscape screen and wraps them upward", () => {
