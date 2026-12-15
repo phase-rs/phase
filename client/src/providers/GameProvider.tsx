@@ -85,6 +85,7 @@ import {
   clearOnlineSession,
   loadFullTerminalCleanupStrict,
   loadGameStrict,
+  loadP2PHostSessionStrict,
   markNativeSoloSessionTerminal,
   type NativeSoloSessionIdentity,
 } from "../services/gamePersistence";
@@ -103,10 +104,8 @@ import { NativeEngineSocket } from "../services/nativeEngineSocket";
 import {
   clearGame,
   clearActiveGame,
-  clearP2PHostSession,
   loadActiveGame,
   loadGame,
-  loadP2PHostSession,
   hasLocalInstallation,
   retireLocalInstallation,
   nextGameSessionGeneration,
@@ -1243,7 +1242,7 @@ export function GameProvider({
             // WASM hosts persist the engine state plus P2P metadata. Native
             // hosts persist only P2P metadata and local phase-server tokens:
             // the server owns the authoritative game state.
-            const savedSession = await loadP2PHostSession(gameId);
+            const savedSession = await loadP2PHostSessionStrict(gameId);
             signal.throwIfAborted();
             if (savedSession?.draftRoom) {
               onNoDeckRef.current?.();
@@ -1264,7 +1263,7 @@ export function GameProvider({
               }
             }
 
-            const savedState = isNativeResume ? null : await loadGame(gameId);
+            const savedState = isNativeResume ? null : await loadGameStrict(gameId);
             signal.throwIfAborted();
             const isWasmResume =
               !isNativeResume
@@ -1276,8 +1275,8 @@ export function GameProvider({
             if (!isNativeResume && (savedState !== null) !== (savedSession !== null)) {
               // Inconsistent: one record present, the other missing.
               // Drop both so the menu's Resume button doesn't re-offer.
-              await clearGame(gameId);
-              await clearP2PHostSession(gameId);
+              await clearGameStrict(gameId);
+              signal.throwIfAborted();
             }
 
             // Native P2P state belongs to the local phase-server, never the
