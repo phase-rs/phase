@@ -712,6 +712,28 @@ test.describe("coarse Peek beside a stacked choice", () => {
   });
 });
 
+test.describe("coarse Peek beside a two-column choice", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+  test("the right edge of No belongs to the option", async ({ page }) => {
+    const save = JSON.parse(discardState(9, 2));
+    save.waiting_for = { type: "OptionalEffectChoice", data: { player: 0, source_id: 10, description: "Draw a card." } };
+    const no = page.getByRole("button", { name: "No", exact: true });
+    // Layout fixture only: the save has no parked optional-effect resolution.
+    const panics = await load(page, { ...discard(2), save: JSON.stringify(save), open: async () => {
+      await expect(no).toBeVisible();
+    } });
+    const peek = await probe(page, PEEK);
+    const box = (await no.boundingBox())!;
+    expect(peek.reach.w).toBeGreaterThanOrEqual(43);
+    expect(box.x + box.width).toBeLessThanOrEqual(peek.area.left + 0.5);
+    expect(await no.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.right - 2, r.top + r.height / 2));
+    })).toBe(true);
+    expect(panics).toEqual([]);
+  });
+});
+
 test.describe("coarse Peek beside three attachments", () => {
   test.use({ viewport: { width: 752, height: 1133 }, hasTouch: true });
   test("the rightmost Curse still takes a touch beside Peek", async ({ page }) => {
@@ -1469,14 +1491,16 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
 }
 
 // The menu is wider than what a shifted button would leave it on a narrow screen.
-for (const { width, height, rootFont } of [{ width: 320, height: 700, rootFont: 20 }, { width: 320, height: 640, rootFont: 16 }]) {
+for (const { width, height, rootFont, inset = 0 } of [{ width: 320, height: 700, rootFont: 20 }, { width: 320, height: 640, rootFont: 16 }, { width: 320, height: 700, rootFont: 24, inset: 44 }]) {
   for (const scene of [withGesture(attack), withGesture(aura)]) {
-    test.describe(`coarse ${width}x${height} Un-actions menu over a moved-aside ${scene.key} dialog`, () => {
+    test.describe(`coarse ${width}x${height} Un-actions menu over a moved-aside ${scene.key} dialog, ${inset}px cutout`, () => {
       test.use({ viewport: { width, height }, hasTouch: true });
 
       test("the whole menu stays on screen, and both controls take touches", async ({ page }) => {
         await load(page, scene);
         await expect(launcherOf(page), "the engine offers the gesture").toBeVisible();
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: inset, right: inset } });
         await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
         await page.getByLabel(PEEK).tap();
         const restore = page.getByLabel(RESTORE);
@@ -1490,8 +1514,8 @@ for (const { width, height, rootFont } of [{ width: 320, height: 700, rootFont: 
         await expect(menu).toBeVisible();
         await page.waitForTimeout(500);
         const box = (await menu.boundingBox())!;
-        expect(box.x, "the menu starts on screen").toBeGreaterThanOrEqual(0);
-        expect(box.x + box.width, "and ends on screen").toBeLessThanOrEqual(width);
+        expect(box.x, "the menu clears the left cutout").toBeGreaterThanOrEqual(inset);
+        expect(box.x + box.width, "and clears the right cutout").toBeLessThanOrEqual(width - inset);
         for (const item of await page.getByRole("menuitem").all()) {
           expect(await item.evaluate((node) => {
             const r = node.getBoundingClientRect();

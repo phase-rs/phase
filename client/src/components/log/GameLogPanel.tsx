@@ -255,8 +255,8 @@ export function GameLogPanel() {
           style={cardCarried ? ({ "--log-carry-z": GAME_Z.handReturn - 1 } as CSSProperties) : undefined}
           className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${PEEK_LOG_PANEL}${cardCarried ? " lg:z-[var(--log-carry-z)]" : ""}`}
         >
-          <div className="flex items-center justify-between border-b border-gray-700 px-3 py-2">
-            <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300">{t("log.title")}</h3>
+          <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))]">
+            <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => void handleCopy()} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
               <button type="button" onClick={handleExport} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>

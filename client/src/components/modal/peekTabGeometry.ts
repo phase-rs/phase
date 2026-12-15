@@ -73,13 +73,14 @@ export const PEEK_SQUARE_LOG_OPEN = [
  * dialog still paints its top 64px at the foot of the viewport (DialogHost). */
 export const PEEK_LOG_PANEL = [
   "max-lg:[body:has([data-peek-tab=square])_&]:[--spacing:4px]",
-  "max-lg:[body:has([data-peek-tab=square])_&]:pb-[max(64px,env(safe-area-inset-bottom,0px))]",
+  "max-lg:[body:has([data-peek-tab=square])_&]:pb-[max(clamp(0px,50dvh_-_180px,64px),env(safe-area-inset-bottom,0px))]",
 ].join(" ");
 /** Reserve 12px inset + 36px square + 4px touch extension + 4px gap. Scaling the gaps and
  * padding with the root font squeezed out the 10px labels. Let translated labels wrap
  * inside their buttons rather than pushing the count into the Restore slot. */
 export const PEEK_LOG_ROW_SLOT = [
   "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:min-w-11",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:px-[clamp(2px,8px_-_env(safe-area-inset-right,0px),8px)]",
   "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:[overflow-wrap:anywhere]",
   "max-lg:[body:has([data-peek-tab=square])_&]:[&>span]:shrink-[99]",
   "max-lg:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]",
