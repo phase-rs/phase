@@ -381,11 +381,18 @@ fn tap_land_for_mana(r: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors the land's mana selection");
-    act(r, GameAction::TapLandForMana { selection }).expect("tap the land");
+    act(
+        r,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("tap the land");
     assert_eq!(
         r.state().lands_tapped_for_mana.get(&P0),
         Some(&vec![land]),

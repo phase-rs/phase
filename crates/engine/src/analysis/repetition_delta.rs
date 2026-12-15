@@ -5622,7 +5622,7 @@ impl AdvanceOperands for WaitingFor {
 impl AdvanceOperands for GameAction {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            GameAction::TapLandForMana { selection } => selection.operands(f),
+            GameAction::TapLandForMana { selection, .. } => selection.operands(f),
             GameAction::ActivateManaSource { selection } => selection.operands(f),
             GameAction::UntapLandForMana { object_id } => object_id.operands(f),
             GameAction::SelectCards { cards } => cards.operands(f),
@@ -16902,11 +16902,17 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 })
                 .expect("the engine authors the land's mana selection");
-            act(runner, GameAction::TapLandForMana { selection });
+            act(
+                runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
         }
         fn cast(runner: &mut GameRunner, object_id: ObjectId) {
             let card_id = runner.state().objects[&object_id].card_id;

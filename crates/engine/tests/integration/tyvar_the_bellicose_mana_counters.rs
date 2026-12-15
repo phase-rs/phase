@@ -575,7 +575,7 @@ fn tap_ashaya_creature_for_its_intrinsic_forest_mana(runner: &mut GameRunner, cr
     assert!(
         matches!(
             &tap,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == creature && selection.ability_index.is_some()
         ),
         "the creature land taps through its installed Forest ability, got {tap:?}"
