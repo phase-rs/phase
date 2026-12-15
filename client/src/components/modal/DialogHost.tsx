@@ -267,8 +267,9 @@ export function PeekRestoreTab({
   // (especially with non-zero safe-area insets).
   // A stacked log reserves a slot in its view row. Its center sits 84px
   // below the top on short screens and the touch area needs 22px below it.
-  const roomInLog = useMediaQuery("(width < 64rem) and (min-height: 212px)");
-  const square = direction === "bottom" || (logOpen && roomInLog);
+  const stacked = useMediaQuery("(width < 64rem)");
+  const roomInLog = useMediaQuery("(min-height: 212px)");
+  const square = logOpen && stacked ? roomInLog : direction === "bottom";
   const positionClass =
     !square
       ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
