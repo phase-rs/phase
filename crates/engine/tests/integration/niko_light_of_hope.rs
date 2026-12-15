@@ -638,8 +638,8 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_card_to_library_top(P0, "Island");
-    scenario.add_card_to_library_top(P0, "Plains");
+    let island = scenario.add_card_to_library_top(P0, "Island");
+    let plains = scenario.add_card_to_library_top(P0, "Plains");
 
     // Printed Niko, Light of Hope ({2}{W}{U}, 3/4 Legendary Creature).
     let niko = scenario
@@ -962,14 +962,28 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
     let mut saw_scry = false;
     for _ in 0..12 {
         match runner.state().waiting_for.clone() {
-            WaitingFor::ScryChoice { cards, .. } => {
-                assert_eq!(cards.len(), 1, "CR 111.10e: Shard ability scries 1");
+            WaitingFor::ScryChoice { player, cards, .. } => {
+                assert_eq!(
+                    player, P0,
+                    "controller P0 must receive the ScryChoice prompt"
+                );
+                assert_eq!(
+                    runner.state().players[P0.0 as usize].hand.len(),
+                    hand_before,
+                    "CR 111.10e: scry 1 must happen before drawing a card"
+                );
+                assert_eq!(
+                    cards,
+                    vec![plains],
+                    "CR 111.10e: scry 1 must inspect the known top card (Plains)"
+                );
                 saw_scry = true;
+                // Send Plains to the bottom so the subsequent draw must pull Island.
                 runner
-                    .act(GameAction::SelectCards { cards })
-                    .expect("keeping scried card on top must succeed");
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("sending scried Plains to the bottom must succeed");
             }
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() && saw_scry => break,
             WaitingFor::Priority { .. } => {
                 runner
                     .act(GameAction::PassPriority)
@@ -983,6 +997,11 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
         runner.state().stack.is_empty(),
         "stack must drain after Shard ability resolves"
     );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "engine must return to P0 priority after Shard ability resolves"
+    );
     assert!(
         !runner.state().battlefield.contains(&shard_to_sac),
         "sacrificed Shard token must leave the battlefield"
@@ -991,6 +1010,22 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
         runner.state().players[P0.0 as usize].hand.len(),
         hand_before + 1,
         "CR 111.10e: Shard ability must draw a card after scrying 1"
+    );
+    assert!(
+        runner.state().players[P0.0 as usize].hand.contains(&island),
+        "CR 111.10e: bottoming Plains via scry 1 must cause Island to be drawn"
+    );
+    assert!(
+        !runner.state().players[P0.0 as usize].hand.contains(&plains),
+        "CR 111.10e: bottomed Plains must not be drawn"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .library
+            .front()
+            .copied(),
+        Some(plains),
+        "bottomed Plains must remain on P0's library"
     );
     assert!(
         runner.state().players[P0.0 as usize].mana_pool.is_empty(),
