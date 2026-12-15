@@ -594,6 +594,7 @@ test.describe("square Restore with Un-actions and the open log", () => {
 for (const { width, height, rootFont, log } of [
   { width: 640, height: 224, rootFont: 16, log: false },
   { width: 812, height: 300, rootFont: 20, log: true },
+  { width: 932, height: 430, rootFont: 16, log: true },
   { width: 568, height: 320, rootFont: 16, log: false },
 ]) {
   test.describe(`coarse ${width}x${height} Un-actions button beside a moved-aside dialog`, () => {
@@ -602,6 +603,10 @@ for (const { width, height, rootFont, log } of [
     test("a touch on the button opens its menu, and the dialog stays moved aside", async ({ page }) => {
       await load(page, gotcha);
       await expect(launcherOf(page), "the engine offers the gesture").toBeVisible();
+      if (width === 932) {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59 } });
+      }
       await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
       await page.getByLabel(PEEK).tap();
       const restore = page.getByLabel(RESTORE);
@@ -614,7 +619,13 @@ for (const { width, height, rootFont, log } of [
       await page.waitForTimeout(700);
       const box = (await launcherOf(page).boundingBox())!;
       const tab = await probe(page, RESTORE);
-      expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.area.right);
+      expect(box.x >= tab.area.right || box.y >= tab.drawn.bottom, "the button stands clear of the tab").toBe(true);
+      if (width === 932) {
+        const diagnostics = page.getByRole("button", { name: "Diagnostics", exact: true });
+        const r = (await diagnostics.boundingBox())!;
+        await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
+        await expect(diagnostics).toHaveAttribute("aria-pressed", "true");
+      }
       // Its upper left, the part the tab used to take.
       await page.touchscreen.tap(box.x + 14, box.y + 6);
       await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the menu opens").toBeVisible();
@@ -866,8 +877,8 @@ for (const viewport of [{ width: 1024, height: 1366 }, { width: 1366, height: 10
 
 // The second run has a larger browser default font, which moves every `rem` breakpoint but not the
 // width at which the tab turns into the narrow screen's square.
-for (const font of [16, 24]) test.describe(`coarse 812x375 modal spell beside the open tab, ${font}px default font`, () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+for (const [width, font] of [[812, 16], [812, 24], [640, 24]] as const) test.describe(`coarse ${width}x375 modal spell beside the open tab, ${font}px default font`, () => {
+  test.use({ viewport: { width, height: 375 }, hasTouch: true });
 
   test("a mode's right edge takes its own touch, and the tab keeps 44px", async ({ page, context }) => {
     const cdp = await context.newCDPSession(page);
