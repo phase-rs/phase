@@ -184,8 +184,10 @@ function CommanderCard({
   // A Small card fits only three 12px symbols a row, which leaves the name no room below them.
   const tightCost = wrapCost && cardSize === "small";
   // Keep long localized labels inside the raised dock's gutter. Give up
-  // padding first on narrow faces, retaining the full label in the title.
-  const ribbon = fitCard ? "w-max max-w-[calc(100%_+_8px)] truncate px-[clamp(2px,50%_-_23px,6px)]" : "px-1.5";
+  // padding first on narrow faces. Keep the tax amount outside the ellipsis.
+  const ribbon = fitCard ? "w-max max-w-[calc(100%_+_8px)] truncate px-[clamp(1px,50%_-_23px,6px)]" : "px-1.5";
+  const taxLabel = t("zone.tax", { tax });
+  const amount = `+${tax}`;
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -439,7 +441,12 @@ function CommanderCard({
             splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
-          {t("zone.tax", { tax })}
+          {fitCard && taxLabel.endsWith(amount) ? (
+            <span className="flex">
+              <span className="truncate whitespace-pre">{taxLabel.slice(0, -amount.length)}</span>
+              <span className="shrink-0">{amount}</span>
+            </span>
+          ) : taxLabel}
         </div>
       )}
 

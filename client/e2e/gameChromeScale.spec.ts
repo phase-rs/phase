@@ -4484,6 +4484,32 @@ for (const [name, bands] of [
   });
 }
 
+test("opponent command dock keeps the complete Spanish tax amount on a narrow card", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 1366 });
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+      language: "es", cardSize: "small", multiplayerBoardLayout: "focused", battlefieldCardDisplay: "art_crop",
+      nativeEngineEnabled: false, animationSpeedMultiplier: 0, commandZoneDisplay: "inline", logPanelLastChoice: "closed",
+    } }));
+  });
+  const state = boardState(2, false, "commanders");
+  Object.assign(state, { commander_cast_count: { 161: 5 } });
+  await loadBoard(page, { startAt: "menu" });
+  await page.getByRole("button", { name: "Cargar estado de la partida", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Cargar", exact: true }).click();
+  const card = page.locator('[data-flex-zone="opponentPiles"] [data-command-card="161"]');
+  const ribbon = card.locator(".-bottom-1");
+  await expect(ribbon).toHaveText("Impuesto: +10");
+  const face = (await card.boundingBox())!;
+  const box = (await ribbon.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(face.x - 4.1);
+  expect(box.x + box.width).toBeLessThanOrEqual(face.x + face.width + 4.1);
+  expect(await ribbon.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  const amount = ribbon.getByText("+10", { exact: true });
+  await expect(amount).toBeInViewport({ ratio: 1 });
+});
+
 for (const signature of [false, true]) test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow`, async ({ page }) => {
   await page.setViewportSize(signature ? { width: 1024, height: 520 } : { width: 3840, height: 4320 });
   await page.addInitScript((polish) => {
