@@ -33,6 +33,7 @@ use crate::types::mana::ManaType;
 use crate::types::match_config::DeckCardCount;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::un_actions::SayPhraseReport;
 use crate::types::zones::Zone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3102,6 +3103,43 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )))
             .collect(),
+        // Un-card (no CR entry) + CR 118.12a: a TIMED spoken payment (Toy
+        // Boat's "Say \"Toy Boat\" quickly") is paid by host-stamped
+        // `GameAction::SayPhrase` observations. Offer the next saying and the
+        // explicit decline. The projected saying is a pure function of state —
+        // it never reads a clock, so the payload (and its interaction action
+        // id) is identical on every read and the projection runs on hosts with
+        // no `std` clock (browser WASM). `at_ms` is a placeholder: the
+        // authoritative submission boundary stamps the instant the action is
+        // submitted (`GameAction::stamped_by_host`). The sequence continues
+        // from the last ACCEPTED one, not from the count of sayings, so a
+        // number skipped by a lost attempt never makes the next saying stale.
+        WaitingFor::UnlessPayment { player, cost, .. }
+            if crate::game::un_actions::is_timed_saying(cost) =>
+        {
+            let payment = state.say_payment.as_ref();
+            let payment_id = payment.map_or(0, |p| p.id);
+            let next_seq = payment
+                .and_then(|p| p.last_seq)
+                .map_or(1, |seq| seq.saturating_add(1));
+            vec![
+                candidate(
+                    GameAction::SayPhrase {
+                        payment: payment_id,
+                        seq: next_seq,
+                        at_ms: 0,
+                        report: SayPhraseReport::Saying,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+                candidate(
+                    GameAction::PayUnlessCost { pay: false },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+            ]
+        }
         // CR 118.12: "Counter unless pays" — opponent chooses pay or decline.
         WaitingFor::UnlessPayment { player, .. } => {
             let mut answers = vec![candidate(
@@ -5899,21 +5937,11 @@ pub(super) fn suspend_payment_candidates_are_exhaustive(
         WaitingFor::ManaPayment {
             convoke_mode: None, ..
         } => actions.iter().all(|action| match action {
-            // Candidate mana activations use Auto. A nested mana leg can have
-            // a different manually funded route that this list doesn't offer.
-            GameAction::ActivateAbility { .. } => {
+            // Candidate mana activations, land taps included, use Auto. A nested
+            // mana leg can have a different manually funded route that this
+            // list doesn't offer.
+            GameAction::ActivateAbility { .. } | GameAction::TapLandForMana { .. } => {
                 casting::activates_mana_ability_without_mana_payment(state, action)
-            }
-            GameAction::TapLandForMana { selection } => {
-                selection.ability_index.is_none_or(|ability_index| {
-                    state
-                        .objects
-                        .get(&selection.source.object_id)
-                        .and_then(|source| source.abilities.get(ability_index))
-                        .is_some_and(|ability| {
-                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
-                        })
-                })
             }
             GameAction::PassPriority | GameAction::CancelCast => true,
             _ => false,
@@ -9521,6 +9549,9 @@ mod tests {
         names.extend((0..10_000).map(|i| format!("Bulk Card {i}")));
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9545,6 +9576,9 @@ mod tests {
     fn card_name_prompt(mut state: GameState, names: Vec<String>) -> GameState {
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -10252,14 +10286,14 @@ mod tests {
         assert!(actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island
             )
         }));
         assert!(!actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == blank_land
             )
         }));

@@ -655,12 +655,14 @@ pub enum ResolvedChainRoot {
     Unproven,
     /// Set by a top-level entry point whose chain is its ability's resolved
     /// root with its printed targets (a triggered ability's body, an activated
-    /// ability's effect on a card without a gift keyword, the spell line of a
-    /// card whose only non-keyword line it is and whose spell is not rewritten
-    /// at cast). A gift card is excluded for activated abilities too: the
-    /// engine wraps its first spell or activated ability under a `GiftDelivery`
-    /// root (`synthesize_gift`; Starforged Sword's synthesized Equip sits under
-    /// it).
+    /// ability's effect on any card other than an instant or sorcery card with a
+    /// gift keyword, the spell line of a card whose only non-keyword line it is
+    /// and whose spell is not rewritten at cast). A card with a permanent card
+    /// type and a gift keyword gives its gift through a separate entry trigger
+    /// (CR 702.174b), so its activated abilities stay proven. An instant or
+    /// sorcery card with a gift keyword has its first ability wrapped under a
+    /// `GiftDelivery` root (`synthesize_gift`, an engine implementation choice),
+    /// so its activated abilities are not proven.
     Proven,
 }
 
@@ -1016,6 +1018,8 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// CR 101.4b + CR 608.2c: domain of the immediately preceding table-wide choice.
+    pub preceding_table_choice: Option<crate::types::ability::ChoiceType>,
     /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
     /// "choose a <characteristic> card name" instruction of this effect chain
     /// ("nonland" → `TypeFilter::Non(Land)`), which `ChoiceType::CardName`

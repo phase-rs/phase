@@ -783,8 +783,8 @@ fn controller_you_or_they<'a>(
 fn parse_pre_controller_chosen_filter_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     alt((
         // CR 105.4: "of the chosen color" filters by the source's chosen color.
-        value(FilterProp::IsChosenColor, tag(" of the chosen color")),
-        value(FilterProp::IsChosenColor, tag(" of that color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of the chosen color")),
+        value(FilterProp::CHOSEN_COLOR, tag(" of that color")),
     ))
     .parse(input)
 }
@@ -3244,7 +3244,7 @@ fn require_relative_population<'a>(
 
 fn parse_chosen_creature_type_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     value(
-        FilterProp::IsChosenCreatureType,
+        FilterProp::CHOSEN_CREATURE_TYPE,
         alt((tag(" of that type"), tag(" of the chosen type"))),
     )
     .parse(input)
@@ -3351,7 +3351,7 @@ fn parse_number_of_chosen_type_on_battlefield(input: &str) -> OracleResult<'_, Q
             filter: TargetFilter::Typed(TypedFilter {
                 type_filters: vec![head],
                 controller: None,
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
             }),
         },
     ))
@@ -3766,9 +3766,9 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -11047,7 +11047,7 @@ mod tests {
                 } => {
                     assert_eq!(tf.controller, None, "{text:?}: counts every controller");
                     assert!(
-                        tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                        tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                         "{text:?}: must gate on the source's chosen creature type"
                     );
                 }
@@ -12672,7 +12672,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of that type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12681,7 +12681,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "permanent you control of the chosen type",
             TypeFilter::Permanent,
-            vec![FilterProp::IsChosenCreatureType],
+            vec![FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 
@@ -12690,7 +12690,7 @@ mod tests {
         assert_for_each_controlled_chosen_type(
             "other creature you control of that type",
             TypeFilter::Creature,
-            vec![FilterProp::Another, FilterProp::IsChosenCreatureType],
+            vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE],
         );
     }
 

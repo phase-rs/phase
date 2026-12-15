@@ -3347,7 +3347,7 @@ pub(crate) fn apply_combat_damage(
         batch_events: events,
         damage_to_players: Vec::new(),
         prevention_tally: Vec::new(),
-        unpreventable_counter_riders: Vec::new(),
+        unpreventable_damage_riders: Vec::new(),
         sub_step,
         replacement: None,
         phase_c_remnant: None,
@@ -3401,7 +3401,7 @@ fn run_combat_damage_replacements(
             // serializes identically however the map iterated.
             record.prevention_tally =
                 combat_prevention_entries(pass.tally, record.prevention_tally);
-            record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+            record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
                 redirect: pass.redirect,
                 entries: pass.entries,
@@ -3439,7 +3439,7 @@ fn resume_combat_damage_replacements(
         resolved: parked.resolved,
         // Keep the opening entries so an inline-paid prefix survives another pause.
         tally: tally_map_from_record_entries(&record.prevention_tally),
-        unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
+        unpreventable_damage_riders: std::mem::take(&mut record.unpreventable_damage_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
@@ -3529,7 +3529,7 @@ fn apply_combat_damage_survivors(
     // drain would have seen; Phase C never touches the tally.
     let prevention_tally =
         combat_prevention_entries(pass.tally, std::mem::take(&mut record.prevention_tally));
-    record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
+    record.unpreventable_damage_riders = pass.unpreventable_damage_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
     // Owned legs so a leg pause parks the unapplied tail in the remnant and the
@@ -3706,9 +3706,9 @@ fn drain_combat_lifelink(
     // CR 104.1: a gain that ended the game ends the batch; no rider runs after it.
     let tally = std::mem::take(&mut record.prevention_tally);
     record.prevention_tally = order_prevention_riders(state, tally);
-    // CR 101.4 + CR 615.5 + CR 615.12: compare the next held counter
+    // CR 101.4 + CR 615.5 + CR 615.12: compare the next held prevention
     // action with the same ordered shield groups as noncombat damage.
-    let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
+    let mut riders = std::mem::take(&mut record.unpreventable_damage_riders);
     let rank = apnap_ranker(state);
     riders.sort_by_key(|rider| rank(rider.authority));
     let mut riders = riders.into_iter().peekable();
@@ -3723,7 +3723,11 @@ fn drain_combat_lifelink(
             matches!(outcome, BatchRiderDrainOutcome::Paused { .. })
         } else if let Some(rider) = riders.next() {
             matches!(
-                replacement::drain_held_counter_rider(state, rider, &mut record.batch_events),
+                replacement::drain_held_unpreventable_damage_rider(
+                    state,
+                    rider,
+                    &mut record.batch_events
+                ),
                 replacement::DamageRiderDrain::Paused { .. }
             )
         } else {
@@ -3731,7 +3735,7 @@ fn drain_combat_lifelink(
         };
         // CR 608.2c + CR 608.2d: retain both unpublished tails for the answer.
         if paused && state.game_end.is_none() {
-            record.unpreventable_counter_riders = riders.collect();
+            record.unpreventable_damage_riders = riders.collect();
             let events = record.batch_events.clone();
             state.pending_combat_lifelink = Some(Box::new(record));
             return CombatDamageBatch::Paused {
@@ -4048,11 +4052,6 @@ pub(crate) fn fire_batch_prevention_riders(
         // Every group counts exactly once — resolved means events pushed (or
         // standing-behavior skipped), whether or not a rider dispatched.
         published_entries += group.len();
-        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
-        if total_prevented <= 0 {
-            continue;
-        }
-
         // CR 702.16e + CR 615.13 (Matt F4): protection prevention aggregates
         // under its own key — no registry shield, no rider, never a
         // `ReplacementId`. Publish the aggregate application and resolve the
@@ -4063,9 +4062,16 @@ pub(crate) fn fire_batch_prevention_riders(
         }
         let rid = group[0].key.as_replacement_id();
 
+        // CR 122.1c + CR 615.12: a shield counter is removed even if the
+        // application prevented zero damage. Only positive amounts are published.
         if replacement::is_shield_counter_damage_replacement(rid) {
             replacement::consume_shield_counter(state, rid.source, events);
             push_prevented_events(group, rid.source, origin, events);
+            continue;
+        }
+
+        let total_prevented: i32 = group.iter().map(|entry| entry.amount).sum();
+        if total_prevented <= 0 {
             continue;
         }
 
@@ -4104,6 +4110,8 @@ pub(crate) fn fire_batch_prevention_riders(
             .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
         {
             drain.event_amount = u32::try_from(rider_amount).ok();
+            // CR 615.5: only the unpaid portion belongs to this rider.
+            drain.damage_offered = drain.event_amount;
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
             }
@@ -4141,9 +4149,8 @@ fn push_prevented_events(
         let entry = &recipient[0];
         let amount: i32 = recipient.iter().map(|row| row.amount).sum();
         // CR 120.8 + CR 615.13: a prevention that prevented nothing for this
-        // recipient is not a prevention event. The group total is already known
-        // positive, so this guard only ever suppresses a zero recipient sharing a
-        // batch with a nonzero one.
+        // recipient is not a prevention event. A shield-counter application
+        // can owe its removal even when its entire group prevented zero.
         if amount <= 0 {
             continue;
         }
@@ -4394,7 +4401,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: remnant.then(|| PendingCombatPhaseCRemnant {
                 remaining: Vec::new(),
                 lifelink_by_source: Vec::new(),

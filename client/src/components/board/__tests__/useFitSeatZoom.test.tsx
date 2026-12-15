@@ -8,6 +8,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import type { Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -40,6 +41,9 @@ function Pane() {
   const gameState = useGameStore((s) => s.gameState);
   return <PlayerArea playerId={1} mode="focused" splitOverview battlefieldView={buildPlayerBattlefieldView(gameState, 1, false)} />;
 }
+
+/** The engine's turn and its tally of steps begun that turn (`steps_started_this_turn`). */
+type Moment = { turn: number; steps: Partial<Record<Phase, number>> };
 
 const pass = async (ms: number) => {
   await act(async () => {
@@ -355,6 +359,45 @@ describe("useFitSeatZoom", () => {
     act(() => useGameStore.setState({ gameState: state(false) }));
     await pass(5000);
     expect(zoom()).toBe("");
+    await pass(5000);
+    expect(zoom()).toBe("");
+    useGameStore.setState({ gameState: null });
+  });
+
+  const throughDamage = { BeginCombat: 1, DeclareAttackers: 1, DeclareBlockers: 1, CombatDamage: 1 };
+  // Aurelia, the Warleader: "Whenever Aurelia attacks for the first time each turn, untap all creatures you control. After this
+  // phase, there is an additional combat phase." Her first combat's end of combat step leads straight into the added one.
+  it.each([
+    ["the first combat ends before another begins", { turn: 3, steps: { ...throughDamage, EndCombat: 1 } }],
+    ["a combat ends and the next combat begins in the same turn", { turn: 3, steps: { ...throughDamage, BeginCombat: 2, EndCombat: 1 } }],
+    ["a turn begins", { turn: 4, steps: { Untap: 1 } }],
+  ] satisfies [string, Moment][])("gives a seat left small back its full size when %s", async (_name, boundary) => {
+    // The step shown never changes, no permanent leaves, nothing regroups and the pane keeps its size; no events arrive. Only the
+    // engine's own counts move: the turn, and the steps begun in it.
+    const bears = gameObjectFactory.creature().named("Grizzly Bears").onBattlefield().ownedBy(1).withId(7).build();
+    const state = ({ turn, steps }: Moment) => ({
+      ...gameStateFactory.withPlayers(0, 1).withObjects(bears).inPhase("BeginCombat").priority(0).build(),
+      turn_number: turn, steps_started_this_turn: steps,
+    });
+    useGameStore.setState({ gameState: state({ turn: 3, steps: { BeginCombat: 1 } }), events: [] });
+    // While `misread`, the fit sees the card past the pane's edge at any size (a passing card it should not have counted).
+    let misread = true;
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.matches("[data-permanent-card]")) return new DOMRect(misread ? 180 : 0, 0, 50, 50);
+      return new DOMRect(0, 0, 200, 200);
+    });
+    const { container } = render(<Pane />);
+    const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;
+    await pass(5000);
+    expect(zoom(), "the misread look did not shrink the seat").not.toBe("");
+    misread = false;
+    await pass(5000);
+    expect(zoom(), "something else gave the size back").not.toBe("");
+    // Other steps beginning in the same combat leave it as it is.
+    act(() => useGameStore.setState({ gameState: state({ turn: 3, steps: throughDamage }) }));
+    await pass(5000);
+    expect(zoom()).not.toBe("");
+    act(() => useGameStore.setState({ gameState: state(boundary) }));
     await pass(5000);
     expect(zoom()).toBe("");
     useGameStore.setState({ gameState: null });

@@ -3296,7 +3296,8 @@ mod tests {
                 assert_eq!(action, contract.candidates[index].action);
                 assert!(!contract.permits(state, P1, &action));
                 let mut branch = GameRunner::from_state(state.clone());
-                let applied = apply_ai_action_proposal(branch.state_mut(), &contract, P0, action);
+                let applied =
+                    apply_ai_action_proposal(branch.state_mut(), &contract, P0, action, 0);
                 assert!(
                     matches!(applied, AiProposalApplication::AppliedAction { .. }),
                     "{applied:?}"

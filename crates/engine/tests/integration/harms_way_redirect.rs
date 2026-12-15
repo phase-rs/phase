@@ -4396,7 +4396,7 @@ mod finite_allocation {
                 assert_eq!(snapshot(r.state()), before);
                 let before = snapshot(ai.state());
                 assert!(matches!(
-                    apply_ai_action_proposal(ai.state_mut(), &original, P1, action.clone()),
+                    apply_ai_action_proposal(ai.state_mut(), &original, P1, action.clone(), 0),
                     AiProposalApplication::Stale
                 ));
                 assert_eq!(snapshot(ai.state()), before);
@@ -4407,7 +4407,7 @@ mod finite_allocation {
 
             let current = AiDecisionContract::issue(ai.state(), P1);
             let AiProposalApplication::AppliedAction { result } =
-                apply_ai_action_proposal(ai.state_mut(), &current, P1, action.clone())
+                apply_ai_action_proposal(ai.state_mut(), &current, P1, action.clone(), 0)
             else {
                 panic!("fresh AI decision must apply: {action:?}");
             };
@@ -4430,7 +4430,7 @@ mod finite_allocation {
             expected.extend(answer(&mut reference, split.clone()));
             let current = AiDecisionContract::issue(ai.state(), P1);
             let AiProposalApplication::AppliedAction { result } =
-                apply_ai_action_proposal(ai.state_mut(), &current, P1, split.clone())
+                apply_ai_action_proposal(ai.state_mut(), &current, P1, split.clone(), 0)
             else {
                 panic!("AI split after ordering");
             };
@@ -6740,6 +6740,41 @@ mod finite_allocation {
                 });
         assert_eq!(shields.next(), (remaining > 0).then_some(remaining));
         assert_eq!(shields.next(), None);
+    }
+
+    // CR 615.12 + CR 614.9: Leyline leaves Mending Hands intact while
+    // Harm's Way can still redirect one point each from the blocker and P0.
+    #[test]
+    fn combat_leyline_preserves_mending_hands_and_allows_trample_redirect_split() {
+        let (mut s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        card(&mut s, P1, "Leyline of Punishment", Zone::Battlefield);
+        let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let mut r = block(s, attacker, bear);
+        pass_to_redirect_seat(&mut r, P0);
+        r.cast(hands).target_player(P0).commit();
+        resolve_top(&mut r);
+        hands_remaining(r.state(), 4);
+        combat_shield(&mut r, way, Player(P1), attacker);
+
+        let mut events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        let split = trample_split(&r, attacker, bear, [2, 4], Player(P1), 1);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Object(bear), 1),
+                (attacker, Player(P0), 3),
+                (attacker, Player(P1), 2),
+                (bear, Object(attacker), 2),
+            ],
+            None,
+        );
+        hands_remaining(r.state(), 4);
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, bear, [17, 18], Some(1), 2);
     }
 
     // CR 616.1f. Rediscovery must issue a fresh choice even for the same source.

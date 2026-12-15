@@ -2558,7 +2558,7 @@ fn damage_resume_parts(ability: &ResolvedAbility) -> (ResolvedAbility, ParkedDam
 }
 
 /// CR 120.4b + CR 615.12: even read-only discovery needs the instruction's
-/// rider policy. Scratch discovery and an awaited answer use fresh buffers.
+/// rider policy. Only scratch discovery starts without the owner's held riders.
 fn open_damage_replacements(
     state: &mut GameState,
     result: Option<DamageInstructionResult>,
@@ -3403,7 +3403,7 @@ fn run_damage_batch_phases(
         } else if let Some(rider) = held.pop_front() {
             if is_unpreventable_counter_removal(&rider) {
                 matches!(
-                    replacement::drain_held_counter_rider(state, rider, events),
+                    replacement::drain_held_unpreventable_damage_rider(state, rider, events),
                     replacement::DamageRiderDrain::Paused { .. }
                 )
             } else {
@@ -3851,7 +3851,7 @@ fn shield_is_still_choosable(
     }
     deferred
         .iter()
-        .any(|choice| choice.candidates.iter().any(|rid| shields.contains(rid)))
+        .any(|choice| replacement::deferred_damage_shares_capacity(state, choice, &shields))
         || portions
             .iter()
             .map(portion_event)
@@ -4063,8 +4063,11 @@ fn damage_rider_sacrifice_step(
         Vec::new(),
     );
     let amount = crate::game::arithmetic::u32_to_i32_saturating(amount);
-    Some(crate::game::quantity::with_replacement_action_scope(
-        Some(amount),
+    Some(crate::game::quantity::with_captured_replacement_action(
+        crate::types::game_state::ReplacementActionScope {
+            amount: Some(amount),
+            damage_offered: None,
+        },
         || {
             super::player_scope_sacrifice_step(
                 state,
@@ -4370,8 +4373,11 @@ fn damage_instruction_schedule(
     ctx: &DamageContext,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
-        && replacement::damage_may_have_unpreventable_rider(state, ctx.source_id)
-    {
+        && replacement::damage_may_have_unpreventable_rider(
+            state,
+            ctx.source_id,
+            ctx.source_incarnation,
+        ) {
         DamagePauseObservers::All
     } else {
         DamagePauseObservers::None
@@ -4984,7 +4990,7 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> Option<DamageD
     });
     let (source, incarnation, owner) = identity?;
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
-        || !(replacement::damage_may_have_unpreventable_rider(state, source)
+        || !(replacement::damage_may_have_unpreventable_rider(state, source, Some(incarnation))
             || replacement::damage_may_split(state))
     {
         return None;
@@ -5384,7 +5390,7 @@ pub(crate) fn hold_riders_for_awaited_portion(
         open_damage_replacements(
             state,
             ability.context.direct_damage_result,
-            Vec::new(),
+            parked.held,
             redirect.as_ref().map(|_| DamageIntercept::Collect),
         );
         // CR 615.13: the answered portion's prevention is part of its batch's one application, so
@@ -5461,7 +5467,7 @@ pub(crate) fn hold_riders_for_awaited_portion(
                 }
                 parked.redirect = redirect;
                 parked.deferred.extend(transferred);
-                parked.held.extend(held);
+                parked.held = held;
                 if !split.is_empty() {
                     parked.schedule.split = DamageBatchSplit::Split;
                 }
@@ -6297,7 +6303,11 @@ pub(super) fn prepare_joined_damage_run(
     // source's simultaneous damage across all recipients.
     if !source.has_lifelink
         && !targeted_fanout
-        && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
+        && !replacement::damage_may_have_unpreventable_rider(
+            state,
+            source.source_id,
+            source.source_incarnation,
+        )
         && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
         && !replacement::damage_replacements_need_joined_run(state, proposals)
     {

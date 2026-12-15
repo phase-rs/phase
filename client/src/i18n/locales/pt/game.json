@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordem de colocação",
+    "top": "A carta na posição 1 fica no topo do grimório.",
+    "bottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do grimório de seu dono.",
+    "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
+  },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
     "declined": "Não escolheu nenhum",
@@ -1562,7 +1568,7 @@
     "dig": {
       "titleReorder": "Reordenar Cartas",
       "title": "Escolher Cartas",
-      "subtitleReorder": "Selecione todas as {{count}} cartas em ordem do topo para o fundo",
+      "subtitleReorder": "Organize as cartas do topo para o fundo",
       "subtitleExact_one": "Selecione {{count}} carta para colocar {{destination}}",
       "subtitleExact_other": "Selecione {{count}} cartas para colocar {{destination}}",
       "subtitleUpTo_one": "Selecione até {{count}} carta para colocar {{destination}}",
@@ -2520,6 +2526,7 @@
     "searchPlaceholder": "Buscar por nome...",
     "noCardsFound": "Nenhuma carta encontrada",
     "buttonSubtitle": "Selecione uma opção",
+    "delegatedSubtitle": "Escolha por {{player}}.",
     "numberSubtitle": "Digite um número inteiro maior ou igual a {{min}}",
     "filterPlaceholder": "Filtrar opções...",
     "noOptionsMatch": "Nenhuma opção corresponde"
@@ -2681,9 +2688,7 @@
     "appliedEarlier": "Aplicado antes",
     "appliedLater": "Aplicado depois",
     "composesNote": "Todos os efeitos se aplicam — a ordem muda como se combinam.",
-    "moveUpNamed": "Mover {{name}} antes",
-    "moveDownNamed": "Mover {{name}} depois",
-    "dragHandleNamed": "Arraste {{name}} para reordenar",
+    "dragHandleAtPosition": "Arraste {{card}} na posição {{position}} para reordenar",
     "positionAnnounce": "Posição {{position}} de {{total}}"
   },
   "retargetChoice": {
@@ -2737,8 +2742,6 @@
     "confirmOrder": "Confirmar Ordem",
     "resolvesLast": "Resolve por último (fundo da pilha)",
     "resolvesFirst": "Resolve primeiro (topo da pilha)",
-    "moveUp": "Mover para cima",
-    "moveDown": "Mover para baixo",
     "triggerFallback": "Gatilho {{number}}"
   },
   "costReductionOrder": {
@@ -2756,8 +2759,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmar Ordem",
     "cancel": "Cancelar",
-    "moveUp": "Mover para cima",
-    "moveDown": "Mover para baixo",
     "reductionFallback": "Redução {{number}}",
     "floor": "Não pode reduzir o custo abaixo de {{count}} de mana"
   },
@@ -3186,7 +3187,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Diga “{{phrase}}”",
+      "sayTimes": "Diga “{{phrase}}” {{count}} vezes",
+      "progress": "{{said}} de {{required}} ditas",
+      "quickly": "Sem pausas nem tropeços: cada clique tem de chegar dentro de um segundo!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

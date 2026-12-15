@@ -6,7 +6,8 @@ import type { PlayerId } from "../../adapter/types.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -63,7 +64,8 @@ export const GameBoard = memo(function GameBoard({
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const myId = usePerspectivePlayerId();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
+  const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
 
   // Track which opponent is focused (expanded) in multiplayer
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
@@ -148,12 +150,15 @@ export const GameBoard = memo(function GameBoard({
     }
 
     // CR 509.1a: combat.rs::get_valid_block_targets_for_player keeps only
-    // attackers this defender's blockers may legally block, so the union of
-    // every value here is already seat-scoped — an attacker aimed at another
-    // opponent never appears in this player's own DeclareBlockers prompt.
-    if (waitingFor?.type === "DeclareBlockers") {
-      for (const attackerIds of Object.values(waitingFor.data.valid_block_targets)) {
-        for (const objectId of attackerIds) {
+    // attackers this defender's blockers may legally block, so the offered
+    // targets are already seat-scoped — an attacker aimed at another opponent
+    // never appears in this player's own DeclareBlockers prompt. Only the edits
+    // the engine's block-draft rooms still allow (or a held edge's removal)
+    // are highlighted, for the pending blocker or for every offered blocker.
+    if (blockOffer) {
+      const sources = pendingBlocker === null ? blockOffer.prompt.data.valid_blocker_ids : [pendingBlocker];
+      for (const blocker of sources) {
+        for (const objectId of blockEditTargets(blockOffer, draftAssignments, blocker)) {
           blockableAttackerIds.add(objectId);
         }
       }
@@ -218,7 +223,16 @@ export const GameBoard = memo(function GameBoard({
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, stateDisplay.priorityPauseLit, waitingFor]);
+  }, [
+    blockOffer,
+    canActForWaitingState,
+    draftAssignments,
+    gameState,
+    legalActionsByObject,
+    pendingBlocker,
+    stateDisplay.priorityPauseLit,
+    waitingFor,
+  ]);
 
   if (!gameState) {
     return (

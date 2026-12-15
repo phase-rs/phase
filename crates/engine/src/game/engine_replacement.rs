@@ -8564,7 +8564,8 @@ pub(super) fn apply_post_replacement_effect(
     // CR 614.6 + CR 615.5 + CR 608.2d: a damage rider that picks from a population ("sacrifice that
     // many permanents", "exile that many cards from your graveyard", "sacrifice an
     // Equipment attached to Outfitted Jouster") names no pre-selected object; the injected
-    // host would be acted on instead. `event_source` is populated only for damage riders.
+    // host would be acted on instead. A held prevention can carry damage offered without a
+    // single damage source.
     // CR 614.6 + CR 608.2d: the same holds for a substitute of an event that affected a
     // player rather than an object (a replaced draw — Out of the Tombs' "instead return a
     // creature card from your graveyard to the battlefield"): with no affected object, the
@@ -8573,8 +8574,11 @@ pub(super) fn apply_post_replacement_effect(
         state.post_replacement_event_target(),
         Some(TargetRef::Player(_))
     );
-    let rider_population = (state.post_replacement_event_source().is_some()
-        || replaced_player_event)
+    let damage_rider = state
+        .active_post_replacement_drains()
+        .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
+        .is_some_and(|drain| drain.damage_offered.is_some() || drain.event_source.is_some());
+    let rider_population = (damage_rider || replaced_player_event)
         && matches!(
             &*effect_def.effect,
             Effect::Sacrifice {
@@ -8889,22 +8893,30 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
         .map(|drain| std::mem::take(&mut drain.applied))
         .unwrap_or_default();
 
-    // CR 614.6 + CR 615.5: the drain carries the amount of the event its replacement replaced or
-    // prevented, bound when the replacement applied (`replacement::replaced_event_amount`), or
-    // when it was queued behind an earlier rider. "That many" reads it, not whatever other work
-    // stamped since.
-    let captured_amount = state
+    // CR 614.6 + CR 615.5 + CR 615.12: the drain carries the amount of the event its replacement
+    // replaced or prevented and, for prevention, the damage offered to it (which an additional
+    // effect still reads when the damage can't be prevented), bound when the replacement applied
+    // (`replacement::replaced_event_amount`), or when it was queued behind an earlier rider. Each
+    // "that many" reads its bound amount, not whatever other work stamped since.
+    let scope = state
         .active_post_replacement_drains()
         .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
-        .and_then(|drain| drain.event_amount);
+        .map(|drain| crate::types::game_state::ReplacementActionScope {
+            amount: drain
+                .event_amount
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+            damage_offered: drain
+                .damage_offered
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+        })?;
     // CR 614.12a + CR 603.6d: the entrant's delivery already holds its entry
     // when a pause came before this as-enters roll; read before the dispatch
     // takes the continuation.
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
-    if let Some(amount) = captured_amount {
-        state.last_effect_count = Some(crate::game::arithmetic::u32_to_i32_saturating(amount));
+    if let Some(amount) = scope.amount {
+        state.last_effect_count = Some(amount);
     }
     // CR 603.3b + CR 608.2c: this dispatch is now live on this thread's call
     // stack. Constructed AFTER the mint so the `?` early-return path never
@@ -8917,9 +8929,11 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // entry; park that entry while the continuation runs.
     let entry_parking =
         EntryContinuationParking::open(state, adopts, event.as_ref(), source, events);
-    // CR 614.6 + CR 615.5: the continuation is the replacement's own action, so its "that many"
-    // is the amount the replacement replaced or prevented (the drain's own amount, stamped
-    // above), not anything of the spell or ability resolving around it. The scope binds that
+    // CR 614.6 + CR 615.5 + CR 615.12: the continuation is the replacement's own action, so its
+    // "that many" is the amount the replacement replaced or prevented (the drain's own amount,
+    // stamped above) or, for prevention, the damage offered to it (Gloom Surgeon still exiles
+    // that many cards when the damage can't be prevented), not anything of the spell or ability
+    // resolving around it. The scope binds that
     // amount ahead of the die result and the enclosing trigger's amount tiers of
     // `EventContextAmount`, and suppresses those trigger tiers as the reflexive scope does
     // (CR 603.12). A drain with no amount of its own (an entering object's continuation, an
@@ -8932,7 +8946,6 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // Work the action leaves for a later `apply()` (a step after a child prompt) carries this
     // scope on its `PendingContinuation` and re-enters it when it resumes
     // (`effects::drain_pending_continuation`).
-    let owned_amount = captured_amount.map(crate::game::arithmetic::u32_to_i32_saturating);
     // CR 608.2c + CR 614.6: the replacement resolves independently. Park
     // the enclosing receipt with the child if it needs another action.
     let enclosing_discard = state.settled_discards_this_way.take();
@@ -8940,7 +8953,7 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
         // CR 615.5: an independent replacement action can deal its own damage,
         // even with the same source as the delivery it modified.
         let _damage_scope = effects::DamageDeliveryScope::enter(None);
-        crate::game::quantity::with_replacement_action_scope(owned_amount, || match continuation {
+        crate::game::quantity::with_captured_replacement_action(scope, || match continuation {
             PostReplacementContinuation::Resolved(resolved) => {
                 apply_post_replacement_resolved_effect(
                     state,
