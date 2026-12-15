@@ -168,14 +168,9 @@ fn shape_all_nine_cards_reach_their_targeted_semantic_family() {
         let types = types.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let subtypes = subtypes.into_iter().map(str::to_owned).collect::<Vec<_>>();
         let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
-        // Narset's −2 is a "When you discard … this way" reflexive whose
-        // explicit recipient is misbound to the parent's (nonexistent) target,
-        // so that one clause is honestly unsupported; nothing else may hide.
-        let expected_gaps: &[&str] = if name == "Narset of the Ancient Way" {
-            &["zone_change_reflexive_unbound_referent"]
-        } else {
-            &[]
-        };
+        // CR 603.12 + CR 603.3d: Narset's −2 reflexive announces its own
+        // target when the trigger is put on the stack; no clause may hide.
+        let expected_gaps: &[&str] = &[];
         let mut gaps = Vec::new();
         for ability in parsed.abilities.iter().chain(
             parsed

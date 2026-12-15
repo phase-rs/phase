@@ -31816,6 +31816,25 @@ fn explicit_any_target_clause(effect: &Effect, lower: &str) -> bool {
         && nom_primitives::scan_contains(lower, "any target")
 }
 
+/// CR 115.1d + CR 608.2c: the clause itself announces an explicit typed target
+/// object (`target creature`, `target creature or planeswalker`, …). Such a
+/// target is chosen for this clause's own ability (CR 603.3d for a reflexive),
+/// so an anaphor elsewhere in the clause must not rebind it to an earlier
+/// instruction's target.
+fn explicit_typed_target_clause(effect: &Effect, lower: &str) -> bool {
+    effect
+        .target_filter()
+        .is_some_and(target_filter_has_explicit_object_constraints)
+        && nom_primitives::scan_at_word_boundaries(lower, |input| {
+            terminated(
+                tag::<_, _, OracleError<'_>>("target"),
+                not(satisfy(char::is_alphanumeric)),
+            )
+            .parse(input)
+        })
+        .is_some()
+}
+
 /// CR 608.2c + CR 120.1: Keep a named/self damage subject when its recipient is
 /// independent from the earlier object target. An anaphor in the amount does
 /// not name the recipient: Volcanic Vision reads the returned card's mana
@@ -59787,7 +59806,7 @@ fn parse_effect_chain_ir_body(
                 None => AbilityCondition::HasObjectTarget,
             });
         }
-        let (clause, multi_target) = lift_untargeted_declared_slot_destroy(
+        let (clause, mut multi_target) = lift_untargeted_declared_slot_destroy(
             clause,
             multi_target,
             &text_no_qty.to_ascii_lowercase(),
@@ -60192,6 +60211,16 @@ fn parse_effect_chain_ir_body(
         // chunks. The deeper links are never visited by these rewriters anyway,
         // which is exactly why a head-only rewrite corrupts the chain.
         let is_distributed_chunk = text_is_compound_subject_distribution(&text);
+        // CR 115.1d + CR 603.3d + CR 608.2c: a "When <zone change> this way"
+        // reflexive creates its own triggered ability, so an explicit typed
+        // target in its body is chosen when that trigger goes on the stack and
+        // must not be rebound to an earlier instruction's target (Seasoned
+        // Cryomancer, Narset of the Ancient Way, Vivien's Invocation).
+        let zone_change_reflexive_announces_typed_target =
+            condition.as_ref().is_some_and(|condition| {
+                condition.has_when_you_do_marker()
+                    && condition.zone_changed_this_way_head().is_some()
+            }) && explicit_typed_target_clause(&clause.effect, &recipient_anaphor_lower);
         let has_prior_typed_target = chain_has_prior_typed_referent(builder.clauses(), false);
         // Kicker clauses referencing "that creature"/"it" inherit the parent's target.
         // CR 608.2c: its `!builder.is_empty()` gate is intentionally broad
@@ -60243,6 +60272,7 @@ fn parse_effect_chain_ir_body(
                 &mut clause.effect,
             )
             && !bind_self_ref_damage_subject(&mut clause.effect)
+            && !zone_change_reflexive_announces_typed_target
         {
             // CR 608.2c: when the rewrite would collapse a tracked-set
             // target the clause text names via "this way", refuse the
@@ -61978,6 +62008,36 @@ fn parse_effect_chain_ir_body(
             ) {
                 unimplemented_clause(&mut builder, gap, normalized_text, chunk.boundary_after);
                 continue 'chunks;
+            }
+
+            // CR 603.12 + CR 608.2c: a filtered discard reflexive counts only
+            // the discarded members named by its "this way" gate, not every
+            // card in a wider discard instruction (Seasoned Cryomancer).
+            let filtered_discard_count = condition
+                .as_ref()
+                .and_then(AbilityCondition::zone_changed_this_way_head)
+                .and_then(|gate| {
+                    let AbilityCondition::ZoneChangedThisWay { filter, .. } = gate else {
+                        return None;
+                    };
+                    (!matches!(filter, TargetFilter::Any)
+                        && zone_change_head.is_some_and(|head| {
+                            matches!(
+                                head.verb,
+                                crate::parser::oracle_nom::condition::ThisWayVerb::Discard
+                            )
+                        }))
+                    .then(|| QuantityRef::FilteredTrackedSetSize {
+                        filter: Box::new(filter.clone()),
+                        caused_by: Some(ThisWayCause::Discarded),
+                        destination: None,
+                    })
+                });
+            if let (Some(spec), Some(count)) = (multi_target.as_mut(), filtered_discard_count) {
+                spec.min.rebind_event_context_amount(&count);
+                if let Some(max) = spec.max.as_mut() {
+                    max.rebind_event_context_amount(&count);
+                }
             }
 
             // CR 614.1a + CR 614.6: LAST RESORT for an "instead" override whose
