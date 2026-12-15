@@ -507,7 +507,7 @@ export function PlayerArea({
       const laneWidth = contentWidth(lane);
       // Let BattlefieldRow measure the touch-spaced line before falling back
       // to a scrolling overview. It also accounts for melds and open piles.
-      const railCapacity = (lane.hasAttribute("data-rail-padded") || (isPhone && !splitOverview)) && lane.clientHeight >= MINI_CARD_H
+      const railCapacity = (lane.hasAttribute("data-rail-padded") || (isPhone && mode === "focused" && !splitOverview)) && lane.clientHeight >= MINI_CARD_H
         ? railLineCapacity(laneWidth, aspect) : 0;
       const next = {
         lands: zoneCapacity(lands, landSupportRatio),
