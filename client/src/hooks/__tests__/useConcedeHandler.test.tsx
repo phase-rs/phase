@@ -12,7 +12,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useExitAfterConcede, useConcedeHandler } from "../useConcedeHandler";
-import { rememberFailedDiscard } from "../../services/gamePersistence";
+import { markConceded } from "../../services/gamePersistence";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
@@ -159,7 +159,7 @@ describe("useConcedeHandler", () => {
     const exit = vi.fn();
     let release!: () => void;
     clearGameMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
-    rememberFailedDiscard("old-result");
+    markConceded("old-result");
     const view = renderHook((id) => useExitAfterConcede(id), { initialProps: "old-result", wrapper });
     view.result.current(exit);
     expect(clearGameMock).toHaveBeenCalledWith("old-result");

@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 
 import { clearPromptOverlayState } from "../game/sessionCleanup";
-import { clearGameStrict, needsDiscard, rememberFailedDiscard } from "../services/gamePersistence";
+import { clearGameStrict, needsDiscard, markConceded } from "../services/gamePersistence";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import i18n from "../i18n";
 import { clearGame, useGameStore } from "../stores/gameStore";
@@ -95,9 +95,8 @@ function releaseCommanderPodState(): void {
 
 const leaving = new Set<string>();
 
-function discardFailed(gameId: string, error: unknown): void {
+function discardFailed(error: unknown): void {
   console.error("[useConcedeHandler] could not discard the saved game:", error);
-  rememberFailedDiscard(gameId);
   useAppNotificationStore.getState().showNotification({
     title: i18n.t("game:gameProvider.toasts.concedeDiscardFailed"), description: "",
   });
@@ -124,7 +123,7 @@ export function useExitAfterConcede(gameId: string | null) {
     leaving.add(gameId);
     void clearGameStrict(gameId).then(() => {
       if (current && !current.signal.aborted) exit();
-    }, (error) => discardFailed(gameId, error)).finally(() => leaving.delete(gameId));
+    }, discardFailed).finally(() => leaving.delete(gameId));
   };
 }
 
@@ -184,10 +183,12 @@ export function useConcedeHandler({
           if (useGameStore.getState().waitingFor?.type !== "GameOver") clearPromptOverlayState();
           releaseCommanderPodState();
         }
+        // A reload can cancel a queued lock request without running its catch.
+        markConceded(gameId);
         try {
           await clearGameStrict(gameId);
         } catch (error) {
-          discardFailed(gameId, error);
+          discardFailed(error);
           return;
         }
         if (current && !current.signal.aborted) navigate("/");

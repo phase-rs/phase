@@ -543,21 +543,21 @@ async function authoritativePersistenceState(
   return (await captureTrustedCheckpoint(adapter)) ?? fallbackState;
 }
 
-// A failed local concession must survive Back and reload. Keep the intent
+// A pending local concession must survive Back and reload. Keep the intent
 // separate from the active pointer, which another game can replace.
-const failedDiscards = new Set<string>();
+const pendingDiscards = new Set<string>();
 const discardKey = (gameId: string) => "phase-conceded:" + gameId;
 
-export function rememberFailedDiscard(gameId: string): void {
+export function markConceded(gameId: string): void {
   try {
     localStorage.setItem(discardKey(gameId), "1");
   } catch {
-    failedDiscards.add(gameId);
+    pendingDiscards.add(gameId);
   }
 }
 
 export function needsDiscard(gameId: string): boolean {
-  if (failedDiscards.has(gameId)) return true;
+  if (pendingDiscards.has(gameId)) return true;
   try {
     return localStorage.getItem(discardKey(gameId)) === "1";
   } catch {
@@ -607,7 +607,7 @@ export async function clearGameStrict(gameId: string): Promise<void> {
   await withGameWriteLock(gameId, () => delMany([
     GAME_CHECKPOINTS_PREFIX + gameId, P2P_HOST_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId,
   ], getGameStore()), { mode: "exclusive", retryRefusal: true });
-  failedDiscards.delete(gameId);
+  pendingDiscards.delete(gameId);
   try { localStorage.removeItem(discardKey(gameId)); } catch { /* storage denied */ }
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
