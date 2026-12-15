@@ -13,6 +13,22 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
   const actionRailOffset = usePreferencesStore((s) => s.flexLayout.widgets.actionRail);
   const railDocked = !actionRailOffset || (actionRailOffset.dx === 0 && actionRailOffset.dy === 0);
+  const [placedRail, setPlacedRail] = useState(actionRailOffset);
+  useLayoutEffect(() => {
+    const rail = root.current?.querySelector<HTMLElement>('[data-flex-zone="actionRail"]');
+    if (!rail || railDocked || mobile || compact) return;
+    // A saved offset can be clamped after resizing. Reserve only the
+    // actual translation, without writing that temporary fit to storage.
+    const measure = () => {
+      const transform = getComputedStyle(rail).transform;
+      const { e: dx, f: dy } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+      setPlacedRail((prev) => prev?.dx === dx && prev.dy === dy ? prev : { dx, dy });
+    };
+    measure();
+    const observer = new MutationObserver(measure);
+    observer.observe(rail, { attributes: true, attributeFilter: ["style"] });
+    return () => observer.disconnect();
+  }, [railDocked, mobile, compact]);
   const pileScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
@@ -56,8 +72,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const [previousSideDock, setPreviousSideDock] = useState(false);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, railDocked,
-    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: actionRailOffset,
-  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked, actionRailOffset]);
+    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: placedRail,
+  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked, placedRail]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.
   useLayoutEffect(() => {

@@ -8,6 +8,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -94,6 +95,7 @@ export const GameBoard = memo(function GameBoard({
     );
   }, [gameState, opponents, showOwnerPrintings]);
   const isMobile = useIsMobile();
+  const isPhone = useIsPhoneScreen();
   const seatsRef = useRef<HTMLDivElement>(null);
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
   const splitBoardActive = isSplitBoardActive(effectiveMultiplayerBoardLayout, getSeatCount(gameState));
@@ -343,7 +345,7 @@ export const GameBoard = memo(function GameBoard({
                 <span className="text-xs text-gray-600">{t("board.clickOpponent")}</span>
               </div>
             )}
-            {crowdedSplit && !isMobile && (["left", "right"] as const).map((edge) => scrollEdges[edge] && (
+            {crowdedSplit && !isPhone && (["left", "right"] as const).map((edge) => scrollEdges[edge] && (
               <button
                 key={edge}
                 type="button"

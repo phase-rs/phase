@@ -138,7 +138,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         resized.observe(row);
         // The editor's alignment buttons sit at the edge of a cell even when
         // its cards are aligned away from the rail. Keep them clickable too.
-        const cards = row.querySelectorAll(`${CARD_SURFACES}, [data-cell-align]`);
+        const cards = row.querySelectorAll(`${CARD_SURFACES}, [data-cell-align], [data-flex-splitter="lands-support"]`);
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
         const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
