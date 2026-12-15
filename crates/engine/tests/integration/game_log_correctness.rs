@@ -2832,6 +2832,7 @@ fn face_down_return_from_a_public_zone_stays_public() {
         "Destroy target creature.",
     );
     let mut runner = scenario.build();
+    let before = runner.state().clone();
     let _ = runner.cast(kill).target_objects(&[bear]).commit();
     let events = drive_to_empty_stack(&mut runner, &[]);
     let state = runner.state();
@@ -2844,6 +2845,70 @@ fn face_down_return_from_a_public_zone_stays_public() {
             (Zone::Graveyard, Zone::Battlefield)
         ]
     );
+    // CR 400.2: the Graveyard -> Battlefield log line itself names the card for
+    // every viewer, even though it arrived face down — the face-down entry
+    // pre-flag (CR 708.3) must not rewrite the public departure state.
+    let entries = resolve_log_entries(&events, &before, state);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| is_move_line(entry, bear, Zone::Battlefield, Zone::Graveyard)),
+        "dies line must be named: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| is_move_line(entry, bear, Zone::Graveyard, Zone::Battlefield)),
+        "Yedora's face-down return from the public graveyard must be named in the log: {entries:?}"
+    );
+}
+
+const GHASTLY_CONSCRIPTION: &str = "Exile all creature cards from target player's graveyard in a face-down pile, shuffle that pile, then manifest those cards. (To manifest a card, put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)";
+
+/// CR 400.2 + CR 406.3 + CR 708.9: discriminating pair for
+/// `face_down_return_from_a_public_zone_stays_public` — a card that really was
+/// face down when it left its zone (manifested from Ghastly Conscription's
+/// shuffled face-down exile pile) keeps its identity out of the log.
+#[test]
+fn ghastly_manifest_from_face_down_exile_stays_hidden_in_log() {
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let grave_a = scenario.add_creature_to_graveyard(P1, "Grave A", 3, 3).id();
+    let grave_b = scenario.add_creature_to_graveyard(P1, "Grave B", 3, 3).id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Ghastly Conscription", false, GHASTLY_CONSCRIPTION)
+        .id();
+    let mut runner = scenario.build();
+    let before = runner.state().clone();
+    let outcome = runner.cast(spell).target_player(P1).resolve();
+    let state = outcome.state();
+    for id in [grave_a, grave_b] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield, "reach guard");
+        assert!(
+            state.objects[&id].face_down,
+            "reach guard: manifested face down"
+        );
+    }
+    let entries = resolve_log_entries(outcome.events(), &before, state);
+    for id in [grave_a, grave_b] {
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| is_move_line(entry, id, Zone::Exile, Zone::Battlefield)),
+            "manifest from a face-down exile pile must stay unnamed in the log: {entries:?}"
+        );
+        assert!(
+            !viewer_named_moves(outcome.events(), state, P1, id, &state.objects[&id].name)
+                .contains(&(Zone::Exile, Zone::Battlefield)),
+            "manifest move must stay hidden from the opponent on the event channel"
+        );
+    }
 }
 
 /// Casts `spell` from P0's hand at P1 and drives it to completion, picking `found` first.

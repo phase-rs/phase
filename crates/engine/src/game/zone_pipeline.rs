@@ -12271,6 +12271,29 @@ fn deliver_replaced_batch_member(
             if let (Some(prior), Some(obj)) = (prior_face_down, state.objects.get_mut(&object_id)) {
                 obj.face_down = prior;
             }
+        } else if face_down_preflight && entered_battlefield {
+            // CR 400.2 + CR 708.3: the pre-flag above turned the live object face
+            // down before the move, so the record the move captured carries the
+            // arrival face as its departure stamp. Restore the pre-flag face the
+            // card showed as it left its origin zone, so a public-zone departure
+            // (Yedora's graveyard return) stays named in the log while a genuine
+            // face-down departure (a face-down exile pile manifest) stays hidden.
+            if let Some(prior) = prior_face_down {
+                // CR 406.3: Exile is the one public zone whose contents may be
+                // face down without the live `face_down` flag carrying it — a
+                // tracked face-down pile (Ghastly Conscription) is shuffled and
+                // manifested as a set, so an Exile-origin entry cannot prove a
+                // face-up departure from the flag alone. Stamp it face down:
+                // a pile identity must never surface, while a graveyard (always
+                // face up, CR 400.2) departure stamps the flag as-is.
+                let departed_face_down = prior || from == Zone::Exile;
+                zones::stamp_departed_face_down(
+                    state,
+                    &mut events[delivery_start..],
+                    object_id,
+                    departed_face_down,
+                );
+            }
         }
         // CR 400.7d: restore the cast link immediately after the entry reset —
         // BEFORE the face-down / counter blocks, so a counter-replacement pause

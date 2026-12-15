@@ -3074,6 +3074,51 @@ pub(crate) fn mark_face_down_in_exile(
     }
 }
 
+/// CR 400.2 + CR 708.3 + CR 708.9: stamp the departure face state captured before the
+/// face-down battlefield-entry pre-flag onto the emitted record and its per-turn
+/// ledger row. The pre-flag turns the live object face down before the move so the
+/// entry guard admits it (CR 708.3), which pollutes the snapshot's departure stamp;
+/// the stamp restores the face the card actually showed as it left its origin zone
+/// (face up out of a public graveyard for a Yedora return, face down out of a
+/// face-down exile pile for a Ghastly Conscription manifest).
+pub(crate) fn stamp_departed_face_down(
+    state: &mut GameState,
+    events: &mut [GameEvent],
+    object_id: ObjectId,
+    departed_face_down: bool,
+) {
+    let exact_ledger_entry = events.iter_mut().rev().find_map(|event| {
+        let GameEvent::ZoneChanged {
+            object_id: event_object_id,
+            to: Zone::Battlefield,
+            record,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if *event_object_id != object_id || record.object_id != object_id {
+            return None;
+        }
+        record.departed_face_down = Some(departed_face_down);
+        Some((record.turn_zone_change_index, record.recorded_turn_number))
+    });
+
+    // The event record carries the exact occurrence assigned by
+    // `record_zone_change`. Never search the ledger by object/destination:
+    // repeated Battlefield entries for one object are distinct incarnations.
+    if let Some((index, recorded_turn)) = exact_ledger_entry {
+        if recorded_turn == state.turn_number {
+            let rewrite = row_rewrite(&state.zone_changes_this_turn, index, |record| {
+                if record.object_id == object_id && record.to_zone == Zone::Battlefield {
+                    record.departed_face_down = Some(departed_face_down);
+                }
+            });
+            rewrite_zone_rows(state, rewrite, None);
+        }
+    }
+}
+
 /// CR 603.10a + CR 704.5d/e: where an object stands relative to the battlefield,
 /// for producers and observers that must decide whether it *left*.
 ///

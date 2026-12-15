@@ -232,9 +232,16 @@ impl<'a> BatchIndex<'a> {
 }
 
 fn departed_face_down(record: &ZoneChangeRecord) -> bool {
-    record
-        .trigger_source_context()
-        .is_some_and(|context| context.face_down)
+    // CR 400.2 + CR 406.3 + CR 708.9: the departure stamp captured before any
+    // arrival face-down pre-flag wins over the source context, whose face state
+    // the pre-flag rewrote to the arrival face. Records restored from saves
+    // predating the stamp fall back to the context.
+    match record.departed_face_down {
+        Some(face_down) => face_down,
+        None => record
+            .trigger_source_context()
+            .is_some_and(|context| context.face_down),
+    }
 }
 
 /// CR 400.2 + CR 406.3 + CR 708.9: whether the card's face was public as it left `from`.
@@ -4333,6 +4340,57 @@ mod tests {
             has_move_line(&entries, card, Zone::Battlefield, Zone::Hand),
             "{entries:?}"
         );
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 708.3 + CR 708.9: the departure stamp captured
+    /// before the face-down entry pre-flag decides naming in both directions —
+    /// a face-up public departure whose polluted context reads face down stays
+    /// named, and a genuine face-down departure whose context reads face up
+    /// stays hidden.
+    #[test]
+    fn departure_stamp_beats_polluted_context_in_both_directions() {
+        let mut state = GameState::new_two_player(42);
+        let returned = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Probe Returned".to_string(),
+            Zone::Graveyard,
+        );
+        let manifested = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Probe Manifested".to_string(),
+            Zone::Exile,
+        );
+        // Yedora shape: snapshot taken after the arrival pre-flag polluted the
+        // context to face down; the stamp says the graveyard departure was face up.
+        set_face_down(&mut state, returned, true);
+        let mut return_move = snapshot_move(&state, returned, Zone::Graveyard, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut return_move {
+            record.departed_face_down = Some(false);
+        }
+        // Ghastly shape: context reads face up, but the stamp says the card
+        // really left a face-down pile; the after-state is face down on arrival.
+        let mut manifest_move = snapshot_move(&state, manifested, Zone::Exile, Zone::Battlefield);
+        if let GameEvent::ZoneChanged { record, .. } = &mut manifest_move {
+            record.departed_face_down = Some(true);
+        }
+        set_face_down(&mut state, returned, false);
+        set_face_down(&mut state, manifested, true);
+
+        let entries = resolve_log_entries(&[return_move, manifest_move], &state, &state);
+        assert!(
+            has_move_line(&entries, returned, Zone::Graveyard, Zone::Battlefield),
+            "{entries:?}"
+        );
+        assert_eq!(naming_count(&entries, returned), 1, "{entries:?}");
+        assert!(
+            !has_move_line(&entries, manifested, Zone::Exile, Zone::Battlefield),
+            "{entries:?}"
+        );
+        assert_eq!(naming_count(&entries, manifested), 0, "{entries:?}");
     }
 
     #[test]
