@@ -183,6 +183,9 @@ function CommanderCard({
   const wrapCost = fitCard && displayCost != null && manaCostToShards(displayCost).length > 4;
   // A Small card fits only three 12px symbols a row, which leaves the name no room below them.
   const tightCost = wrapCost && cardSize === "small";
+  // Keep long localized labels inside the raised dock's gutter. Give up
+  // padding first on narrow faces, retaining the full label in the title.
+  const ribbon = fitCard ? "w-max max-w-[calc(100%_+_8px)] truncate px-[clamp(2px,50%_-_23px,6px)]" : "px-1.5";
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -417,7 +420,7 @@ function CommanderCard({
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm px-1.5 py-px text-[8px] font-bold shadow ${theme.badge}`}>
+        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -433,7 +436,7 @@ function CommanderCard({
       {tax > 0 && (
         <div
           className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
-            splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
+            splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
           {t("zone.tax", { tax })}

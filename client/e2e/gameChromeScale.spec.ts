@@ -4484,21 +4484,31 @@ for (const [name, bands] of [
   });
 }
 
-test("opponent command dock keeps the short-cost ribbon off Follow on a tall screen", async ({ page }) => {
-  await page.setViewportSize({ width: 3840, height: 4320 });
-  await page.addInitScript(() => {
+for (const signature of [false, true]) test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow`, async ({ page }) => {
+  await page.setViewportSize(signature ? { width: 1024, height: 520 } : { width: 3840, height: 4320 });
+  await page.addInitScript((polish) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
-      language: "en", cardSize: "small", opponentHudDensity: "compact", multiplayerBoardLayout: "focused",
-      battlefieldCardDisplay: "art_crop", nativeEngineEnabled: false, logPanelLastChoice: "closed",
+      language: polish ? "pl" : "en", cardSize: "small", opponentHudDensity: "compact", multiplayerBoardLayout: "focused",
+      battlefieldCardDisplay: "art_crop", nativeEngineEnabled: false, logPanelLastChoice: polish ? "open" : "closed",
       multiplayerSplitLayoutNudgeDismissed: true,
       animationSpeedMultiplier: 0, priorityPassingMode: "FullControl", commandZoneDisplay: "inline",
     } }));
-  });
-  await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
+  }, signature);
+  if (signature) {
+    const state = boardState(4, false, "commanders");
+    state.objects[161] = boardObject("lightning bolt", 161, 1, "Command", { signature_spell: {} });
+    await loadBoard(page, { startAt: "menu" });
+    await page.getByRole("button", { name: "Wczytaj stan gry", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(state));
+    await page.getByRole("button", { name: "Wczytaj", exact: true }).click();
+  } else {
+    await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
+  }
   const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-top-1').first();
   const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
   await expect(ribbon).toBeVisible();
   await expect(follow).toBeVisible();
+  await expect(ribbon).toHaveText(signature ? "Zaklęcie sygnaturowe" : "Commander");
   await expect.poll(async () => {
     const badge = (await ribbon.boundingBox())!;
     const box = (await follow.boundingBox())!;
@@ -4508,7 +4518,7 @@ test("opponent command dock keeps the short-cost ribbon off Follow on a tall scr
   const box = (await follow.boundingBox())!;
   // Near the right edge, level with the ribbon that used to project over it.
   const badge = (await ribbon.boundingBox())!;
-  await page.mouse.click(box.x + box.width - 3, badge.y + badge.height / 2);
+  await page.mouse.click(box.x + box.width - 3, Math.min(box.y + box.height - 6, Math.max(box.y + 6, badge.y + badge.height / 2)));
   await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
 });
 
