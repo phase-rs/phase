@@ -197,43 +197,39 @@ test("rapidly reopening pod status resets a horizontal drag", async ({ page }) =
   expect(Math.abs(reopenedX - freshX)).toBeLessThan(1);
 });
 
-// Matt's F2 (round 4): the drag-offset reset must not fire on a fresh mount,
-// or it races Motion's own `initial.y: 10` application and leaves the
-// entrance with nothing to animate (Motion skips a tween whose value is
-// already at its target), silently dropping the slide-in for every
-// DialogShell caller. Sample the dialog's vertical position on the very
-// first frame it exists, before the entrance tween has time to run, and
-// confirm it still shows real distance left to travel toward the settled Y.
+// Scale also moves the top edge. Compare centers during the entrance and
+// after it finishes, excluding the initial style before Motion's first update.
 test("freshly opening pod status preserves the vertical entrance slide", async ({ page }) => {
   await page.setViewportSize({ width: 430, height: 932 });
   await openDraft(page);
   await page.evaluate(() => {
-    const w = window as typeof window & { __firstDialogFrameY?: number | null };
-    w.__firstDialogFrameY = null;
+    const w = window as typeof window & { __entranceCenters?: number[] };
+    const centers: number[] = [];
+    w.__entranceCenters = centers;
     function sample() {
       const node = document.querySelector('[role="dialog"]');
       if (node) {
-        w.__firstDialogFrameY = node.getBoundingClientRect().y;
-        return;
+        const opacity = Number(getComputedStyle(node).opacity);
+        if (opacity >= 1) return;
+        if (opacity > 0.1 && opacity < 0.7) {
+          const rect = node.getBoundingClientRect();
+          centers.push(rect.y + rect.height / 2);
+        }
       }
       requestAnimationFrame(sample);
     }
     requestAnimationFrame(sample);
   });
-  const opener = page.getByRole("button", { name: POD_STATUS, exact: true });
+  await page.getByRole("button", { name: POD_STATUS, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: POD_STATUS, exact: true });
-  await opener.click();
-  await page.waitForFunction(() => {
-    const w = window as typeof window & { __firstDialogFrameY?: number | null };
-    return w.__firstDialogFrameY != null;
+  await expect(dialog).toHaveCSS("opacity", "1");
+  const settledCenter = await dialog.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.y + rect.height / 2;
   });
-  const firstFrameY = await page.evaluate(() => {
-    const w = window as typeof window & { __firstDialogFrameY?: number | null };
-    return w.__firstDialogFrameY!;
-  });
-  const settledY = (await dialog.boundingBox())!.y;
-  // initial.y: 10 translates the panel 10px further down the viewport than
-  // its settled position, so the first live frame's y should still read
-  // measurably higher; a skipped tween leaves no gap at all.
-  expect(firstFrameY - settledY).toBeGreaterThan(3);
+  const centers = await page.evaluate(() =>
+    (window as typeof window & { __entranceCenters: number[] }).__entranceCenters
+  );
+  expect(centers.length).toBeGreaterThan(0);
+  expect(Math.max(...centers) - settledCenter).toBeGreaterThan(3);
 });
