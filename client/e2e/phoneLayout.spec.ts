@@ -409,8 +409,9 @@ for (const { width, height } of PHONES) {
     test("on a four-seat split board a tap beside the menu targets the first opponent", async ({ page }) => {
       await openSave(page, BOLT_SAVE, "split");
       const seat = page.getByTestId("opponent-seat-header-1").locator("button[data-hud-target]");
-      expect(await seat.evaluate((element) => element.contains(document.elementFromPoint(48, 30)))).toBe(true);
-      await page.touchscreen.tap(48, 30);
+      // Above the menu's face, inside the area it takes on other boards.
+      expect(await seat.evaluate((element) => element.contains(document.elementFromPoint(24, 8)))).toBe(true);
+      await page.touchscreen.tap(24, 8);
       // Lightning Bolt is on the stack and names that player.
       await expect.poll(async () => (await savedGame(page)).stack.map((entry) => entry.kind.data?.ability?.targets))
         .toEqual([[{ Player: 1 }]]);
