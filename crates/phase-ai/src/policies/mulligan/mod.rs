@@ -193,22 +193,52 @@ impl OpeningHandActionForecast {
 /// The hand's mana development projected onto the battlefield, so the engine's
 /// own payment and activation authority answers payability. Bounded: only the
 /// ids the caller names are moved; the rest of the state is untouched.
+#[derive(Clone)]
 pub(super) struct HandProjection {
     state: GameState,
     player: PlayerId,
 }
 
 impl HandProjection {
+    #[cfg(test)]
     pub(super) fn for_cards(
         state: &GameState,
         player: PlayerId,
         cards: impl IntoIterator<Item = ObjectId>,
     ) -> Self {
+        let faces = cards.into_iter().map(|id| {
+            let use_back = state.objects.get(&id).is_some_and(|object| {
+                !object.card_types.core_types.contains(&CoreType::Land)
+                    && modal_back_face(object)
+                        .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Land))
+            });
+            (id, use_back)
+        });
+        Self::for_cards_with_faces(state, player, faces)
+    }
+
+    pub(super) fn for_cards_with_faces(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+    ) -> Self {
         let mut projected = state.clone();
         projected.pending_cast = None;
         projected.pending_cost_move_resume = None;
         projected.waiting_for = WaitingFor::Priority { player };
-        for id in cards {
+        projected.priority_player = player;
+        for (id, use_back) in cards {
+            if use_back {
+                if let Some(object) = projected.objects.get_mut(&id) {
+                    if object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.layout_kind == Some(LayoutKind::Modal))
+                    {
+                        engine::game::printed_cards::swap_object_faces(object);
+                    }
+                }
+            }
             project_hand_card(&mut projected, id, player);
         }
         engine::game::layers::flush_layers(&mut projected);
@@ -216,6 +246,50 @@ impl HandProjection {
             state: projected,
             player,
         }
+    }
+
+    /// The same projection with card `id` showing its other modal face, so the
+    /// engine's payer reads the face that will be on the stack (CR 712.11c).
+    pub(super) fn with_face_swapped(&self, id: ObjectId, use_back: bool) -> Self {
+        let mut fitted = self.state.clone();
+        if use_back {
+            if let Some(object) = fitted.objects.get_mut(&id) {
+                if object
+                    .back_face
+                    .as_ref()
+                    .is_some_and(|face| face.layout_kind == Some(LayoutKind::Modal))
+                {
+                    engine::game::printed_cards::swap_object_faces(object);
+                }
+            }
+        }
+        engine::game::layers::flush_layers(&mut fitted);
+        Self {
+            state: fitted,
+            player: self.player,
+        }
+    }
+
+    /// This projection plus `cards` moved from hand to battlefield untapped,
+    /// used to probe a source's activation with the same land faces already
+    /// selected for its payment forecast.
+    pub(super) fn with_cards_on_battlefield(
+        &self,
+        cards: impl IntoIterator<Item = ObjectId>,
+    ) -> Self {
+        let mut projected = self.state.clone();
+        for id in cards {
+            project_hand_card(&mut projected, id, self.player);
+        }
+        engine::game::layers::flush_layers(&mut projected);
+        Self {
+            state: projected,
+            player: self.player,
+        }
+    }
+
+    pub(super) fn state(&self) -> &GameState {
+        &self.state
     }
 
     pub(super) fn state_mut(&mut self) -> &mut GameState {
@@ -266,19 +340,6 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
     state.battlefield.push_back(id);
     let turn = state.turn_number;
     if let Some(object) = state.objects.get_mut(&id) {
-        // CR 712.12: an MDFC played as a land uses its land face's types and
-        // mana abilities.
-        if !object.card_types.core_types.contains(&CoreType::Land) {
-            if let Some(face) = object.back_face.as_ref().filter(|face| {
-                face.layout_kind == Some(LayoutKind::Modal)
-                    && face.card_types.core_types.contains(&CoreType::Land)
-            }) {
-                let card_types = face.card_types.clone();
-                let abilities = face.abilities.clone();
-                object.card_types = card_types;
-                object.abilities = abilities.into();
-            }
-        }
         object.zone = engine::types::zones::Zone::Battlefield;
         object.controller = player;
         object.base_controller = Some(player);
