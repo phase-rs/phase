@@ -28,6 +28,7 @@ fn gollum(board: &mut GameScenario, player: PlayerId) -> ObjectId {
         .as_legendary()
         .with_subtypes(vec!["Halfling", "Horror"])
         .from_oracle_text_with_keywords(&["Skulk"], GOLLUM_ORACLE)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
         .id()
 }
 
@@ -540,4 +541,94 @@ fn r6_turn_window_counts_current_hits_and_clears_on_the_next_turn() {
     assert!(!runner.state().player_damage_history.is_empty());
     resolve_end_step_trigger(&mut runner, fury);
     assert_eq!(counters(&runner), Some(1));
+}
+
+#[test]
+fn manifested_damage_source_is_private_on_the_wire() {
+    for after_cleanup in [true, false] {
+        let mut board = ffa(&[P0, P1]);
+        let stalker = gollum(&mut board, P0);
+        let scroll = board.add_artifact_from_oracle(P0, "Scroll of Fate",
+            "{T}: Manifest a card from your hand. (Put that card onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)").id();
+        let bounce = spell(
+            &mut board,
+            P0,
+            "Unsummon",
+            "{U}",
+            true,
+            "Return target creature to its owner's hand.",
+        );
+        let gain = nectar(&mut board);
+        lands(&mut board, P0, ManaColor::Blue, 1);
+        lands(&mut board, P0, ManaColor::Black, 2);
+        lands(&mut board, P0, ManaColor::White, 2);
+        let mut runner = board.build();
+        attack(&mut runner, &[(stalker, P1)]);
+        assert!(turn_hit(runner.state(), stalker, P1, true));
+        if after_cleanup {
+            next_main(&mut runner, P0);
+            assert!(runner.state().damage_dealt_this_turn.is_empty());
+        }
+        runner
+            .cast(bounce)
+            .target_object(stalker)
+            .resolve()
+            .assert_zone(&[stalker], Zone::Hand);
+        runner.activate(scroll, 0).resolve();
+        assert!(matches!(&runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. }
+            if cards.contains(&stalker) && cards.contains(&gain)));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![stalker],
+            })
+            .unwrap();
+        let state = runner.state();
+        assert!(state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&gain].zone, Zone::Hand);
+        // CR 701.40a + CR 708.5: the observer cannot recover the chosen card's face.
+        assert_eq!(state.objects[&stalker].zone, Zone::Battlefield);
+        assert!(state.objects[&stalker].face_down);
+        let bytes = serde_json::to_string(&filter_state_for_viewer(state, P1)).unwrap();
+        let view: GameState = serde_json::from_str(&bytes).unwrap();
+        assert!(view.objects[&stalker].face_down);
+        assert_eq!(row(&view, stalker).source_name, view.objects[&stalker].name);
+        assert_ne!(row(&view, stalker).source_name, GOLLUM);
+        assert!(row(&view, stalker).source_core_types.is_empty());
+        if !after_cleanup {
+            let from_stalker = |record: &&DamageRecord| hit(record, stalker, P1, true);
+            let trusted = state
+                .damage_dealt_this_turn
+                .iter()
+                .find(from_stalker)
+                .unwrap();
+            let visible = view
+                .damage_dealt_this_turn
+                .iter()
+                .find(from_stalker)
+                .unwrap();
+            assert_eq!(trusted.source_name, GOLLUM);
+            assert_eq!(visible.source_name, row(&view, stalker).source_name);
+            assert!(visible.source_core_types.is_empty());
+        }
+        assert!(!bytes.contains(GOLLUM));
+        assert_eq!(row(state, stalker).source_name, GOLLUM);
+        assert_eq!(
+            row(&filter_state_for_viewer(state, P0), stalker),
+            row(state, stalker)
+        );
+
+        // CR 701.40b: turn the manifested creature face up for its mana cost.
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: stalker,
+                x: Some(0),
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&stalker].name, GOLLUM);
+        runner.cast(gain).resolve();
+        assert_eq!(runner.life(P0), 24);
+        resolve_end_step_trigger(&mut runner, stalker);
+        assert_eq!(runner.life(P1), 15);
+    }
 }

@@ -10577,10 +10577,7 @@ fn offered_board(make: &dyn Fn(LoopDetectionMode) -> HandBoard) -> GameState {
     board.runner.state().clone()
 }
 
-/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
-/// occurrence already wrote the fact. The earlier combat hit must survive.
-#[test]
-fn ballista_take_preserves_gollums_combat_recipient() {
+fn gollum_board() -> (GameScenario, ObjectId, ObjectId) {
     use engine::types::mana::parse_mtgjson_mana_cost;
     let db = shared_card_db().expect("card db");
     let stalker_db = CardDatabase::from_mtgjson(
@@ -10600,8 +10597,6 @@ fn ballista_take_preserves_gollums_combat_recipient() {
         Zone::Battlefield,
         &stalker_db,
     );
-    let ballista = board.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
-    board.with_counter(ballista, CounterType::Plus1Plus1, 8);
     for _ in 0..2 {
         board.add_real_card(P0, "Plains", Zone::Battlefield, db);
     }
@@ -10609,6 +10604,10 @@ fn ballista_take_preserves_gollums_combat_recipient() {
         .add_spell_to_hand_from_oracle(P0, "Sacred Nectar", false, "You gain 4 life.")
         .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
         .id();
+    (board, stalker, gain)
+}
+
+fn gollum_after_combat(board: GameScenario, stalker: ObjectId) -> GameRunner {
     let mut runner = board.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     for _ in 0..40 {
@@ -10631,12 +10630,89 @@ fn ballista_take_preserves_gollums_combat_recipient() {
     assert_eq!(runner.state().phase, Phase::PostCombatMain);
     assert_eq!(runner.life(P2), 19);
     assert_eq!(runner.state().player_damage_history.len(), 1);
-    let combat = runner.state().player_damage_history[0].clone();
+    let combat = &runner.state().player_damage_history[0];
     assert_eq!(
         (combat.source_id, combat.recipient, combat.is_combat()),
         (stalker, P2, true)
     );
 
+    runner
+}
+
+fn assert_gollum_payoff(taken: GameState, stalker: ObjectId, gain: ObjectId) {
+    let mut runner = GameRunner::from_state(taken);
+    let before = (runner.life(P0), runner.life(P1), runner.life(P2));
+    runner.cast(gain).resolve();
+    assert_eq!(runner.life(P0), before.0 + 4);
+    runner.advance_to_end_step();
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == stalker));
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
+}
+
+/// CR 702.79a + CR 400.7 + CR 732.2c: Vizier prevents the persist counter.
+/// Each returned Redcap deals damage as a new object, including in applied laps.
+#[test]
+fn redcap_take_records_each_returned_damage_source() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let altar = board.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let redcap = board.add_real_card(P0, "Murderous Redcap", Zone::Battlefield, db);
+    board.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+    let mut runner = gollum_after_combat(board, stalker);
+    let index = ability(runner.state(), altar, true);
+    let score = |action: &GameAction| match action {
+        GameAction::ChooseTarget { target } => i32::from(*target == Some(TargetRef::Player(P1))),
+        _ => names(&[redcap])(action) + chooses_color(ManaType::Black)(action),
+    };
+    for _ in 0..2 {
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+    }
+    let offer = runner.state();
+    assert!(is_offer(offer), "{:?}, {:?}", offer.waiting_for, latest_verdict(offer));
+    assert_eq!(offer.players[1].life, 18);
+    assert_eq!(offer.player_damage_history.len(), 2);
+    let (taken, batch) = take_both_ways(offer, 6);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, offer.players[1].life - 12);
+    assert_eq!(
+        taken.player_damage_history.len(),
+        offer.player_damage_history.len() + 6
+    );
+    let mut incarnations = std::collections::BTreeSet::new();
+    for entry in taken.player_damage_history.iter().skip(1) {
+        assert_eq!(
+            (entry.source_id, entry.recipient, entry.is_combat()),
+            (redcap, P1, false)
+        );
+        assert_eq!(entry.source_name, "Murderous Redcap");
+        assert_eq!(entry.source_core_types, [CoreType::Creature]);
+        assert!(incarnations.insert(entry.source_incarnation.expect("returned Redcap")));
+    }
+    let mut resumed = GameRunner::from_state(taken);
+    settle(&mut resumed, &score);
+    assert!(resumed.state().stack.is_empty(), "{:?}", resumed.state().waiting_for);
+    assert_eq!(resumed.life(P1), 4);
+    assert_gollum_payoff(resumed.state().clone(), stalker, gain);
+
+}
+
+/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
+/// occurrence already wrote the fact. The earlier combat hit must survive.
+#[test]
+fn ballista_take_preserves_gollums_combat_recipient() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let ballista = board.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    board.with_counter(ballista, CounterType::Plus1Plus1, 8);
+    let mut runner = gollum_after_combat(board, stalker);
+    let combat = runner.state().player_damage_history[0].clone();
     let index = ping_ability(runner.state(), ballista);
     let made = std::cell::Cell::new(0);
     in_step_activation(&mut runner, ballista, index, &made);
@@ -10673,19 +10749,7 @@ fn ballista_take_preserves_gollums_combat_recipient() {
         (ballista, P1, false)
     );
 
-    let mut runner = GameRunner::from_state(taken);
-    let before = (runner.life(P0), runner.life(P1), runner.life(P2));
-    runner.cast(gain).resolve();
-    assert_eq!(runner.life(P0), before.0 + 4);
-    runner.advance_to_end_step();
-    assert!(runner
-        .state()
-        .stack
-        .iter()
-        .any(|entry| entry.source_id == stalker));
-    runner.advance_until_stack_empty();
-    assert!(runner.state().stack.is_empty());
-    assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
+    assert_gollum_payoff(taken, stalker, gain);
 }
 
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
