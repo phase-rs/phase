@@ -14569,6 +14569,7 @@ mod counter_removal_projection_tests {
             unless_filter: None,
             discard_frame: None,
             occurrence_owner: None,
+            filter: None,
         };
         for (min_count, min) in [(1, 1), (0, 0)] {
             state.waiting_for = prompt(min_count);

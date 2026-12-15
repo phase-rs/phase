@@ -6954,6 +6954,7 @@ mod tests {
                 unless_filter: None,
                 discard_frame: None,
                 occurrence_owner: None,
+                filter: None,
             };
             bind_interaction_authority(&mut state, InteractionSessionId("floor".to_string()))
                 .expect("valid interaction authority binding");

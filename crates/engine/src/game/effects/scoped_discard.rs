@@ -181,6 +181,7 @@ fn set_scoped_discard_waiting_for(
         // CR 101.4: a seat's pick belongs to the scoped clause, whose carrier
         // delivers every seat's discards together.
         occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
+        filter: None,
     });
 }
 

@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "WaitingFor::DiscardChoice and Effect::Discard gain min_count (the floor of 'discard one or more'); an older peer decodes the missing key as 0 and silently loses the floor"
+  "reason": "WaitingFor::DiscardChoice and Effect::Discard gain min_count (the floor of 'discard one or more'); WaitingFor::DiscardChoice and the parked discard batch completion gain the discard's characteristic filter. An older peer decodes the missing min_count as 0 and silently loses the floor, and ignores the filter and credits an unrevealed Library of Leng discard as a land"
 }

@@ -7822,6 +7822,7 @@ pub(super) fn handle_resolution_choice(
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
+                filter,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7964,6 +7965,7 @@ pub(super) fn handle_resolution_choice(
                             completion:
                                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                                     chosen: chosen_refs,
+                                    filter,
                                 },
                             source_id,
                             effect_kind,
@@ -7997,8 +7999,12 @@ pub(super) fn handle_resolution_choice(
             let completion =
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
+                    filter,
                 };
-            effects::finalize_discard_choice_completion(
+            // The synchronous answer has no later count install, so the
+            // completion's own count write stands; its return is only for the
+            // parked drain (`drain_pending_discard_batch`).
+            let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
                 source_id,

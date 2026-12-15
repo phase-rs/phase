@@ -8663,7 +8663,17 @@ pub enum PendingDiscardBatchCompletion {
     /// A player already selected these cards through `WaitingFor::DiscardChoice`.
     /// Keep their incarnation references so neither an id-reused object nor a
     /// later hand card can satisfy the original selection after a pause.
-    DiscardChoice { chosen: Vec<ObjectIncarnationRef> },
+    DiscardChoice {
+        chosen: Vec<ObjectIncarnationRef>,
+        /// CR 701.9c: `Some` when the instruction names a characteristic
+        /// ("land cards") and its continuation relies on that noun: a
+        /// delivered discard whose characteristics are undefined does not
+        /// count toward a reader that relies on this noun. `None` = the
+        /// instruction names no characteristic ("a card", "cards"), or its
+        /// continuation does not rely on the noun, or it has no continuation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<Box<crate::types::ability::TargetFilter>>,
+    },
 }
 
 /// The remainder of a `player_scope` discard clause whose fan-out was
@@ -28016,6 +28026,16 @@ pub enum WaitingFor {
         /// (`GameState::restore_discard_occurrence_owners`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence_owner: Option<DiscardOccurrenceOwner>,
+        /// CR 701.9c: `Some` when the instruction names a characteristic
+        /// ("land cards") and its continuation relies on that noun: a
+        /// delivered discard whose characteristics are undefined does not
+        /// count toward a reader that relies on this noun. `None` = the
+        /// instruction names no characteristic ("a card", "cards"), or its
+        /// continuation does not rely on the noun, or it has no continuation.
+        /// Latched when the prompt is raised and carried into the answer's
+        /// completion.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<Box<crate::types::ability::TargetFilter>>,
     },
     /// Turtle Team-Up: one hero's card-selection step inside a hero-choice
     /// Event ("each hero …" sequences and "as a team" captain choices). The
@@ -76605,6 +76625,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
             min_count: 0,
+            filter: None,
         }));
         variants.push(Box::new(WaitingFor::EffectZoneChoice {
             performed_by: None,

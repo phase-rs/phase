@@ -7877,6 +7877,7 @@ mod tests {
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
             min_count: 0,
+            filter: None,
         };
         state.waiting_for = live_prompt.clone();
 

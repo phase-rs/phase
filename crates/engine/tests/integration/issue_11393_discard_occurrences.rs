@@ -1386,7 +1386,7 @@ fn finish_leng_magmakin(
         (
             TwoCardDiscardPath::Selected,
             DiscardBatchCursor::Ordered { remaining },
-            PendingDiscardBatchCompletion::DiscardChoice { chosen },
+            PendingDiscardBatchCompletion::DiscardChoice { chosen, filter: _ },
         ) => {
             assert_eq!(chosen.len(), 2, "both selected cards are held");
             assert_eq!(

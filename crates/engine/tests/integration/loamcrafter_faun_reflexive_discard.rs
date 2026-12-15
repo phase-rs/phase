@@ -18,8 +18,9 @@ use std::collections::BTreeSet;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{AbilityCondition, Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -610,4 +611,274 @@ fn each_reflexive_reads_its_own_discard_count() {
         zone(&board.runner, board.graveyard.enchantment),
         Zone::Graveyard
     );
+}
+
+// ---------------------------------------------------------------------------
+// Library of Leng: "If an effect causes you to discard a card, discard it, but
+// you may put it on top of your library instead of into your graveyard."
+// Ruling (2004-10-04): the card goes to the library and is not revealed unless
+// the instruction says so. CR 701.9c: a card discarded into a hidden zone
+// unrevealed has undefined characteristics, so nothing establishes it as a
+// land card; the Faun's "when you discard one or more land cards this way"
+// (ruling 2023-09-01) did not occur for it (CR 603.12).
+// ---------------------------------------------------------------------------
+
+struct LengBoard {
+    runner: GameRunner,
+    faun: ObjectId,
+    forests: Vec<ObjectId>,
+    sol_ring: ObjectId,
+    /// A second nonland permanent card in P0's graveyard, so the reflexive's
+    /// slot count is not capped by the number of legal targets.
+    kami: ObjectId,
+}
+
+/// The real Loamcrafter Faun in P0's hand with {2}{G} floating, `forests` real
+/// Forests beside it and a real Sol Ring and Kami of Old Stone in P0's graveyard. `leng` puts a real
+/// Library of Leng on P0's battlefield; `rest_in_peace` a real Rest in Peace on
+/// P1's.
+fn leng_board(forests: usize, leng: bool, rest_in_peace: bool) -> LengBoard {
+    let db = shared_card_db().expect("the Library of Leng rows require generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let faun = scenario.add_real_card(P0, "Loamcrafter Faun", Zone::Hand, db);
+    let forests = (0..forests)
+        .map(|_| scenario.add_real_card(P0, "Forest", Zone::Hand, db))
+        .collect();
+    let sol_ring = scenario.add_real_card(P0, "Sol Ring", Zone::Graveyard, db);
+    let kami = scenario.add_real_card(P0, "Kami of Old Stone", Zone::Graveyard, db);
+    if leng {
+        scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    }
+    if rest_in_peace {
+        scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    }
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Colorless, ManaType::Colorless]
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    scenario.with_library_top(P0, &["Library A", "Library B"]);
+    scenario.with_library_top(P1, &["Library C", "Library D"]);
+    LengBoard {
+        runner: scenario.build(),
+        faun,
+        forests,
+        sol_ring,
+        kami,
+    }
+}
+
+/// Casts the Faun, accepts its "may" and discards `chosen`.
+fn faun_discards(board: &mut LengBoard, chosen: Vec<ObjectId>) {
+    at_optional_prompt(&mut board.runner, board.faun);
+    board
+        .runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the discard");
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::DiscardChoice { .. }
+        ),
+        "reach: the Faun's discard choice, got {:?}",
+        board.runner.state().waiting_for
+    );
+    board
+        .runner
+        .act(GameAction::SelectCards { cards: chosen })
+        .expect("discard the chosen land cards");
+}
+
+/// Answers the live Library of Leng prompt with `answer` ("Accept" or
+/// "Decline"). Reach guard: the prompt is Library of Leng's, offered to P0, and
+/// the Faun's reflexive "When you do" is still the parked continuation's head
+/// while it is asked.
+fn answer_leng(runner: &mut GameRunner, faun: ObjectId, answer: &str) -> Vec<GameEvent> {
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected Library of Leng's offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "Library of Leng's controller chooses");
+    let head = &runner
+        .state()
+        .active_ability_continuation()
+        .expect("the Faun's reflexive is parked behind the discard")
+        .chain;
+    assert_eq!(head.source_id, faun, "the parked head is the Faun's");
+    assert_eq!(
+        head.condition,
+        Some(AbilityCondition::WhenYouDo),
+        "the head is the Faun's \"When you do\" while Leng is asked"
+    );
+    let index = candidates
+        .iter()
+        .position(|candidate| leng_option_matches(&candidate.description, answer))
+        .unwrap_or_else(|| {
+            panic!(
+                "no {answer:?} option among {:?}",
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.description.clone())
+                    .collect::<Vec<_>>()
+            )
+        });
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("answer Library of Leng")
+        .events
+}
+
+fn library_top(runner: &GameRunner, player_index: usize) -> Option<ObjectId> {
+    runner.state().players[player_index]
+        .library
+        .front()
+        .copied()
+}
+
+/// F1: CR 701.9c + CR 603.12: the only selected Forest goes to the top of the
+/// library unrevealed, so no land card was discarded this way: no target slot
+/// for the Faun and no Faun trigger at all, and Sol Ring stays put. The window
+/// carries the discard report after the Forest's hand departure.
+#[test]
+fn library_of_leng_unrevealed_forest_gives_the_faun_no_target() {
+    let mut board = leng_board(1, true, false);
+    let forest = board.forests[0];
+    faun_discards(&mut board, vec![forest]);
+    let events = answer_leng(&mut board.runner, board.faun, "Accept");
+
+    // Probe A0, kept as an assertion: the Forest left the hand for the library
+    // and was reported discarded by the Faun, in that order.
+    let departure = events.iter().position(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Library, .. }
+                if *object_id == forest
+        )
+    });
+    let report = events.iter().position(|event| {
+        matches!(
+            event,
+            GameEvent::Discarded { object_id, source_id: Some(source), .. }
+                if *object_id == forest && *source == board.faun
+        )
+    });
+    assert!(
+        matches!((departure, report), (Some(d), Some(r)) if d < r),
+        "the Forest's hand -> library departure precedes its discard report: {events:?}"
+    );
+    assert_eq!(zone(&board.runner, forest), Zone::Library);
+    assert_eq!(
+        library_top(&board.runner, 0),
+        Some(forest),
+        "Library of Leng put the Forest on top"
+    );
+
+    let state = board.runner.state();
+    assert!(
+        !matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. }),
+        "no reflexive target prompt, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the trigger finished, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        !faun_sourced(state, board.faun),
+        "no Faun reflexive on the stack"
+    );
+    assert!(state.deferred_triggers.is_empty(), "no deferred reflexive");
+    assert!(state.pending_trigger.is_none(), "no pending reflexive");
+    assert!(
+        state.active_ability_continuation().is_none(),
+        "the continuation was consumed"
+    );
+    settle(&mut board.runner, "the Faun's trigger resolved");
+    assert_eq!(zone(&board.runner, board.sol_ring), Zone::Graveyard);
+    assert_eq!(zone(&board.runner, board.kami), Zone::Graveyard);
+}
+
+fn faun_sourced(state: &engine::types::game_state::GameState, faun: ObjectId) -> bool {
+    state.stack.iter().any(|entry| entry.source_id == faun)
+}
+
+/// CR 701.9c + CR 603.12: two Forests, Library of Leng accepted for the first
+/// and declined for the second: one land card was discarded this way, so
+/// "up to that many" is one.
+#[test]
+fn library_of_leng_on_one_of_two_forests_gives_one_target() {
+    let mut board = leng_board(2, true, false);
+    let forests = board.forests.clone();
+    faun_discards(&mut board, forests);
+    answer_leng(&mut board.runner, board.faun, "Accept");
+    answer_leng(&mut board.runner, board.faun, "Decline");
+    let zones: Vec<Zone> = board
+        .forests
+        .iter()
+        .map(|forest| zone(&board.runner, *forest))
+        .collect();
+    assert_eq!(
+        zones,
+        vec![Zone::Library, Zone::Graveyard],
+        "the accepted Forest went on top of the library, the declined one to the graveyard"
+    );
+    assert_eq!(library_top(&board.runner, 0), Some(board.forests[0]));
+    let (slots, legal) = reflexive_slots(&board.runner);
+    assert_eq!(slots, 1, "one land card was discarded this way");
+    assert_eq!(legal, BTreeSet::from([board.sol_ring, board.kami]));
+    choose(&mut board.runner, Some(board.sol_ring));
+    settle(&mut board.runner, "the reflexive resolved");
+    assert_eq!(zone(&board.runner, board.sol_ring), Zone::Hand);
+}
+
+/// Control: the same Forest, Library of Leng declined, goes to the graveyard
+/// and enables one target.
+#[test]
+fn library_of_leng_declined_forest_gives_one_target() {
+    let mut board = leng_board(1, true, false);
+    let forests = board.forests.clone();
+    faun_discards(&mut board, forests);
+    answer_leng(&mut board.runner, board.faun, "Decline");
+    assert_eq!(zone(&board.runner, board.forests[0]), Zone::Graveyard);
+    let (slots, legal) = reflexive_slots(&board.runner);
+    assert_eq!(slots, 1);
+    assert_eq!(legal, BTreeSet::from([board.sol_ring, board.kami]));
+    choose(&mut board.runner, Some(board.sol_ring));
+    settle(&mut board.runner, "the reflexive resolved");
+    assert_eq!(zone(&board.runner, board.sol_ring), Zone::Hand);
+}
+
+/// Control: CR 701.9a + CR 400.7j: Rest in Peace exiles the discarded Forest
+/// publicly, so its characteristics are defined and it was discarded this way:
+/// one target.
+#[test]
+fn rest_in_peace_exiled_forest_still_gives_one_target() {
+    let mut board = leng_board(1, false, true);
+    let forests = board.forests.clone();
+    faun_discards(&mut board, forests);
+    assert_eq!(zone(&board.runner, board.forests[0]), Zone::Exile);
+    let (slots, legal) = reflexive_slots(&board.runner);
+    assert_eq!(slots, 1, "a publicly exiled land card counts");
+    assert_eq!(legal, BTreeSet::from([board.sol_ring, board.kami]));
+    choose(&mut board.runner, Some(board.sol_ring));
+    settle(&mut board.runner, "the reflexive resolved");
+    assert_eq!(zone(&board.runner, board.sol_ring), Zone::Hand);
+}
+
+/// Library of Leng's offer labels its accept option with its own replacement
+/// text and its decline option "Decline"; `answer` is "Accept" or "Decline".
+fn leng_option_matches(description: &str, answer: &str) -> bool {
+    match answer {
+        "Decline" => description == "Decline",
+        "Accept" => description != "Decline",
+        other => panic!("unknown Library of Leng answer {other:?}"),
+    }
 }

@@ -5343,6 +5343,7 @@ mod tests {
             unless_filter: None,
             discard_frame: None,
             occurrence_owner: None,
+            filter: None,
         }
     }
 

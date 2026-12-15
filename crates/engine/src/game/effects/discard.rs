@@ -330,6 +330,104 @@ fn owns_discard_instruction(
             .is_some_and(|root| root.source_id == ability.source_id)
 }
 
+/// CR 701.9c: the discard instruction's card filter when its noun names a
+/// characteristic ("land cards", "a nonland card", "a creature card"), `None`
+/// when it names none ("a card", "cards").
+///
+/// A noun that names no characteristic cannot be failed by a card whose
+/// characteristics are undefined (CR 701.9c), and CR 701.9a says such a card
+/// was still discarded, so every delivered card counts. That is the plain
+/// `Typed(card)` and the empty `Typed[]` ("a third of the cards in their hand",
+/// Pox), together with an absent filter.
+pub(crate) fn characteristic_noun(filter: Option<&TargetFilter>) -> Option<Box<TargetFilter>> {
+    let filter = filter?;
+    let names_characteristic = match filter {
+        TargetFilter::Typed(typed) => {
+            !(matches!(
+                typed.type_filters.as_slice(),
+                [] | [crate::types::ability::TypeFilter::Card]
+            ) && typed.controller.is_none()
+                && typed.properties.is_empty())
+        }
+        // "any card": no characteristic named.
+        TargetFilter::Any => false,
+        TargetFilter::None
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => true,
+    };
+    names_characteristic.then(|| Box::new(filter.clone()))
+}
+
+/// CR 701.9c + CR 603.12: the characteristic noun this discard latches for
+/// settlement, classified once when the discard is raised: the noun names a
+/// characteristic ([`characteristic_noun`]) AND the instruction's own
+/// continuation relies on it ([`super::reader_relies_on_discard_noun`]).
+fn latched_discard_noun(
+    ability: &ResolvedAbility,
+    card_filter: Option<&TargetFilter>,
+) -> Option<Box<TargetFilter>> {
+    characteristic_noun(card_filter)
+        .filter(|_| super::reader_relies_on_discard_noun(ability.sub_ability.as_deref()))
+}
+
 /// CR 701.9a: To discard a card, move it from owner's hand to their graveyard.
 /// If targets specify specific cards, discard those; otherwise discard from end of hand.
 pub fn resolve(
@@ -728,6 +826,26 @@ pub fn resolve(
         } else if !up_to && hand_cards.len() <= count {
             // Forced discard — no choice needed, discard all eligible cards.
             // When up_to=true, always present the choice (player may discard fewer).
+            //
+            // CR 701.9c + CR 603.12: a forced discard whose noun names a
+            // characteristic its continuation relies on (Hypothesizzle with one
+            // nonland card in hand) settles like the chosen discard below when
+            // a replacement pauses it: the completion counts only the delivered
+            // cards whose characteristics stay defined. Every other forced
+            // discard parks as a `Standard` batch.
+            let completion = match latched_discard_noun(ability, card_filter.as_ref()) {
+                Some(filter) => {
+                    crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
+                        chosen: hand_cards
+                            .iter()
+                            .filter_map(|id| state.objects.get(id))
+                            .map(ObjectIncarnationRef::from_object)
+                            .collect(),
+                        filter: Some(filter),
+                    }
+                }
+                None => crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+            };
             for (i, obj_id) in hand_cards.iter().enumerate() {
                 let (outcome, position) = route_discard(
                     state,
@@ -762,7 +880,7 @@ pub fn resolve(
                         DiscardCause::Effect,
                         events,
                         events_before_self,
-                        crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                        completion,
                         occurrence_owner,
                     );
                     return Ok(());
@@ -789,6 +907,9 @@ pub fn resolve(
                 // this instruction's owner so its pauses hold the cards
                 // already discarded (Mind Rot choosing two from three).
                 occurrence_owner: Some(occurrence_owner),
+                // CR 701.9c + CR 603.12: latched once, here; the answer's
+                // completion counts by it.
+                filter: latched_discard_noun(ability, card_filter.as_ref()),
             });
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
@@ -2016,6 +2137,64 @@ mod random_discard_authority_tests {
 }
 
 #[cfg(test)]
+mod characteristic_noun_tests {
+    use super::*;
+    use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
+
+    fn parsed(json: &str) -> TargetFilter {
+        serde_json::from_str(json).expect("a discard filter as the parser emits it")
+    }
+
+    /// CR 701.9c + CR 701.9a: a noun naming no characteristic ("a card",
+    /// "cards", Pox's "a third of the cards in their hand") latches nothing;
+    /// a noun naming one does.
+    #[test]
+    fn characteristic_noun_latches_only_a_named_characteristic() {
+        assert_eq!(characteristic_noun(None), None, "no filter");
+        let pox_empty_noun = parsed(
+            r#"{"type": "Typed", "type_filters": [], "controller": null, "properties": []}"#,
+        );
+        assert_eq!(characteristic_noun(Some(&pox_empty_noun)), None, "Typed[]");
+        let plain_card = TargetFilter::Typed(TypedFilter::card());
+        assert_eq!(characteristic_noun(Some(&plain_card)), None, "Typed[Card]");
+
+        let named: Vec<(&str, TargetFilter)> = vec![
+            (
+                "Typed[Card] with a property",
+                TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::ColorCount {
+                    comparator: crate::types::ability::Comparator::EQ,
+                    count: 0,
+                }])),
+            ),
+            (
+                "Typed[Card] with a controller",
+                TargetFilter::Typed(TypedFilter::card().controller(ControllerRef::You)),
+            ),
+            ("Typed[Land]", TargetFilter::Typed(TypedFilter::land())),
+            (
+                "Typed[Card, Non Land]",
+                TargetFilter::Typed(
+                    TypedFilter::card().with_type(TypeFilter::Non(Box::new(TypeFilter::Land))),
+                ),
+            ),
+            (
+                "Typed[Card] + Cmc against a hand aggregate (Draconic Fealty)",
+                parsed(
+                    r#"{"type": "Typed", "type_filters": ["Card"], "controller": null, "properties": [{"type": "Cmc", "comparator": "EQ", "value": {"type": "Ref", "qty": {"type": "PropertyAggregate", "function": "Max", "property": "ManaValue", "source": {"type": "Objects", "filter": {"type": "Typed", "type_filters": ["Card"], "controller": null, "properties": [{"type": "Owned", "controller": "ScopedPlayer"}, {"type": "InZone", "zone": "Hand"}]}}}}}]}"#,
+                ),
+            ),
+        ];
+        for (label, filter) in named {
+            assert_eq!(
+                characteristic_noun(Some(&filter)),
+                Some(Box::new(filter.clone())),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::engine::apply_as_current;
@@ -3154,6 +3333,7 @@ mod tests {
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
             min_count: 0,
+            filter: None,
         };
 
         // Select zero cards — should succeed with up_to=true
@@ -3334,6 +3514,7 @@ mod tests {
             unless_filter: None,
             discard_frame: None,
             occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::Instruction),
+            filter: None,
         };
         state.waiting_for = prompt(vec![forest], 2);
         assert!(
