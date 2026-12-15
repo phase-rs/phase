@@ -52,9 +52,11 @@ import {
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
+  projectWorkspaceRegistration,
   projectWorkspaceSubmission,
   registeredWorkspace,
   removeVirtualBasic,
+  type DeckRegistrationRoute,
   type DraftWorkspacePartition,
 } from "../components/draft/workspace/workspaceProjection";
 import type { AISeatBinding } from "../game/controllers/aiController";
@@ -315,6 +317,16 @@ export function isMultiplayerDraftPodLive(
 }
 
 /** The phases the pod page shows on its drafting workspace. */
+/**
+ * How a pod seat's deck submission registers, and so what its sideboard is
+ * (CR 100.4b): a P2P seat on a names-only route (`submitDeck`'s branch on
+ * `usesExactP2PDraftDecks`) registers by name; a native seat and an exact P2P
+ * route register their exact drafted copies.
+ */
+export function podDeckRegistrationRoute(native: boolean, view: DraftPlayerView): DeckRegistrationRoute {
+  return native || usesExactP2PDraftDecks(view) ? "exact-copies" : "names";
+}
+
 export function isDraftPodWorkspacePhase(phase: MultiplayerDraftPhase): boolean {
   return phase === "drafting" || phase === "review";
 }
@@ -2058,10 +2070,13 @@ function sameNameMultiset(left: readonly string[], right: readonly string[]): bo
 interface AcceptedSubmission {
   view: DraftPlayerView;
   mainDeck: readonly string[];
+  /** The registration's partition (`projectWorkspaceRegistration` on `registration`). */
   partition: DraftWorkspacePartition | null;
   workspace: DraftWorkspaceState | null;
   commanders: readonly string[];
   companion: string | null;
+  /** How the accepted deck registered: by exact drafted copy, or by name. */
+  registration: DeckRegistrationRoute;
 }
 
 function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<MultiplayerDraftState> {
@@ -2069,9 +2084,12 @@ function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<Multiplayer
     submittedDeck: [...input.mainDeck],
     submittedPartition: input.partition,
     submittedCompanion: input.companion,
-    // What the submission registered: a Bo3 match's sideboarding starts from
-    // it, so an addition staged in the Pool (never registered) is not in it.
-    submittedWorkspaceState: input.workspace ? registeredWorkspace(cloneWorkspace(input.workspace)) : null,
+    // What the submission registered, arranged as its registration reads it: a
+    // Bo3 match's sideboarding starts from it, so its zones match the deck the
+    // host registered (CR 100.4b).
+    submittedWorkspaceState: input.workspace
+      ? registeredWorkspace(cloneWorkspace(input.workspace), input.view.pool, input.registration)
+      : null,
   };
 }
 
@@ -2135,8 +2153,10 @@ function prepareAcceptedDeckOwner(
       : submittedNamesOnlyWorkspaces.get(record.submissionId);
     if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
     const submitted = captured ?? base;
-    // CR 100.4b: the registration's sideboard, never an addition staged in the Pool.
-    const { mainCopySelection: _registeredCopies, ...projected } = projectWorkspaceSubmission(submitted, view.pool);
+    // CR 100.4b: a revision without copies registered its main deck by name,
+    // so its sideboard is the host's names-only registration -- the one the
+    // match launches with -- never an addition staged in the Pool.
+    const projected = projectWorkspaceRegistration(submitted, view.pool, "names");
     if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
       workspace = submitted;
       partition = projected;
@@ -2149,6 +2169,7 @@ function prepareAcceptedDeckOwner(
     mainDeck: record.mainDeck,
     commanders: record.commanders,
     companion: record.companion,
+    registration: record.copySelection === undefined ? "names" : "exact-copies",
   };
 }
 
@@ -4109,6 +4130,9 @@ export const useMultiplayerDraftStore = create<
         workspace,
         commanders: capturedCommanders,
         companion,
+        // The server binds the copies it is sent; a Commander seat's game
+        // registers no sideboard, so its drafted copies outside the deck stand.
+        registration: "exact-copies",
       });
       return;
     }

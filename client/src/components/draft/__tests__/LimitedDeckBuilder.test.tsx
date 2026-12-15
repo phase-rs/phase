@@ -1348,6 +1348,33 @@ describe("LimitedDeckBuilder deck export", () => {
     );
   });
 
+  // Fix review F1: a names-only pod registers by name, so its added Forest
+  // accounts for the drafted Forest left in the Pool, and the exported
+  // sideboard is the host's registration, not the drafted copy.
+  it("exports a names-only registration's sideboard", async () => {
+    const forest = { ...WIND_DRAKE, instance_id: "drafted-forest", name: "Forest", type_line: "Basic Land — Forest" };
+    render(
+      <LimitedDeckBuilder
+        local={{
+          ...editableLocal({ ...TEST_VIEW, pool: [WIND_DRAKE, forest] }, {
+            schemaVersion: 1,
+            placements: {
+              "card-1": { zone: "deck", row: 0, column: 0, order: 0 },
+              "drafted-forest": { zone: "sideboard", row: 0, column: 0, order: 0 },
+              "added-forest": { zone: "deck", row: 0, column: 0, order: 1 },
+            },
+            virtualBasics: [{ instanceId: "added-forest", name: "Forest" }],
+          }),
+          registrationRoute: "names",
+        }}
+        responsiveLayout="desktop"
+        showSuggestions={false}
+      />,
+    );
+
+    expect(await openExportText()).toHaveValue("[Main]\n1 Wind Drake\n1 Forest\n");
+  });
+
   // In a Bo3 match's sideboarding every added copy was registered, so a
   // registered addition sided out between games stays in the sideboard.
   it("exports a registered addition sided out between games in the sideboard", async () => {

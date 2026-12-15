@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftPlayerView } from "../../adapter/draft-adapter";
 import { countProjectedNames, projectWorkspacePartition } from "../../components/draft/workspace/workspaceProjection";
 import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { P2PDraftHost } from "../../adapter/p2p-draft-host";
+import type { DraftDeckPayload } from "../../network/draftProtocol";
 
 const mocks = vi.hoisted(() => ({
   eventHandler: null as ((event: unknown) => void) | null,
@@ -11,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   submitAuthorized: vi.fn(),
   saveCommands: vi.fn(async () => {}),
   loadCommands: vi.fn(async () => []),
+  autosave: vi.fn(async () => {}),
 }));
 
 // draft-core's workspace operations cannot load under vitest; contract-faithful
@@ -31,6 +34,11 @@ vi.mock("../../adapter/draftPodHostAdapter", () => ({
       roomCode: null,
     };
   }),
+}));
+
+vi.mock("../../services/draftDeckAutosave", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../services/draftDeckAutosave")>(),
+  autosaveDraftDeck: mocks.autosave,
 }));
 
 vi.mock("../../adapter/draftPodGuestAdapter", () => ({
@@ -250,6 +258,66 @@ describe("multiplayerDraftStore Bo3", () => {
       expect(mocks.submitAuthorized).toHaveBeenCalledTimes(1);
       expect(useMultiplayerDraftStore.getState().error).toMatch(/registered match pool/);
     });
+  });
+
+  // Fix review F1: a Traditional Cube (Bo3, so names-only) deck with a
+  // drafted Forest left in the Pool and an added Forest in the Deck. The host
+  // registers by name, so its main-deck Forest accounts for the drafted one
+  // (CR 100.4b); the saved sideboard, the launch deck and the between-games
+  // workspace all read that one registration, and the sideboarding editor opens.
+  it("registers a names-only deck with a drafted twin of an added basic the way the host launches it", async () => {
+    const forest = { ...card("forest-drafted"), name: "Forest", type_line: "Basic Land — Forest" };
+    const draftView: DraftPlayerView = { ...view(), pool: [...view().pool, forest] };
+    mockHostDeckAcceptance(draftView);
+    await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
+    mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
+    mocks.eventHandler!({ type: "viewUpdated", view: draftView });
+    const store = useMultiplayerDraftStore.getState;
+    store().setWorkspacePlacement("twin-a", { zone: "deck", row: 0, column: 0, order: 0 });
+    store().setWorkspacePlacement("twin-b", { zone: "sideboard", row: 0, column: 0, order: 0 });
+    store().setWorkspacePlacement("forest-drafted", { zone: "sideboard", row: 0, column: 0, order: 1 });
+    store().addBasicLand("Forest");
+    const added = store().workspaceState!.virtualBasics.find(({ name }) => name === "Forest")!;
+    expect(store().workspaceState!.placements[added.instanceId]?.zone).toBe("deck");
+    await store().submitDeck();
+    expect(mocks.submitDeck).toHaveBeenCalledWith(["Twin", "Forest"], [], undefined, undefined, expect.any(Function));
+
+    // The launch deck, as the real host builds it for a names-only seat.
+    const host = new P2PDraftHost(
+      { id: "phase2-ABCDE" } as never, () => () => {}, hostConfig.poolInput as never,
+      "Traditional", 2, "Host", "Swiss", "Competitive",
+    ) as unknown as { submittedDeckForSeat(session: unknown, seat: number): DraftDeckPayload };
+    const launch = host.submittedDeckForSeat({
+      pools: [draftView.pool],
+      submitted_decks: { "0": { seat: 0, main_deck: ["Twin", "Forest"], commanders: [] } },
+    }, 0);
+    expect(launch.sideboard).toEqual(["Twin"]);
+
+    // Registration and saved sideboard: the host's.
+    expect(store().submittedPartition).toEqual({ mainDeck: ["Twin", "Forest"], sideboard: launch.sideboard });
+    expect(mocks.autosave).toHaveBeenLastCalledWith(expect.objectContaining({
+      partition: { mainDeck: ["Twin", "Forest"], sideboard: ["Twin"] },
+    }));
+
+    useMultiplayerDraftStore.setState({
+      seatIndex: 0,
+      matchPairing: { ...hostLaunch("match-1", 1, launch.main_deck), deckPayload: {
+        player: launch, opponent: { main_deck: [], sideboard: [], commander: [] }, ai_decks: [],
+      }, binding: { ...hostLaunch("match-1", 1, []).binding, matchAuthoritySeat: 0 } },
+    });
+    promptGame("match-1", 2);
+    expect(store().error).toBeNull();
+    const seeded = store().intergameWorkspaceState!;
+    expect(seeded).not.toBeNull();
+    // The drafted Forest is the registered main-deck Forest; no added copy remains.
+    expect(seeded.placements["forest-drafted"]?.zone).toBe("deck");
+    expect(seeded.virtualBasics).toEqual([]);
+    const partition = projectWorkspacePartition(seeded, draftView.pool);
+    expect([...partition.mainDeck, ...partition.sideboard].sort())
+      .toEqual([...launch.main_deck, ...launch.sideboard].sort());
+    // The player's own workspace keeps both Forests where they put them.
+    expect(store().workspaceState!.placements["forest-drafted"]?.zone).toBe("sideboard");
+    expect(store().workspaceState!.placements[added.instanceId]?.zone).toBe("deck");
   });
 
   it("uses the accepted sideboard copy IDs when projecting submitted zones", async () => {

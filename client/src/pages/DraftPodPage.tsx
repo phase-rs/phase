@@ -79,6 +79,7 @@ import {
   intergamePromptKey,
   isDraftPodWorkspacePhase,
   isMultiplayerDraftPodLive,
+  podDeckRegistrationRoute,
   useMultiplayerDraftStore,
   type DraftPodScreen,
   type GuestDraftResumeOutcome,
@@ -1572,6 +1573,7 @@ function PodDeckBuilder({
           preferences,
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
+          registrationRoute: podDeckRegistrationRoute(nativeSession, view),
           onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
           onWorkspaceTransaction: (next, baseline) => (useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)
             ? useMultiplayerDraftStore.getState().workspaceState

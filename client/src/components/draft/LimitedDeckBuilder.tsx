@@ -53,7 +53,8 @@ import {
   countProjectedNames,
   projectDeckNames,
   projectWorkspacePartition,
-  projectWorkspaceSubmission,
+  projectWorkspaceRegistration,
+  type DeckRegistrationRoute,
 } from "./workspace/workspaceProjection";
 
 // ── Constants ───────────────────────────────────────────────────────────
@@ -746,6 +747,11 @@ interface WorkspaceDeckBuilderControllerBase {
    */
   initialCompanion?: string | null;
   onCardHover?: (info: CardHoverInfo | null) => void;
+  /**
+   * How this deck's submission registers -- by exact drafted copy (the
+   * default) or by name -- and so what its exported sideboard is (CR 100.4b).
+   */
+  registrationRoute?: DeckRegistrationRoute;
 }
 
 export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
@@ -959,7 +965,9 @@ function WorkspaceDeckBuilder({
   const exportableDeck = useMemo(
     () => netCompanionFromPoolSideboard(
       draftSubmissionToParsedDeck(
-        poolChangesEnabled ? projectWorkspaceSubmission(workspace, pool) : projectWorkspacePartition(workspace, pool),
+        poolChangesEnabled
+          ? projectWorkspaceRegistration(workspace, pool, controller.registrationRoute ?? "exact-copies")
+          : projectWorkspacePartition(workspace, pool),
         commandersRequired > 0 ? commanders : [],
         // CR 100.4b: exported only while an actual outside-the-deck copy backs
         // it, so one drafted card never exports as two.
@@ -967,7 +975,8 @@ function WorkspaceDeckBuilder({
       ),
       effectiveFormat ?? "Limited",
     ),
-    [workspace, pool, poolChangesEnabled, commandersRequired, commanders, companion, companionBacked, effectiveFormat],
+    [workspace, pool, poolChangesEnabled, controller.registrationRoute, commandersRequired, commanders, companion,
+      companionBacked, effectiveFormat],
   );
   const compatibility = useCommanderDraftCompatibility({
     enforceCompatibility,

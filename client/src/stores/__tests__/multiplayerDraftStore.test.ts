@@ -2994,7 +2994,12 @@ describe("multiplayerDraftStore", () => {
         expectSharedFixtureSaved();
       });
 
-      it("keeps a drafted sideboard card in an authoritative guest revision when a virtual card of the same name is in the main deck", async () => {
+      // Fix review F1, CR 100.4b: a revision without copies registered its
+      // main deck by NAME, and the host launches it with the pool minus that
+      // main deck (`sideboardFromPool`): its main-deck Plains accounts for
+      // the drafted one. The saved deck is that registration, so no Plains
+      // stays in its sideboard -- unlike the exact-copy rows above.
+      it("saves a names-only guest revision with a same-name addition as the host registers it", async () => {
         await useMultiplayerDraftStore.getState().joinDraft({
           kind: "new",
           roomCode: "ABCDE",
@@ -3011,7 +3016,15 @@ describe("multiplayerDraftStore", () => {
           },
         });
 
-        await vi.waitFor(expectSharedFixtureSaved);
+        await vi.waitFor(() => {
+          const saved = loadSavedDeck("[Autosave] Premier Draft");
+          expect(saved?.main).toEqual(expect.arrayContaining([
+            { name: "Spell", count: 1 }, { name: "Plains", count: 1 },
+          ]));
+          expect(saved?.sideboard ?? []).toEqual([]);
+        });
+        expect(useMultiplayerDraftStore.getState().submittedPartition)
+          .toEqual({ mainDeck: ["Spell", "Plains"], sideboard: [] });
       });
 
       it("writes no autosave for a recovered submission when the restored workspace no longer matches the accepted main deck", async () => {

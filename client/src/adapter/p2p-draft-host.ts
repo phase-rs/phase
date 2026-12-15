@@ -56,7 +56,7 @@ import {
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
 import { reconcileDraftWorkspace } from "../components/draft/workspace/workspacePlacement";
-import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
+import { namesOnlySideboard, projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
 
 export function ordinaryP2PDraftRoute(kind: DraftKind, matchConfig: MatchConfig): boolean {
@@ -543,24 +543,16 @@ function hashStringToSeed(value: string): number {
   return hash >>> 0;
 }
 
+/**
+ * CR 100.4b: a names-only registration's sideboard, by the one rule every
+ * names-only consumer reads (`namesOnlySideboard`).
+ */
 function sideboardFromPool(
   session: ExportedDraftSession,
   seat: number,
   mainDeck: string[],
 ): string[] {
-  const counts = new Map<string, number>();
-  for (const card of session.pools?.[seat] ?? []) {
-    counts.set(card.name, (counts.get(card.name) ?? 0) + 1);
-  }
-  for (const name of mainDeck) {
-    const count = counts.get(name);
-    if (count === undefined) continue;
-    if (count <= 1) counts.delete(name);
-    else counts.set(name, count - 1);
-  }
-  return [...counts.entries()].flatMap(([name, count]) =>
-    Array<string>(count).fill(name),
-  );
+  return namesOnlySideboard((session.pools?.[seat] ?? []).map((card) => card.name), mainDeck);
 }
 
 // ── P2PDraftHost ───────────────────────────────────────────────────────
