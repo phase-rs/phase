@@ -712,6 +712,34 @@ test.describe("short stacked log resize", () => {
     await page.getByLabel(RESTORE).tap();
     await expect(page.getByLabel(RESTORE)).toHaveCount(0);
   });
+  test("Restore clears the bottom safe area when the log slot no longer fits", async ({ page }) => {
+    await load(page, discard(2));
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 21 } });
+    for (const height of [254, 212]) {
+      await page.setViewportSize({ width: 568, height });
+      await expect.poll(async () => {
+        const tab = await probe(page, RESTORE);
+        // Hit sampling can include an extra edge pixel. Check the actual
+        // layout bounds of the square's halo or the side tab's full height.
+        const bottom = tab.drawn.bottom + Math.max(0, (44 - tab.drawn.h) / 2);
+        return tab.tall >= 44 && tab.reach.w >= 44 && bottom <= height - 21
+          && (tab.drawn.top >= height / 2) === (height === 254);
+      }).toBe(true);
+    }
+    const details = log.getByRole("button", { name: "Details", exact: true });
+    // Use a real coordinate above the bottom inset, without autoscrolling.
+    const box = (await details.boundingBox())!;
+    expect(box.y + 12).toBeLessThan(212 - 21);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + 12);
+    await expect(details).toHaveAttribute("aria-pressed", "true");
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    await expect(log).toBeVisible();
+  });
+
   test("Restore stays reachable across the log slot threshold", async ({ page }) => {
     await load(page, discard(2));
     await page.getByLabel(PEEK).tap();
@@ -1705,6 +1733,50 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
+  test("Jump to latest reveals an arriving play hidden by expanded Filters", async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    const state = JSON.parse(abradeModes.save);
+    state.objects[312] = { ...state.objects[310], id: 312, card_id: 312, zone: "Hand" };
+    state.players[0].hand.push(312);
+    const land = page.locator('[data-hand-card][data-object-id="312"]');
+    await load(page, { ...abradeModes, save: JSON.stringify(state), open: async () => {
+      await expect(land).toBeVisible();
+    } });
+    const log = await openLog(page);
+    await log.getByRole("button", { name: /^Filters/ }).tap();
+    await log.locator("#game-log-search").fill("Mountain");
+    await expect(log.getByRole("button", { name: "Filters (1)" })).toBeVisible();
+    const play = log.locator("[data-category]").filter({ hasText: /plays Mountain/ });
+    await expect(play).toHaveCount(0);
+    // The mobile fan takes the gesture on its hand surface. Lift the land
+    // while the filter still hides the list, without resizing to desktop.
+    const from = await land.evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      for (let y = box.top + 4; y < box.bottom; y += 4) {
+        if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+      }
+      throw new Error("Mountain is outside the hand surface");
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+    await expect(page.locator("[data-card-preview]")).toBeVisible();
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 20 }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(land).toHaveCount(0);
+    await expect(play).toHaveCount(1);
+    await expect(play).not.toBeInViewport();
+    const jump = log.getByRole("button", { name: "Jump to latest (1)" });
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    // Let Chromium settle the native swipe before the next touch.
+    await page.waitForTimeout(500);
+    await jump.tap();
+    await expect(play).toBeInViewport({ ratio: 0.9 });
+    await expect(jump).toHaveCount(0);
+  });
+
   test("collapsed Filters is visible on a short screen", async ({ page }) => {
     await page.setViewportSize({ width: 568, height: 320 });
     await load(page, { ...abradeModes, open: async (p) => {

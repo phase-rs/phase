@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -262,13 +262,18 @@ export function PeekRestoreTab({
 }) {
   const { t } = useTranslation("game");
   const logOpen = useUiStore((s) => s.logPanelOpen);
-  // Inset by `right-3` / `bottom-3` so all four borders render fully —
-  // flush-to-edge positioning clips the outer border on some browsers
-  // (especially with non-zero safe-area insets).
-  // A stacked log reserves a slot in its view row. Its center sits 84px
-  // below the top on short screens and the touch area needs 22px below it.
   const stacked = useMediaQuery("(width < 64rem)");
-  const roomInLog = useMediaQuery("(min-height: 212px)");
+  const [roomInLog, setRoomInLog] = useState(false);
+  useLayoutEffect(() => {
+    if (!stacked || !logOpen) return;
+    const panel = document.querySelector<HTMLElement>("[data-game-log-panel]");
+    if (!panel) return;
+    // The short log needs 61px for its header and 44px for the view row.
+    // The content box excludes both the top border and bottom safe padding.
+    const observer = new ResizeObserver(([entry]) => setRoomInLog(entry.contentRect.height >= 105));
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [logOpen, stacked]);
   const square = logOpen && stacked ? roomInLog : direction === "bottom";
   const positionClass =
     !square

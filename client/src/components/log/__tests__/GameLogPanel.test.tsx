@@ -127,6 +127,25 @@ describe("GameLogPanel", () => {
     expect(requestFrame).toHaveBeenCalledOnce();
   });
 
+  it("keeps the unread shortcut until both scrollports reveal the latest event", () => {
+    render(<GameLogPanel />);
+    const log = entriesRegion();
+    const body = log.parentElement!;
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 100 });
+    setScrollMetrics(body, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    act(() => useGameStore.setState({ logHistory: [...useGameStore.getState().logHistory, entry(1, "Unread event")] }));
+    fireEvent.scroll(log);
+    const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 0 });
+    fireEvent.scroll(log);
+    body.scrollTop = 100;
+    fireEvent.scroll(body);
+    expect(jump).toBeInTheDocument();
+    log.scrollTop = 100;
+    fireEvent.scroll(log);
+    expect(jump).not.toBeInTheDocument();
+  });
+
   it("tracks unread entries after the capped history rolls and clears them for a reset history", () => {
     const cappedHistory = Array.from({ length: 2000 }, (_, sequence) => entry(sequence, `Event ${sequence}`));
     useGameStore.setState({ logHistory: cappedHistory });

@@ -53,6 +53,12 @@ function isNearBottom(element: HTMLDivElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 32;
 }
 
+// On short screens Filters can push even a bottom-scrolled list out of view.
+// Keep the list's follow tolerance separate from the outer viewport's rounding.
+function listEndVisible(body: HTMLDivElement | null): boolean {
+  return !!body && body.scrollHeight - body.scrollTop - body.clientHeight <= 1;
+}
+
 export function GameLogPanel() {
   const { t } = useTranslation("game");
   const logHistory = useGameStore((s) => s.logHistory ?? EMPTY_LOG);
@@ -73,6 +79,7 @@ export function GameLogPanel() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [copyStatus, setCopyStatus] = useState<"success" | "failure" | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastGameSessionRef = useRef(gameSessionGeneration);
   const copyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -150,17 +157,17 @@ export function GameLogPanel() {
       setUnreadCount(0);
       return;
     }
-    if (nextLogSeq == null || previousLogSeq == null || nextLogSeq < previousLogSeq) {
+    if (nextLogSeq == null || (previousLogSeq != null && nextLogSeq < previousLogSeq)) {
       setUnreadCount(0);
       return;
     }
     if (nextLogSeq === previousLogSeq) return;
     const newEntries = rows.filter(
-      (row) => row.type === "entry" && timelineRowSeq(row) > previousLogSeq,
+      (row) => row.type === "entry" && (previousLogSeq == null || timelineRowSeq(row) > previousLogSeq),
     ).length;
     if (newEntries === 0) return;
     const element = scrollRef.current;
-    if (element && nearBottomRef.current) {
+    if (element && nearBottomRef.current && listEndVisible(bodyRef.current)) {
       requestAnimationFrame(() => {
         element.scrollTop = element.scrollHeight;
       });
@@ -178,7 +185,7 @@ export function GameLogPanel() {
     if (element) {
       element.scrollTop = element.scrollHeight;
       // Reveal the list as well as its last event on a short screen.
-      const body = element.parentElement;
+      const body = bodyRef.current;
       if (body) body.scrollTop = body.scrollHeight;
     }
     nearBottomRef.current = true;
@@ -189,7 +196,7 @@ export function GameLogPanel() {
     const element = scrollRef.current;
     if (!element) return;
     nearBottomRef.current = isNearBottom(element);
-    if (nearBottomRef.current) setUnreadCount(0);
+    if (nearBottomRef.current && listEndVisible(bodyRef.current)) setUnreadCount(0);
   }, []);
 
   const toggleCategory = (category: LogCategory) => {
@@ -249,6 +256,7 @@ export function GameLogPanel() {
 
   return (
         <aside
+          data-game-log-panel=""
           role="region"
           aria-label={t("log.panelLabel")}
           // Above the board at all times: a carried card passes behind the log, and nothing that
@@ -287,7 +295,7 @@ export function GameLogPanel() {
           </div>
           {/* Keep the view buttons fixed. If the form and a readable log row
               cannot fit together, scroll between them below the view buttons. */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div ref={bodyRef} onScroll={handleScroll} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
             <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "shrink-0 overflow-y-auto max-h-[max(116px,60%)]" : "shrink-0"}`}>
