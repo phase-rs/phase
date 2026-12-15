@@ -13734,11 +13734,9 @@ impl GameState {
         )
     }
 
-    /// CR 615.5 + CR 614.6: the `replacement_continuations` positions some
-    /// `ReplacementDefinition::runtime_execute` in this state names. It reads the
-    /// serialized state with the walk the decode check runs, so every serialized holder of a
-    /// definition is covered, a holder added later included; a `#[serde(skip)]` holder is not
-    /// seen.
+    /// CR 615.5 + CR 614.6: arena positions named by serialized `runtime_execute`
+    /// fields on replacement definitions and parked prevention entries. The decode
+    /// walk covers both, even when the original shield has left the registry.
     pub(crate) fn referenced_replacement_continuations(
         &self,
     ) -> Result<BTreeSet<u64>, serde_json::Error> {
@@ -23831,8 +23829,8 @@ struct SerializedStateHandles {
     /// legacy inline shape (`"spell"`, no `"epic"`) contributes nothing and is refused
     /// by the typed decode.
     epic_effects: BTreeSet<u64>,
-    /// CR 615.5 + CR 614.6: `ReplacementDefinition`'s `"runtime_execute"` when it is a
-    /// number. The legacy inline map contributes nothing and the typed decode refuses it.
+    /// CR 615.5 + CR 614.6: numeric `"runtime_execute"` on a definition or a
+    /// parked prevention entry. The typed decode refuses legacy inline maps.
     replacement_continuations: BTreeSet<u64>,
 }
 
@@ -30160,11 +30158,15 @@ pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), Pre
 pub struct PreventedDamage {
     pub amount: i32,
     pub damage_source: Option<ObjectId>,
+    /// CR 615.5 + CR 615.7: the first contested debit binds the resolved
+    /// follow-up for the whole application, including any forced remainder.
+    pub runtime_execute: Option<ReplacementContinuationId>,
 }
 
 impl PreventedDamage {
     pub(crate) fn merge(&mut self, other: Self) {
         self.amount += other.amount;
+        self.runtime_execute = self.runtime_execute.or(other.runtime_execute);
         if self.damage_source != other.damage_source {
             self.damage_source = None;
         }
@@ -30197,6 +30199,10 @@ pub struct PreventedDamageEntry {
     /// and applications covering different sources use the shield's host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source: Option<ObjectId>,
+    /// CR 615.5: an outstanding aggregate rider survives shield exhaustion.
+    /// Older saves lack this field because finite riders ran inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_execute: Option<ReplacementContinuationId>,
 }
 
 /// CR 510.2 + CR 616.1: one combat-damage assignment still owed after a
@@ -61521,6 +61527,7 @@ mod tests {
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
                 damage_source: None,
+                runtime_execute: None,
             }],
             unpreventable_counter_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
@@ -61597,6 +61604,7 @@ mod tests {
                 recipient: TargetRef::Player(PlayerId(1)),
                 amount: 2,
                 damage_source: None,
+                runtime_execute: None,
             }],
             "the prevention tally round-trips as a Vec — an enum key is not a JSON map key — \
              and CR 120.3's recipient round-trips WITH it, so a parked batch resumes naming \
@@ -61658,12 +61666,54 @@ mod tests {
         let record = persisted_zone_change_record(ObjectId(9_401), 19, 0);
         let parked = parked_combat_lifelink(record);
         let value = serde_json::to_value(&*parked).expect("fixture serializes");
+        assert!(
+            value["prevention_tally"][0]
+                .get("runtime_execute")
+                .is_none(),
+            "the legacy entry without a held rider keeps its original shape"
+        );
         let restored = serde_json::from_value::<PendingCombatLifelink>(value)
             .expect("a current tally must load");
         assert_eq!(
             restored.prevention_tally, parked.prevention_tally,
             "current entries (recipient included) survive the bridge"
         );
+    }
+
+    /// CR 615.5: after depletion the tally alone can name the owed rider.
+    #[test]
+    fn parked_prevention_tally_rejects_dangling_rider_at_every_decode_ingress() {
+        let mut state = GameState::new_two_player(42);
+        let id = state.install_replacement_continuation(continuation_rider(5));
+        let mut parked =
+            parked_combat_lifelink(persisted_zone_change_record(ObjectId(9_401), 19, 0));
+        parked.batch_events.clear();
+        parked.prevention_tally[0].runtime_execute = Some(id);
+        state.pending_combat_lifelink = Some(parked);
+
+        for ingress in [BareGameState, PersistedRaw, TrustedEnvelope] {
+            let mut value = ingress.encode(&state);
+            let decoded = ingress.decode(value.clone()).expect("the held rider loads");
+            let entry = &decoded
+                .pending_combat_lifelink
+                .as_ref()
+                .unwrap()
+                .prevention_tally[0];
+            assert_eq!(entry.runtime_execute, Some(id));
+            assert_eq!(
+                decoded.replacement_continuation(id),
+                Some(&continuation_rider(5))
+            );
+
+            assert_eq!(rewrite_runtime_execute(&mut value, serde_json::json!(1)), 1);
+            let error = ingress
+                .decode(value)
+                .expect_err("the tally names no such rider");
+            assert!(
+                error.contains("names replacement continuation 1"),
+                "{ingress:?}: {error}"
+            );
+        }
     }
 
     /// CR 120.3f + CR 702.15b: a lifelink gain's `damage_source` survives the save a

@@ -2537,6 +2537,7 @@ pub(crate) fn tally_map_from_record_entries(
         let prevented = crate::types::game_state::PreventedDamage {
             amount: entry.amount,
             damage_source: entry.damage_source,
+            runtime_execute: entry.runtime_execute,
         };
         map.entry((entry.key, entry.recipient.clone()))
             .and_modify(|previous| previous.merge(prevented))

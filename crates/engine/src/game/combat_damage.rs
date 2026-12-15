@@ -3712,10 +3712,10 @@ fn drain_combat_lifelink(
                 return usize::MAX;
             }
             let rid = group[0].key.as_replacement_id();
-            let Some(def) = aggregate_prevention_definition(state, rid) else {
+            let Some(application) = batch_prevention(state, rid, group) else {
                 return usize::MAX;
             };
-            let Some(rider) = state.replacement_rider(def) else {
+            let Some(rider) = application.rider else {
                 return usize::MAX;
             };
             // A rider whose chooser the scan cannot name keeps its own
@@ -3724,9 +3724,7 @@ fn drain_combat_lifelink(
                 state,
                 rider,
                 group.iter().map(|entry| entry.amount).sum(),
-                def.damage_source_filter
-                    .as_ref()
-                    .and_then(shield_specific_source),
+                application.event_source(),
                 &rank,
             ) {
                 usize::MAX => rank(rider.controller),
@@ -3813,6 +3811,7 @@ pub(crate) fn sorted_prevention_entries(
             recipient,
             amount: prevented.amount,
             damage_source: prevented.damage_source,
+            runtime_execute: prevented.runtime_execute,
         })
         .collect();
     entries.sort_by_key(|entry| {
@@ -3868,9 +3867,47 @@ fn aggregate_prevention_definition(
     }
 }
 
+/// CR 615.5 + CR 615.13: a prevention application still publishes its
+/// aggregate even when it has no outstanding rider.
+struct BatchPrevention<'a> {
+    rider: Option<&'a crate::types::ability::ResolvedAbility>,
+    registered: Option<&'a crate::types::ability::ReplacementDefinition>,
+}
+
+impl BatchPrevention<'_> {
+    /// CR 609.7: only a chosen source can supply PostReplacementSourceController.
+    fn event_source(&self) -> Option<ObjectId> {
+        self.registered?
+            .damage_source_filter
+            .as_ref()
+            .and_then(shield_specific_source)
+    }
+}
+
+/// CR 400.7 + CR 608.2c: rank and dispatch the same bound continuation.
+/// A shared finite shield can be exhausted and its slot reused before
+/// publication. Its competing sources provide no single chosen dealer.
+fn batch_prevention<'a>(
+    state: &'a GameState,
+    rid: ReplacementId,
+    group: &[PreventedDamageEntry],
+) -> Option<BatchPrevention<'a>> {
+    if let Some(id) = group.iter().find_map(|entry| entry.runtime_execute) {
+        return Some(BatchPrevention {
+            rider: state.replacement_continuation(id),
+            registered: None,
+        });
+    }
+
+    let def = aggregate_prevention_definition(state, rid)?;
+    Some(BatchPrevention {
+        rider: state.replacement_rider(def),
+        registered: Some(def),
+    })
+}
+
 /// CR 615.5 + CR 615.13: After a simultaneous damage batch (combat or
-/// noncombat), fire each `Prevention::All` shield's `runtime_execute` rider
-/// exactly once against the aggregate prevented amount.
+/// noncombat), fire each outstanding rider once against the aggregate.
 ///
 /// Each `DamagePrevented` event for the batch is emitted here (the per-source
 /// applier suppressed them so the rider sees one un-fragmented amount), ONE per
@@ -3937,36 +3974,9 @@ pub(crate) fn fire_batch_prevention_riders(
             continue;
         }
 
-        let Some(repl_def) = aggregate_prevention_definition(state, rid) else {
+        let Some(application) = batch_prevention(state, rid, group) else {
             continue;
         };
-
-        // CR 615.13: shields whose riders already drained inline per event
-        // during the batch feed the PUBLIC aggregate event only — re-firing
-        // here would run the rider a second time with the batch total. That
-        // is the per-source reflectors (CR 615.5 binds each reflection to its
-        // own damage source, which the aggregate cannot carry) and the
-        // depletion/`AllBut` shields (whose applier arms keep the per-event
-        // stash + inline drain in `replace_combat_damage_batch`).
-        let rider_drained_inline = replacement::shield_rider_reflects_per_event(state, rid)
-            || matches!(
-                repl_def.shield_kind,
-                crate::types::ability::ShieldKind::Prevention {
-                    amount: crate::types::ability::PreventionAmount::Next(_)
-                        | crate::types::ability::PreventionAmount::AllBut(_)
-                }
-            );
-        // CR 609.7: A rider referencing the prevented damage's source
-        // ("that source's controller" — Deflecting Palm) resolves
-        // `PostReplacementSourceController` against the drain's event source. The
-        // per-event `execute` path receives it from the Prevented-arm stash; the
-        // aggregate path derives it here from the shield's resolved single-object
-        // source filter (the chosen damage source).
-        let event_source = repl_def
-            .damage_source_filter
-            .as_ref()
-            .and_then(shield_specific_source);
-        let runtime = state.replacement_rider(repl_def).cloned();
 
         // CR 615.13 (Matt R15): one per (shield, recipient) — one-shots
         // publish here like every other shield (the applier suppresses its
@@ -3974,20 +3984,25 @@ pub(crate) fn fire_batch_prevention_riders(
         // several simultaneous portions is one trigger, not one per portion.
         push_prevented_events(group, rid.source, origin, events);
 
-        // CR 615.5: Resolve the prevention's additional effect ("for each 1
-        // damage prevented this way, create a token"). Stamp the aggregate
-        // prevented amount so `EventContextAmount` resolves against the batch
-        // total, then run the rider continuation exactly once — ONCE PER SHIELD,
-        // not once per recipient, because CR 615.13 makes the application the
-        // unit and CR 615.5's "that much damage was prevented" refers to the
-        // whole application. Skipped for inline-drained riders (above): theirs
-        // already fired per event during the batch.
-        if rider_drained_inline {
+        // CR 615.5: per-source reflections, AllBut and Next without a held
+        // continuation have already dispatched inline, including in old saves.
+        if application.registered.is_some_and(|def| {
+            matches!(
+                def.shield_kind,
+                ShieldKind::Prevention {
+                    amount: crate::types::ability::PreventionAmount::Next(_)
+                        | crate::types::ability::PreventionAmount::AllBut(_)
+                }
+            ) || replacement::shield_rider_reflects_per_event(state, rid)
+        }) {
             continue;
         }
-        let Some(runtime) = runtime else {
+        let Some(runtime) = application.rider.cloned() else {
             continue;
         };
+        // CR 615.5 + CR 615.13: EventContextAmount reads the whole application
+        // once, even if this shield protected several recipients.
+        let event_source = application.event_source();
         state.last_effect_count = Some(total_prevented);
         // Policy is `Replace`: this path has always overwritten a resident
         // continuation rather than deferring to it. The rider inherits no applied
@@ -9980,6 +9995,64 @@ mod tests {
                     .runtime_execute(rider_id)
                     .description(name.to_string()),
             );
+    }
+
+    /// CR 615.5 + CR 615.13: a parked obligation keeps its controller and
+    /// aggregate through a forced tail even if the old registry slot is reused.
+    #[test]
+    fn held_prevention_rider_survives_a_missing_or_reused_slot() {
+        for reused in [false, true] {
+            let mut state = setup();
+            install_inkshield(&mut state, P0);
+            let held = state.pending_damage_replacements[0]
+                .runtime_execute
+                .unwrap();
+            state.withdraw_shields(|shield| shield.runtime_execute == Some(held));
+            assert!(state.pending_damage_replacements.is_empty());
+            if reused {
+                install_inkshield(&mut state, P1);
+                let replacement = state.pending_damage_replacements[0]
+                    .runtime_execute
+                    .unwrap();
+                assert_ne!(held, replacement);
+            }
+            let entry = |amount, runtime_execute| PreventedDamageEntry {
+                key: AppliedReplacementKey::Floating { index: 0 },
+                recipient: TargetRef::Player(P0),
+                amount,
+                damage_source: None,
+                runtime_execute,
+            };
+            let tally = tally_map_from_record_entries(&[entry(1, Some(held)), entry(2, None)]);
+            let group = sorted_prevention_entries(tally);
+            assert_eq!(group, vec![entry(3, Some(held))]);
+            let mut events = Vec::new();
+            assert!(matches!(
+                fire_batch_prevention_riders(
+                    &mut state,
+                    &group,
+                    DamageBatchOrigin::BatchInstruction,
+                    &mut events
+                ),
+                BatchRiderDrainOutcome::Completed
+            ));
+            assert_eq!(count_inklings(&state), 3);
+            assert!(state
+                .objects
+                .values()
+                .filter(|object| object.zone == Zone::Battlefield && object.name == "Inkling")
+                .all(|object| object.controller == P0));
+            assert_eq!(
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        GameEvent::DamagePrevented { amount, .. } => Some(*amount),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                vec![3]
+            );
+        }
     }
 
     /// B5 companion to T4: E resolves through the DAMAGE arm (Execute + a

@@ -3272,7 +3272,7 @@ fn shield_has_per_event_execute_followup(state: &GameState, rid: ReplacementId) 
     repl.is_some_and(|r| r.execute.is_some() && r.runtime_execute.is_none())
 }
 
-/// CR 615.5: `Next`/`AllBut` shields stash their rider per event and drain it
+/// CR 615.5: Unshared `Next` and `AllBut` shields stash their rider per event and drain it
 /// inline during the combat-damage batch (`replace_combat_damage_batch`); the
 /// post-batch aggregate drain explicitly skips re-firing them
 /// (`combat_damage.rs`). An ordinary `runtime_execute` rider installed by a
@@ -3283,7 +3283,12 @@ fn shield_has_per_event_execute_followup(state: &GameState, rid: ReplacementId) 
 /// `execute`-template riders are covered by
 /// `shield_has_per_event_execute_followup`; per-source reflectors by
 /// `shield_rider_reflects_per_event`.
-fn shield_has_inline_runtime_rider(state: &GameState, rid: ReplacementId) -> bool {
+fn shield_has_inline_runtime_rider(
+    state: &GameState,
+    rid: ReplacementId,
+    key: AppliedReplacementKey,
+    target: &TargetRef,
+) -> bool {
     let repl = if rid.source == ObjectId(0) {
         rid.index_as_usize()
             .and_then(|i| state.pending_damage_replacements.get(i))
@@ -3300,6 +3305,7 @@ fn shield_has_inline_runtime_rider(state: &GameState, rid: ReplacementId) -> boo
                 amount: PreventionAmount::Next(_) | PreventionAmount::AllBut(_)
             }
         ) && r.runtime_execute.is_some()
+            && !prevention_rider_is_held(state, key, target, r)
     })
 }
 
@@ -3308,7 +3314,7 @@ fn shield_has_inline_runtime_rider(state: &GameState, rid: ReplacementId) -> boo
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
 /// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
 /// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_all_shield` and routes them through the per-event stash where
+/// `batched_combat_shield` and routes them through the per-event stash where
 /// each prevented event supplies its own damage source. Walks the whole rider
 /// chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
@@ -3391,12 +3397,57 @@ pub(crate) fn accumulate_batch_prevention(
     let prevented = PreventedDamage {
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
+        runtime_execute: None,
     };
     tally
         .entry((applied_key, recipient.clone()))
         .and_modify(|previous| previous.merge(prevented))
         .or_insert(prevented);
     true
+}
+
+/// CR 615.5 + CR 615.7: once a contested shield has deferred its rider,
+/// the same obligation owns any forced tail on this recipient.
+fn prevention_rider_is_held(
+    state: &GameState,
+    key: AppliedReplacementKey,
+    target: &TargetRef,
+    definition: &ReplacementDefinition,
+) -> bool {
+    matches!(
+        definition.shield_kind,
+        ShieldKind::Prevention {
+            amount: PreventionAmount::Next(_)
+        }
+    ) && definition.runtime_execute.is_some()
+        && state
+            .combat_prevention_tally
+            .as_ref()
+            .and_then(|tally| tally.get(&(key, target.clone())))
+            .and_then(|entry| entry.runtime_execute)
+            == definition.runtime_execute
+}
+
+/// CR 615.7 + CR 615.13: whole hits and individual points spend the same
+/// shield and contribute to the same simultaneous prevention application.
+fn debit_next_prevention(
+    state: &mut GameState,
+    rid: ReplacementId,
+    key: AppliedReplacementKey,
+    source: ObjectId,
+    target: &TargetRef,
+    capacity: u32,
+    prevented: u32,
+) -> bool {
+    let remaining = capacity
+        .checked_sub(prevented)
+        .expect("prevention bounded by the live shield");
+    consume_prevention_shield(
+        state,
+        rid,
+        (remaining > 0).then_some(PreventionAmount::Next(remaining)),
+    );
+    accumulate_batch_prevention(state, key, source, target, prevented)
 }
 
 /// CR 614.9: Read back the captured concrete recipient (an object or a player)
@@ -4149,7 +4200,7 @@ fn damage_done_applier(
             // bookkeeping to the post-batch aggregate. While the batch tally is
             // active, this branch accumulates per-shield and the combat resolver
             // emits a single `DamagePrevented` + fires the rider once for the
-            // whole batch. `Prevention::Next(N)` keeps the per-event path.
+            // whole batch. Next also tallies, including individually chosen points.
             let mut accumulated_in_batch = false;
 
             match amount {
@@ -4238,52 +4289,29 @@ fn damage_done_applier(
                     }
                 }
                 PreventionAmount::Next(n) => {
-                    // CR 615.7: Each 1 damage prevented reduces the remaining shield by 1.
-                    if dmg <= n {
-                        // All damage absorbed — shield may have remaining capacity
-                        prevented_amount = dmg;
-                        let remaining = n - dmg;
-                        if remaining == 0 {
-                            consume_prevention_shield(state, rid, None);
-                        } else {
-                            consume_prevention_shield(
-                                state,
-                                rid,
-                                Some(PreventionAmount::Next(remaining)),
-                            );
-                        }
-                        result = ApplyResult::Prevented;
+                    prevented_amount = dmg.min(n);
+                    accumulated_in_batch = debit_next_prevention(
+                        state,
+                        rid,
+                        applied_key,
+                        source_id,
+                        &target,
+                        n,
+                        prevented_amount,
+                    );
+                    result = if dmg <= n {
+                        ApplyResult::Prevented
                     } else {
-                        // Damage exceeds shield — reduce damage, consume shield
-                        prevented_amount = n;
-                        let remaining_damage = dmg - n;
-                        consume_prevention_shield(state, rid, None);
-                        result = ApplyResult::Modified(ProposedEvent::Damage {
+                        ApplyResult::Modified(ProposedEvent::Damage {
                             source_id,
                             target: target.clone(),
-                            amount: remaining_damage,
+                            amount: dmg - n,
                             is_combat,
                             source_name,
                             source_incarnation,
                             applied,
-                        });
-                    }
-                    // CR 510.2 + CR 615.13: CR 615.7's "the number of events
-                    // or sources dealing it doesn't matter" makes one
-                    // application over simultaneous events ONE trigger — the
-                    // shielded player's WHICH-damage choice is unaffected by
-                    // aggregating the public amount per (shield, recipient).
-                    // The rider (if any) keeps its per-event stash + inline
-                    // drain; Phase D emits but does not re-fire.
-                    if accumulate_batch_prevention(
-                        state,
-                        applied_key,
-                        source_id,
-                        &target,
-                        prevented_amount,
-                    ) {
-                        accumulated_in_batch = true;
-                    }
+                        })
+                    };
                 }
             }
 
@@ -4322,7 +4350,7 @@ fn damage_done_applier(
             let per_event_execute_followup = accumulated_in_batch
                 && (shield_has_per_event_execute_followup(state, rid)
                     || shield_rider_reflects_per_event(state, rid)
-                    || shield_has_inline_runtime_rider(state, rid));
+                    || shield_has_inline_runtime_rider(state, rid, applied_key, &target));
             if prevented_amount > 0 && (!accumulated_in_batch || per_event_execute_followup) {
                 if !accumulated_in_batch {
                     events.push(GameEvent::DamagePrevented {
@@ -7286,6 +7314,41 @@ fn intercepts_redirect(state: &GameState, event: &ProposedEvent, rid: Replacemen
         && stored_replacement_definition(state, rid).is_some_and(is_finite_redirect)
 }
 
+/// CR 510.2 + CR 615.7 + CR 615.12: only positive, preventable combat
+/// damage can spend a share. Optional branches, templates and per-dealer
+/// follow-ups retain their ordinary per-event application.
+fn combat_prevention_capacity(
+    state: &GameState,
+    event: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<u32> {
+    if !matches!(
+        event,
+        ProposedEvent::Damage {
+            is_combat: true,
+            amount: 1..,
+            ..
+        }
+    ) {
+        return None;
+    }
+    let def = stored_replacement_definition(state, rid)?;
+    let ShieldKind::Prevention {
+        amount: PreventionAmount::Next(n),
+    } = def.shield_kind
+    else {
+        return None;
+    };
+    (n > 0
+        && !def.is_consumed
+        && matches!(def.mode, ReplacementMode::Mandatory)
+        && def.damage_modification.is_none()
+        && !is_prevention_disabled(state, event)
+        && !shield_has_per_event_execute_followup(state, rid)
+        && !shield_rider_reflects_per_event(state, rid))
+    .then_some(n)
+}
+
 /// CR 400.7 + CR 609.7a: compare to the proposed source (including LKI).
 /// Only the battlefield arrival of the chosen permanent spell is also covered.
 fn chosen_source_matches(
@@ -7471,9 +7534,38 @@ struct DamageOffer<'a> {
     player: PlayerId,
     operation: DamageOperation,
     members: Vec<DamageMember<'a>>,
+    prevention_capacity: Option<u32>,
 }
 
 impl DamageOffer<'_> {
+    /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
+    /// Only a distinct live dealer on this same shield and recipient
+    /// makes the next application a one-point choice.
+    fn contested_prevention(&self, offers: &[Self]) -> Option<u32> {
+        let capacity = self.prevention_capacity?;
+        let leg = self.members[0].leg;
+        let dealer = |leg: &DeferredDamageChoice| {
+            (
+                leg.source,
+                leg.context
+                    .as_ref()
+                    .and_then(|ctx| ctx.snapshot.source_incarnation),
+            )
+        };
+        offers
+            .iter()
+            .any(|other| {
+                other.prevention_capacity.is_some()
+                    && self.player == other.player
+                    && self.operation.rid == other.operation.rid
+                    && self.operation.host == other.operation.host
+                    && self.operation.definition == other.operation.definition
+                    && leg.target == other.members[0].leg.target
+                    && dealer(leg) != dealer(other.members[0].leg)
+            })
+            .then_some(capacity)
+    }
+
     fn capacity(&self) -> Option<u32> {
         match self.operation.definition.as_ref()?.shield_kind {
             ShieldKind::Redirection {
@@ -7605,6 +7697,7 @@ fn damage_offers<'a>(
                 player,
                 operation,
                 members: vec![member],
+                prevention_capacity: combat_prevention_capacity(state, &event, rid),
             });
         }
     }
@@ -7641,7 +7734,7 @@ pub(crate) fn damage_decision(
     }
     if !offers
         .iter()
-        .any(|offer| offer.operation.destination.is_some())
+        .any(|offer| offer.operation.destination.is_some() || offer.prevention_capacity.is_some())
     {
         return Ok(None);
     }
@@ -7654,6 +7747,7 @@ pub(crate) fn damage_decision(
     let joint = offers.iter().any(|offer| {
         offer.player == player
             && (offer.members.len() > 1
+                || offer.contested_prevention(&offers).is_some()
                 || offer
                     .operation
                     .definition
@@ -7669,7 +7763,9 @@ pub(crate) fn damage_decision(
     // A lone local tier with a saved tail still runs the normal identity
     // check. An ordering preference cannot decide a multi-member allocation.
     if at_seat.peek().is_none()
-        && (first.members.len() > 1 || first.members[0].leg.auto_choice_tail.is_none())
+        && (first.prevention_capacity.is_some()
+            || first.members.len() > 1
+            || first.members[0].leg.auto_choice_tail.is_none())
     {
         return first.decision(state).map(Some);
     }
@@ -7775,8 +7871,11 @@ pub(crate) fn choose_damage_operation(
 }
 
 impl DamageOffer<'_> {
-    fn rows(&self, state: &GameState) -> Vec<DamageRow> {
-        let capacity = self.capacity();
+    fn rows(&self, state: &GameState, offers: &[Self]) -> Vec<DamageRow> {
+        // CR 615.7: advertise the exact step the selected operation takes.
+        let capacity = self
+            .capacity()
+            .or_else(|| self.contested_prevention(offers).map(|_| 1));
         self.members
             .iter()
             .map(|member| {
@@ -7815,7 +7914,7 @@ pub(crate) fn damage_decision_prompt(
         offers
             .iter()
             .find(|offer| offer.operation == *operation)
-            .map(|offer| offer.rows(state))
+            .map(|offer| offer.rows(state, &offers))
             .ok_or_else(invalid_damage_operation)
     };
     match decision {
@@ -15445,17 +15544,22 @@ fn apply_single_replacement(
                 // marker; Inkshield/New Way Forward carry neither and keep batching.
                 // CR 615.8 + CR 615.5: One-shot runtime riders (Awe Strike) also
                 // use the total across the chosen source's simultaneous portions.
-                let batched_combat_all_shield = state.combat_prevention_tally.is_some()
+                // CR 615.5: a previously divided Next shield also belongs
+                // to the aggregate drain, even when only one dealer remains.
+                let batched_combat_shield = state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
                     && !state
                         .replacement_rider(repl_def)
                         .is_some_and(rider_reflects_per_event_damage_source)
-                    && matches!(
+                    && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {
                             amount: PreventionAmount::All
                         } | ShieldKind::PreventionOneShot
-                    );
+                    ) || matches!(&proposed, ProposedEvent::Damage { target, is_combat: true, .. }
+                    if prevention_rider_is_held(
+                        state, AppliedReplacementKey::for_event(&proposed, rid), target, repl_def
+                    )));
                 let post_effect = match (branch, &repl_def.mode) {
                     // CR 614.6 + CR 611.2b: SearchFound binds its exact
                     // ChangeZone-plus-permission tree into the modified event.
@@ -15468,7 +15572,7 @@ fn apply_single_replacement(
                         None
                     }
                     (ReplacementBranch::Execute, ReplacementMode::Mandatory)
-                        if !batched_combat_all_shield =>
+                        if !batched_combat_shield =>
                     {
                         // CR 615.5: Damage prevention follow-ups (e.g. Phyrexian
                         // Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -20047,13 +20151,14 @@ fn pipeline_loop(
         let candidates = plan.offered;
         let actor = plan.actor;
 
-        // CR 614.9 + CR 616.1: a single candidate on this occurrence can
-        // still compete for damage on a sibling. Collect before replay, marking
-        // or applying even an otherwise forced choice.
+        // CR 614.9 + CR 615.7 + CR 616.1: a single candidate on this
+        // occurrence can still compete for damage on a sibling. Collect
+        // before replay, marking or applying even an otherwise forced choice.
         if collecting_damage(state)
-            && candidates
-                .iter()
-                .any(|&rid| intercepts_redirect(state, &proposed, rid))
+            && candidates.iter().any(|&rid| {
+                intercepts_redirect(state, &proposed, rid)
+                    || combat_prevention_capacity(state, &proposed, rid).is_some()
+            })
         {
             if replacement_order_choice_player(state, &proposed).is_none() {
                 return ReplacementResult::Prevented;
@@ -20753,6 +20858,12 @@ pub(crate) fn replace_combat_damage_batch(
                     continue;
                 }
                 Some(DamageDecision::Selected(chosen)) => {
+                    if orders
+                        .commit_prevention_point(state, pass, &chosen)
+                        .expect("the combat decision was checked against these offers")
+                    {
+                        continue;
+                    }
                     let slot = orders.slots[&chosen.occurrence];
                     let choice = orders.leg(chosen.occurrence);
                     previous = Some(damage_proposal(choice));
@@ -21062,7 +21173,45 @@ fn combat_group_starts(
         next_id: u32::try_from(entries.len()).expect("admitted sibling count"),
         ..Default::default()
     }));
-    let chooser = match replace_combat_damage_batch(&mut probe, &mut Vec::new(), &mut pass, None) {
+    let outcome = replace_combat_damage_batch(&mut probe, &mut Vec::new(), &mut pass, None);
+    // CR 615.7 + CR 101.4c: the isolated dealer may have spent a sole
+    // shield before finishing or pausing on unrelated work. Compare to
+    // the opening tally so earlier picks cannot manufacture a dependency.
+    if resolved.iter().any(|progress| {
+        let PendingCombatLegProgress::AwaitingChoice {
+            chooser,
+            parked: Some(choice),
+        } = progress
+        else {
+            return false;
+        };
+        let pending = &choice.pending;
+        let ProposedEvent::Damage { target, .. } = &pending.proposed else {
+            return false;
+        };
+        !pending.is_optional
+            && order.get(waiting_rank) == Some(chooser)
+            && pending.candidates.iter().any(|&rid| {
+                if combat_prevention_capacity(state, &pending.proposed, rid).is_none() {
+                    return false;
+                }
+                let key = (
+                    AppliedReplacementKey::for_event(&pending.proposed, rid),
+                    target.clone(),
+                );
+                let prior = state
+                    .combat_prevention_tally
+                    .as_ref()
+                    .and_then(|tally| tally.get(&key))
+                    .map_or(0, |entry| entry.amount);
+                pass.tally
+                    .get(&key)
+                    .is_some_and(|entry| entry.amount > prior)
+            })
+    }) {
+        return true;
+    }
+    let chooser = match outcome {
         CombatDamageReplacementOutcome::Paused { waiting_for } => {
             if let WaitingFor::ReplacementChoice { player, kind, .. } = waiting_for.as_ref() {
                 if order.get(waiting_rank) == Some(player)
@@ -21093,31 +21242,39 @@ fn combat_order_shares_capacity(
     probe: &GameState,
     pass: &CombatDamageReplacementPass,
 ) -> bool {
-    let linked = |rid| {
-        replacement_spends_shared_capacity(state, rid)
-            && resolved.iter().any(|progress| {
-                matches!(progress, PendingCombatLegProgress::AwaitingChoice {
-                    chooser, parked: Some(choice),
-                } if *chooser == player && !choice.pending.is_optional
-                    && choice.pending.candidates.contains(&rid))
-            })
+    let linked = |rid, target: &TargetRef| {
+        replacement_spends_shared_capacity(state, rid) && resolved.iter().any(|progress| {
+            let PendingCombatLegProgress::AwaitingChoice {
+                chooser,
+                parked: Some(choice),
+            } = progress
+            else {
+                return false;
+            };
+            let pending = &choice.pending;
+            *chooser == player
+                && !pending.is_optional
+                && pending.candidates.contains(&rid)
+                && (combat_prevention_capacity(state, &pending.proposed, rid).is_none()
+                    || matches!(&pending.proposed, ProposedEvent::Damage { target: recipient, .. }
+                            if recipient == target))
+        })
     };
     match kind {
         ReplacementChoiceKind::Order => probe.pending_replacement.as_ref().is_some_and(|pending| {
-            matches!(
-                pending.proposed,
-                ProposedEvent::Damage {
-                    is_combat: true,
-                    ..
-                }
-            ) && pending.candidates.len() > 1
-                && pending.candidates.iter().copied().any(linked)
+            matches!(&pending.proposed, ProposedEvent::Damage { is_combat: true, target, .. }
+                if !pending.is_optional && pending.candidates.iter().any(|&rid| linked(rid, target)))
         }),
-        ReplacementChoiceKind::DamageBatch => matches!(
-            pass.redirect.as_ref().and_then(|consult| consult.decision.as_ref()),
-            Some(DamageDecision::Order { options, .. })
-                if options.iter().any(|operation| linked(operation.rid))
-        ),
+        ReplacementChoiceKind::DamageBatch => {
+            let Some(DamageDecision::Order { options, .. }) =
+                pass.redirect.as_ref().and_then(|consult| consult.decision.as_ref())
+            else {
+                return false;
+            };
+            CombatOrders::project(&pass.entries, &pass.resolved).is_some_and(|orders| {
+                options.iter().any(|op| linked(op.rid, &orders.leg(op.occurrence).target))
+            })
+        }
         ReplacementChoiceKind::OptionalBranch | ReplacementChoiceKind::SearchFoundDestination => {
             false
         }
@@ -21566,6 +21723,69 @@ impl CombatOrders {
             }
         }
         deal_damage::next_damage_decision(state, &self.legs, consult)
+    }
+
+    /// CR 615.7 + CR 614.5 + CR 616.1f: retire just the selected point.
+    /// The rest has not been affected by this prevention. Keep its slot,
+    /// prior history and depth, and rediscover before another point is spent.
+    fn commit_prevention_point(
+        &self,
+        state: &mut GameState,
+        pass: &mut CombatDamageReplacementPass,
+        chosen: &DamageOperation,
+    ) -> Result<bool, EffectError> {
+        let offers = damage_offers(state, &self.legs)?;
+        let offer = offers
+            .iter()
+            .find(|offer| offer.operation == *chosen)
+            .ok_or_else(invalid_damage_operation)?;
+        let Some(capacity) = offer.contested_prevention(&offers) else {
+            return Ok(false);
+        };
+        let leg = offer.members[0].leg;
+        let remaining = leg
+            .amount
+            .checked_sub(1)
+            .ok_or_else(invalid_damage_operation)?;
+        let slot = self.slots[&chosen.occurrence];
+        let progress = &mut pass.resolved[slot];
+        let PendingCombatLegProgress::AwaitingChoice {
+            parked: Some(parked),
+            ..
+        } = progress
+        else {
+            return Err(invalid_damage_operation());
+        };
+        let key = AppliedReplacementKey::for_event(&parked.pending.proposed, chosen.rid);
+        let ProposedEvent::Damage { amount, .. } = &mut parked.pending.proposed else {
+            return Err(invalid_damage_operation());
+        };
+        // CR 615.5 + CR 615.13: latch the resolution-bound rider before
+        // depletion. Even the last point can exhaust the shield.
+        let rider = offer
+            .operation
+            .definition
+            .as_ref()
+            .and_then(|def| def.runtime_execute);
+        let accumulated =
+            debit_next_prevention(state, chosen.rid, key, leg.source, &leg.target, capacity, 1);
+        debug_assert!(accumulated);
+        if let Some(handle) = rider {
+            let entry = state
+                .combat_prevention_tally
+                .as_mut()
+                .and_then(|tally| tally.get_mut(&(key, leg.target.clone())))
+                .expect("a combat point always contributes to its tally");
+            entry.runtime_execute.get_or_insert(handle);
+        }
+        if remaining == 0 {
+            *progress = PendingCombatLegProgress::Settled(None);
+        } else {
+            *amount = remaining;
+            parked.pending.candidates.clear();
+            parked.auto_choice_tail = None;
+        }
+        Ok(true)
     }
 
     /// CR 614.5 + CR 616.2: stage every changed proposal before re-entering
@@ -34130,6 +34350,7 @@ mod tests {
                 &PreventedDamage {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
+                    runtime_execute: None,
                 },
             )],
             "the prevented amount must accumulate into the batch tally keyed by \
