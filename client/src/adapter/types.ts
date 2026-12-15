@@ -2469,6 +2469,8 @@ export interface Player {
   has_no_life_total?: boolean;
   poison_counters: number;
   speed?: number | null;
+  /** Named attributes the engine exposes to this viewer. */
+  chosen_attributes?: ChosenAttribute[];
   mana_pool: ManaPool;
   library: ObjectId[];
   hand: ObjectId[];
@@ -3343,7 +3345,7 @@ export type WaitingFor =
   | { type: "BetweenGamesChoosePlayDraw"; data: { player: PlayerId; game_number: number; score: MatchScore } }
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId; candidates: PlayerId[] } }
   | { type: "ChooseDrawStepOrder"; data: { player: PlayerId; candidates: PlayerId[]; ordered?: PlayerId[] } }
-  | { type: "NamedChoice"; data: { player: PlayerId; decision_subject_id?: ObjectId; choice_type: string | Record<string, unknown>; options: string[]; source?: { prompt: { identity: unknown; controller: PlayerId; display_name: string }; binding: "ResolutionContext" | "ExactObjectAndResolution" | "PendingEntry" }; persist_player?: PlayerId; free_entry?: FreeEntry } }
+  | { type: "NamedChoice"; data: { player: PlayerId; purpose?: "PerPlayerChoiceOrder"; prior_quality_choices?: [PlayerId, string][]; substituted_quality?: { choice_type: string | Record<string, unknown>; options: string[] }; decision_subject_id?: ObjectId; choice_type: string | Record<string, unknown>; options: string[]; source?: { prompt: { identity: unknown; controller: PlayerId; display_name: string }; binding: "ResolutionContext" | "ExactObjectAndResolution" | "PendingEntry" }; persist_player?: PlayerId; free_entry?: FreeEntry } }
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
   | { type: "DamageSourceChoice"; data: { player: PlayerId; source_filter: TargetFilter; options: ObjectId[] } }
@@ -4927,6 +4929,17 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::priority_decision_bindings`.
    */
   priority_decision_bindings?: DecisionBinding[];
+  /**
+   * CR 805.10b + CR 723.5: each living seat entitled to submit the combined
+   * attack declaration — the parked representative plus every living teammate
+   * on a shared-turn window — paired with its authorized actor. Absent on
+   * non-declaration windows, when the owners would name only the holder
+   * (always so for individual seats), and on wire paths without derived
+   * views; consumers then fall back to `WaitingFor::DeclareAttackers`'s
+   * player. Mirrors
+   * `engine::game::derived_views::DerivedViews::declare_attackers_decision_bindings`.
+   */
+  declare_attackers_decision_bindings?: DecisionBinding[];
   /** Engine-owned Scry prompt identity for this viewer, independent of opportunities. */
   scry_prompt_id?: InteractionId;
   /** Opaque engine-issued identity of this viewer's prompt, excluding display-only data. */

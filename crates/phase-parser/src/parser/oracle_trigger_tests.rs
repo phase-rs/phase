@@ -12048,7 +12048,7 @@ fn molten_echoes_chosen_type_filter_preserves_last_created_anaphors() {
     match &def.valid_card {
         Some(TargetFilter::Typed(typed)) => {
             assert!(
-                typed.properties.contains(&FilterProp::IsChosenCreatureType),
+                typed.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType prop on the trigger filter, got {:?}",
                 typed.properties
             );

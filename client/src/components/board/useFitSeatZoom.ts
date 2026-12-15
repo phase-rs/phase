@@ -88,10 +88,11 @@ const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object
  *
  * Trying full size again lays the seat out unzoomed for a few frames, behind a still copy of what was on screen, so the trial is
  * never drawn. It happens only when the seat can have gained room: a permanent left it, a pile was regrouped or expanded, a fan
- * closed, the pane or a layout preference changed. Every other change (a tap, a card arriving, any other render) can only make a
- * seat tighter, and then it only ever steps down from where it is.
+ * closed, the pane or a layout preference changed, or the game reached a quiet point (`quietAt` changed: a turn began or combat
+ * ended). Every other change (a tap, a card arriving, any other render) can only make a seat tighter, and then it only ever steps
+ * down from where it is.
  */
-export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string): void {
+export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, enabled: boolean, seatIds: string, quietAt = ""): void {
   const relaxRef = useRef<() => void>(() => {});
   const idsRef = useRef(seatIds);
 
@@ -493,4 +494,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     const now = new Set(seatIds.split(","));
     if (before.split(",").some((id) => id !== "" && !now.has(id))) relaxRef.current();
   }, [seatIds]);
+
+  // A zoom is otherwise only taken back by one of the changes above, so a seat shrunk by a look that misread a passing card
+  // would stay small for the rest of the game. Each new `quietAt` (the caller's points the game reaches every turn) tries full
+  // size again.
+  const quietRef = useRef(quietAt);
+  useLayoutEffect(() => {
+    if (quietRef.current === quietAt) return;
+    quietRef.current = quietAt;
+    relaxRef.current();
+  }, [quietAt]);
 }

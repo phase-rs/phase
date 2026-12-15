@@ -5186,11 +5186,11 @@ fn parse_type_phrase_folding_unbound<'a>(
         // eligible cards.
         let chosen_prop = if is_card_typed_base {
             match ctx.pending_choice_type.as_ref() {
-                Some(ChoiceType::CreatureType { .. }) => FilterProp::IsChosenCreatureType,
+                Some(ChoiceType::CreatureType { .. }) => FilterProp::CHOSEN_CREATURE_TYPE,
                 _ => FilterProp::IsChosenCardType,
             }
         } else {
-            FilterProp::IsChosenCreatureType
+            FilterProp::CHOSEN_CREATURE_TYPE
         };
         properties.push(chosen_prop);
         pos += remaining_offset + of_chosen_len;
@@ -5692,7 +5692,7 @@ fn parse_type_phrase_folding_unbound<'a>(
                 filter,
                 TargetFilter::Not {
                     filter: Box::new(TargetFilter::Typed(
-                        TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                        TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                     )),
                 },
             ],
@@ -6827,9 +6827,9 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -19315,7 +19315,7 @@ mod tests {
             TargetFilter::Typed(
                 TypedFilter::creature()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::IsChosenCreatureType])
+                    .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
             )
         );
     }
@@ -29457,7 +29457,7 @@ mod tests {
         );
         let tf = typed_leg(&filter).expect("typed filter");
         assert!(
-            tf.properties.contains(&FilterProp::IsChosenCreatureType),
+            tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
             "must carry IsChosenCreatureType, got {:?}",
             tf.properties
         );
@@ -30003,7 +30003,7 @@ mod tests {
             !unbound
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "an Unbound context must NOT stamp IsChosenColor, got {:?}",
             unbound.properties
         );
@@ -30026,7 +30026,7 @@ mod tests {
             bound
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "a ChainBound context MUST stamp IsChosenColor, got {:?}",
             bound.properties
         );
@@ -30054,7 +30054,7 @@ mod tests {
         assert!(
             ws.properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "extra separating whitespace must not defeat the arm, got {:?}",
             ws.properties
         );
@@ -30072,7 +30072,7 @@ mod tests {
             !anaphor
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "the anaphor form must NOT be consumed by this arm, got {:?}",
             anaphor.properties
         );

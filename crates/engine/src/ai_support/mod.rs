@@ -60,8 +60,9 @@ pub use combat_withdrawal::{
     CombatWithdrawalFact, CombatWithdrawalTargetRole,
 };
 pub use context::{
-    apply_ai_action_proposal, build_decision_context, build_decision_context_for_semantic_owner,
-    AiDecisionContext, AiDecisionContract, AiProposalApplication,
+    ai_decision_state, apply_ai_action_proposal, build_decision_context,
+    build_decision_context_for_semantic_owner, AiDecisionContext, AiDecisionContract,
+    AiProposalApplication,
 };
 pub use copy::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling,
@@ -7865,6 +7866,9 @@ mod tests {
         // A "choose a player" prompt (CR 601.2b) with NO offered options — the
         // engine can produce no legal `ChooseOption`, so no submitter can act.
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),

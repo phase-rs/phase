@@ -7,6 +7,9 @@ import type { CompanionInfo } from "../../adapter/types.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { useFanCardLayer } from "./handFanPresentation.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -26,6 +29,8 @@ interface CompanionFanCardProps {
   hoverY: number;
   marginLeft: string | number;
   zIndex: number;
+  slimBar: boolean;
+  expanded: boolean;
 }
 
 // The perspective player's companion, rendered as the trailing (far-right) card
@@ -49,6 +54,8 @@ const CompanionFanCard = memo(function CompanionFanCard({
   hoverY,
   marginLeft,
   zIndex,
+  slimBar,
+  expanded,
 }: CompanionFanCardProps) {
   const { t } = useTranslation("game");
   const cardName = companion.card.card.name;
@@ -66,10 +73,12 @@ const CompanionFanCard = memo(function CompanionFanCard({
     void dispatchAction({ type: "CompanionToHand" });
   };
   const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry(rotation);
   const gesture = useCardGesture<HTMLDivElement>({
     source: "companion",
+    carry,
     // An unactivatable companion still drags, so the refusal can answer it.
     draggable: !interactionDisabled,
     playable: canActivate,
@@ -86,18 +95,20 @@ const CompanionFanCard = memo(function CompanionFanCard({
     commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
   });
   const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
+  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, instantHover: !slimBar });
 
   return (
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
-      layout
-      initial={{ opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: restingY + arcOffset, rotate: rotation }}
+      layout={carry.enabled}
+      initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
+      animate={{ opacity: 1, y: restingY + arcOffset, rotate: carry.enabled ? 0 : rotation }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={{ y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
-      transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
+      whileHover={{ y: hoverY + arcOffset, scale: 1.08 }}
+      whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
+      transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();
@@ -108,16 +119,18 @@ const CompanionFanCard = memo(function CompanionFanCard({
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
-      style={{ marginLeft, zIndex }}
+      style={{ marginLeft, zIndex: layer.zIndex }}
       title={
         canActivate
           ? t("zone.companionActivate", { name: cardName })
           : t("zone.companionTitle", { name: cardName })
       }
     >
-      <div
+      <CardCarrySurface carry={carry}>
+      <motion.div
         ref={nudgeRef}
         className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {src ? (
           <CardFoilImage
@@ -135,7 +148,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         {/* Translucent wash marking the companion affordance, with the border
             drawn over the face so the card keeps a hand card's width. */}
         <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
-      </div>
+      </motion.div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
       <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
@@ -145,6 +158,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       {canActivate && !gesture.refusing && (
         <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
       )}
+      </CardCarrySurface>
     </motion.div>
   );
 });

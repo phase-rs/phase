@@ -1387,6 +1387,12 @@ pub struct TriggerSourceContext {
     pub additional_cost_payment_count: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
+    /// CR 702.174a + CR 400.7d + CR 113.7a: the opponent chosen for the gift
+    /// as the spell was cast, latched with the other cast-payment stamps so a
+    /// permanent's gift trigger still gives the gift after its source leaves.
+    /// The live field is cleared at the battlefield-exit boundary (CR 400.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gift_recipient: Option<PlayerId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
     /// CR 201.5a: the granter stamped on the trigger definition this context was handed with.
@@ -1470,6 +1476,7 @@ impl PartialEq for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope,
@@ -1518,6 +1525,7 @@ impl PartialEq for TriggerSourceContext {
             && kickers_paid == &other.kickers_paid
             && additional_cost_payment_count == &other.additional_cost_payment_count
             && additional_cost_payments == &other.additional_cost_payments
+            && gift_recipient == &other.gift_recipient
             && cast_cost_paid_object == &other.cast_cost_paid_object
             && granting_object == &other.granting_object
             && (crate::types::mana::rendering_strict()
@@ -1573,6 +1581,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             kickers_paid,
             additional_cost_payment_count,
             additional_cost_payments,
+            gift_recipient,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
@@ -1649,8 +1658,11 @@ impl std::fmt::Debug for TriggerSourceContext {
                 "additional_cost_payment_count",
                 additional_cost_payment_count,
             )
-            .field("additional_cost_payments", additional_cost_payments)
-            .field("cast_cost_paid_object", cast_cost_paid_object);
+            .field("additional_cost_payments", additional_cost_payments);
+        if gift_recipient.is_some() {
+            debug.field("gift_recipient", gift_recipient);
+        }
+        debug.field("cast_cost_paid_object", cast_cost_paid_object);
         if granting_object.is_some() {
             debug.field("granting_object", granting_object);
         }
@@ -1814,11 +1826,20 @@ pub struct NamedChoiceSource {
     pub prompt: PromptSourceBinding,
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<TriggerSourceContext>,
+    // Keep the private snapshot off the inline WaitingFor / GameState budget.
+    pub context: Option<Box<TriggerSourceContext>>,
     /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
     /// activation, when this prompt chooses the player who receives the mana.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
+}
+
+/// CR 800.4g: only the chooser changes. The seat whose answer the
+/// instruction records is carried by the prompt's `persist_player`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstitutedQualityChoice {
+    pub choice_type: ChoiceType,
+    pub options: Vec<String>,
 }
 
 impl NamedChoiceSource {
@@ -1829,7 +1850,7 @@ impl NamedChoiceSource {
         Self {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
-            context: Some(context),
+            context: Some(Box::new(context)),
             pending_mana_ability: None,
         }
     }
@@ -5002,6 +5023,9 @@ pub struct ReplacementActionScope {
     /// replacement applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, before its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -18405,6 +18429,9 @@ impl ManaRecipientChoiceResume {
         let player = self.pending.player;
         source.pending_mana_ability = Some(Box::new(self.pending));
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             player,
             choice_type: ChoiceType::player(),
@@ -24873,7 +24900,17 @@ impl GameState {
             Ok(())
         }
 
-        validate_ability(&transaction.root, &valid)?;
+        match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => validate_ability(root, &valid)?,
+            PaymentTransactionRoot::BlockSplit(split) => {
+                if !valid(split.opener) {
+                    return Err(format!(
+                        "split opener {:?} is not a seat in the restored game",
+                        split.opener
+                    ));
+                }
+            }
+        }
         if let Some(checkpoint) = transaction.recovered.as_deref() {
             self.validate_recovery_checkpoint(transaction, checkpoint)?;
         }
@@ -26043,6 +26080,13 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 701.61a: an older writer offered a different player's graveyard
+    /// cards for a cost that must be paid from the payer's graveyard.
+    #[error("RESTORE_INCOMPATIBLE_GRAVEYARD_COST_CHOICE: This saved game was paused while paying a cost with cards from your graveyard, but the choice includes cards outside your graveyard. Load a save from before the card choice or start a new game.")]
+    LegacyGraveyardCostChoiceNotRestorable,
+    /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
+    #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
+    LegacyOptionalPaymentChoiceNotRestorable,
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -26202,6 +26246,38 @@ impl GameState {
             turn_number: self.turn_number,
         }
     }
+
+    pub(crate) fn live_optional_payment_options(
+        &self,
+        player: PlayerId,
+        source_id: ObjectId,
+    ) -> Option<Vec<ResolutionOptionalPaymentOption>> {
+        let frame = self
+            .active_optional_effect_frame()
+            .filter(|frame| frame.ability.source_id == source_id)?;
+        let (payer, options) =
+            crate::game::effects::resolution_optional_payment_options(self, &frame.ability)?;
+        (payer == player).then_some(options)
+    }
+
+    fn validate_restored_optional_payment_choice(&self) -> Result<(), PersistedRestoreError> {
+        let WaitingFor::ResolutionOptionalPaymentChoice {
+            player,
+            source_id,
+            costs,
+        } = &self.waiting_for
+        else {
+            return Ok(());
+        };
+        if self
+            .live_optional_payment_options(*player, *source_id)
+            .is_some_and(|options| costs.iter().all(|offered| options.contains(offered)))
+        {
+            Ok(())
+        } else {
+            Err(PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable)
+        }
+    }
 }
 
 impl PreparedPersistedGameState {
@@ -26246,6 +26322,7 @@ impl PreparedPersistedGameState {
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        state.validate_restored_optional_payment_choice()?;
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state
         // too; its layer pass above supplies the same live-definition view.
@@ -26450,6 +26527,7 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
             .payment_transaction
@@ -26925,6 +27003,12 @@ pub struct LibraryTopSet {
     pub cards: Vec<ObjectId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NamedChoicePurpose {
+    /// CR 805.6: choose which teammate's outstanding decision comes next.
+    PerPlayerChoiceOrder,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -27242,11 +27326,13 @@ pub enum WaitingFor {
         #[serde(default = "UntapStepProgress::absent_on_wire")]
         progress: UntapStepProgress,
     },
-    /// CR 508.1g + CR 701.43d: As attackers are declared, the active player may
-    /// pay the optional "exert this creature as it attacks" cost on each
-    /// eligible ability occurrence. `attacker` is the creature currently being
-    /// decided; `permission` binds its source incarnation and occurrence. Eligibility
-    /// is latched before payment; `remaining` is
+    /// CR 508.1g + CR 701.43d: As attackers are declared, each attacker's
+    /// controller may pay the optional "exert this creature as it attacks"
+    /// cost on each eligible ability occurrence. `attacker` is the creature
+    /// currently being decided; `permission` binds its source incarnation and
+    /// occurrence. `player` is that attacker's controller (CR 805.10b: the
+    /// prompt follows the attacker across controllers on a combined team
+    /// attack). Eligibility is latched before payment; `remaining` is
     /// the queue of further exert candidates this declaration. Mirrors the
     /// one-at-a-time loop of `UntapChoice`.
     ExertChoice {
@@ -27256,11 +27342,13 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remaining: Vec<PendingAttackExert>,
     },
-    /// CR 508.1g + CR 702.154a: As attackers are declared, the active player
-    /// may tap up to one eligible creature for each Enlist instance on an
-    /// attacking creature. `eligible` is the current legal tap set for this
-    /// instance; `remaining` is the queue of later Enlist instances this
-    /// declaration.
+    /// CR 508.1g + CR 702.154a: As attackers are declared, each attacker's
+    /// controller may tap up to one eligible creature for each Enlist instance
+    /// on an attacking creature. `player` is the prompted attacker's
+    /// controller (CR 805.10b: the prompt follows the attacker across
+    /// controllers on a combined team attack). `eligible` is the current legal
+    /// tap set for this instance; `remaining` is the queue of later Enlist
+    /// instances this declaration.
     EnlistChoice {
         player: PlayerId,
         attacker: ObjectId,
@@ -28283,6 +28371,15 @@ pub enum WaitingFor {
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<NamedChoicePurpose>,
+        /// CR 101.4b: public answers from earlier seats in this instruction.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_quality_choices: Vec<(PlayerId, String)>,
+        /// CR 800.4g: the original quality options parked while the resolving
+        /// spell's controller designates another player to make the choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        substituted_quality: Option<SubstitutedQualityChoice>,
         choice_type: ChoiceType,
         options: Vec<String>,
         /// Exact source authority when this choice needs one. Source-less
@@ -28294,9 +28391,9 @@ pub enum WaitingFor {
         /// PER-PLAYER persistent anchor label — the answer binds
         /// `ChosenAttribute::Label` onto `state.players[persist_player]`
         /// (`chosen_attributes`) instead of onto `source_id`'s object. Set during
-        /// a `player_scope: All` fan-out of a persisting `Effect::Choose` to the
-        /// fanned per-player value (`ability.scoped_player`). `None` preserves the
-        /// object-scoped binding used by Khans Sieges and every other named choice.
+        /// a `player_scope: All` fan-out to the fanned per-player value.
+        /// CR 101.4b: For public color and creature-type choices this seat
+        /// receives the resolution-local answer in addition to source binding.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         persist_player: Option<PlayerId>,
         /// CR 107.1a/b: the free-entry contract for `choice_type`, when its
@@ -30067,8 +30164,9 @@ pub struct PendingLifelinkGain {
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
-/// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
-/// same data takes once the batch is parked or drained.
+/// one simultaneous batch. CR 122.1c + CR 615.12: a shield-counter entry can
+/// carry zero to record a removal owed for unpreventable damage.
+/// `PreventedDamageEntry` is the serialized `Vec` form once the batch is parked or drained.
 pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30079,9 +30177,15 @@ pub struct PreventedDamage {
 
 impl PreventedDamage {
     pub(crate) fn merge(&mut self, other: Self) {
-        self.amount += other.amount;
-        if self.damage_source != other.damage_source {
-            self.damage_source = None;
+        // CR 615.12 + CR 615.13: a removal-only application contributes no
+        // prevented damage, so it cannot change the source of prevented damage.
+        if self.amount == 0 {
+            *self = other;
+        } else if other.amount != 0 {
+            self.amount += other.amount;
+            if self.damage_source != other.damage_source {
+                self.damage_source = None;
+            }
         }
     }
 }
@@ -30250,9 +30354,13 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
-    /// CR 615.12: selected counter removals that still follow this batch's damage.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
+    /// CR 615.5 + CR 615.12: prevention riders that follow this batch's unpreventable damage.
+    #[serde(
+        rename = "unpreventable_counter_riders",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unpreventable_damage_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -34105,25 +34213,65 @@ impl LoopDecisionProfile {
     }
 }
 
-/// CR 601.2h + CR 608.2c: authoritative descriptor for a resolution-time
-/// composite payment that crossed an interactive choice. The canonical state
-/// remains the pre-payment base while this descriptor is live; viewers and
-/// legal-action consumers materialize the shadow by replaying `root` and the
-/// submitted `transcript` against that base. Keeping the descriptor as a
-/// replayable root rather than a nested `GameState` snapshot avoids a second
-/// rules authority and keeps persistence/restore deterministic.
+/// CR 509.1d + CR 733.1 + CR 805.10d: the replayable root of a staged
+/// transaction. A block split stages the defending team's taxed declarations
+/// (CR 509.1d costs, which may sacrifice permanents) plus every later seat's
+/// answers as transcript entries against the untouched pre-split base, so a
+/// tax decline that strands the split reopens with every payment canceled
+/// (CR 733.1) instead of refunding through a lossy snapshot. The defending
+/// team still has one combined block judged as a whole (CR 805.10d); the
+/// shadow it is judged on commits only when the split completes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PaymentTransactionRoot {
+    /// A resolution-time composite payment root, including its printed rider
+    /// chain. Listed first so untagged deserialization keeps reading legacy
+    /// v1 descriptors (bare `ResolvedAbility` JSON) as this variant.
+    Resolution(Box<ResolvedAbility>),
+    /// A shared-turn taxed block split opened by `opener`. The transcript
+    /// holds the split's accepted answers; replaying it against the base
+    /// re-derives each seat's locked-in quote deterministically.
+    BlockSplit(BlockSplitRoot),
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d: provenance for a staged block split.
+/// The opener's seat is bound at `begin_block_split`, consumed by the
+/// departure-void paths, and expires when the split settles or voids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockSplitRoot {
+    /// Seat whose taxed block declaration opened the staged split.
+    pub opener: PlayerId,
+}
+
+/// CR 601.2h + CR 608.2c: authoritative descriptor for a staged
+/// transaction: a resolution-time composite payment that crossed an
+/// interactive choice, or a shared-turn taxed block split whose declarations
+/// and payments stay provisional until the split commits or voids. The
+/// canonical state remains the pre-transaction base while this descriptor is
+/// live; viewers and legal-action consumers materialize the shadow by
+/// replaying `root` and the submitted `transcript` against that base.
+/// Keeping the descriptor as a replayable root rather than a nested
+/// `GameState` snapshot avoids a second rules authority and keeps
+/// persistence/restore deterministic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolutionPaymentTransaction {
     /// Descriptor wire version. This is independent from the resolution-frame
     /// wire version because the transaction is a top-level optional carrier.
+    /// `1` is a resolution payment (and every legacy descriptor);
+    /// [`PaymentTransactionRoot::BlockSplit`] descriptors write `2` as provenance;
+    /// restore distinguishes the root kinds by untagged shape with Resolution
+    /// first, so v1 descriptors stay byte-identical.
     #[serde(default = "resolution_payment_transaction_wire_version")]
     pub wire_version: u32,
     /// Player who owns the payment decision. The live `WaitingFor` remains the
     /// action-authorization authority; this field is provenance for audits and
     /// restore validation.
     pub owner: PlayerId,
-    /// The complete resolution root, including its printed rider chain.
-    pub root: Box<ResolvedAbility>,
+    /// The replayable root: a resolution-time composite payment (with its
+    /// printed rider chain) or a shared-turn taxed block split. Untagged on
+    /// the wire with `Resolution` first, so v1 descriptors stay
+    /// byte-identical to before.
+    pub root: PaymentTransactionRoot,
     /// Actions already accepted while the payment shadow was paused. The
     /// authenticated actor is persisted alongside each action so replay cannot
     /// silently substitute a different controller/submitter. Events are
@@ -34443,6 +34591,47 @@ pub struct HeldBatchRider {
     /// incarnation of the host named by `drain.source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
+    /// CR 700.1 + CR 615.5: coalesce by this shield key and the recipient
+    /// carried by the drain. Source-led applications also retain the source.
+    #[serde(
+        default,
+        rename = "recipient_prevention",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prevention_application: Option<AppliedReplacementKey>,
+}
+
+/// R3-F1: pre-first-declaration snapshot for tax-decline reopen. When a
+/// teammate declines a block tax and no tax-free declaration can advance,
+/// the combined declaration reopens: restoring this rewinds combat, the
+/// turn block ledgers, and every mana pool and life total to before the
+/// first declaration, so no payment is retained for the abandoned split.
+/// Set once per combat (first block commit on a shared turn); cleared at
+/// block finish and combat creation. Boxed: 8 B inline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockDeclarationBackup {
+    /// Seat whose declaration sequence this snapshot predates: refresh
+    /// only overwrites a snapshot owned by the resuming seat.
+    pub by_seat: PlayerId,
+    pub combat: CombatState,
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+    pub blocked_attackers_this_turn: HashSet<BlockHistoryPair>,
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+    pub blocked_this_turn: HashSet<ObjectId>,
+    /// Parallel to `players`: exact mana pools (units, slots, provenance).
+    pub pools: Vec<crate::types::mana::ManaPool>,
+    /// Parallel to `players`: life totals (phyrexian-style tax options).
+    pub life_totals: Vec<i32>,
+    /// Tapped flag per object id: block-tax payment auto-taps lands, and
+    /// the reopen must unwind those taps too (a refunded pool with
+    /// tapped lands would strand the re-declaration).
+    pub tapped: Vec<(ObjectId, bool)>,
+    /// Counter maps per object id (BTreeMap: deterministic, no census
+    /// registration): counter-cost mana (Gemstone Mine) spends counters
+    /// during payment, and the reopen must restore them — an untapped
+    /// Mine with one counter fewer strands the re-declaration's mana.
+    /// Sorted by object id like `tapped`.
+    pub counters: Vec<(ObjectId, std::collections::BTreeMap<CounterType, u32>)>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
@@ -34765,6 +34954,12 @@ declare_game_state! {
 
     // Combat
     pub combat: Option<CombatState>,
+    /// R3-F1: pre-first-block-declaration snapshot (see struct docs).
+    /// `None` outside an in-progress shared-turn block sequence.
+    /// INTENTIONALLY omitted from `impl PartialEq for GameState` — rewind
+    /// history, not board position (same treatment as pause-scoped state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -40130,13 +40325,19 @@ fn visit_suspended_chains<'a>(
     // rider under the trigger context the transaction captured
     // (`payment_transaction::resolve_root_continuation`), or the ambient one.
     if let Some(transaction) = state.payment_transaction.as_deref() {
-        suspended(
-            &transaction.root,
-            transaction
-                .resolving_trigger_context
-                .as_ref()
-                .map_or(SuspendedChainEvent::Ambient, SuspendedChainEvent::Context),
-        )?;
+        match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => suspended(
+                root,
+                transaction
+                    .resolving_trigger_context
+                    .as_ref()
+                    .map_or(SuspendedChainEvent::Ambient, SuspendedChainEvent::Context),
+            )?,
+            // A block split carries no ability chain — its transcript replays
+            // block declarations, not a resolution — so there is no root to
+            // visit. The `base_waiting_for` visit below is unchanged.
+            PaymentTransactionRoot::BlockSplit(_) => {}
+        }
         // The prompt the transaction returns to once it settles. The runtime
         // reinstalls it and then restores the captured trigger context
         // (`payment_transaction` -> `restore_trigger_context`), so with a context
@@ -40961,12 +41162,15 @@ pub struct PostReplacementDrain {
     /// prevented, latched when it applied (`replacement::replaced_event_amount`): a damage or
     /// life substitution's replaced amount ("that many"), or the damage a prevention actually
     /// prevented, zero included ("for each 1 damage prevented this way"). Dispatch binds it as
-    /// the action's own amount (`quantity::with_replacement_action_scope`), ahead of the die
+    /// the action's own amount (`quantity::with_captured_replacement_action`), ahead of the die
     /// result and the enclosing trigger's amounts; work the action leaves behind a prompt
     /// carries it (`PendingContinuation::replacement_action`). `None` when the replacement owns
     /// no amount.
     #[serde(default)]
     pub event_amount: Option<u32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, which may prevent zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<u32>,
 
     /// CR 109.5: the player "you" names inside this continuation — the
     /// controller of the object whose ability is doing the replacing.
@@ -41129,6 +41333,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
@@ -41146,6 +41351,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
@@ -42210,8 +42416,10 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
-    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    /// CR 615.5 + CR 615.12: combat holds these prevention riders until damage is dealt.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 510.2 + CR 615.5: more than one portion may reach a recipient in this combat batch.
+    pub(crate) combat_may_coalesce_prevention_riders: bool,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.
     pub(crate) damage_instruction_result: Option<DamageInstructionResult>,
@@ -47723,6 +47931,7 @@ impl GameState {
             rng_seed: seed,
             rng: GameRng::seed_from_u64(seed),
             combat: None,
+            block_declaration_backup: None,
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -50947,6 +51156,7 @@ impl GameState {
                 kickers_paid: _,
                 additional_cost_payment_count: _,
                 additional_cost_payments: _,
+                gift_recipient: _,
                 cast_cost_paid_object,
                 granting_object,
                 subject_scope: _,
@@ -52288,6 +52498,8 @@ impl GameState {
             damage_dealt_last_turn: _,
             creature_blocked_attackers_this_turn: _,
             combat: _,
+            // Rewind snapshot OF combat (plus pools/life): ranked with it.
+            block_declaration_backup: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -52796,6 +53008,9 @@ impl GameState {
                 blocker_to_attacker: _,
                 blockers_declared_by: _,
                 pending_blocker_declaration_events: _,
+                declared_block_pairs: _,
+                chosen_block_pairs: _,
+                pre_payment_board: _,
                 attacked_defenders_this_combat: _,
                 creature_attacked_defenders_this_combat: _,
                 removed_attackers_this_combat: _,
@@ -53796,6 +54011,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng_seed: _,
         rng: _,
         combat: _,
+        block_declaration_backup: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
@@ -61326,7 +61542,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,
@@ -73624,12 +73840,12 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
                 wire_version: 1,
                 owner: PlayerId(0),
-                root: Box::new(ResolvedAbility::new(
+                root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
                     Effect::NoOp,
                     vec![],
                     ObjectId(1),
                     PlayerId(0),
-                )),
+                ))),
                 transcript: vec![],
                 base_waiting_for: state.waiting_for.clone(),
                 resolving_trigger_context: None,
@@ -83230,7 +83446,7 @@ mod restored_exact_attack_authority_tests {
                     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
                         wire_version: resolution_payment_transaction_wire_version(),
                         owner: P0,
-                        root: node.clone(),
+                        root: PaymentTransactionRoot::Resolution(node.clone()),
                         transcript: vec![],
                         base_waiting_for: state.waiting_for.clone(),
                         resolving_trigger_context: Some(ResolvingTriggerContext {
@@ -83781,7 +83997,7 @@ mod restored_exact_attack_authority_tests {
             |root: Box<ResolvedAbility>, base, context| ResolutionPaymentTransaction {
                 wire_version: resolution_payment_transaction_wire_version(),
                 owner: P0,
-                root,
+                root: PaymentTransactionRoot::Resolution(root),
                 transcript: vec![],
                 base_waiting_for: base,
                 resolving_trigger_context: context,

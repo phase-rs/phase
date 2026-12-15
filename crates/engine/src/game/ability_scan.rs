@@ -2115,9 +2115,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         // CR 732.2a is the OPERATIVE rule for this arm, and the mode split is the same one
         // the sibling descending arms already ship: under `Conservative` this stays the
         // byte-identical blanket the CR 603.3b ordering gate and every non-firewall consumer
-        // already see. The tracked-set guard fails CLOSED — `true` resolves the payload
-        // against the PARENT ability's tracked object set, a referent this definition cannot
-        // see. CR 608.2h is operative on the body leg: a delayed body scaled by a board
+        // already see. The tracked-set guard fails CLOSED on every axis but history — `true`
+        // resolves the payload against the PARENT ability's tracked object set, a referent this
+        // definition cannot see.
+        // CR 608.2h is operative on the body leg: a delayed body scaled by a board
         // aggregate "requires information from the game", determined once per application, so
         // each loop iteration re-determines it against a larger board. That body's `cost` is
         // never PAID: a delayed triggered ability is CREATED by an effect (CR 603.7) and is
@@ -2135,8 +2136,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             ScanMode::LoopFirewall => {
                 let mut acc = scan_delayed_trigger_condition(condition, mode);
                 acc = acc.or(ability_definition_axes(effect, mode));
+                // CR 603.7c + CR 608.2c: the set is fixed when the trigger is created, so its one
+                // history read is the tracked-set store, judged by `tracked_sets_grow_unread`.
                 if *uses_tracked_set {
-                    acc = Axes::CONSERVATIVE.or(acc);
+                    acc = Axes {
+                        history: HistoryReads::NONE,
+                        ..Axes::CONSERVATIVE
+                    }
+                    .or(acc);
                 }
                 acc
             }
@@ -3858,14 +3865,16 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_scope(player));
             acc
         }
-        QuantityRef::EventContextAmount => Axes {
-            event: true,
-            sibling: SiblingReads::None,
-            projected: false,
-            source_counters: false,
-            history: HistoryReads::NONE,
-            that_player: false,
-        },
+        QuantityRef::EventContextAmount | QuantityRef::PreventionDamageAmount { basis: _ } => {
+            Axes {
+                event: true,
+                sibling: SiblingReads::None,
+                projected: false,
+                source_counters: false,
+                history: HistoryReads::NONE,
+                that_player: false,
+            }
+        }
         QuantityRef::AttachmentsOnLeavingObject { controller, .. } => {
             let mut acc = Axes::NONE;
             if let Some(x) = controller {
@@ -6727,8 +6736,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -6769,6 +6778,13 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // creature types — a board/object read, no player resource.
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => Axes::NONE,
+        // CR 101.4b + CR 110.2: compare a live candidate with this
+        // instruction's table answers. No projected resource is read.
+        FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::ObjectController }
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer } => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
         // CR 608.2k: each matches against the object or spell its trigger event named.
         FilterProp::OtherThanTriggerObject | FilterProp::CouldBeTargetedByTriggeringSpell => Axes {
@@ -9146,11 +9162,12 @@ fn scan_resolved_continuous_static(
         _ => Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode)),
     };
     if let Some(affected) = affected {
-        acc = acc.or(scan_target_filter(
-            affected,
-            particular_object_ctx(affected),
-            mode,
-        ));
+        let context = if matches!(static_mode, StaticMode::DamagePreventionDisabled { .. }) {
+            FilterReadContext::LiveBoardCensus
+        } else {
+            particular_object_ctx(affected)
+        };
+        acc = acc.or(scan_target_filter(affected, context, mode));
     }
     if let Some(condition) = condition {
         acc = acc.or(scan_static_condition(condition, mode));
@@ -9365,6 +9382,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             concession: _,
         } => census_opt(spell_filter, mode).or(census_opt(activation_source_filter, mode)),
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -9592,6 +9610,7 @@ fn replacement_definition_axes<'a>(
         destination_zone: _,
         active_zones: _,
         damage_target_filter: _,
+        prevention_application_scope: _,
         target_recipient_incarnation: _,
         combat_scope: _,
         draw_scope: _,
@@ -16165,7 +16184,7 @@ mod tests {
         );
     }
 
-    /// `uses_tracked_set: true` fails CLOSED.
+    /// `uses_tracked_set: true` fails CLOSED on every axis but history.
     ///
     /// The flag resolves the delayed body against the PARENT ability's tracked object set —
     /// a board-dependent referent this definition cannot see — so nothing here can classify
@@ -16196,6 +16215,10 @@ mod tests {
         // PAIRED POSITIVE: the same definition with the read-free body, without the flag,
         // is relieved, so the veto above is the flag's and not the payload's.
         let printed = scan_effect(&chocobo_delayed_node(), ScanMode::LoopFirewall).detached();
+        assert_eq!(
+            axes.history, printed.history,
+            "CR 608.2c: the flag adds no history read"
+        );
         assert_eq!(
             (printed.event, printed.sibling.is_read(), printed.projected),
             (false, false, false),
