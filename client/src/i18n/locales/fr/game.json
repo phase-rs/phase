@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordre de placement",
+    "top": "La position 1 se retrouve au-dessus de la bibliothèque.",
+    "bottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de la bibliothèque de son propriétaire.",
+    "mulliganBottom": "La position 1 se retrouve au-dessus de cette pile. La dernière carte se retrouve au-dessous de votre bibliothèque."
+  },
   "priorZoneChoices": {
     "heading": "Choix précédents",
     "declined": "A décliné",
@@ -1562,7 +1568,7 @@
     "dig": {
       "titleReorder": "Réordonner les cartes",
       "title": "Choisir des cartes",
-      "subtitleReorder": "Sélectionnez les {{count}} cartes du dessus vers le dessous",
+      "subtitleReorder": "Réorganisez les cartes du dessus vers le dessous",
       "subtitleExact_one": "Sélectionnez {{count}} carte à placer {{destination}}",
       "subtitleExact_other": "Sélectionnez {{count}} cartes à placer {{destination}}",
       "subtitleUpTo_one": "Sélectionnez jusqu'à {{count}} carte à placer {{destination}}",
@@ -2670,9 +2676,7 @@
     "appliedEarlier": "Appliqué avant",
     "appliedLater": "Appliqué après",
     "composesNote": "Chaque effet s'applique — l'ordre change leur combinaison.",
-    "moveUpNamed": "Déplacer {{name}} plus tôt",
-    "moveDownNamed": "Déplacer {{name}} plus tard",
-    "dragHandleNamed": "Faites glisser {{name}} pour réordonner",
+    "dragHandleAtPosition": "Faites glisser {{card}} en position {{position}} pour réordonner",
     "positionAnnounce": "Position {{position}} sur {{total}}"
   },
   "retargetChoice": {
@@ -2726,8 +2730,6 @@
     "confirmOrder": "Confirmer l'ordre",
     "resolvesLast": "Se résout en dernier (bas de la pile)",
     "resolvesFirst": "Se résout en premier (haut de la pile)",
-    "moveUp": "Monter",
-    "moveDown": "Descendre",
     "triggerFallback": "Déclencheur {{number}}"
   },
   "costReductionOrder": {
@@ -2745,8 +2747,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmer l'ordre",
     "cancel": "Annuler",
-    "moveUp": "Monter",
-    "moveDown": "Descendre",
     "reductionFallback": "Réduction {{number}}",
     "floor": "Ne peut pas réduire le coût en dessous de {{count}} mana"
   },

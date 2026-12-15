@@ -9311,6 +9311,7 @@ mod tests {
         let (a, b, c): (ObjectId, ObjectId, ObjectId) = (top_three[0], top_three[1], top_three[2]);
         // Reorder mode: keep all three, library-destined — order matters.
         session.state.waiting_for = WaitingFor::DigChoice {
+            mode: engine::types::game_state::DigChoiceMode::Select,
             player: dig_player,
             library_owner: dig_player,
             cards: top_three.clone(),

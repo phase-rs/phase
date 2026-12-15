@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
   createHostSessionOwner,
@@ -25,6 +26,7 @@ import type {
   LocalResumeExecution,
   LocalResumePreferences,
   SubmitResult,
+  WaitingFor,
 } from "../types";
 import { AdapterError, AdapterErrorCode } from "../types";
 import {
@@ -1062,13 +1064,14 @@ describe("WasmAdapter", () => {
   });
 
   describe("restoreState", () => {
-    it("serializes state to JSON and posts to worker", async () => {
+    it("serializes a DigChoice mode to JSON and posts it to the worker", async () => {
       await adapter.initialize();
 
       const mockState = buildGameState({
         turn_number: 3,
         phase: "PreCombatMain",
         players: [],
+        waiting_for: digChoiceFixture as WaitingFor,
       });
 
       await adapter.restoreState(mockState);
@@ -1912,7 +1915,11 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
   });
 
   it.each([undefined, 0, 2])("forwards the engine-owned snapshot through the worker boundary (normal total=%s)", async (normalTotal) => {
-    const rawState = buildGameState({ turn_number: 4, phase: "PreCombatMain" });
+    const rawState = buildGameState({
+      turn_number: 4,
+      phase: "PreCombatMain",
+      waiting_for: digChoiceFixture as WaitingFor,
+    });
     const derived = normalTotal === undefined ? {} : { combat_damage_normal_total: normalTotal };
     const snapshot = {
       state: { state: rawState, derived: { ...derived } },

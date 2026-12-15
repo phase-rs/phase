@@ -136,6 +136,8 @@ import {
 } from "../components/modal/PrecastCopyShortcutModal.tsx";
 import { ReplacementModal } from "../components/modal/ReplacementModal.tsx";
 import { ResolveAllConsentModal } from "../components/modal/ResolveAllConsentModal.tsx";
+import { PlacementOrderStrip } from "../components/modal/reorder/PlacementOrderStrip";
+import { isReorderOf } from "../components/modal/reorder/useReorderList";
 import { TriggerOrderModal } from "../components/modal/TriggerOrderModal.tsx";
 import { CostReductionOrderModal } from "../components/modal/CostReductionOrderModal.tsx";
 import { PeekTab } from "../components/modal/DialogShell.tsx";
@@ -3463,6 +3465,8 @@ function MulliganBottomCardsPrompt({
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
+  // The shared selection keeps click age for capped eviction.
+  const [placementOrder, setPlacementOrder] = useState<ObjectId[]>([]);
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
   const hoverProps = useInspectHoverProps();
@@ -3504,6 +3508,14 @@ function MulliganBottomCardsPrompt({
     }
   }, [handOccurrences, toggleSelectedCard]);
 
+  useEffect(() => {
+    const currentSelection = useUiStore.getState().selectedCardIds;
+    setPlacementOrder((previous) => [
+      ...previous.filter((id) => currentSelection.includes(id)),
+      ...currentSelection.filter((id) => !previous.includes(id)),
+    ]);
+  }, [selectedCardIds, handOccurrences]);
+
   if (!player || !objects) return null;
 
   // CR 103.5b: the earmarked Serum Powder object stays in hand to be exiled by
@@ -3525,11 +3537,21 @@ function MulliganBottomCardsPrompt({
     setLandedIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
   const handIdSet = new Set(handObjects.map((obj) => obj.id));
-  const isReady = buttonsVisible && selectedCardIds.length === count
-    && selectedCardIds.every((id) => handIdSet.has(id));
+  const order = placementOrder.filter((id) => selectedCardIds.includes(id) && handIdSet.has(id));
+  const isReady = buttonsVisible && selectedCardIds.length === count && order.length === count;
+
+  const reorder = (next: ObjectId[]) => {
+    // The callback may outlive the selected occurrences it was rendered with.
+    const state = useGameStore.getState().gameState;
+    const currentSelection = useUiStore.getState().selectedCardIds;
+    if (!isReorderOf(currentSelection, next)) return;
+    if (!next.every((id) => state?.players[playerId]?.hand.includes(id)
+      && state.objects[id]?.incarnation === objects[id]?.incarnation)) return;
+    setPlacementOrder(next);
+  };
 
   const handleConfirm = () => {
-    onChoose(selectedCardIds.join(","));
+    onChoose(order.join(","));
   };
 
   return (
@@ -3586,13 +3608,14 @@ function MulliganBottomCardsPrompt({
         <div className="w-full overflow-x-auto">
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
+              const position = order.indexOf(obj.id) + 1;
               const isSelected = selectedCardIds.includes(obj.id);
               return (
                 <motion.button
                   key={occurrence(obj)}
                   onClick={() => cycleSelectedCard(obj.id, count)}
                   disabled={!buttonsVisible}
-                  className={`flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
+                  className={`relative flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
                     isSelected
                       ? "z-40 ring-2 ring-cyan-300 shadow-[0_0_0_1px_rgba(103,232,249,0.55)] opacity-75"
                       : "hover:shadow-[0_0_24px_rgba(56,189,248,0.22)]"
@@ -3618,12 +3641,18 @@ function MulliganBottomCardsPrompt({
                     size="normal"
                     className="mulligan-card mulligan-card-bottom h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                   />
+                  {position > 0 && (
+                    <span className="pointer-events-none absolute left-2 top-2 rounded-full bg-sky-700 px-2 py-0.5 text-xs font-bold text-white">
+                      {position}
+                    </span>
+                  )}
                 </motion.button>
               );
             })}
           </div>
         </div>
       </div>
+      <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
   );
 }

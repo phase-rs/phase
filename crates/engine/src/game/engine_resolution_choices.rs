@@ -2874,6 +2874,7 @@ fn raise_second_dig_keep_choice(
         Some(pending.keep_count.min(remainder.len()))
     };
     state.set_waiting_for(WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
         player,
         library_owner: pending.library_owner,
         cards: remainder,
@@ -17426,6 +17427,7 @@ mod tests {
         handle_resolution_choice(
             &mut state,
             WaitingFor::DigChoice {
+                mode: crate::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: vec![black, white],
@@ -17516,6 +17518,7 @@ mod tests {
         handle_resolution_choice(
             &mut random_state,
             WaitingFor::DigChoice {
+                mode: crate::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
@@ -17563,6 +17566,7 @@ mod tests {
         handle_resolution_choice(
             &mut preserve_state,
             WaitingFor::DigChoice {
+                mode: crate::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: vec![keep, rest[0], rest[1], rest[2]],
@@ -18345,6 +18349,7 @@ mod tests {
             handle_resolution_choice(
                 &mut state,
                 WaitingFor::DigChoice {
+                    mode: crate::types::game_state::DigChoiceMode::Select,
                     player: PlayerId(0),
                     library_owner: PlayerId(0),
                     cards: vec![first, second],
