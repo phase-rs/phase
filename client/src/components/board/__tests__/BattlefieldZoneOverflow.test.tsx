@@ -186,16 +186,15 @@ describe("BattlefieldZoneOverflow", () => {
     vi.clearAllMocks();
   });
 
-  it("keeps a small row reachable through its drawer when the allocated track is full", () => {
-    usePreferencesStore.setState({ collapseLands: "off" });
-    renderOverflow({ groups: makeGroups(2), capacity: 1 });
-    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
-    expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
-    expect(usePreferencesStore.getState().collapseLands).toBe("off");
+  it.each(["lands", "support"] as const)("keeps %s inline when collapse is off even over capacity", (zone) => {
+    usePreferencesStore.setState({ collapseLands: "off", collapseSupport: "off" });
+    const { container } = renderOverflow({ zone, groups: makeGroups(2), capacity: 1 });
+    expect(container.querySelector("[data-zone-summary]")).toBeNull();
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(2);
   });
 
-  it("keeps the open drawer dismissible when its row fits again under off", () => {
-    usePreferencesStore.setState({ collapseLands: "off" });
+  it("keeps the open drawer dismissible when its row fits again under auto", () => {
+    usePreferencesStore.setState({ collapseLands: "auto" });
     const original = document.body.style.overflow;
     const { resize } = renderOverflow({ groups: makeGroups(2), capacity: 1 });
     fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));

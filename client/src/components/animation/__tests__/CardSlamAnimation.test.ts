@@ -158,8 +158,12 @@ describe("applyCardSlam", () => {
     raf.mockRestore();
   });
 
-  it("lifts the card out of a clipping scroll box so the swing is not clipped", () => {
-    const el = clippedCard();
+  it.each(["data-card-swing-clip", "data-battlefield-clip"])("lifts a swing out of %s and restores its source", (marker) => {
+    const clip = document.createElement("div");
+    clip.setAttribute(marker, "");
+    const el = card();
+    clip.append(el);
+    document.body.append(clip);
     el.setAttribute("data-object-id", "1");
     el.setAttribute("data-grouped-ids", "1 2");
     el.style.transform = "rotate(17deg)";

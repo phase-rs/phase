@@ -610,20 +610,15 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     expect(dock()).not.toHaveAttribute("inert");
   });
 
-  // Main reserved the reconnect banner's 56px with a `paddingTop` on this
-  // same element; this PR's restructure dropped it (found scanning for
-  // unapproved diffs vs main, with no replacement). The battlefield row
-  // (gridTemplateRows' first track) must grow by exactly that amount while
-  // reconnecting, and shrink back once reconnected - otherwise the banner
-  // paints over the top of the board instead of pushing it down.
-  it("reserves the reconnect banner's height above the battlefield row", () => {
+  it("keeps the reconnect banner above the measured grid without a second top inset", () => {
     renderGamePage();
     const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
     const topTrack = () => Number(grid().style.gridTemplateRows.split(" ")[0].replace("px", ""));
     const before = topTrack();
 
     act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
-    expect(topTrack()).toBe(before + 56);
+    expect(grid().parentElement!.previousElementSibling?.textContent).toMatch(/reconnect/i);
+    expect(topTrack()).toBe(before);
 
     act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
     expect(topTrack()).toBe(before);

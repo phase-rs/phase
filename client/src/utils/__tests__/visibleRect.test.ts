@@ -10,6 +10,16 @@ function stubRect(el: Element, r: DOMRect) {
 }
 
 describe("visibleRect", () => {
+  it("clamps a scrolled local permanent to its own viewport", () => {
+    const rows = document.createElement("div");
+    rows.dataset.seatRowsScroller = "";
+    const card = rows.appendChild(document.createElement("div"));
+    stubRect(rows, rect(50, 150));
+    stubRect(card, rect(120, 200));
+    expect(visibleRect(card)).toMatchObject({ top: 120, height: 30 });
+    stubRect(card, rect(180, 260));
+    expect(visibleRect(card)).toMatchObject({ top: 150, height: 0 });
+  });
   it("anchors to the inside edge of a split seat scrollbar at non-unit zoom", () => {
     const band = document.createElement("div");
     band.dataset.splitSeats = "";

@@ -19,6 +19,31 @@ afterEach(() => {
 });
 
 describe("seatActivation compatibility-click scoping", () => {
+  it("preserves a pending release when another button in that seat is activated by keyboard", () => {
+    const { content, control } = makeSeat("a");
+    const other = content.appendChild(document.createElement("button"));
+    disposers.push(trackSeatActivations(content).dispose);
+    for (const type of ["pointerdown", "pointerup"]) control.dispatchEvent(new PointerEvent(type, { pointerId: 11, bubbles: true }));
+    const keyboard = other.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 }));
+    const original = control.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    expect([keyboard, original]).toEqual([true, true]);
+  });
+
+  it("rejects a cancelled seat's stale click without consuming another seat's release", () => {
+    const a = makeSeat("a");
+    const b = makeSeat("b");
+    const tracker = trackSeatActivations(a.content);
+    disposers.push(tracker.dispose, trackSeatActivations(b.content).dispose);
+    a.control.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 12, bubbles: true }));
+    tracker.cancel(12);
+    a.control.dispatchEvent(new PointerEvent("pointerup", { pointerId: 12, bubbles: true }));
+    for (const type of ["pointerdown", "pointerup"]) b.control.dispatchEvent(new PointerEvent(type, { pointerId: 13, bubbles: true }));
+    const click = () => new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    const results = [b.control.dispatchEvent(click()), a.control.dispatchEvent(click())];
+    for (const pointerId of [12, 13]) window.dispatchEvent(new PointerEvent("pointercancel", { pointerId }));
+    expect(results).toEqual([true, false]);
+  });
+
   it("matches simultaneous pending releases within the clicked seat", () => {
     const seats = [makeSeat("seat-a"), makeSeat("seat-b")];
     seats.forEach(({ content, control }, index) => {
