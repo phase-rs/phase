@@ -270,9 +270,16 @@ test("concede retries a refused cleanup before Back can restore the old game", a
     window.checkpointProbe.resumed = undefined;
     navigator.locks.request = new Proxy(navigator.locks.request, {
       apply(request, receiver, args) {
-        if (args[0] === key && !document.body.dataset.cleanupRefused) {
-          document.body.dataset.cleanupRefused = "true";
-          return Promise.reject(new DOMException("Cleanup lock refused", "SecurityError"));
+        if (args[0] === key && args[1]?.mode === "exclusive") {
+          if (!document.body.dataset.cleanupRefused) {
+            document.body.dataset.cleanupRefused = "true";
+            return Promise.reject(new DOMException("Cleanup lock refused", "SecurityError"));
+          }
+          const grant = args[2];
+          args[2] = (lock: Lock) => {
+            document.body.dataset.cleanupGranted = "true";
+            return grant(lock);
+          };
         }
         return Reflect.apply(request, receiver, args);
       },
@@ -282,7 +289,12 @@ test("concede retries a refused cleanup before Back can restore the old game", a
   await expect(page).toHaveURL(new URL("/", gameUrl).href);
   await expect(page.locator("body")).toHaveAttribute("data-cleanup-refused", "true");
   expect(await readSave(page, key)).toBeUndefined();
+  await expect(page.locator("body")).toHaveAttribute("data-cleanup-granted", "true");
+  await page.evaluate(() => window.addEventListener("popstate", () => {
+    document.body.dataset.backUrl = location.href;
+  }, { once: true }));
   await page.goBack();
+  await expect(page.locator("body")).toHaveAttribute("data-back-url", gameUrl);
   await expect(page.getByRole("button", { name: "Load Game State", exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
   expect(await readSave(page, key)).toBeUndefined();
