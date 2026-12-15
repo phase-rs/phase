@@ -619,10 +619,24 @@ describe("ZoneViewer", () => {
       expect(screen.getByLabelText(/^Show/)).toHaveFocus();
     });
 
+    /** The viewer over the pile button that launched it, as GamePage mounts it. */
+    function LaunchedViewer({ open }: { open: boolean }) {
+      const launcherRef = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button ref={launcherRef} type="button">Graveyard pile</button>
+          {open && (
+            <ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} returnFocusRef={launcherRef} />
+          )}
+        </>
+      );
+    }
+
     it("keeps focus in the viewer when the graveyard empties under the open controls", async () => {
       const user = userEvent.setup();
       seed("graveyard");
-      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      render(<LaunchedViewer open />);
+      await waitFor(() => expect(screen.getByRole("dialog", { name: /Graveyard \(/ })).toHaveFocus());
       await user.click(screen.getByRole("button", { name: "Organize graveyard" }));
       act(() => screen.getByLabelText(/Sort/).focus());
 
@@ -644,22 +658,11 @@ describe("ZoneViewer", () => {
     it("returns focus to the launcher when the viewer closes under the open controls", async () => {
       const user = userEvent.setup();
       seed("graveyard");
-      function Host({ open }: { open: boolean }) {
-        const launcherRef = useRef<HTMLButtonElement>(null);
-        return (
-          <>
-            <button ref={launcherRef} type="button">Graveyard pile</button>
-            {open && (
-              <ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} returnFocusRef={launcherRef} />
-            )}
-          </>
-        );
-      }
-      const { rerender } = render(<Host open />);
+      const { rerender } = render(<LaunchedViewer open />);
       await user.click(screen.getByRole("button", { name: "Organize graveyard" }));
       act(() => screen.getByLabelText(/Sort/).focus());
 
-      rerender(<Host open={false} />);
+      rerender(<LaunchedViewer open={false} />);
       await waitFor(() =>
         expect(screen.getByRole("button", { name: "Graveyard pile" })).toHaveFocus(),
       );
