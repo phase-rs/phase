@@ -1622,13 +1622,37 @@ describe("GameProvider native AI routing", () => {
     expect(loadDraftRun).not.toHaveBeenCalled();
   });
 
-  it("initializes a fresh WASM rematch despite a refused checkpoint lock", async () => {
+  it("keeps live WASM progress on a broker change and consumes fresh intent once", async () => {
+    preferences.nativeEngineEnabled = false;
+    const game = (broker: boolean, difficulty: string) => (
+      <GameProvider gameId="started" mode="ai" freshAiLaunch useBroker={broker} difficulty={difficulty}><div /></GameProvider>
+    );
+    const view = render(game(false, "Medium"));
+    await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
+    const saved = gameStateFactory.withPlayers(0, 1).build({ turn_number: 7 });
+    Object.assign(gameStoreState, { gameState: saved });
+    vi.mocked(loadGame).mockResolvedValue(saved);
+    await act(async () => view.rerender(game(true, "Medium")));
+    expect(gameStoreState.gameState).toBe(saved);
+    expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
+
+    // A genuine setup change on the same PUSH must now consult persistence.
+    view.rerender(game(true, "Hard"));
+    await waitFor(() => expect(gameStoreState.resumeGame).toHaveBeenCalledWith(
+      "started", expect.anything(), saved, expect.anything(),
+    ));
+    expect(gameStoreState.initGame).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, "multiplayer"] as const)("initializes a fresh WASM launch from %s despite a refused checkpoint lock", async (source) => {
     preferences.nativeEngineEnabled = false;
     const refused = new DOMException("Lock refused", "SecurityError");
     vi.mocked(loadGame).mockRejectedValue(refused);
     loadGameStrict.mockRejectedValue(refused);
     const onNoDeck = vi.fn();
-    render(<GameProvider gameId="fresh-rematch" mode="ai" freshAiLaunch onNoDeck={onNoDeck}><div /></GameProvider>);
+    render(<GameProvider gameId="fresh-rematch" mode="ai" source={source} freshAiLaunch onNoDeck={onNoDeck}><div /></GameProvider>);
     await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
     expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
     expect(onNoDeck).not.toHaveBeenCalled();

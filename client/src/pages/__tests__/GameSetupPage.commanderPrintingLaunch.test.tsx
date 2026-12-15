@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import type { EngineAdapter } from "../../adapter/types";
 import { ACTIVE_DECK_KEY, ACTIVE_GAME_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { detectAndParseDeck } from "../../services/deckParser";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DeckBuilder } from "../../components/deck-builder/DeckBuilder";
@@ -108,6 +109,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   startNative.mockClear();
   adapter.initializeGame.mockClear();
+  useMultiplayerStore.setState({ serverInfo: null });
   localStorage.clear();
   useGameStore.setState({ adapter: null, gameId: null });
 });
@@ -251,12 +253,7 @@ it("starts a fresh native match with unreadable checkpoints but protects the sam
 
 it("Back from a deck-backed launch does not initialize a fresh game under the conceded ID", async () => {
   usePreferencesStore.setState({ nativeEngineEnabled: false, artOverrides: {}, artChain: [], cedhMode: false });
-  const title = "Retired commander";
-  const deck = detectAndParseDeck(`[Commander]\n1 ${name} (FIN) 403 *F*\n[Main]\n50 Forest\n49 Island`);
-  localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({ ...deck, format: "Commander" }));
-  localStorage.setItem(ACTIVE_DECK_KEY, title);
-  adapter.getCardFaceData.mockImplementation(async (query: string) => query === name
-    ? { name, round_trip_name: name, scryfall_oracle_id: oracleId } : null);
+  selectCommander();
   let navigate!: ReturnType<typeof useNavigate>;
   function RouterControls() {
     navigate = useNavigate();
@@ -286,4 +283,41 @@ it("Back from a deck-backed launch does not initialize a fresh game under the co
   ).toBe(true));
   expect(adapter.initializeGame).toHaveBeenCalledOnce();
   expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
+});
+
+function selectCommander() {
+  const title = "Local commander";
+  const deck = detectAndParseDeck(`[Commander]\n1 ${name} (FIN) 403 *F*\n[Main]\n50 Forest\n49 Island`);
+  localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({ ...deck, format: "Commander" }));
+  localStorage.setItem(ACTIVE_DECK_KEY, title);
+  adapter.getCardFaceData.mockImplementation(async (query: string) => query === name
+    ? { name, round_trip_name: name, scryfall_oracle_id: oracleId } : null);
+}
+
+it("keeps the Start Match installation and checkpoint after a late LobbyOnly handshake", async () => {
+  usePreferencesStore.setState({ nativeEngineEnabled: false, artOverrides: {}, artChain: [], cedhMode: false });
+  selectCommander();
+  render(<MemoryRouter initialEntries={["/setup?format=commander"]}>
+    <Routes>
+      <Route path="/setup" element={<GameSetupPage />} />
+      <Route path="/game/:id" element={<GameDestination />} />
+    </Routes>
+  </MemoryRouter>);
+  const start = await screen.findByRole("button", { name: /Start Match/i });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.setup().click(start);
+  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+  const admit = adapter.initializeGame.mock.calls[0][5]!;
+  const id = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!).id;
+  const progress = buildGameState({ turn_number: 7 });
+  await persistence.saveResumableGameStrict(id, progress);
+  expect(admit()).toBe(true);
+  await act(async () => {
+    useMultiplayerStore.getState().setServerInfo({
+      mode: "LobbyOnly", version: "test", buildCommit: "test", protocolVersion: 1,
+    });
+  });
+  expect(admit()).toBe(true);
+  expect(adapter.initializeGame).toHaveBeenCalledOnce();
+  expect(await persistence.loadGameStrict(id)).toEqual(progress);
 });

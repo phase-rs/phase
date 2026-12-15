@@ -2049,7 +2049,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     MotionGlobalConfig.skipAnimations = false;
   });
 
-  it("hands the engine's own format config to the new game", async () => {
+  it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
     const user = userEvent.setup();
     // A Commander game played at 25 life rather than the format's 40.
     storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({
@@ -2057,7 +2057,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     });
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
 
-    renderGamePage("/game/old-game-id?mode=ai&format=Commander");
+    renderGamePage("/game/old-game-id?mode=ai&format=Commander" + source);
 
     await user.click(await screen.findByRole("button", { name: "Rematch" }));
 
