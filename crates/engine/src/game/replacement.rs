@@ -7487,24 +7487,6 @@ fn joint_damage_amount(state: &GameState, event: &ProposedEvent, rid: Replacemen
         })
 }
 
-/// CR 510.2 + CR 615.7: only combat damage enters this prevention allocation pass.
-fn combat_prevention_capacity(
-    state: &GameState,
-    event: &ProposedEvent,
-    rid: ReplacementId,
-) -> Option<u32> {
-    if !matches!(
-        event,
-        ProposedEvent::Damage {
-            is_combat: true,
-            ..
-        }
-    ) {
-        return None;
-    }
-    batch_prevention_capacity(state, event, rid)
-}
-
 /// CR 615.7 + CR 615.12: only positive, preventable damage can spend a
 /// share. Optional branches, templates and per-dealer follow-ups retain
 /// their ordinary per-event application.
@@ -8001,7 +7983,7 @@ fn damage_offers<'a>(
                 player,
                 operation,
                 members: vec![member],
-                prevention_capacity: combat_prevention_capacity(state, &event, rid),
+                prevention_capacity: batch_prevention_capacity(state, &event, rid),
             });
         }
     }
@@ -8424,6 +8406,46 @@ fn commit_whole_redirect(
         .collect())
 }
 
+/// CR 615.7 + CR 616.1f: spend only the selected point while two
+/// sources compete for one shield. Keep the rest of the hit's history
+/// and depth unchanged for rediscovery in either damage pass.
+fn commit_prevention_point(
+    state: &mut GameState,
+    legs: &mut [DeferredDamageChoice],
+    chosen: &DamageOperation,
+) -> Result<Vec<u32>, EffectError> {
+    let offers = damage_offers(state, legs)?;
+    let offer = offers
+        .iter()
+        .find(|offer| offer.operation == *chosen)
+        .ok_or_else(invalid_damage_operation)?;
+    let Some(capacity) = offer.contested_prevention(&offers) else {
+        return Ok(Vec::new());
+    };
+    let member = offer.members[0];
+    let leg = member.leg;
+    let remaining = leg
+        .amount
+        .checked_sub(1)
+        .ok_or_else(invalid_damage_operation)?;
+    let key = AppliedReplacementKey::for_event(&damage_proposal(leg), chosen.rid);
+    // CR 615.5 + CR 615.13: latch the rider before the last point can
+    // exhaust the shield. It runs once for the simultaneous total.
+    let rider = offer
+        .operation
+        .definition
+        .as_ref()
+        .and_then(|def| def.runtime_execute);
+    let accumulated =
+        debit_next_prevention(state, key, rider, leg.source, &leg.target, capacity, 1);
+    debug_assert!(accumulated);
+    let leg = &mut legs[member.index];
+    leg.amount = remaining;
+    leg.candidates.clear();
+    leg.auto_choice_tail = None;
+    Ok(vec![chosen.occurrence])
+}
+
 /// CR 614.5 + CR 615.10 + CR 616.1f: apply a common amount change once,
 /// without merging the paths available to subsequent replacements. Stage
 /// every member before mutating the owner's legs, including zero shares.
@@ -8445,6 +8467,9 @@ pub(crate) fn commit_group_prevention(
     let anchor = &legs[deal_damage::damage_leg_index(legs, chosen.occurrence)?];
     let rid = chosen.rid;
     let mut proposal = damage_proposal(anchor);
+    if batch_prevention_capacity(state, &proposal, rid).is_some() {
+        return commit_prevention_point(state, legs, chosen);
+    }
     if !joint_damage_amount(state, &proposal, rid) {
         return Ok(Vec::new());
     }
@@ -8573,6 +8598,27 @@ pub(crate) fn commit_group_prevention(
     Ok(ids)
 }
 
+/// CR 615.7 + CR 616.1: the incoming amount and the operation's maximum
+/// can be identical for different shields on one permanent. Show the
+/// remaining scope of each shield independently of the current hit.
+fn damage_operation_label(state: &GameState, operation: &DamageOperation) -> String {
+    let label = replacement_choice_label_for_rid(state, operation.rid);
+    let Some(def) = operation.definition.as_deref() else {
+        return label;
+    };
+    let ShieldKind::Prevention { amount } = def.shield_kind else {
+        return label;
+    };
+    if damage_shape_prevents(def) != Some(true) {
+        return label;
+    }
+    match amount {
+        PreventionAmount::Next(n) => format!("{label} (next {n} damage)"),
+        PreventionAmount::All => format!("{label} (all damage)"),
+        PreventionAmount::AllBut(n) => format!("{label} (all but {n} damage)"),
+    }
+}
+
 /// CR 616.1 + CR 614.9: expose only display terms. The owning continuation
 /// retains the definitions, pins and applied histories for revalidation.
 pub(crate) fn damage_decision_prompt(
@@ -8604,7 +8650,7 @@ pub(crate) fn damage_decision_prompt(
                             .map(|object| object.name.clone())
                             .unwrap_or_default()
                     },
-                    description: replacement_choice_label_for_rid(state, operation.rid),
+                    description: damage_operation_label(state, operation),
                     damage: Some(Box::new(DamageOption {
                         rows: rows(operation)?,
                         destination: operation.destination.clone(),
@@ -10332,9 +10378,13 @@ pub(crate) fn spendable_shields_for(
 ) -> Vec<ReplacementId> {
     find_applicable_replacements(state, proposed, replacement_registry())
         .into_iter()
-        // CR 614.9: the consult collects every member of this cap. Locking
+        // CR 614.9 + CR 615.7: collect every member of a shared cap. Locking
         // one behind a sibling would keep it out of the allocation.
-        .filter(|rid| !collecting_damage(state) || !intercepts_redirect(state, proposed, *rid))
+        .filter(|rid| {
+            !collecting_damage(state)
+                || !(intercepts_redirect(state, proposed, *rid)
+                    || batch_prevention_capacity(state, proposed, *rid).is_some())
+        })
         .filter(|rid| replacement_spends_shared_capacity(state, *rid))
         .collect()
 }
@@ -20929,7 +20979,7 @@ fn pipeline_loop(
         if collecting_damage(state)
             && candidates.iter().any(|&rid| {
                 intercepts_redirect(state, &proposed, rid)
-                    || combat_prevention_capacity(state, &proposed, rid).is_some()
+                    || batch_prevention_capacity(state, &proposed, rid).is_some()
                     || joint_damage_amount(state, &proposed, rid)
             })
         {
@@ -21726,12 +21776,6 @@ fn run_combat_damage_pass(
                         }
                         continue;
                     }
-                    if orders
-                        .commit_prevention_point(state, pass, &chosen)
-                        .expect("the combat decision was checked against these offers")
-                    {
-                        continue;
-                    }
                     let slot = orders.slots[&chosen.occurrence];
                     let choice = orders.leg(chosen.occurrence);
                     previous = Some(damage_proposal(choice));
@@ -22078,7 +22122,7 @@ fn combat_group_starts(
         !pending.is_optional
             && order.get(waiting_rank) == Some(chooser)
             && pending.candidates.iter().any(|&rid| {
-                if combat_prevention_capacity(state, &pending.proposed, rid).is_none() {
+                if batch_prevention_capacity(state, &pending.proposed, rid).is_none() {
                     return false;
                 }
                 let key = (
@@ -22141,7 +22185,7 @@ fn combat_order_shares_capacity(
             *chooser == player
                 && !pending.is_optional
                 && pending.candidates.contains(&rid)
-                && (combat_prevention_capacity(state, &pending.proposed, rid).is_none()
+                && (batch_prevention_capacity(state, &pending.proposed, rid).is_none()
                     || matches!(&pending.proposed, ProposedEvent::Damage { target: recipient, .. }
                             if recipient == target))
         })
@@ -22610,68 +22654,6 @@ impl CombatOrders {
             }
         }
         deal_damage::next_damage_decision(state, &self.legs, consult)
-    }
-
-    /// CR 615.7 + CR 614.5 + CR 616.1f: retire just the selected point.
-    /// The rest has not been affected by this prevention. Keep its slot,
-    /// prior history and depth, and rediscover before another point is spent.
-    fn commit_prevention_point(
-        &self,
-        state: &mut GameState,
-        pass: &mut CombatDamageReplacementPass,
-        chosen: &DamageOperation,
-    ) -> Result<bool, EffectError> {
-        if chosen
-            .definition
-            .as_deref()
-            .is_some_and(joint_damage_definition)
-        {
-            return Ok(false);
-        }
-        let offers = damage_offers(state, &self.legs)?;
-        let offer = offers
-            .iter()
-            .find(|offer| offer.operation == *chosen)
-            .ok_or_else(invalid_damage_operation)?;
-        let Some(capacity) = offer.contested_prevention(&offers) else {
-            return Ok(false);
-        };
-        let leg = offer.members[0].leg;
-        let remaining = leg
-            .amount
-            .checked_sub(1)
-            .ok_or_else(invalid_damage_operation)?;
-        let slot = self.slots[&chosen.occurrence];
-        let progress = &mut pass.resolved[slot];
-        let PendingCombatLegProgress::AwaitingChoice {
-            parked: Some(parked),
-            ..
-        } = progress
-        else {
-            return Err(invalid_damage_operation());
-        };
-        let key = AppliedReplacementKey::for_event(&parked.pending.proposed, chosen.rid);
-        let ProposedEvent::Damage { amount, .. } = &mut parked.pending.proposed else {
-            return Err(invalid_damage_operation());
-        };
-        // CR 615.5 + CR 615.13: latch the resolution-bound rider before
-        // depletion. Even the last point can exhaust the shield.
-        let rider = offer
-            .operation
-            .definition
-            .as_ref()
-            .and_then(|def| def.runtime_execute);
-        let accumulated =
-            debit_next_prevention(state, key, rider, leg.source, &leg.target, capacity, 1);
-        debug_assert!(accumulated);
-        if remaining == 0 {
-            *progress = PendingCombatLegProgress::Settled(None);
-        } else {
-            *amount = remaining;
-            parked.pending.candidates.clear();
-            parked.auto_choice_tail = None;
-        }
-        Ok(true)
     }
 
     /// CR 614.5 + CR 616.2: stage every changed proposal before re-entering

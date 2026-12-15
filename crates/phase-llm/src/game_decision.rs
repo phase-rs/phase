@@ -3125,6 +3125,223 @@ mod tests {
         }
     }
 
+    mod redirected_damage {
+        use super::*;
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::visibility::filter_state_for_viewer;
+        use engine::types::ability::TargetRef::{Object, Player};
+        use engine::types::counter::CounterType;
+        use engine::types::events::GameEvent;
+        use engine::types::game_state::{CastPaymentMode, DistributionScope, PersistedGameState};
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        fn white_spell(s: &mut GameScenario, name: &str, text: &str, generic: u32) -> ObjectId {
+            s.add_spell_to_hand_from_oracle(P1, name, true, text)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic,
+                })
+                .id()
+        }
+
+        fn way(s: &mut GameScenario) -> ObjectId {
+            white_spell(s, "Harm's Way", "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.", 0)
+        }
+
+        fn reload(r: &GameRunner) -> GameRunner {
+            let saved =
+                serde_json::to_vec(&PersistedGameState::capture(r.state().clone())).unwrap();
+            let restored: PersistedGameState = serde_json::from_slice(&saved).unwrap();
+            GameRunner::from_state(restored.into_game_state().unwrap())
+        }
+
+        fn options(r: &GameRunner) -> Vec<(GameAction, String)> {
+            let contract = AiDecisionContract::issue(r.state(), P1);
+            let request =
+                build_game_decision_prompt(r.state(), &contract, AiDifficulty::Medium, None, &[])
+                    .unwrap();
+            assert_eq!(
+                contract.candidates.len(),
+                request.prompt.frame.options.len()
+            );
+            contract
+                .candidates
+                .into_iter()
+                .map(|c| c.action)
+                .zip(request.prompt.frame.options)
+                .collect()
+        }
+
+        fn pass_pair(r: &mut GameRunner) {
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+        }
+
+        // CR 615.7 + CR 616.1: both shields cover the same hit on the
+        // same permanent. Only Test of Faith places a counter.
+        #[test]
+        fn prevention_choices_distinguish_shields_on_one_host() {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let source = s.add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3,
+                "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.").id();
+            let bears = [(); 3].map(|_| s.add_creature(P1, "Grizzly Bears", 2, 2).id());
+            let a = bears[0];
+            let faith = white_spell(&mut s, "Test of Faith", "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature.", 1);
+            let passage = white_spell(
+                &mut s,
+                "Shielded Passage",
+                "Prevent all damage that would be dealt to target creature this turn.",
+                0,
+            );
+            let redirect = way(&mut s);
+            for _ in 0..4 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            r.act(GameAction::SelectTargets {
+                targets: vec![Object(a)],
+            })
+            .unwrap();
+            for spell in [faith, passage] {
+                r.act(GameAction::PassPriority).unwrap();
+                r.cast(spell).target_object(a).commit();
+                pass_pair(&mut r);
+            }
+            r.act(GameAction::PassPriority).unwrap();
+            r.cast(redirect).target_player(P0).resolve();
+            r.act(GameAction::ChooseDamageSource { source }).unwrap();
+            pass_pair(&mut r);
+            for (meaning, count) in [("next 3", 1), ("all damage", 0)] {
+                let mut branch = reload(&r);
+                let view = filter_state_for_viewer(branch.state(), P1);
+                let WaitingFor::ReplacementChoice { candidates, .. } = &view.waiting_for else {
+                    panic!("expected shields")
+                };
+                let (action, _) = options(&branch)
+                    .into_iter()
+                    .find(|(_, label)| label.contains(meaning))
+                    .expect("shield identified in prompt");
+                let GameAction::ChooseReplacement { index } = action else {
+                    panic!("expected shield index")
+                };
+                assert!(candidates[index].description.contains(meaning));
+                branch.act(action).unwrap();
+                assert_eq!(branch.life(P0), 18);
+                assert!(branch.state().stack.is_empty());
+                assert!(matches!(
+                    branch.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                assert!(bears
+                    .iter()
+                    .all(|id| branch.state().objects[id].damage_marked == 0));
+                assert_eq!(
+                    branch.state().objects[&a]
+                        .counters
+                        .get(&CounterType::Plus1Plus1)
+                        .copied()
+                        .unwrap_or_default(),
+                    count
+                );
+            }
+        }
+
+        // CR 614.5 + CR 614.9: the redirected part has already been
+        // doubled. Each same-recipient option must name its own hit.
+        #[test]
+        fn allocation_names_original_and_redirected_hits_on_the_same_recipient() {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain);
+            let [a, b] = [(); 2].map(|_| {
+                s.add_creature_from_oracle(
+                    P1,
+                    "Serra Angel",
+                    4,
+                    4,
+                    "Flying\nVigilance (Attacking doesn't cause this creature to tap.)",
+                )
+                .id()
+            });
+            s.add_enchantment_from_oracle(P0,"Furnace of Rath","If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.");
+            let bolt=s.add_spell_to_hand_from_oracle(P0,"Homing Lightning",true,"Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.").with_mana_cost(ManaCost::Cost {shards:vec![ManaCostShard::Red;2],generic:2}).id();
+            let [first, second] = [(); 2].map(|_| way(&mut s));
+            for _ in 0..4 {
+                s.add_basic_land(P0, ManaColor::Red);
+            }
+            for _ in 0..2 {
+                s.add_basic_land(P1, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.cast(bolt).target_object(a).commit();
+            for spell in [first, second] {
+                r.act(GameAction::PassPriority).unwrap();
+                let cast = r.cast(spell);
+                if spell == first {
+                    cast.target_object(b).resolve();
+                } else {
+                    cast.target_player(P0).resolve();
+                }
+                r.act(GameAction::ChooseDamageSource { source: bolt })
+                    .unwrap();
+            }
+            pass_pair(&mut r);
+            for destination in [None, Some(Object(b)), Some(Player(P0))] {
+                let WaitingFor::ReplacementChoice { candidates, .. } = &r.state().waiting_for
+                else {
+                    panic!("expected replacement order")
+                };
+                let index = candidates
+                    .iter()
+                    .position(|c| {
+                        let d = c.damage.as_ref().unwrap();
+                        d.destination == destination
+                            && (destination.is_some() || d.rows[0].recipient == Object(a))
+                    })
+                    .unwrap();
+                r.act(GameAction::ChooseReplacement { index }).unwrap();
+                if destination == Some(Object(b)) {
+                    let (action,_) = options(&r).into_iter().find(|(action,_)| matches!(action,GameAction::DistributeAmong{distribution} if distribution.contains(&(Object(a),2)))).unwrap();
+                    r.act(action).unwrap();
+                }
+            }
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, destination },
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("expected second allocation")
+            };
+            assert_eq!(*destination, Player(P0));
+            for (origin, life, marked) in [(b, 16, 6), (a, 18, 8)] {
+                let row = rows
+                    .iter()
+                    .find(|hit| hit.origin == Object(origin) && hit.recipient == Object(b))
+                    .unwrap();
+                let (action, label) = options(&r)
+                    .into_iter()
+                    .find(|(_, label)| label.contains(&format!("2 from hit #{} ", row.occurrence)))
+                    .expect("selected hit identified");
+                assert!(
+                    label.contains("redirect to Player 0") && label.contains("originally to"),
+                    "{label}"
+                );
+                let mut branch = reload(&r);
+                let result = branch.act(action).unwrap();
+                assert!(result.events.iter().any(|e|matches!(e,GameEvent::DamageDealt{target:Object(id),amount,..} if *id==b && *amount==marked)));
+                assert_eq!(branch.life(P0), life);
+                assert!(branch.state().stack.is_empty());
+            }
+        }
+    }
+
     /// Reverse the Sands, verbatim Oracle text.
     const REVERSE_THE_SANDS: &str = "Redistribute any number of players' life totals. \
          (Each of those players gets one life total back.)";

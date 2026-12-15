@@ -5184,6 +5184,86 @@ mod finite_allocation {
         assert!(budgets(r.state()).is_empty());
     }
 
+    // CR 701.14a/d + CR 614.9 + CR 615.7: Reflect Damage and Pariah
+    // route the Nighthawk's fight damage back to it. Its controller
+    // chooses which incoming source spends each point of Test of Faith.
+    #[test]
+    fn fight_prevention_can_cover_either_dealer_after_two_whole_redirects() {
+        let mut s = board(2);
+        let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let hawk = card(&mut s, P1, "Vampire Nighthawk", Zone::Battlefield);
+        let pariah = s
+            .add_enchantment_from_oracle(P1, "Pariah", PARIAH)
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let prey = card(&mut s, P0, "Prey Upon", Zone::Hand);
+        let faith = card(&mut s, P1, "Test of Faith", Zone::Hand);
+        let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
+        let mut r = s.build();
+        engine::game::effects::attach::attach_to(r.state_mut(), pariah, hawk);
+        for (seat, color) in [
+            (P0, ManaType::Green),
+            (P1, ManaType::Red),
+            (P1, ManaType::White),
+            (P1, ManaType::White),
+        ] {
+            r.state_mut()
+                .add_mana_to_pool(seat, ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .unwrap();
+        }
+        r.cast(prey).target_objects(&[bear, hawk]).commit();
+        passage(&mut r, P1, faith, hawk);
+        pass_to_redirect_seat(&mut r, P1);
+        r.cast(reflect).commit();
+        resolve_top(&mut r);
+        r.act(GameAction::ChooseDamageSource { source: hawk })
+            .unwrap();
+        resolve_top(&mut r);
+        bind(&mut r);
+        for (prevent, dealer) in [(hawk, bear), (bear, hawk)] {
+            let mut branch = reload_redirect(&r);
+            for remaining in [2, 1] {
+                let index = operation(branch.state(), |op| {
+                    matches!(op.rows.as_slice(), [row]
+                    if row.source == Some(prevent) && row.recipient == Object(hawk)
+                        && (row.incoming, row.max) == (remaining, 1))
+                });
+                let events = order(&mut branch, index);
+                if remaining == 2 {
+                    assert!(!events
+                        .iter()
+                        .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+                    branch = reload_redirect(&branch);
+                } else {
+                    settled(&branch, &events, dealer, &[(Object(hawk), 1)]);
+                    let prevented: Vec<_> = events
+                        .iter()
+                        .filter_map(|event| match event {
+                            GameEvent::DamagePrevented {
+                                target: Object(id),
+                                amount,
+                                ..
+                            } if *id == hawk => Some(*amount),
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(prevented, [3]);
+                }
+            }
+            // CR 702.2b + CR 702.15b: only an unprevented point from
+            // Nighthawk has deathtouch and grants life.
+            if dealer == hawk {
+                assert_eq!(branch.state().objects[&hawk].zone, Zone::Graveyard);
+                assert_eq!(branch.life(P1), 21);
+            } else {
+                assert_eq!(branch.state().objects[&hawk].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&branch, hawk), 1);
+                assert_eq!(counters(&branch, hawk), 3);
+                assert_eq!(branch.life(P1), 20);
+            }
+        }
+    }
+
     // CR 113.7a + CR 608.2h: redirect to the source's last controller
     // on the battlefield even after it reaches its owner's graveyard.
     #[test]

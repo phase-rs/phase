@@ -41,7 +41,8 @@ use engine::game::mana_sources::produced_mana_for_action;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::game_state::{
-    CopyTargetSlot, DamageOption, GameState, OutsideGameChoiceSource, PileSide, WaitingFor,
+    CopyTargetSlot, DamageRow, DistributionScope, GameState, OutsideGameChoiceSource, PileSide,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
@@ -559,6 +560,8 @@ enum FieldIds {
     /// CR 616.1: an index into the pending choice's replacement effects, named
     /// by the effect's source and text.
     Replacement,
+    /// CR 614.9: ordered shares of damage, including repeated recipients.
+    DamageDistribution,
     /// CR 119.7 + CR 119.8: an index into the pending redistributions, named
     /// by the life total each one gives each player.
     LifeRedistribution,
@@ -613,6 +616,17 @@ impl ActionIds<'_> {
             (GameAction::ChooseBranch { .. }, "index") => Some(FieldIds::Branch),
             (GameAction::OrderTriggers { .. }, "order") => Some(FieldIds::TriggerOrder),
             (GameAction::ChooseReplacement { .. }, "index") => Some(FieldIds::Replacement),
+            (GameAction::DistributeAmong { .. }, "distribution")
+                if matches!(
+                    self.state.waiting_for,
+                    WaitingFor::DistributeAmong {
+                        scope: DistributionScope::DamageReplacement { .. },
+                        ..
+                    }
+                ) =>
+            {
+                Some(FieldIds::DamageDistribution)
+            }
             (GameAction::SubmitLifeRedistribution { .. }, "option_index") => {
                 Some(FieldIds::LifeRedistribution)
             }
@@ -635,10 +649,15 @@ impl ActionIds<'_> {
 
     /// CR 615.7 + CR 616.1: one shield can offer several operations.
     /// Keep the incoming sources and routes attached to the issued index.
-    fn damage_option(&self, damage: &DamageOption) -> String {
+    fn damage_option(
+        &self,
+        rows: &[DamageRow],
+        destination: Option<&TargetRef>,
+        shares: Option<&[(TargetRef, u32)]>,
+    ) -> String {
         let object = |id| self.named(TargetRef::Object(id));
         let mut parts = Vec::new();
-        for row in &damage.rows {
+        for (index, row) in rows.iter().enumerate() {
             let source = row
                 .source
                 .map(object)
@@ -661,9 +680,12 @@ impl ActionIds<'_> {
                 let path = row.via.iter().copied().map(object).collect::<Vec<_>>();
                 hit.push_str(&format!(", via {}", path.join(" then ")));
             }
-            parts.push(hit);
+            parts.push(match shares {
+                Some(distribution) => format!("{} from {hit}", distribution[index].1),
+                None => hit,
+            });
         }
-        if let Some(target) = &damage.destination {
+        if let Some(target) = destination {
             parts.push(format!("redirect to {}", self.named(target.clone())));
         }
         parts.join(", ")
@@ -978,11 +1000,32 @@ impl IdNames for ActionIds<'_> {
                 let Some(damage) = &candidate.damage else {
                     return effect;
                 };
-                let detail = self.damage_option(damage);
+                let detail = self.damage_option(&damage.rows, damage.destination.as_ref(), None);
                 Some(match effect {
                     Some(effect) => format!("{effect}, {detail}"),
                     None => detail,
                 })
+            }
+            FieldIds::DamageDistribution => {
+                let (
+                    GameAction::DistributeAmong { distribution },
+                    WaitingFor::DistributeAmong {
+                        scope: DistributionScope::DamageReplacement { rows, destination },
+                        ..
+                    },
+                ) = (self.action, &self.state.waiting_for)
+                else {
+                    return None;
+                };
+                // CR 614.9: bind by occurrence order, never by recipient alone.
+                if !distribution
+                    .iter()
+                    .map(|(target, _)| target)
+                    .eq(rows.iter().map(|row| &row.recipient))
+                {
+                    return None;
+                }
+                Some(self.damage_option(rows, Some(destination), Some(distribution)))
             }
             FieldIds::LifeRedistribution => {
                 let WaitingFor::RedistributeLifeTotals { options, .. } = &self.state.waiting_for
