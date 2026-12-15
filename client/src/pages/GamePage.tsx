@@ -3028,7 +3028,7 @@ function MulliganPanel({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-[calc(1rem*var(--mulligan-panel-scale))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto pl-[calc(0.5rem_+_env(safe-area-inset-left,0px))] pr-[calc(0.5rem_+_env(safe-area-inset-right,0px))] py-2 lg:pl-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-left,0px))] lg:pr-[calc(1rem*var(--mulligan-panel-scale)_+_env(safe-area-inset-right,0px))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
       style={{
         pointerEvents: peeked ? "none" : undefined,
         "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
@@ -3071,7 +3071,7 @@ function MulliganPanel({
                 <OpeningTurnPosition />
               </div>
 
-              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
+              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5 [@media(min-width:640px)]:pointer-coarse:pr-[calc(1.75rem_+_8px)]">{children}</div>
 
               {footer && (
                 <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
@@ -3081,6 +3081,7 @@ function MulliganPanel({
             </div>
             <PeekTab
               direction={isNarrow ? "bottom" : "right"}
+              placement="mulligan"
               onClick={togglePeek}
             />
           </div>

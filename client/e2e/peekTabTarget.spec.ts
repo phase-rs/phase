@@ -734,6 +734,9 @@ test.describe("mulligan Restore beside Game Menu", () => {
     await load(page, { ...discard(2), save: JSON.stringify(save), open: async () => {
       await expect(last).toBeEnabled();
     } });
+    // Reserve a scrollbar gutter inside the overlay even when the platform
+    // normally paints its scrollbars over the content.
+    await page.addStyleTag({ content: "[style*='--mulligan-panel-scale'] { scrollbar-gutter: stable }" });
     await last.scrollIntoViewIfNeeded();
     const box = (await last.boundingBox())!;
     const tab = await probe(page, PEEK);
