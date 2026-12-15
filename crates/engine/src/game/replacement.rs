@@ -31,7 +31,7 @@ use super::filter::{
 };
 use crate::types::ability::{
     DamageConsult, DamageDecision, DamageOccurrence, DamageOperation, DeferredDamageChoice,
-    EffectError,
+    EffectError, JoinedDamageRunIdentity,
 };
 use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
 use crate::types::events::GameEvent;
@@ -3779,10 +3779,26 @@ fn redirect_damage_event(
             // re-fire for every damage event within their lifetime.
             if consume_after_redirect {
                 consume_prevention_shield(state, rid, None);
-                // CR 510.2 + CR 700.1 + CR 614.9: A successful redirection
-                // covers this source's whole simultaneous combat instance.
-                // Zero-damage events returned above; illegal recipients do nothing.
+                // CR 608.2f + CR 700.1 + CR 614.9: an ordinary instruction
+                // can span several affected players, just like a joined run.
+                // Pin its first successful whole redirect to the batch so each
+                // seat can order its own replacements, including after a pause.
                 if redirected {
+                    if let (false, Some(incarnation), Some(ledger)) = (
+                        is_combat,
+                        source_incarnation.filter(|&id| {
+                            id != crate::types::identifiers::LEGACY_INCARNATION
+                                && source_id != ObjectId(0)
+                        }),
+                        state.damage_batch_ledger.as_mut(),
+                    ) {
+                        ledger.joined_damage_run.get_or_insert_with(|| {
+                            Box::new(JoinedDamageRunIdentity {
+                                source: ObjectIncarnationRef::of(source_id, incarnation),
+                                applications: Vec::new(),
+                            })
+                        });
+                    }
                     record_damage_batch_application(
                         state,
                         AppliedReplacementKey::for_event(&event, rid),
@@ -7303,7 +7319,7 @@ fn is_finite_redirect(definition: &ReplacementDefinition) -> bool {
 
 /// CR 609.7a + CR 614.9: a budget shared across a protected set has both
 /// a source constraint and a recipient filter, including in older saves.
-/// A shield hosted on one recipient alone does not start a consult.
+/// A local shield alone has no shared budget to allocate.
 fn is_shared_redirect(definition: &ReplacementDefinition) -> bool {
     is_finite_redirect(definition)
         && definition.damage_source_filter.is_some()
@@ -7335,14 +7351,23 @@ fn whole_redirect(def: &ReplacementDefinition) -> Option<DamageRedirectTarget> {
     }
 }
 
+/// CR 614.5 + CR 700.1: even without an amount modifier, the next
+/// simultaneous instance needs one application history and one delivery.
+fn one_shot_whole_redirect(def: &ReplacementDefinition) -> bool {
+    matches!(def.shield_kind, ShieldKind::Redirection { lifetime, .. }
+        if lifetime.is_one_opportunity())
+        && whole_redirect(def).is_some()
+}
+
 /// CR 614.5 + CR 614.9: a consumed whole redirect can still cover
 /// another portion in the same ledger. The ordinary tier checks that first.
 fn intercepts_redirect(state: &GameState, event: &ProposedEvent, rid: ReplacementId) -> bool {
     matches!(event, ProposedEvent::Damage { .. })
         && stored_replacement_definition(state, rid).is_some_and(|def| {
             is_finite_redirect(def)
-                || (whole_redirect(def).is_some()
-                    && has_damage_definition(state, joint_damage_definition)
+                || ((one_shot_whole_redirect(def)
+                    || (whole_redirect(def).is_some()
+                        && has_damage_definition(state, joint_damage_definition)))
                     && redirect_destination(state, event, rid).is_some())
         })
 }
@@ -8771,10 +8796,13 @@ pub(crate) fn damage_may_split(state: &GameState) -> bool {
 }
 
 pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
-    has_damage_definition(state, is_shared_redirect)
-        || (has_damage_definition(state, |def| {
-            !def.is_consumed && whole_redirect(def).is_some()
-        }) && has_damage_definition(state, requires_joint_damage_total))
+    // CR 614.9 + CR 615.10: distinct local shields can converge on
+    // one recipient whose prevention or modification needs the total.
+    has_damage_definition(state, |def| {
+        is_shared_redirect(def) || (!def.is_consumed && one_shot_whole_redirect(def))
+    }) || (has_damage_definition(state, |def| {
+        is_finite_redirect(def) || (!def.is_consumed && whole_redirect(def).is_some())
+    }) && has_damage_definition(state, requires_joint_damage_total))
 }
 
 /// CR 106.7 + CR 614.1a: could any replacement in the game apply to a mana

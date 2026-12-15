@@ -8,7 +8,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
@@ -428,17 +428,51 @@ fn oracle_text_joined_damage_shares_reflect_damage_across_fanout() {
     assert_eq!(later.damage_marked(same_name), 1);
 }
 
+fn assert_single_hit(events: &[GameEvent], source: ObjectId, recipient: TargetRef, damage: u32) {
+    let dealt: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } => Some((*source_id, target, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dealt, [(source, &recipient, damage)]);
+}
+
+fn prevention_events(events: &[GameEvent]) -> Vec<(ObjectId, &TargetRef, u32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                source_id,
+                target,
+                amount,
+            } => Some((*source_id, target, *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
 mod reflect_damage {
     use super::*;
     use engine::types::ability::TargetRef::{Object, Player};
     use engine::types::game_state::{CastPaymentMode, PersistedGameState, ReplacementChoiceKind};
 
     fn board() -> (GameScenario, ObjectId, [ObjectId; 2]) {
+        board_with_bears([P1; 2])
+    }
+
+    fn board_with_bears(controllers: [PlayerId; 2]) -> (GameScenario, ObjectId, [ObjectId; 2]) {
         let db = shared_card_db().expect("printed card fixture");
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        let bears =
-            [(); 2].map(|()| scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db));
+        let bears = controllers
+            .map(|player| scenario.add_real_card(player, "Grizzly Bears", Zone::Battlefield, db));
         let reflect = scenario.add_real_card(P1, "Reflect Damage", Zone::Hand, db);
         let mut mana = red_mana(4);
         mana.push(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
@@ -508,21 +542,11 @@ mod reflect_damage {
             );
         }
         assert_eq!(runner.life(P0), life);
-        let prevention: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::DamagePrevented {
-                    source_id,
-                    target,
-                    amount,
-                } => Some((*source_id, target.clone(), *amount)),
-                _ => None,
-            })
-            .collect();
+        let prevention = prevention_events(&events);
         if prevented == 0 {
             assert!(prevention.is_empty(), "{prevention:?}");
         } else {
-            assert_eq!(prevention, [(source, Player(P0), prevented)]);
+            assert_eq!(prevention, [(source, &Player(P0), prevented)]);
         }
         let state = runner.state();
         for bear in bears {
@@ -665,6 +689,26 @@ mod reflect_damage {
         finish_and_assert(runner, events, pyroclasm, bears, 17, 0);
     }
 
+    // CR 614.9 + CR 700.1 + CR 616.2. The chosen source deals damage
+    // once across both controllers. Divine Presence sees all four points.
+    #[test]
+    fn reflect_redirects_pyroclasm_across_both_bear_controllers() {
+        let db = shared_card_db().unwrap();
+        for (modifier, damage, life) in [(Some("Divine Presence"), 3, 17), (None, 4, 16)] {
+            let (mut scenario, spell, bears) = board_with_bears([P0, P1]);
+            if let Some(name) = modifier {
+                scenario.add_real_card(P0, name, Zone::Battlefield, db);
+            }
+            let pyroclasm = scenario.add_real_card(P0, "Pyroclasm", Zone::Hand, db);
+            scenario.with_mana_pool(P0, red_mana(2));
+            let mut runner = scenario.build();
+            runner.cast(pyroclasm).commit();
+            let events = reflect(&mut runner, spell, pyroclasm);
+            assert_single_hit(&events, pyroclasm, Player(P0), damage);
+            finish_and_assert(runner, events, pyroclasm, bears, life, 0);
+        }
+    }
+
     // CR 700.1 + CR 614.5 + CR 616.1f. After Reflect Damage, each
     // replacement applies once to all four points: 4 → 8 → 3 or 4 → 3 → 6.
     #[test]
@@ -746,19 +790,7 @@ mod reflect_damage {
                 branch.state().waiting_for,
                 WaitingFor::Priority { player: P0 }
             );
-            let dealt: Vec<_> = branch_events
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::DamageDealt {
-                        source_id,
-                        target,
-                        amount,
-                        ..
-                    } => Some((*source_id, target, *amount)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(dealt, [(pyroclasm, &Player(P0), damage)]);
+            assert_single_hit(&branch_events, pyroclasm, Player(P0), damage);
             finish_and_assert(branch, branch_events, pyroclasm, bears, life, 0);
         }
     }
@@ -2395,6 +2427,45 @@ fn oracle_text_homing_lightning_settles_dralnu_without_a_choice_after_owner_conc
             assert_eq!(state.objects[&id].zone, Zone::Graveyard);
         }
     }
+}
+
+// CR 614.9 + CR 700.1 + CR 615.10. Two local redirects bring one
+// source's damage to the same Dinosaur before Altisaur prevents all but one.
+#[test]
+fn staticaster_nomads_redirects_converge_before_temple_altisaur() {
+    use engine::types::ability::TargetRef::Object;
+
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario.add_real_card(P0, "Izzet Staticaster", Zone::Battlefield, db);
+    let [first, second] =
+        [(); 2].map(|()| scenario.add_real_card(P1, "Nomads en-Kor", Zone::Battlefield, db));
+    let dinosaur = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Temple Altisaur", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+
+    // CR 117.3b + CR 117.3d. P0 passes to P1 for each activation.
+    for nomads in [first, second] {
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.activate(nomads, 0).target_object(dinosaur).resolve();
+    }
+    let outcome = runner.activate(source, 0).target_object(first).resolve();
+    let state = runner.state();
+    assert_eq!(state.objects[&dinosaur].damage_marked, 1);
+    assert_single_hit(outcome.events(), source, Object(dinosaur), 1);
+    assert_eq!(
+        prevention_events(outcome.events()),
+        [(source, &Object(dinosaur), 1)]
+    );
+    for nomads in [first, second] {
+        assert_eq!(state.objects[&nomads].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&nomads].damage_marked, 0);
+    }
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.pending_replacement.is_none());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
 /// CR 608.2f + CR 614.9 + CR 700.1: both points redirected to Bears belong
