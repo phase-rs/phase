@@ -125,6 +125,15 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "arranged_libraries_this_resolution",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
+            "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
+        }));
     matrix
 }
 
