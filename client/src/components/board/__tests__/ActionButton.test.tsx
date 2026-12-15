@@ -901,6 +901,20 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
   });
 
+  it("rejects a second skip click delivered before React commits the replacement decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+    const skip = screen.getByRole("button", { name: "Block with None" });
+    fireEvent.click(skip);
+    act(() => {
+      useGameStore.setState({ viewerInteraction: viewAt("s.1.2") });
+      skip.click();
+    });
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
   it("clears a pending blocker when the engine supplies a different declaration prompt", () => {
     render(<ActionButton />);
 
