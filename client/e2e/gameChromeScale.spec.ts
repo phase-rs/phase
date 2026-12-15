@@ -821,6 +821,11 @@ test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px f
       for (const card of await support.all()) {
         await expect(card).toBeInViewport({ ratio: 0.95 });
         await expect.poll(() => cardTakesTapAtCentre(card)).toBe(true);
+        // Check delivery as well as hit testing on one representative seat.
+        if (seat === 1 && height === 1440) {
+          await card.click();
+          await expect(card.locator("[data-card-affordance-highlight]")).toBeVisible();
+        }
       }
     }
   }
