@@ -8,6 +8,17 @@ pub struct DisconnectInfo {
     pub disconnect_time: Instant,
     pub game_code: String,
     pub grace_period: Duration,
+    /// Whether the transition a lapse triggers has already run for it.
+    pub settlement: LapseSettlement,
+}
+
+/// Whether a lapsed record still owes its transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LapseSettlement {
+    /// No transition has acted on this record yet: an expired one is reported.
+    Owed,
+    /// Its transition ran: the record keeps its verdict and is not reported again.
+    Settled,
 }
 
 pub struct ReconnectManager {
@@ -49,6 +60,7 @@ impl ReconnectManager {
                 disconnect_time: disconnected_at,
                 game_code: game_code.to_string(),
                 grace_period: grace,
+                settlement: LapseSettlement::Owed,
             },
         );
     }
@@ -63,28 +75,42 @@ impl ReconnectManager {
         player: PlayerId,
         received_at: Instant,
     ) -> ReconnectResult {
-        let key = format!("{}:{}", game_code, player.0);
         // Only a successful reconnect consumes the record. An expired one must
         // leave it in place: `check_expired` is what turns it into a forfeit,
         // and removing it here both skipped that forfeit and downgraded every
         // retry to `NotFound` — which callers treat as "was never disconnected,
         // allow the reconnect anyway", re-seating a player who had already
         // timed out.
-        let expired = match self.disconnected.get(&key) {
-            Some(info) => {
-                received_at.saturating_duration_since(info.disconnect_time) > info.grace_period
-            }
-            None => return ReconnectResult::NotFound,
-        };
-        if expired {
-            return ReconnectResult::Expired;
+        let verdict = self.reconnect_verdict(game_code, player, received_at);
+        if let ReconnectResult::Ok { .. } = verdict {
+            self.disconnected
+                .remove(&format!("{}:{}", game_code, player.0));
         }
-        let info = self
-            .disconnected
-            .remove(&key)
-            .expect("entry observed present above");
-        ReconnectResult::Ok {
-            game_code: info.game_code,
+        verdict
+    }
+
+    /// What [`Self::attempt_reconnect`] would answer at `received_at`, without
+    /// consuming the record: the one predicate both share, so a caller that
+    /// must refuse before it changes anything can ask first and consume only
+    /// once its own change has landed.
+    pub fn reconnect_verdict(
+        &self,
+        game_code: &str,
+        player: PlayerId,
+        received_at: Instant,
+    ) -> ReconnectResult {
+        let key = format!("{}:{}", game_code, player.0);
+        match self.disconnected.get(&key) {
+            Some(info)
+                if received_at.saturating_duration_since(info.disconnect_time)
+                    > info.grace_period =>
+            {
+                ReconnectResult::Expired
+            }
+            Some(info) => ReconnectResult::Ok {
+                game_code: info.game_code.clone(),
+            },
+            None => ReconnectResult::NotFound,
         }
     }
 
@@ -119,28 +145,44 @@ impl ReconnectManager {
         expired
     }
 
-    /// Return expired entries with their player IDs (for per-seat handling like draft auto-pick).
+    /// Every seat whose record has lapsed by `as_of` and still owes its
+    /// transition, per seat (for per-seat handling like draft auto-pick).
     ///
-    /// Destructive, unlike [`Self::check_expired`], because its consumer has no
-    /// decline: the draft auto-pick sweep takes the whole draft registry with
-    /// `.lock().await` rather than a `try_lock`, so every branch it takes —
-    /// picked, draft gone, no longer drafting, seat already back — is a final
-    /// disposition for that seat and not a deferral. Per-seat for the same
-    /// reason: auto-pick acts on each seat individually.
+    /// **Reporting is not consuming**, as with [`Self::check_expired`]: a
+    /// record is erased by [`Self::consume`] once the transition that acts on
+    /// it has committed, or once the caller has established there is none, and
+    /// marked by [`Self::settle`] when its transition ran but its verdict must
+    /// stand. Until then the same seat is reported on the next sweep, with its
+    /// original deadline.
     ///
     /// `as_of` is captured before joining the draft lock queue, so waiting for
     /// that lock cannot move an earlier sweep past a timely reconnect.
-    pub fn check_expired_with_players(&mut self, as_of: Instant) -> Vec<(String, PlayerId)> {
-        let mut expired = Vec::new();
-        self.disconnected.retain(|_key, info| {
-            if as_of.saturating_duration_since(info.disconnect_time) > info.grace_period {
-                expired.push((info.game_code.clone(), info.player_id));
-                false
-            } else {
-                true
-            }
-        });
-        expired
+    pub fn expired_players(&self, as_of: Instant) -> Vec<(String, PlayerId)> {
+        self.disconnected
+            .values()
+            .filter(|info| {
+                info.settlement == LapseSettlement::Owed
+                    && as_of.saturating_duration_since(info.disconnect_time) > info.grace_period
+            })
+            .map(|info| (info.game_code.clone(), info.player_id))
+            .collect()
+    }
+
+    /// Erase one seat's record.
+    pub fn consume(&mut self, game_code: &str, player: PlayerId) {
+        self.disconnected
+            .remove(&format!("{}:{}", game_code, player.0));
+    }
+
+    /// Mark one seat's record as acted on: its verdict is unchanged, and
+    /// [`Self::expired_players`] no longer reports it.
+    pub fn settle(&mut self, game_code: &str, player: PlayerId) {
+        if let Some(info) = self
+            .disconnected
+            .get_mut(&format!("{}:{}", game_code, player.0))
+        {
+            info.settlement = LapseSettlement::Settled;
+        }
     }
 
     pub fn is_disconnected(&self, game_code: &str, player: PlayerId) -> bool {
@@ -210,7 +252,7 @@ mod tests {
             disconnected_at,
         );
         assert!(manager
-            .check_expired_with_players(disconnected_at + Duration::from_secs(4),)
+            .expired_players(disconnected_at + Duration::from_secs(4))
             .is_empty());
         assert!(matches!(
             manager.attempt_reconnect(
@@ -220,9 +262,7 @@ mod tests {
             ),
             ReconnectResult::Ok { .. }
         ));
-        assert!(manager
-            .check_expired_with_players(Instant::now())
-            .is_empty());
+        assert!(manager.expired_players(Instant::now()).is_empty());
     }
 
     #[test]
@@ -384,9 +424,8 @@ mod tests {
     }
 
     #[test]
-    fn check_expired_with_players_stays_per_seat() {
-        // The per-seat sibling must keep one entry per lapsed seat — draft
-        // auto-pick acts on each seat individually.
+    fn expired_players_reports_without_consuming_and_settled_lapses_keep_their_verdict() {
+        // Per seat: draft auto-pick acts on each seat individually.
         let mut mgr = ReconnectManager::new(Duration::from_millis(0));
         for seat in 0..3 {
             mgr.record_disconnect(
@@ -397,10 +436,46 @@ mod tests {
             );
         }
         std::thread::sleep(Duration::from_millis(2));
+        let as_of = Instant::now();
+        let sorted = |mut seats: Vec<(String, PlayerId)>| {
+            seats.sort_by_key(|(_, player)| player.0);
+            seats
+        };
 
-        let expired = mgr.check_expired_with_players(std::time::Instant::now());
-
+        // Reporting twice reports the same seats: nothing was consumed.
+        let expired = sorted(mgr.expired_players(as_of));
         assert_eq!(expired.len(), 3, "got {expired:?}");
+        assert_eq!(sorted(mgr.expired_players(as_of)), expired);
+
+        // A settled record is no longer reported and keeps its verdict.
+        mgr.settle("DRAFT1", PlayerId(1));
+        assert_eq!(
+            sorted(mgr.expired_players(as_of)),
+            vec![
+                ("DRAFT1".to_string(), PlayerId(0)),
+                ("DRAFT1".to_string(), PlayerId(2)),
+            ]
+        );
+        assert!(matches!(
+            mgr.reconnect_verdict("DRAFT1", PlayerId(1), as_of),
+            ReconnectResult::Expired
+        ));
+        assert!(mgr.is_disconnected("DRAFT1", PlayerId(1)));
+
+        // Consuming erases the record.
+        mgr.consume("DRAFT1", PlayerId(0));
+        assert!(!mgr.is_disconnected("DRAFT1", PlayerId(0)));
+        assert!(matches!(
+            mgr.reconnect_verdict("DRAFT1", PlayerId(0), as_of),
+            ReconnectResult::NotFound
+        ));
+        assert_eq!(
+            mgr.expired_players(as_of),
+            vec![("DRAFT1".to_string(), PlayerId(2))]
+        );
+
+        // The game-level report is unchanged by settling: it still names the game.
+        assert_eq!(mgr.check_expired(), vec!["DRAFT1".to_string()]);
     }
 
     #[test]
@@ -443,5 +518,47 @@ mod tests {
         // Seat 1's long grace still active
         let result = mgr.attempt_reconnect("DRAFT01", PlayerId(1), std::time::Instant::now());
         assert!(matches!(result, ReconnectResult::Ok { .. }));
+    }
+
+    #[test]
+    fn a_verdict_consumes_nothing() {
+        let mut mgr = ReconnectManager::new(Duration::from_secs(60));
+        let disconnected_at = Instant::now();
+        mgr.record_disconnect("GAME01", PlayerId(1), mgr.grace_period, disconnected_at);
+        let within = disconnected_at + Duration::from_secs(1);
+
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(1), within),
+            ReconnectResult::Ok { .. }
+        ));
+        assert!(mgr.is_disconnected("GAME01", PlayerId(1)));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(1), within),
+            ReconnectResult::Ok { .. }
+        ));
+        assert!(!mgr.is_disconnected("GAME01", PlayerId(1)));
+
+        // An expired record: both answer `Expired`, and the record stays.
+        mgr.record_disconnect("GAME01", PlayerId(2), Duration::ZERO, disconnected_at);
+        let after = disconnected_at + Duration::from_millis(1);
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(2), after),
+            ReconnectResult::Expired
+        ));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(2), after),
+            ReconnectResult::Expired
+        ));
+        assert!(mgr.is_disconnected("GAME01", PlayerId(2)));
+
+        // No record: both answer `NotFound`.
+        assert!(matches!(
+            mgr.reconnect_verdict("GAME01", PlayerId(3), after),
+            ReconnectResult::NotFound
+        ));
+        assert!(matches!(
+            mgr.attempt_reconnect("GAME01", PlayerId(3), after),
+            ReconnectResult::NotFound
+        ));
     }
 }
