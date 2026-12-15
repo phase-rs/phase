@@ -311,26 +311,41 @@ for (const refusals of [1, 2]) {
   });
 }
 
-test("reload cannot reopen a concession queued behind another tab", async ({ page, context }) => {
-  const { key } = await warmSave(page);
-  await page.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+async function holdLock(holder: Page, key: string, mode: LockMode) {
   // A same-origin document without menu storage listeners holds only the reader.
-  const holder = await context.newPage();
   await holder.route("**/checkpoint-holder", (route) => route.fulfill({ contentType: "text/html", body: "<title>Reader</title>" }));
   await holder.goto("/checkpoint-holder");
-  await holder.evaluate((key) => new Promise<void>((resolve) => {
-    void navigator.locks.request(key, { mode: "shared" }, () => new Promise<void>((release) => {
+  await holder.evaluate(({ key, mode }) => new Promise<void>((resolve) => {
+    void navigator.locks.request(key, { mode }, () => new Promise<void>((release) => {
       window.addEventListener("release-reader", () => release(), { once: true });
       resolve();
     }));
-  }), key);
+  }), { key, mode });
+}
+
+test("reload cannot reopen a queued concession when local storage is full", async ({ page, context }) => {
+  const { key } = await warmSave(page);
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  const holder = await context.newPage();
+  await holdLock(holder, key, "shared");
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === localStorage && key.startsWith("phase-conceded:")) {
+        document.body.dataset.quotaRefused = "true";
+        throw new DOMException("Quota full", "QuotaExceededError");
+      }
+      set.call(this, key, value);
+    };
+  });
   const waitingWriter = () => holder.evaluate(async (key) =>
     (await navigator.locks.query()).pending?.find((lock) => lock.name === key && lock.mode === "exclusive")?.clientId, key);
   try {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: "Concede", exact: true }).click();
     await expect.poll(waitingWriter).toBeTruthy();
+    await expect(page.locator("body")).toHaveAttribute("data-quota-refused", "true");
     const oldWriter = await waitingWriter();
     expect(await readSave(page, key)).toBeDefined();
     await page.reload();
@@ -343,4 +358,30 @@ test("reload cannot reopen a concession queued behind another tab", async ({ pag
   }
   await expect.poll(() => readSave(holder, key)).toBeUndefined();
   expect(await page.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
+});
+
+test("a resume queued before concession never sends the discarded checkpoint to the engine", async ({ page, context }) => {
+  const { key } = await warmSave(page);
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  const other = await context.newPage();
+  await instrument(other);
+  const resume = other.getByRole("button", { name: /Resume Game/ });
+  await expect(resume).toBeVisible();
+  const holder = await context.newPage();
+  await holdLock(holder, key, "exclusive");
+  const queued = () => holder.evaluate(async (key) =>
+    (await navigator.locks.query()).pending?.filter((lock) => lock.name === key).map((lock) => lock.mode), key);
+  try {
+    await resume.click();
+    await expect.poll(queued).toEqual(["shared"]);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Concede", exact: true }).click();
+    await expect.poll(queued).toEqual(["shared", "exclusive"]);
+  } finally {
+    await holder.evaluate(() => window.dispatchEvent(new Event("release-reader")));
+  }
+  await expect(other.getByRole("button", { name: "Load Game State", exact: true })).toBeVisible();
+  expect(await other.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
+  expect(await readSave(holder, key)).toBeUndefined();
 });
