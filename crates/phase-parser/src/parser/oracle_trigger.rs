@@ -11886,6 +11886,17 @@ fn try_extract_intervening(
     if has_otherwise || !at_boundary {
         return InterveningExtraction::Absent;
     }
+    // CR 603.4 + CR 608.2a: a leading "if" checks poison at the event and
+    // again on resolution. CR 603.5 leaves an "unless" on the instruction
+    // even when it is the first instruction.
+    let sc = match sc {
+        StaticCondition::OpponentPoisonAtLeast { count }
+            if is_leading && matches!(policy, PostEffectPolicy::DeferIfRehomeable) =>
+        {
+            crate::parser::oracle_effect::conditions::opponent_poison_at_least_comparison(count)
+        }
+        other => other,
+    };
     let Some(inner) = static_condition_to_trigger_condition(&sc).map(wrap) else {
         return InterveningExtraction::Absent;
     };
