@@ -421,8 +421,9 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
-  // Only the card's top edge shows in a window this short. Aim after the hand has settled:
-  // a point taken while it is still moving is not on the card a moment later.
+  // At 178px the board scrolls to keep both rows usable. Bring the hand
+  // into view before finding a real hit on the resting card.
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
   const at = await pointOn(page, forest, 0.005);
   await page.mouse.move(at.x, at.y);
@@ -450,6 +451,7 @@ test("short desktop: Alt replaces an open detail at full opacity in reduced moti
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
 
   const at = await pointOn(page, forest, 0.005);
