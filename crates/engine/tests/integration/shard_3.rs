@@ -125,6 +125,7 @@ mod duskmantle_seer_each_player_reveal;
 mod dwarven_armorer_counter_choice;
 mod dynamic_x_cost_reduction;
 mod each_opponent_after_elimination_cost_rider;
+mod each_player_chooses_quality;
 mod each_player_they_control_scope;
 mod eagles_delayed_result_phase3;
 mod ebondeath_not_named_died_condition;

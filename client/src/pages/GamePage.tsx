@@ -218,6 +218,7 @@ import {
 import { formatMetadata, isSetupFormat } from "../data/formatRegistry.ts";
 import { withChallengeDeck } from "../data/challengeDeckRegistry.ts";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
+import { assertNever } from "../utils/assertNever.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
@@ -904,6 +905,16 @@ export function GamePage() {
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
   const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
+  // A native seat's draft match whose socket closed shows the connection-loss
+  // screen, unless the game is already over; its exit is the native route's
+  // recovery. The store owns the loss, scoped to the seat's installed match.
+  const nativeMatchLost = useMultiplayerDraftStore((s) => mode === "draft-match"
+    && s.nativeMatchSeat !== null
+    && s.nativeMatchSeat.gameId === gameId
+    && s.nativeMatchSeat.connection === "lost");
+  const gameOver = useGameStore((s) => s.waitingFor?.type === "GameOver");
+  const showsNativeMatchLoss = nativeMatchLost && !gameOver;
+
   if (!gameId) return null;
 
   return (
@@ -946,7 +957,8 @@ export function GamePage() {
         hostGameCode={hostGameCode}
         waitingForOpponent={waitingForOpponent}
         opponentDisconnected={opponentDisconnected}
-        reconnectState={reconnectState}
+        reconnectState={showsNativeMatchLoss ? NATIVE_MATCH_LOST : reconnectState}
+        connectionLostExit={nativeMatchLost ? "draftSeat" : "menu"}
         showCardDataMissing={showCardDataMissing}
         onDismissCardDataMissing={() => setShowCardDataMissing(false)}
         resumeResetReason={resumeResetReason}
@@ -974,6 +986,26 @@ export function GamePage() {
   );
 }
 
+/** The connection-loss screen a native seat's lost draft match shows. */
+const NATIVE_MATCH_LOST: { status: "failed" } = { status: "failed" };
+
+/** Where the connection-loss banner leads: the menu, or the native route's recovery of the draft seat. */
+type ConnectionLostExit = "menu" | "draftSeat";
+
+function connectionLostExitLink(exit: ConnectionLostExit): {
+  to: string;
+  label: "gamePage.actions.returnToMenu" | "gamePage.gameOver.backToDraft";
+} {
+  switch (exit) {
+    case "menu":
+      return { to: "/", label: "gamePage.actions.returnToMenu" };
+    case "draftSeat":
+      return { to: "/draft-pod?entry=native", label: "gamePage.gameOver.backToDraft" };
+    default:
+      return assertNever(exit);
+  }
+}
+
 interface GamePageContentProps {
   gameId: string;
   mode: string | null;
@@ -989,6 +1021,8 @@ interface GamePageContentProps {
     | { status: "idle" }
     | { status: "reconnecting"; attempt: number; maxAttempts: number }
     | { status: "failed" };
+  /** Where the connection-loss banner leads: the menu, or a native seat's recovery. */
+  connectionLostExit: ConnectionLostExit;
   showCardDataMissing: boolean;
   onDismissCardDataMissing: () => void;
   resumeResetReason: string | null;
@@ -1068,6 +1102,7 @@ function GamePageContent({
   waitingForOpponent: _waitingForOpponent,
   opponentDisconnected,
   reconnectState,
+  connectionLostExit,
   showCardDataMissing,
   onDismissCardDataMissing,
   resumeResetReason,
@@ -1762,6 +1797,7 @@ function GamePageContent({
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
+  const connectionLostLink = connectionLostExitLink(connectionLostExit);
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
     "--game-top-overlay-offset": `${topOverlayOffsetPx}px`,
@@ -1893,15 +1929,11 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         data-game-board-column=""
-        // The class stays while a card is carried: the stack and the hand nudge find the board by it.
-        // Only the clipping is lifted, so the carried card can leave the column. The layer stays
-        // below DialogHost: a prompt can be up while a card is held or settling.
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
+        // A marker the browser tests read to sample frames while a card is carried.
         data-card-carried={cardCarried || undefined}
-        style={cardCarried
-          ? { ...gamePageStyle, zIndex: GAME_Z.handReturn, overflow: "visible", contain: "layout" }
-          : gamePageStyle}
+        style={gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
         const target = e.target as HTMLElement | null;
@@ -1961,10 +1993,10 @@ function GamePageContent({
         <div className="fixed left-0 right-0 top-0 z-40 flex items-center justify-center gap-4 bg-red-700 px-4 py-2 text-sm font-semibold text-white">
           <span>{t("gamePage.reconnect.connectionLost")}</span>
           <button
-            onClick={() => navigate("/")}
+            onClick={() => navigate(connectionLostLink.to)}
             className="rounded bg-white/20 px-3 py-1 text-xs font-semibold hover:bg-white/30"
           >
-            {t("gamePage.actions.returnToMenu")}
+            {t(connectionLostLink.label)}
           </button>
         </div>
       )}

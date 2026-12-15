@@ -2555,6 +2555,7 @@
     "searchPlaceholder": "名前で検索…",
     "noCardsFound": "カードが見つかりません",
     "buttonSubtitle": "選択肢を1つ選択",
+    "delegatedSubtitle": "{{player}}の代わりに選択してください。",
     "numberSubtitle": "{{min}}以上の整数を入力",
     "filterPlaceholder": "選択肢を絞り込み…",
     "noOptionsMatch": "一致する選択肢がありません"

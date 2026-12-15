@@ -101,6 +101,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
+      data-carry-slot={carry.enabled || undefined}
       layout={carry.enabled}
       initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
       animate={{ opacity: 1, y: restingY + arcOffset, rotate: carry.enabled ? 0 : rotation }}
@@ -108,7 +109,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       whileHover={{ y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
       {...layer.hoverHandlers}
-      transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
+      transition={carry.enabled ? { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();

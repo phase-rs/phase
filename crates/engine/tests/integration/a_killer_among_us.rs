@@ -542,7 +542,7 @@ fn parse_shape_matches_corrected_ast() {
                 panic!("gate filter must be Typed, got {filter:?}");
             };
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "gate must carry IsChosenCreatureType, got {:?}",
                 tf.properties
             );

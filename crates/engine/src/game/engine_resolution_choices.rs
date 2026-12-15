@@ -1308,13 +1308,20 @@ pub(crate) fn settle_player_choice_after_departure(
         choice_type,
         options,
         source,
+        persist_player,
         free_entry: None,
         ..
     } = &state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    // CR 805.6 + CR 800.4g: the team orders outstanding decisions, including
+    // those answered on behalf of departed seats.
+    let table_quality_team_order = source.is_none()
+        && persist_player.is_none()
+        && effects::choose::awaits_table_quality_team_order(state);
     if !choice_type.chooses_player()
+        || table_quality_team_order
         || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry
@@ -10102,11 +10109,14 @@ pub(super) fn handle_resolution_choice(
             WaitingFor::NamedChoice {
                 choice_type: ChoiceType::Player { .. },
                 source: None,
+                persist_player: None,
+                player,
                 options,
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if effects::scoped_discard::awaits_team_order(state)
+        ) if effects::choose::awaits_table_quality_team_order(state)
+            || effects::scoped_discard::awaits_team_order(state)
             || effects::scoped_library_search::awaits_team_order(state)
             || state
                 .pending_cleanup_discards
@@ -10124,6 +10134,16 @@ pub(super) fn handle_resolution_choice(
                         "Choose a player with an outstanding decision".into(),
                     )
                 })?;
+            if effects::choose::awaits_table_quality_team_order(state) {
+                effects::choose::choose_table_quality_team_order(state, seat).ok_or_else(|| {
+                    EngineError::InvalidAction("No quality decision for that player".into())
+                })?;
+                set_priority(state, player);
+                resume_with_error_propagation(state, events)?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
             if effects::scoped_discard::awaits_team_order(state) {
                 effects::scoped_discard::choose_team_order(state, seat)
                     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
@@ -10150,7 +10170,10 @@ pub(super) fn handle_resolution_choice(
         }
         (
             WaitingFor::NamedChoice {
-                decision_subject_id: _,
+                purpose: _,
+                substituted_quality,
+                prior_quality_choices,
+                decision_subject_id,
                 player,
                 options,
                 choice_type,
@@ -10216,6 +10239,31 @@ pub(super) fn handle_resolution_choice(
                     "Invalid choice '{}', must be one of: {:?}",
                     choice, options
                 )));
+            }
+            if let Some(original) = substituted_quality {
+                let substitute = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid substitute chooser".into()))?;
+                if !crate::game::players::is_alive(state, substitute) {
+                    return Err(EngineError::InvalidAction(
+                        "The substitute chooser has left the game".into(),
+                    ));
+                }
+                let waiting_for = WaitingFor::NamedChoice {
+                    purpose: None,
+                    player: substitute,
+                    choice_type: original.choice_type,
+                    options: original.options,
+                    source,
+                    persist_player,
+                    free_entry: None,
+                    decision_subject_id,
+                    prior_quality_choices,
+                    substituted_quality: None,
+                };
+                public_state::sync_waiting_for(state, &waiting_for);
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
             if source
                 .as_ref()
@@ -10289,6 +10337,9 @@ pub(super) fn handle_resolution_choice(
             // answer back ("the highest number", "each player who didn't choose
             // the lowest number"). Additive to the source binding above.
             effects::choose::record_player_chosen_number(state, player, &choice_type, &choice);
+            if let Some(seat) = persist_player {
+                effects::choose::record_player_quality_choice(state, seat, &choice_type, &choice);
+            }
             if let Some(context) = updated_context {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
                     if matches!(choice_type, ChoiceType::CardName { .. }) {
@@ -17567,6 +17618,9 @@ mod tests {
             Zone::Battlefield,
         );
         let waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -17620,6 +17674,9 @@ mod tests {
             Zone::Battlefield,
         );
         let waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
