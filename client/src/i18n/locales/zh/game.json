@@ -1801,6 +1801,9 @@
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
       "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "hostCheckpointMismatch": "所主持的对局与存档不匹配。请尝试重新打开对局。",
+      "turnHistoryUnavailable": "无法读取已保存的回合历史。请尝试重新打开对局。",
+      "concedeDiscardFailed": "无法删除已认输的对局。请重试退出。",
       "localSaveFailed": "无法保存当前对局。"
     }
   },

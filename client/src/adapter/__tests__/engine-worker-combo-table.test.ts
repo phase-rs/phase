@@ -150,6 +150,20 @@ beforeEach(() => {
 describe("engine worker local checkpoints", () => {
   const context = { installation: "epoch", position: "position", scope: "scope", gameNumber: 2, turnNumber: 4, resumable: true };
 
+  it("rejects malformed checkpoints before returning trusted bytes", async () => {
+    const scope = installWorkerScope();
+    await loadWorker(scope);
+    for (const [id, json] of ["{", "{}", '{"state":{}}'].entries()) {
+      wasm.captureCheckpoint.mockReturnValueOnce({ kind: "captured", context, json });
+      await dispatch(scope, { type: "captureLocalCheckpoint", id, expectedPosition: context.position });
+      expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "error", id, message: expect.any(String) });
+    }
+    const valid = { kind: "captured", context, json: '{"state":{"waiting_for":{"type":"Priority"}}}' };
+    wasm.captureCheckpoint.mockReturnValueOnce(valid);
+    await dispatch(scope, { type: "captureLocalCheckpoint", id: 3, expectedPosition: context.position });
+    expect(scope.postMessage).toHaveBeenLastCalledWith({ type: "result", id: 3, data: valid });
+  });
+
   it("clears only a matching local installation and keeps the original reset RPC", async () => {
     const scope = installWorkerScope();
     await loadWorker(scope);

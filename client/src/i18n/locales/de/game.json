@@ -1420,6 +1420,9 @@
       "connectionFailed": "Verbindung fehlgeschlagen. Versuche es erneut oder ändere den Server in den Einstellungen.",
       "eliminatedSpectating": "Du bist ausgeschieden. Du schaust jetzt zu.",
       "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden",
+      "hostCheckpointMismatch": "Das gehostete Spiel und sein Speicherstand stimmen nicht überein. Öffne das Spiel erneut.",
+      "turnHistoryUnavailable": "Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.",
+      "concedeDiscardFailed": "Das aufgegebene Spiel konnte nicht gelöscht werden. Versuche erneut, das Spiel zu verlassen.",
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
