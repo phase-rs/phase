@@ -29,7 +29,7 @@ import { DraftIntro } from "../components/draft/DraftIntro";
 import { DraftPodLobby } from "../components/draft/DraftPodLobby";
 import { DraftProgress } from "../components/draft/DraftProgress";
 import { EliminationBracket } from "../components/draft/EliminationBracket";
-import { HostControls, useHostDraftTopActions } from "../components/draft/HostControls";
+import { HostControls, NativeHostStrip, useHostDraftTopActions } from "../components/draft/HostControls";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { PickTimer } from "../components/draft/PickTimer";
@@ -939,9 +939,15 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
   const deckSubmissionOpen = useMultiplayerDraftStore((s) => s.view?.deck_submission_open === true);
   const [editing, setEditing] = useState(false);
 
+  // On desktop a native host's controls sit in a strip at the top of this
+  // screen, the standings and the between-rounds editor alike, so none covers
+  // the editor's Deck footer or its Submit.
+  const hostStrip = responsiveLayout === "desktop" && <NativeHostStrip />;
+
   if (deckSubmissionOpen && editing) {
     return (
       <div className="flex w-full flex-col gap-3">
+        {hostStrip}
         <div className="flex flex-wrap items-center justify-between gap-3 px-2">
           <p className="text-sm text-white/60">{t("podPhaseView.editDeckHint")}</p>
           <button
@@ -961,6 +967,7 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 py-8">
+      {hostStrip}
       <PodErrorBanner />
       <h2 className="text-center text-xl font-medium text-white">
         {t("podPhaseView.roundComplete")}
@@ -1815,11 +1822,17 @@ function phaseContent(
         />
       );
     case "deckbuilding":
-      return <PodDeckBuilder
-        responsiveLayout={responsiveLayout}
-        mode={{ kind: "deckbuilding" }}
-        fillDesktopHeight={fillEmbeddedHeight && responsiveLayout === "desktop"}
-      />;
+      return (
+        <>
+          {/* A desktop build reserves a strip above the Deck rail for a native host's controls. */}
+          {responsiveLayout === "desktop" && <NativeHostStrip />}
+          <PodDeckBuilder
+            responsiveLayout={responsiveLayout}
+            mode={{ kind: "deckbuilding" }}
+            fillDesktopHeight={fillEmbeddedHeight && responsiveLayout === "desktop"}
+          />
+        </>
+      );
     case "betweenGames":
       return <BetweenGamesView responsiveLayout={responsiveLayout} fillEmbeddedHeight={fillEmbeddedHeight} onDismiss={onDismissOverlay} />;
     case "pairing":
@@ -2172,6 +2185,9 @@ function DraftPodPageContent() {
   // `draftPodScreen` returns verbatim — and it is a session-level affordance,
   // not a screen-level one.
   const showBack = phase === "idle" || phase === "connecting";
+  // The screens whose desktop layout carries a native host's controls inline.
+  const desktopNativeHostStrip = nativeTransport && responsiveLayout === "desktop"
+    && (visibleScreen === "deckbuilding" || visibleScreen === "roundComplete");
 
   return (
     <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneDrafting ? "h-dvh min-h-0 overscroll-none" : tabletLayout && workspacePhase ? "h-full min-h-0" : "min-h-screen"}`}>
@@ -2244,11 +2260,13 @@ function DraftPodPageContent() {
         </DialogShell>
       )}
 
-      {/* The floating panel would cover the desktop Deck rail's Submit footer,
-          so a desktop build in the shell moves the host's actions to the top
-          row; a native host, whose top row never holds End Draft, keeps its
-          server's offers in the compact panel there, as on compact layouts. */}
-      {!(desktopDeckbuilding && fillEmbeddedHeight)
+      {/* The floating panel would cover the desktop Deck rail's Submit footer.
+          A desktop build in the shell moves a P2P host's actions to the top
+          row; a native host's controls sit in the strip a desktop deck build
+          and the round-complete screen (its standings and between-rounds
+          editor) reserve for them (`NativeHostStrip`), so neither mounts here. */}
+      {desktopNativeHostStrip ? null
+        : !(desktopDeckbuilding && fillEmbeddedHeight)
         && !((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
         <HostControls
           draftTopActions={hostDraftTopActions}

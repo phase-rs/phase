@@ -781,7 +781,7 @@ describe("the native draft owner", () => {
   // The adapter fences its pre-attachment preparation with the store's owner:
   // the predicate it is handed is the store's live ownership, so a reset or a
   // successor during preparation means no socket is ever opened.
-  it("hands the native adapter the store's live owner predicate for create, join and reconnect", async () => {
+  it("hands the native adapter the store's live owner predicate for create and join", async () => {
     await expect(store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings }))
       .resolves.toEqual({ status: "opened" });
     const created = native.instances[0]!.ownerPredicates[0];
@@ -796,6 +796,34 @@ describe("the native draft owner", () => {
     store().reset();
     expect(joined!()).toBe(false);
   });
+
+  // Merge review F2: a resume's reconnect is handed the same live ownership,
+  // so a resume superseded while it waits opens nothing. Omitting the
+  // predicate, or handing one that is always current, fails here.
+  it.each(["leave", "native join"] as const)(
+    "hands a resume's reconnect the store's live owner predicate, which a %s supersedes",
+    async (by) => {
+      await storeNativePair();
+      const reconnect = holdNextReconnect();
+      const resuming = store().resumeNativeDraft();
+      await vi.waitFor(() => expect(reconnect.entered()).toBe(true));
+      const adapter = native.instances[0]!;
+      // Reach: the reconnect is the adapter's only attachment.
+      expect(adapter.reconnectCalls).toEqual([{ draftCode: "NAT001", playerToken: "tok-guest", seatIndex: 3 }]);
+      expect(adapter.ownerPredicates).toHaveLength(1);
+      const resumed = adapter.ownerPredicates[0];
+      expect(resumed).toBeTypeOf("function");
+      expect(resumed!()).toBe(true);
+
+      if (by === "leave") await store().leave();
+      else await store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT002", displayName: "Bo" });
+      expect(resumed!()).toBe(false);
+
+      reconnect.release();
+      await expect(resuming).resolves.toEqual({ status: "superseded" });
+      expect(resumed!()).toBe(false);
+    },
+  );
 
   it("submits a native Commander deck by name, with no chosen copies", async () => {
     await joinNative();

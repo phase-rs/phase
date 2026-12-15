@@ -766,6 +766,66 @@ describe("the native host's workspace on desktop", () => {
   });
 });
 
+// Merge review F1: on desktop a native host's controls sit in the strip the
+// deck build and the round-complete screen reserve above the builder -- in the
+// page's flow, never a fixed panel over the Deck rail's footer or Submit.
+describe("the native host's strip over a desktop Deck builder", () => {
+  beforeEach(() => setViewport(1440, 900));
+
+  /** The native host panel's root, wherever it is mounted. */
+  const hostPanel = () => {
+    const panels = document.querySelectorAll<HTMLElement>("[data-native-host-controls]");
+    expect(panels).toHaveLength(1);
+    return panels[0]!;
+  };
+  /** `node` comes before `other` in document order. */
+  const precedes = (node: Node, other: Node) =>
+    (node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  it("keeps the deck build's controls inline above the builder, collapsed and open", async () => {
+    const ws = await createdSeat();
+    push(ws, legacyView({
+      status: "Deckbuilding", seats: [HOST, ALICE, bot(2)], pool: [ALPHA], deck_submission_open: true,
+    }), offers([1]));
+    await renderPage();
+    const submit = await screen.findByRole("button", { name: "Submit Deck" });
+    const disclosure = screen.getByRole("button", { name: "Host Controls" });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(hostPanel()).toHaveAttribute("data-native-host-controls", "inline");
+    expect(hostPanel().className).not.toMatch(/\bfixed\b/);
+    expect(precedes(hostPanel(), submit)).toBe(true);
+
+    fireEvent.click(disclosure);
+    expect(replaceButtons()).toEqual(["Replace Alice with Bot"]);
+    expect(hostPanel()).toHaveAttribute("data-native-host-controls", "inline");
+    expect(hostPanel().className).not.toMatch(/\bfixed\b/);
+    expect(precedes(hostPanel(), submit)).toBe(true);
+    // One host panel: the page mounts none of its own over the builder.
+    expect(screen.getAllByText("Host Controls")).toHaveLength(1);
+  });
+
+  it("keeps the between-rounds editor's controls inline above the builder", async () => {
+    const ws = await createdSeat();
+    const m1 = { ...pairing("m1", HOST, ALICE), status: "Complete" as const, winner_seat: 0 };
+    push(ws, legacyView({
+      status: "RoundComplete", pod_policy: "Casual", current_round: 1, next_pairing_round: 2,
+      seats: [HOST, ALICE, bot(2)], pairings: [m1], pool: [ALPHA], deck_submission_open: true,
+    }), offers([1], [{ match_id: "m1", winner_seats: [0, 1, null] }], 2));
+    await renderPage();
+    // The standings carry the strip too.
+    expect(hostPanel()).toHaveAttribute("data-native-host-controls", "inline");
+    expect(hostPanel().className).not.toMatch(/\bfixed\b/);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Deck" }));
+    const submit = await screen.findByRole("button", { name: "Submit Deck" });
+    expect(hostPanel()).toHaveAttribute("data-native-host-controls", "inline");
+    expect(hostPanel().className).not.toMatch(/\bfixed\b/);
+    expect(precedes(hostPanel(), submit)).toBe(true);
+    expect(within(hostPanel()).getByRole("button", { name: "Start Next Round" })).toBeInTheDocument();
+    expect(within(hostPanel()).getByRole("button", { name: "Replace Alice with Bot" })).toBeInTheDocument();
+    expect(screen.getAllByText("Host Controls")).toHaveLength(1);
+  });
+});
+
 describe("the native host on compact layouts", () => {
   /** Host, Alice, Bob departed, a bot, and Cara. */
   const SEATS = [HOST, ALICE, seat(2, "Bob", { connected: false }), bot(3), seat(4, "Cara")];

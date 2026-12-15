@@ -181,6 +181,8 @@ vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { childre
   return <>{props.children}</>;
 } }));
 vi.mock("../../components/draft/HostControls", () => ({
+  // These pods are P2P: the native host's strip renders nothing for them.
+  NativeHostStrip: () => null,
   HostControls: ({
     draftTopActions,
     endDraftAction,
