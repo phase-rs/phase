@@ -125,7 +125,6 @@ export function ActionButton() {
   const setCombatMode = useUiStore((s) => s.setCombatMode);
   const setCombatClickHandler = useUiStore((s) => s.setCombatClickHandler);
   const pendingBlocker = useUiStore((s) => (offer ? s.pendingBlocker : null));
-  const setPendingBlocker = useUiStore((s) => s.setPendingBlocker);
 
   const blockerPairs = useMemo(
     () => blockerAssignmentPairs(blockerAssignments),
