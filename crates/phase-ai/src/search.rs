@@ -5657,12 +5657,13 @@ fn validated_declare_attackers(
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
 /// CR 601.2d + CR 608.2d: pick the offered damage division with the best kill
-/// score. For announced targets, break ties by assigning more damage to
-/// opposing players. Keep the earlier division on any remaining tie.
+/// score. Break announced ties by lethal player hits, then planeswalker
+/// kills, then life and loyalty actually lost, favoring harm to opponents.
+/// Keep the earlier division on any remaining tie.
 ///
 /// The kill score depends on the division's scope:
-/// - `AnnouncedTargets` (CR 601.2d): each destroyed creature target counts
-///   +1 — the chooser announced those targets to destroy them.
+/// - `AnnouncedTargets` (CR 601.2d): count lethal creature hits first.
+///   A creature that also dies to loyalty loss is counted only once.
 /// - `ResolutionCandidates` (CR 608.2d): the recipients are whoever the effect
 ///   names, so each destroyed creature scores its intrinsic value, positive
 ///   when an opponent of the chooser controls it and negative otherwise. A
@@ -5696,59 +5697,75 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
         return None;
     }
     let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
-    let kill_score = |target: &TargetRef| -> f64 {
-        match scope {
-            DistributionScope::AnnouncedTargets => 1.0,
-            DistributionScope::ResolutionCandidates { .. } => {
-                let TargetRef::Object(id) = target else {
-                    return 0.0;
-                };
-                let Some(object) = state.objects.get(id) else {
-                    return 0.0;
-                };
-                let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                if engine::game::players::is_opponent(state, *chooser, object.controller) {
-                    value
-                } else {
-                    -value
-                }
-            }
-        }
-    };
-    let mut best: Option<(f64, u32, &GameAction)> = None;
+    #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+    struct AnnouncedResults {
+        lethal_players: i64,
+        planeswalker_kills: i64,
+        losses: i64,
+    }
+    let mut best: Option<(f64, AnnouncedResults, &GameAction)> = None;
     for action in divisions {
         let GameAction::DistributeAmong { distribution } = action else {
             continue;
         };
-        let score: f64 = distribution
-            .iter()
-            .filter(|(target, share)| damage.kills(state, target, *share))
-            .map(|(target, _)| kill_score(target))
-            .sum();
-        let opponent_share = match scope {
-            DistributionScope::AnnouncedTargets => distribution
-                .iter()
-                .filter_map(|(target, share)| match target {
-                    TargetRef::Player(player)
-                        if engine::game::players::is_opponent(state, *chooser, *player) =>
-                    {
-                        Some(*share)
+        let mut score = 0.0;
+        let mut results = AnnouncedResults::default();
+        for (target, share) in distribution {
+            let hit = damage.forecast(state, target, *share);
+            match scope {
+                DistributionScope::AnnouncedTargets => {
+                    if hit.kills_creature {
+                        score += 1.0;
                     }
-                    _ => None,
-                })
-                .sum(),
-            DistributionScope::ResolutionCandidates { .. } => 0,
-        };
+                    let controller = match target {
+                        TargetRef::Player(player) => *player,
+                        TargetRef::Object(id) => {
+                            let Some(object) = state.objects.get(id) else {
+                                continue;
+                            };
+                            object.controller
+                        }
+                    };
+                    let sign = if engine::game::players::is_opponent(state, *chooser, controller) {
+                        1
+                    } else {
+                        -1
+                    };
+                    if hit.lethal_to_player {
+                        results.lethal_players += sign;
+                    }
+                    if hit.kills_planeswalker && !hit.kills_creature {
+                        results.planeswalker_kills += sign;
+                    }
+                    results.losses += sign * i64::from(hit.life_loss + hit.loyalty_loss);
+                }
+                DistributionScope::ResolutionCandidates { .. } => {
+                    if !hit.kills_creature {
+                        continue;
+                    }
+                    let TargetRef::Object(id) = target else {
+                        continue;
+                    };
+                    let object = &state.objects[id];
+                    let value = crate::eval::evaluate_creature_intrinsic(state, *id);
+                    if engine::game::players::is_opponent(state, *chooser, object.controller) {
+                        score += value;
+                    } else {
+                        score -= value;
+                    }
+                }
+            }
+        }
         let is_better = match best {
-            Some((best_score, best_share, _)) => {
+            Some((best_score, best_results, _)) => {
                 score > best_score + DIVISION_SCORE_EPSILON
                     || ((score - best_score).abs() <= DIVISION_SCORE_EPSILON
-                        && opponent_share > best_share)
+                        && results > best_results)
             }
             None => true,
         };
         if is_better {
-            best = Some((score, opponent_share, action));
+            best = Some((score, results, action));
         }
     }
     best.map(|(_, _, action)| action.clone())
@@ -18399,13 +18416,13 @@ mod tests {
         (scenario, spell)
     }
 
-    fn choose_and_resolve_arc_lightning(
+    fn choose_arc_lightning_split(
         runner: &mut GameRunner,
         spell: ObjectId,
         recipient: ObjectId,
         targets: Vec<TargetRef>,
-        lethal_to_creature: bool,
-    ) {
+        expected_share: u32,
+    ) -> GameAction {
         runner
             .act(GameAction::CastSpell {
                 object_id: spell,
@@ -18418,18 +18435,18 @@ mod tests {
             runner.state().waiting_for,
             WaitingFor::TargetSelection { .. }
         ));
-        let creature = TargetRef::Object(recipient);
+        let permanent = TargetRef::Object(recipient);
         runner
             .act(GameAction::SelectTargets {
                 targets: targets.clone(),
             })
-            .expect("announce the creature and player");
+            .expect("announce the permanent and player");
         let state = runner.state();
         let WaitingFor::DistributeAmong {
             player: P0,
             unit: DistributionUnit::Damage,
             total: 3,
-            scope: scope @ DistributionScope::AnnouncedTargets,
+            scope: DistributionScope::AnnouncedTargets,
             targets: announced,
         } = &state.waiting_for
         else {
@@ -18442,7 +18459,7 @@ mod tests {
                 .map(|target| {
                     (
                         target.clone(),
-                        if *target == creature {
+                        if *target == permanent {
                             share
                         } else {
                             3 - share
@@ -18468,11 +18485,27 @@ mod tests {
             &mut SmallRng::seed_from_u64(42),
         )
         .expect("choose a division");
-        assert_eq!(
-            chosen,
-            split(if lethal_to_creature { 2 } else { 1 }),
-            "targets={targets:?}"
+        assert_eq!(chosen, split(expected_share), "targets={targets:?}");
+        chosen
+    }
+
+    fn choose_and_resolve_arc_lightning(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        recipient: ObjectId,
+        targets: Vec<TargetRef>,
+        lethal_to_creature: bool,
+    ) {
+        let chosen = choose_arc_lightning_split(
+            runner,
+            spell,
+            recipient,
+            targets,
+            if lethal_to_creature { 2 } else { 1 },
         );
+        let state = runner.state();
+        let creature = TargetRef::Object(recipient);
+        let scope = &DistributionScope::AnnouncedTargets;
         let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
         assert!(!damage.kills(state, &creature, 1));
         assert_eq!(
@@ -18502,6 +18535,85 @@ mod tests {
                 state.waiting_for,
                 WaitingFor::GameOver { winner: Some(P0) }
             ));
+        }
+    }
+
+    /// CR 614.9 + CR 120.3c + CR 704.5i: redirected damage costs the
+    /// player no life. Spend the spare point on loyalty even short of lethal.
+    #[test]
+    fn arc_lightning_kills_jace_when_player_damage_is_redirected() {
+        for (controller, loyalty, redirected, life) in [
+            (P1, 2, true, 2),
+            (P1, 3, true, 2),
+            (P1, 2, false, 2),
+            (P0, 2, false, 20),
+        ] {
+            let (mut scenario, spell) = arc_lightning_under_torment();
+            scenario.with_life(P1, life);
+            let jace = scenario.add_planeswalker_from_oracle(
+                controller, "Jace Beleren", "Jace", loyalty,
+                "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.",
+            ).id();
+            scenario.add_enchantment_from_oracle(
+                P1, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+            let angel = redirected.then(|| scenario.add_creature_from_oracle(
+                P1, "Empyrial Archangel", 5, 8,
+                "Flying\nShroud (This creature can't be the target of spells or abilities.)\nAll damage that would be dealt to you is dealt to this creature instead.",
+            ).id());
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            assert_eq!(runner.state().objects[&jace].loyalty, Some(loyalty));
+            let mut targets = vec![TargetRef::Player(P1), TargetRef::Object(jace)];
+            if !redirected {
+                targets.reverse();
+            }
+            let chosen = choose_arc_lightning_split(
+                &mut runner,
+                spell,
+                jace,
+                targets.clone(),
+                if redirected { 2 } else { 1 },
+            );
+            // Offer the losing answer first so a tie cannot hide a missing
+            // forecast. In each announcement order this gives two to slot 0.
+            let alternative = GameAction::DistributeAmong {
+                distribution: targets.into_iter().zip([2, 1]).collect(),
+            };
+            assert_eq!(
+                most_lethal_distribution(runner.state(), &[alternative, chosen.clone()]),
+                Some(chosen.clone())
+            );
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            let Some(angel) = angel else {
+                if controller == P0 {
+                    assert_eq!(state.players[1].life, 18);
+                    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                } else {
+                    assert_eq!(state.players[1].life, 0);
+                    assert!(matches!(
+                        state.waiting_for,
+                        WaitingFor::GameOver { winner: Some(P0) }
+                    ));
+                }
+                assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&jace].loyalty, Some(1));
+                continue;
+            };
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[1].life, 2);
+            assert!(state.objects[&angel].counters.is_empty());
+            if loyalty == 2 {
+                assert_eq!(state.objects[&jace].zone, Zone::Graveyard);
+            } else {
+                assert_eq!(state.objects[&jace].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&jace].loyalty, Some(1));
+            }
         }
     }
 

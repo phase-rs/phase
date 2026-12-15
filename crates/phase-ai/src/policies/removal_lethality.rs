@@ -45,7 +45,7 @@
 //! untouched.
 
 use engine::game::effects::deal_damage::{
-    damage_counter_placement_can_change, damage_would_result_in_counters,
+    damage_counter_placement_can_change, damage_delivery_is_fixed, damage_would_result_in_counters,
 };
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
@@ -279,22 +279,24 @@ pub(crate) fn pending_damage_to_object(
                 };
                 found = true;
                 let dealt = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
+                if dealt == 0 {
+                    continue;
+                }
+                // CR 120.4b + CR 614.6: a replaced hit supplies no damage results.
+                let recipient = TargetRef::Object(target_id);
+                if !damage_delivery_is_fixed(ctx.state, source_id, &recipient, dealt) {
+                    return PendingDamage::Unresolved;
+                }
                 // CR 702.2b: the deathtouch flag comes from the source that
                 // actually dealt damage, mirroring `dealt_deathtouch_damage`.
-                outcome.deathtouch |= dealt > 0
-                    && object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Deathtouch,
-                    );
-                // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
-                // creature is dealt as -1/-1 counters and is never marked.
-                if damage_would_result_in_counters(
+                outcome.deathtouch |= object_has_effective_keyword_kind(
                     ctx.state,
                     source_id,
-                    &TargetRef::Object(target_id),
-                    None,
-                ) {
+                    KeywordKind::Deathtouch,
+                );
+                // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
+                // creature is dealt as -1/-1 counters and is never marked.
+                if damage_would_result_in_counters(ctx.state, source_id, &recipient, None) {
                     if damage_counter_placement_can_change(
                         ctx.state,
                         ctx.state
@@ -495,7 +497,7 @@ fn divided_damage_facts(
 
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
 /// `target`, or `Ok(None)` when no share within `budget` does.
-/// A potentially modified counter placement makes the requirement unknown.
+/// Uncertain damage delivery or counter placement makes the requirement unknown.
 ///
 /// [`outcome_is_lethal`] is MONOTONE in the share for a fixed source — more
 /// marked damage only crosses the CR 704.5g threshold, more -1/-1 counters only
@@ -509,32 +511,31 @@ fn divided_lethal_requirement(
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
-    // CR 702.2b: one point of deathtouch damage can kill even if
-    // replacements change or forbid the resulting counters.
-    if budget > 0
-        && facts.deathtouch
-        && outcome_is_lethal(
-            target,
-            &DamageOutcome {
-                deathtouch: true,
-                ..DamageOutcome::default()
-            },
-        )
-    {
-        return Ok(Some(1));
-    }
     let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
-    let as_counters = damage_would_result_in_counters(
-        state,
-        facts.source_id,
-        &TargetRef::Object(target.id),
-        None,
-    );
+    let recipient = TargetRef::Object(target.id);
+    let as_counters = damage_would_result_in_counters(state, facts.source_id, &recipient, None);
     let actor = state
         .objects
         .get(&facts.source_id)
         .map(|source| source.controller);
     for dealt in 1..=budget.min(toughness) {
+        // CR 120.4b: establish delivery for this share before crediting any result.
+        if !damage_delivery_is_fixed(state, facts.source_id, &recipient, dealt) {
+            return Err(());
+        }
+        // CR 702.2b: delivered deathtouch damage can kill even if
+        // replacements change or forbid the resulting counters.
+        if facts.deathtouch
+            && outcome_is_lethal(
+                target,
+                &DamageOutcome {
+                    deathtouch: true,
+                    ..DamageOutcome::default()
+                },
+            )
+        {
+            return Ok(Some(dealt));
+        }
         if as_counters
             && damage_counter_placement_can_change(
                 state,
@@ -2356,6 +2357,126 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         f(&ctx)
+    }
+
+    fn torment_target_scores<T>(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+        score: impl Fn(&PolicyContext<'_>, ObjectId, &GameObject) -> T,
+    ) -> [T; 2] {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1,
+            "Glorious Anthem",
+            "Creatures you control get +1/+1.",
+        );
+        let hydra = scenario.add_creature_from_oracle(
+            P1, "Phytohydra", 1, 1,
+            "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+        ).id();
+        let plate = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Darksteel Plate",
+                "Indestructible\nEquipped creature has indestructible.\nEquip {2}",
+            )
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let myr = scenario.add_creature(P1, "Darksteel Myr", 0, 1)
+            .as_artifact_creature().from_oracle_text_with_keywords(
+                &["Indestructible"],
+                r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
+            ).id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), plate, hydra);
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce damage spell");
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        let decision = engine::ai_support::build_decision_context(state);
+        let config = AiConfig::default();
+        let context = crate::context::AiContext::empty(&config.weights);
+        [hydra, myr].map(|id| {
+            let object = &state.objects[&id];
+            assert_eq!(object.toughness, Some(2));
+            assert!(object.has_keyword(&Keyword::Indestructible));
+            let action = GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            };
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|c| c.action == action)
+                .expect("both creatures must be legal target candidates");
+            let ctx = PolicyContext {
+                state,
+                decision: &decision,
+                candidate,
+                ai_player: P0,
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: crate::policies::context::SearchDepth::Root,
+            };
+            score(&ctx, id, object)
+        })
+    }
+
+    /// CR 614.6 + CR 120.3d: only the Myr actually takes wither damage.
+    #[test]
+    fn shock_target_lethality_requires_delivered_damage() {
+        let [hydra, myr] = torment_target_scores(
+            "Shock",
+            true,
+            "Shock deals 2 damage to any target.",
+            "{R}",
+            lethality_bonus,
+        );
+        assert_eq!(hydra, 0.0);
+        assert_eq!(myr, LETHAL_BONUS);
+    }
+
+    /// CR 120.4b + CR 704.5f: only delivered shares can reduce toughness to zero.
+    #[test]
+    fn arc_lightning_target_lethality_requires_delivered_damage() {
+        let [hydra, myr] = torment_target_scores(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            divided_damage_verdict,
+        );
+        assert_eq!(hydra, None);
+        assert_eq!(myr, Some(DividedDamage::Lethal));
     }
 
     #[test]

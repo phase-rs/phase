@@ -1964,6 +1964,81 @@ mod tests {
                 .id()
     }
 
+    /// CR 120.2b + CR 702.90c: the attacking creature deals the damage, so
+    /// its infect determines whether the Myr gets counters or marked damage.
+    #[test]
+    fn extra_arms_stack_lethality_tracks_attacking_dealer() {
+        use engine::game::combat::AttackTarget;
+        use engine::types::counter::CounterType;
+        use engine::types::phase::Phase;
+
+        for infect in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let attacker = if infect {
+                scenario.add_creature(P0, "Glistener Elf", 1, 1)
+                    .from_oracle_text_with_keywords(
+                        &["Infect"],
+                        "Infect (This creature deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)",
+                    ).id()
+            } else {
+                scenario
+                    .add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, "{T}: Add {G}.")
+                    .id()
+            };
+            let aura = scenario.add_enchantment_from_oracle(
+                P0, "Extra Arms",
+                "Enchant creature\nWhenever enchanted creature attacks, it deals 2 damage to any target.",
+            ).with_subtypes(vec!["Aura"]).id();
+            let myr = darksteel_myr(&mut scenario);
+            let mut runner = scenario.build();
+            engine::game::effects::attach::attach_to(runner.state_mut(), aura, attacker);
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+                .expect("attack alone");
+            assert!(matches!(
+                &runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, selection, .. }
+                    if selection.current_legal_targets.contains(&TargetRef::Object(myr))
+            ));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(myr)),
+                })
+                .expect("target Darksteel Myr with Extra Arms");
+            let state = runner.state();
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.stack.len(), 1);
+            assert_eq!(state.stack[0].source_id, aura);
+            assert_eq!(
+                state.objects[&attacker].has_keyword(&Keyword::Infect),
+                infect
+            );
+            assert!(state.objects[&myr].has_keyword(&Keyword::Indestructible));
+            let predicted = will_target_die_from_stack(state, myr);
+            assert_eq!(predicted, infect);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            // CR 704.5f + CR 702.12b: zero toughness bypasses indestructible.
+            if predicted {
+                assert_eq!(state.objects[&myr].zone, Zone::Graveyard);
+                assert!(state
+                    .counter_added_this_turn
+                    .iter()
+                    .any(|record| record.object_id == myr
+                        && record.counter_type == CounterType::Minus1Minus1
+                        && record.count == 2));
+            } else {
+                assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&myr].damage_marked, 2);
+            }
+        }
+    }
+
     fn tainted_strike(scenario: &mut GameScenario) -> ObjectId {
         use engine::types::mana::parse_mtgjson_mana_cost;
         scenario

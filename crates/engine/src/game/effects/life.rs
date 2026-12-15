@@ -1142,13 +1142,24 @@ pub fn apply_damage_life_loss(
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
-    let Some(mut proposed) = proposed_life_loss(state, player_id, amount) else {
+    let Some(proposed) = proposed_damage_life_loss(state, player_id, source_id, amount) else {
         return Ok(0);
     };
+    apply_ordinary_life_loss(state, proposed, events)
+}
+
+/// CR 120.3a: bind the hit's source before checking life-loss replacements.
+pub(super) fn proposed_damage_life_loss(
+    state: &GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    amount: u32,
+) -> Option<ProposedEvent> {
+    let mut proposed = proposed_life_loss(state, player_id, amount)?;
     if let ProposedEvent::LifeLoss { damage_source, .. } = &mut proposed {
         *damage_source = DamageResultSource(Some(source_id));
     }
-    apply_ordinary_life_loss(state, proposed, events)
+    Some(proposed)
 }
 
 /// CR 119.3: Settle a post-replacement `ProposedEvent::LifeLoss`: the loss twin

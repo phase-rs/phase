@@ -713,12 +713,24 @@ pub(crate) fn damage_is_not_fixed(
         return true;
     };
 
-    !replacement::find_applicable_replacements(
-        state,
-        &proposed,
-        replacement::replacement_registry(),
-    )
-    .is_empty()
+    event_has_replacement(state, &proposed)
+}
+
+fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
+    !replacement::find_applicable_replacements(state, proposed, replacement::replacement_registry())
+        .is_empty()
+}
+
+/// CR 120.4b + CR 614.9: can a live source count on delivering this
+/// noncombat hit to the proposed recipient without replacement?
+pub fn damage_delivery_is_fixed(
+    state: &GameState,
+    source_id: ObjectId,
+    target: &TargetRef,
+    amount: u32,
+) -> bool {
+    DamageContext::from_source(state, source_id)
+        .is_some_and(|source| !damage_is_not_fixed(state, &source, target, amount, false))
 }
 
 pub(crate) fn apply_damage_to_target(
@@ -1405,7 +1417,6 @@ pub(super) fn bound_stack_damage_source(
         return None;
     };
     let context = match damage_source {
-        None => Some(damage_context_from_ability(state, ability)),
         Some(DamageSource::Target) => match ability.context.target_damage_source {
             Some(TargetDamageSourceBinding::Illegal) => None,
             Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
@@ -1425,12 +1436,14 @@ pub(super) fn bound_stack_damage_source(
                 .map(|(_, id)| id),
         }
         .and_then(|id| DamageContext::from_source(state, id)),
-        Some(
+        Some(DamageSource::EachTarget) => None,
+        // The resolution board has bound this entry's event and referents.
+        None
+        | Some(
             DamageSource::TriggeringSource
             | DamageSource::EventTarget
-            | DamageSource::Referent { .. }
-            | DamageSource::EachTarget,
-        ) => None,
+            | DamageSource::Referent { .. },
+        ) => single_damage_source(state, ability, *damage_source),
     }?;
     Some(DamageContextSnapshot::from(&context))
 }
@@ -6213,6 +6226,17 @@ fn single_damage_source(
 /// characteristics as resolution (CR 608.2h).
 pub struct DivisionDamage(pub(crate) Option<DamageContext>);
 
+/// CR 120.4c: guaranteed results at the announced recipient. A permanent
+/// can be both a creature and a planeswalker.
+#[derive(Default)]
+pub struct DivisionDamageForecast {
+    pub kills_creature: bool,
+    pub kills_planeswalker: bool,
+    pub lethal_to_player: bool,
+    pub loyalty_loss: u32,
+    pub life_loss: u32,
+}
+
 impl DivisionDamage {
     pub fn pending(state: &GameState, scope: &DistributionScope) -> Self {
         let ability = match scope {
@@ -6245,24 +6269,83 @@ impl DivisionDamage {
     /// CR 120.3d + CR 120.3e + CR 120.4c: forecast a positive share of damage
     /// dealt to a creature, accounting for replacements of the resulting counters.
     pub fn kills(&self, state: &GameState, target: &TargetRef, share: u32) -> bool {
-        let TargetRef::Object(id) = target else {
-            return false;
-        };
-        let Some(object) = state.objects.get(id) else {
-            return false;
-        };
-        if share == 0
-            || !object.card_types.core_types.contains(&CoreType::Creature)
-            || object.toughness.unwrap_or(0) <= 0
-        {
-            return false;
-        }
+        self.forecast(state, target, share).kills_creature
+    }
 
-        // CR 120.4b + CR 120.4c: establish delivery before forecasting its results.
-        let Some(source) = &self.0 else { return false };
-        if damage_is_not_fixed(state, source, target, share, false) {
-            return false;
+    /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
+    /// each independent result. Replaced or unresolved events earn no credit.
+    pub fn forecast(
+        &self,
+        state: &GameState,
+        target: &TargetRef,
+        share: u32,
+    ) -> DivisionDamageForecast {
+        let mut result = DivisionDamageForecast::default();
+        let Some(source) = &self.0 else { return result };
+        if share == 0 || damage_is_not_fixed(state, source, target, share, false) {
+            return result;
         }
+        match target {
+            TargetRef::Player(player) => {
+                // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
+                if damage_results_in_counters(state, source, target) {
+                    return result;
+                }
+                let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
+                    return result;
+                };
+                if super::life::proposed_damage_life_loss(state, *player, source.source_id, share)
+                    .is_some_and(|loss| !event_has_replacement(state, &loss))
+                {
+                    result.life_loss = share;
+                    // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
+                    // the applicable life total and honor can't-lose effects.
+                    result.lethal_to_player = i64::from(share) >= pool.to_threshold
+                        && !crate::game::sba::player_has_cant_lose(state, *player);
+                }
+            }
+            TargetRef::Object(id) => {
+                let Some(object) = state.objects.get(id) else {
+                    return result;
+                };
+                if object.card_types.core_types.contains(&CoreType::Creature)
+                    && object.toughness.unwrap_or(0) > 0
+                {
+                    result.kills_creature = Self::kills_creature(state, source, object, share);
+                }
+                // CR 120.3c + CR 704.5i: only actual loyalty removal can
+                // reduce a planeswalker to zero.
+                if object
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Planeswalker)
+                    && !counters::counter_removal_blocked(state, *id, &CounterType::Loyalty)
+                    && !event_has_replacement(
+                        state,
+                        &ProposedEvent::RemoveCounter {
+                            object_id: *id,
+                            counter_type: CounterType::Loyalty,
+                            count: share,
+                            loyalty_cost_root: None,
+                            applied: HashSet::new(),
+                        },
+                    )
+                {
+                    let loyalty = object.loyalty.unwrap_or(0);
+                    result.loyalty_loss = share.min(loyalty);
+                    result.kills_planeswalker = loyalty > 0 && share >= loyalty;
+                }
+            }
+        }
+        result
+    }
+
+    fn kills_creature(
+        state: &GameState,
+        source: &DamageContext,
+        object: &crate::game::game_object::GameObject,
+        share: u32,
+    ) -> bool {
         let deathtouch = source.has_deathtouch;
         let destroyed = |marked| {
             crate::game::lethal_damage::is_destroyed_by_lethal_damage(
@@ -6277,36 +6360,37 @@ impl DivisionDamage {
         if deathtouch && destroyed(object.damage_marked) {
             return true;
         }
-        if !damage_results_in_counters(state, source, target) {
+        if !damage_results_in_counters(state, source, &TargetRef::Object(object.id)) {
             return destroyed(object.damage_marked.saturating_add(share));
         }
 
         let actor = source.controller;
         let cause = CounterCause::ResolvingEffect;
-        let count = if damage_counter_placement_can_change(state, Some(actor), *id, share, cause) {
-            use counters::CounterAdditionPreview;
-            match counters::preview_counter_addition(
-                state,
-                actor,
-                ObjectIncarnationRef::from_object(object),
-                CounterType::Minus1Minus1,
-                share,
-                cause,
-            ) {
-                Some(
-                    CounterAdditionPreview::Applied { count }
-                    | CounterAdditionPreview::Transformed { count },
-                ) => count,
-                Some(
-                    CounterAdditionPreview::Prevented
-                    | CounterAdditionPreview::ChoiceRequired { .. }
-                    | CounterAdditionPreview::Unsupported,
-                )
-                | None => return false,
-            }
-        } else {
-            share
-        };
+        let count =
+            if damage_counter_placement_can_change(state, Some(actor), object.id, share, cause) {
+                use counters::CounterAdditionPreview;
+                match counters::preview_counter_addition(
+                    state,
+                    actor,
+                    ObjectIncarnationRef::from_object(object),
+                    CounterType::Minus1Minus1,
+                    share,
+                    cause,
+                ) {
+                    Some(
+                        CounterAdditionPreview::Applied { count }
+                        | CounterAdditionPreview::Transformed { count },
+                    ) => count,
+                    Some(
+                        CounterAdditionPreview::Prevented
+                        | CounterAdditionPreview::ChoiceRequired { .. }
+                        | CounterAdditionPreview::Unsupported,
+                    )
+                    | None => return false,
+                }
+            } else {
+                share
+            };
 
         // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
         // CR 704.5g: existing marked damage can become lethal as either
