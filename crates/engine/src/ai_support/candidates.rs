@@ -3740,82 +3740,38 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )]
         }
-        // CR 601.2d: Distribute — the even split as default, plus a lethal-first
-        // split so a division that actually kills its targets exists in the
-        // candidate set. The even split whiffs whenever the pool spreads below
-        // each body's lethal requirement (5 damage split 2/3 across a 1- and a
-        // 3-toughness creature kills neither, where 2/3 the other way round
-        // kills both). The tactical layer re-prices the emitted candidates.
         WaitingFor::DistributeAmong {
             player,
             total,
             targets,
-            scope: scope @ crate::types::game_state::DistributionScope::ResolutionCandidates { .. },
-            ..
-        } => resolution_division_distributions(
-            state,
-            *total,
-            targets,
-            *player,
-            &DivisionDamage::pending(state, scope),
-        )
-        .into_iter()
-        .map(|distribution| {
-            candidate(
-                GameAction::DistributeAmong { distribution },
-                TacticalClass::Selection,
-                Some(*player),
-            )
-        })
-        .collect(),
-        WaitingFor::DistributeAmong {
-            player,
-            total,
-            targets,
-            scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
+            scope,
             ..
         } => {
-            if targets.is_empty() {
-                // No targets — submit an empty distribution.
-                vec![candidate(
-                    GameAction::DistributeAmong {
-                        distribution: Vec::new(),
-                    },
-                    TacticalClass::Selection,
-                    Some(*player),
-                )]
-            } else {
-                let per_target = (*total as usize / targets.len()).max(1) as u32;
-                let mut dist: Vec<_> = targets.iter().map(|t| (t.clone(), per_target)).collect();
-                let assigned: u32 = dist.iter().map(|(_, a)| *a).sum();
-                if assigned < *total {
-                    if let Some(last) = dist.last_mut() {
-                        last.1 += *total - assigned;
-                    }
+            use crate::types::game_state::DistributionScope;
+            let distributions = match scope {
+                DistributionScope::ResolutionCandidates { .. } => {
+                    resolution_division_distributions(
+                        state,
+                        *total,
+                        targets,
+                        *player,
+                        &DivisionDamage::pending(state, scope),
+                    )
                 }
-                let mut candidates = vec![candidate(
-                    GameAction::DistributeAmong {
-                        distribution: dist.clone(),
-                    },
-                    TacticalClass::Selection,
-                    Some(*player),
-                )];
-                // The decision contract matches `DistributeAmong` by exact
-                // vector equality, so an identical lethal-first split would be
-                // a duplicate contract entry — emit it only when it differs.
-                if let Some(lethal_first) = lethal_first_distribution(state, *total, targets) {
-                    if lethal_first != dist {
-                        candidates.push(candidate(
-                            GameAction::DistributeAmong {
-                                distribution: lethal_first,
-                            },
-                            TacticalClass::Selection,
-                            Some(*player),
-                        ));
-                    }
+                DistributionScope::AnnouncedTargets => {
+                    announced_division_distributions(state, *total, targets)
                 }
-                candidates
-            }
+            };
+            distributions
+                .into_iter()
+                .map(|distribution| {
+                    candidate(
+                        GameAction::DistributeAmong { distribution },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .collect()
         }
         // CR 115.7a: propose every legal alternative. The previous arm proposed
         // ONLY `current_targets`, which `apply_retarget` rejects whenever the
@@ -7441,19 +7397,50 @@ fn survivable_fill_division(
     })
 }
 
-/// CR 601.2d: a lethal-first division of `total` among `targets`, returned in
-/// `targets` order so it compares directly against the even split.
-///
-/// Every target starts at the CR 601.2d minimum of one, then the creature
-/// targets are topped up to lethal (CR 704.5g) in descending mana value while
-/// the remainder allows; whatever is left over goes to the most valuable
-/// creature target, or to the last target when there is no creature among them.
-/// The result therefore always sums to `total` with every share at least one.
-///
-/// `None` when there are no targets, or when `total` is smaller than the
-/// number of targets: that prompt is already degenerate (the engine's even
-/// split is the only shape that gives everyone their minimum), so the even
-/// split stands alone.
+/// CR 601.2d: keep the announced order in each answer, but offer every
+/// recipient the unassigned points after the minimum, even and lethal fills.
+/// This bounds the number of answers by three per target even for large X.
+fn announced_division_distributions(
+    state: &GameState,
+    total: u32,
+    targets: &[TargetRef],
+) -> Vec<Vec<(TargetRef, u32)>> {
+    if targets.is_empty() {
+        return vec![Vec::new()];
+    }
+    let count = targets.len() as u32;
+    let mut recipients: Vec<_> = (0..targets.len()).collect();
+    recipients.sort_by_key(|&index| &targets[index]);
+    let mut seen = HashSet::new();
+    let mut distributions = Vec::new();
+    let mut offer = |shares: &[u32], remainder: u32| {
+        for &index in &recipients {
+            let mut answer = shares.to_vec();
+            answer[index] += remainder;
+            if seen.insert(answer.clone()) {
+                distributions.push(targets.iter().cloned().zip(answer).collect());
+            }
+            if remainder == 0 {
+                break;
+            }
+        }
+    };
+    let even = (total / count).max(1);
+    offer(
+        &vec![even; targets.len()],
+        total.saturating_sub(even * count),
+    );
+    if even > 1 {
+        offer(&vec![1; targets.len()], total - count);
+    }
+    if let Some((shares, remainder)) = lethal_first_distribution(state, total, targets) {
+        offer(&shares, remainder);
+    }
+    distributions
+}
+
+/// CR 601.2d + CR 704.5g: start each target at one, top up creatures
+/// to lethal in descending mana value, then return the unassigned pool.
 ///
 /// Mana value is the ordering proxy for "which body is worth killing first".
 /// `ai_support` lives in the engine and cannot reach `phase-ai`'s creature
@@ -7463,7 +7450,7 @@ fn lethal_first_distribution(
     state: &GameState,
     total: u32,
     targets: &[TargetRef],
-) -> Option<Vec<(TargetRef, u32)>> {
+) -> Option<(Vec<u32>, u32)> {
     let count = u32::try_from(targets.len()).ok()?;
     if targets.is_empty() || total < count {
         return None;
@@ -7488,9 +7475,9 @@ fn lethal_first_distribution(
             _ => 0,
         }
     };
-    // `sort_by_key` is stable, so equal mana values keep `targets` order.
+    // Use target identity to break ties independently of announcement order.
     let mut by_value: Vec<usize> = (0..targets.len()).collect();
-    by_value.sort_by_key(|&index| Reverse(mana_value(&targets[index])));
+    by_value.sort_by_key(|&index| (Reverse(mana_value(&targets[index])), &targets[index]));
 
     for &index in &by_value {
         if remainder == 0 {
@@ -7515,16 +7502,7 @@ fn lethal_first_distribution(
         shares[index] += assigned;
         remainder -= assigned;
     }
-    if remainder > 0 {
-        let index = by_value
-            .iter()
-            .copied()
-            .find(|&index| division_creature_id(state, &targets[index]).is_some())
-            .unwrap_or(targets.len() - 1);
-        shares[index] += remainder;
-    }
-
-    Some(targets.iter().cloned().zip(shares).collect())
+    Some((shares, remainder))
 }
 
 #[cfg(test)]
@@ -8190,6 +8168,36 @@ mod tests {
                 vec![(theirs_tough, 3)],
             ],
         );
+    }
+
+    /// CR 601.2d: every declared target gets a positive share, and
+    /// reversing the announcement changes only the order within each answer.
+    #[test]
+    fn announced_remainders_cover_each_recipient_in_either_order() {
+        let mut state = GameState::new_two_player(42);
+        let first = TargetRef::Object(distribution_creature(&mut state, 0, 3, 2));
+        let second = TargetRef::Object(distribution_creature(&mut state, 1, 3, 2));
+        let mut targets = vec![first, second, TargetRef::Player(PlayerId(1))];
+        let answers = distribution_candidates(&mut state, 8, &targets);
+        for distribution in &answers {
+            assert!(distribution.iter().map(|(target, _)| target).eq(&targets));
+            assert_eq!(distribution.iter().map(|(_, share)| *share).sum::<u32>(), 8);
+            assert!(distribution.iter().all(|(_, share)| *share > 0));
+        }
+        assert_eq!(answers.iter().collect::<HashSet<_>>().len(), answers.len());
+        for recipient in &targets {
+            for share in [4, 6] {
+                assert!(answers
+                    .iter()
+                    .any(|answer| answer.contains(&(recipient.clone(), share))));
+            }
+        }
+        targets.reverse();
+        let mut reversed = distribution_candidates(&mut state, 8, &targets);
+        for answer in &mut reversed {
+            answer.reverse();
+        }
+        assert_eq!(answers, reversed);
     }
 
     /// CR 601.2d + CR 704.5g: 5 damage across a 3-toughness and a 1-toughness

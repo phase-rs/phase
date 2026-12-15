@@ -694,6 +694,33 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     }
 }
 
+/// CR 120.4b + CR 614.6: a gated or replaceable event does not guarantee
+/// delivery of the proposed amount to this recipient.
+pub(crate) fn damage_is_not_fixed(
+    state: &GameState,
+    context: &DamageContext,
+    target: &TargetRef,
+    amount: u32,
+    is_combat: bool,
+) -> bool {
+    if amount == 0 {
+        return false;
+    }
+
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(state, context, target, amount, is_combat)
+    else {
+        return true;
+    };
+
+    !replacement::find_applicable_replacements(
+        state,
+        &proposed,
+        replacement::replacement_registry(),
+    )
+    .is_empty()
+}
+
 pub(crate) fn apply_damage_to_target(
     state: &mut GameState,
     ctx: &DamageContext,
@@ -1369,16 +1396,16 @@ pub fn damage_would_result_in_counters(
     })
 }
 
-/// CR 120.2b: identify the single dealer from a pending node's bound targets.
+/// CR 120.2b + CR 608.2h: capture the bound dealer as resolution would read it.
 pub(super) fn bound_stack_damage_source(
     state: &GameState,
     ability: &ResolvedAbility,
-) -> Option<ObjectId> {
+) -> Option<DamageContextSnapshot> {
     let Effect::DealDamage { damage_source, .. } = &ability.effect else {
         return None;
     };
-    match damage_source {
-        None => Some(ability.source_id),
+    let context = match damage_source {
+        None => Some(damage_context_from_ability(state, ability)),
         Some(DamageSource::Target) => match ability.context.target_damage_source {
             Some(TargetDamageSourceBinding::Illegal) => None,
             Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
@@ -1396,26 +1423,28 @@ pub(super) fn bound_stack_damage_source(
                         && ability.target_occurrence_is_current(index, state)
                 })
                 .map(|(_, id)| id),
-        },
+        }
+        .and_then(|id| DamageContext::from_source(state, id)),
         Some(
             DamageSource::TriggeringSource
             | DamageSource::EventTarget
             | DamageSource::Referent { .. }
             | DamageSource::EachTarget,
         ) => None,
-    }
+    }?;
+    Some(DamageContextSnapshot::from(&context))
 }
 
 /// CR 120.3d: classify pending damage. An unknown dealer supplies no source
 /// keywords, but statics can still change the result for the recipient.
 pub fn stack_damage_would_result_in_counters(
     state: &GameState,
-    source: Option<ObjectId>,
+    source: Option<DamageContextSnapshot>,
     target: &TargetRef,
 ) -> bool {
     source.map_or_else(
         || classify_damage_result(state, target, None, |_| false),
-        |id| damage_would_result_in_counters(state, id, target, None),
+        |snapshot| damage_results_in_counters(state, &snapshot.into(), target),
     )
 }
 
@@ -6229,7 +6258,12 @@ impl DivisionDamage {
             return false;
         }
 
-        let deathtouch = self.0.as_ref().is_some_and(|source| source.has_deathtouch);
+        // CR 120.4b + CR 120.4c: establish delivery before forecasting its results.
+        let Some(source) = &self.0 else { return false };
+        if damage_is_not_fixed(state, source, target, share, false) {
+            return false;
+        }
+        let deathtouch = source.has_deathtouch;
         let destroyed = |marked| {
             crate::game::lethal_damage::is_destroyed_by_lethal_damage(
                 state,
@@ -6243,19 +6277,14 @@ impl DivisionDamage {
         if deathtouch && destroyed(object.damage_marked) {
             return true;
         }
-        let as_counters = self.0.as_ref().map_or_else(
-            || stack_damage_would_result_in_counters(state, None, target),
-            |source| damage_results_in_counters(state, source, target),
-        );
-        if !as_counters {
+        if !damage_results_in_counters(state, source, target) {
             return destroyed(object.damage_marked.saturating_add(share));
         }
 
-        let actor = self.0.as_ref().map(|source| source.controller);
+        let actor = source.controller;
         let cause = CounterCause::ResolvingEffect;
-        let count = if damage_counter_placement_can_change(state, actor, *id, share, cause) {
+        let count = if damage_counter_placement_can_change(state, Some(actor), *id, share, cause) {
             use counters::CounterAdditionPreview;
-            let Some(actor) = actor else { return false };
             match counters::preview_counter_addition(
                 state,
                 actor,

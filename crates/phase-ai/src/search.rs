@@ -5657,9 +5657,8 @@ fn validated_declare_attackers(
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
 /// CR 601.2d + CR 608.2d: pick the offered damage division with the best kill
-/// score, keeping the earlier division on a tie (the root re-sorts candidates by
-/// `cmp_stable` before this runs; unsorted callers such as quiescence keep the
-/// engine's emission order).
+/// score. For announced targets, break ties by assigning more damage to
+/// opposing players. Keep the earlier division on any remaining tie.
 ///
 /// The kill score depends on the division's scope:
 /// - `AnnouncedTargets` (CR 601.2d): each destroyed creature target counts
@@ -5716,7 +5715,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
             }
         }
     };
-    let mut best: Option<(f64, &GameAction)> = None;
+    let mut best: Option<(f64, u32, &GameAction)> = None;
     for action in divisions {
         let GameAction::DistributeAmong { distribution } = action else {
             continue;
@@ -5726,15 +5725,33 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
             .filter(|(target, share)| damage.kills(state, target, *share))
             .map(|(target, _)| kill_score(target))
             .sum();
+        let opponent_share = match scope {
+            DistributionScope::AnnouncedTargets => distribution
+                .iter()
+                .filter_map(|(target, share)| match target {
+                    TargetRef::Player(player)
+                        if engine::game::players::is_opponent(state, *chooser, *player) =>
+                    {
+                        Some(*share)
+                    }
+                    _ => None,
+                })
+                .sum(),
+            DistributionScope::ResolutionCandidates { .. } => 0,
+        };
         let is_better = match best {
-            Some((best_score, _)) => score > best_score + DIVISION_SCORE_EPSILON,
+            Some((best_score, best_share, _)) => {
+                score > best_score + DIVISION_SCORE_EPSILON
+                    || ((score - best_score).abs() <= DIVISION_SCORE_EPSILON
+                        && opponent_share > best_share)
+            }
             None => true,
         };
         if is_better {
-            best = Some((score, action));
+            best = Some((score, opponent_share, action));
         }
     }
-    best.map(|(_, action)| action.clone())
+    best.map(|(_, _, action)| action.clone())
 }
 
 fn prefer_land_drop(
@@ -18361,118 +18378,231 @@ mod tests {
         );
     }
 
+    fn arc_lightning_under_torment() -> (GameScenario, ObjectId) {
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 2);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            P0, "Arc Lightning", false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+        ).with_mana_cost(parse_mtgjson_mana_cost("{2}{R}")).id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        (scenario, spell)
+    }
+
+    fn choose_and_resolve_arc_lightning(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        recipient: ObjectId,
+        targets: Vec<TargetRef>,
+        lethal_to_creature: bool,
+    ) {
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Arc Lightning");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let creature = TargetRef::Object(recipient);
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("announce the creature and player");
+        let state = runner.state();
+        let WaitingFor::DistributeAmong {
+            player: P0,
+            unit: DistributionUnit::Damage,
+            total: 3,
+            scope: scope @ DistributionScope::AnnouncedTargets,
+            targets: announced,
+        } = &state.waiting_for
+        else {
+            panic!("expected Arc Lightning's division")
+        };
+        assert_eq!(*announced, targets);
+        let split = |share| GameAction::DistributeAmong {
+            distribution: targets
+                .iter()
+                .map(|target| {
+                    (
+                        target.clone(),
+                        if *target == creature {
+                            share
+                        } else {
+                            3 - share
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let decision = engine::ai_support::build_decision_context(state);
+        for share in [1, 2] {
+            assert!(
+                decision
+                    .candidates
+                    .iter()
+                    .any(|candidate| candidate.action == split(share)),
+                "both splits must be offered for {targets:?}"
+            );
+        }
+        let chosen = choose_action(
+            state,
+            P0,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+        )
+        .expect("choose a division");
+        assert_eq!(
+            chosen,
+            split(if lethal_to_creature { 2 } else { 1 }),
+            "targets={targets:?}"
+        );
+        let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+        assert!(!damage.kills(state, &creature, 1));
+        assert_eq!(
+            damage.kills(state, &creature, 2),
+            lethal_to_creature,
+            "two-point kill credit"
+        );
+        runner.act(chosen).expect("submit the chosen division");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        if lethal_to_creature {
+            assert_eq!(state.objects[&recipient].zone, Zone::Graveyard);
+            assert_eq!(state.players[1].life, 1);
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert!(state
+                .counter_added_this_turn
+                .iter()
+                .any(|record| record.object_id == recipient
+                    && record.counter_type == CounterType::Minus1Minus1
+                    && record.count == 2));
+        } else {
+            assert_eq!(state.objects[&recipient].zone, Zone::Battlefield);
+            assert_eq!(state.players[1].life, 0);
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::GameOver { winner: Some(P0) }
+            ));
+        }
+    }
+
+    /// CR 120.4b + CR 614.6: the substituted event never deals damage.
+    #[test]
+    fn arc_lightning_chooser_respects_phytohydra_replacement() {
+        let (mut scenario, spell) = arc_lightning_under_torment();
+        let hydra = scenario.add_creature_from_oracle(
+            P1, "Phytohydra", 1, 1,
+            "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+        ).id();
+        scenario.add_enchantment_from_oracle(
+            P1,
+            "Glorious Anthem",
+            "Creatures you control get +1/+1.",
+        );
+        let plate = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Darksteel Plate",
+                "Indestructible\nEquipped creature has indestructible.\nEquip {2}",
+            )
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), plate, hydra);
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let object = &runner.state().objects[&hydra];
+        assert_eq!(object.toughness, Some(2));
+        assert!(object.has_keyword(&Keyword::Indestructible));
+        choose_and_resolve_arc_lightning(
+            &mut runner,
+            spell,
+            hydra,
+            vec![TargetRef::Object(hydra), TargetRef::Player(P1)],
+            false,
+        );
+        assert_eq!(
+            runner.state().objects[&hydra]
+                .counters
+                .get(&CounterType::Plus1Plus1),
+            Some(&1)
+        );
+    }
+
     /// CR 601.2d + CR 120.4c + CR 101.2: the root chooser must not credit
     /// a creature kill for damage whose -1/-1 counters cannot be placed.
     #[test]
     fn arc_lightning_chooser_respects_solemnity_with_torment() {
-        use engine::types::mana::parse_mtgjson_mana_cost;
-
         for solemnity in [true, false] {
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            scenario.with_life(P1, 2);
-            scenario.with_mana_pool(
-                P0,
-                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
-            );
-            let spell = scenario.add_spell_to_hand_from_oracle(
-                P0, "Arc Lightning", false,
-                "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
-            ).with_mana_cost(parse_mtgjson_mana_cost("{2}{R}")).id();
-            let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-            scenario.add_enchantment_from_oracle(
-                P0, "Everlasting Torment",
-                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
-            );
-            if solemnity {
-                scenario.add_enchantment_from_oracle(
-                    P1, "Solemnity",
-                    "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
-                );
-            }
-            let mut runner = scenario.build();
-            engine::game::layers::evaluate_layers(runner.state_mut());
-            runner
-                .act(GameAction::CastSpell {
-                    object_id: spell,
-                    card_id: runner.state().objects[&spell].card_id,
-                    targets: vec![],
-                    payment_mode: Default::default(),
-                })
-                .expect("announce Arc Lightning");
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::TargetSelection { .. }
-            ));
-            let creature = TargetRef::Object(bears);
-            let player = TargetRef::Player(P1);
-            runner
-                .act(GameAction::SelectTargets {
-                    targets: vec![creature.clone(), player.clone()],
-                })
-                .expect("choose Bears first and their controller second");
-            let state = runner.state();
-            let WaitingFor::DistributeAmong {
-                player: P0,
-                unit: DistributionUnit::Damage,
-                total: 3,
-                scope: scope @ DistributionScope::AnnouncedTargets,
-                ..
-            } = &state.waiting_for
-            else {
-                panic!("expected Arc Lightning's division")
-            };
-            let split = |share| GameAction::DistributeAmong {
-                distribution: vec![(creature.clone(), share), (player.clone(), 3 - share)],
-            };
-            let decision = engine::ai_support::build_decision_context(state);
-            for share in [1, 2] {
-                assert!(
-                    decision
-                        .candidates
-                        .iter()
-                        .any(|candidate| candidate.action == split(share)),
-                    "both splits must be offered with Solemnity={solemnity}"
-                );
-            }
-            let chosen = choose_action(
-                state,
-                P0,
-                &AiConfig::default(),
-                &mut SmallRng::seed_from_u64(42),
-            )
-            .expect("choose a division");
-            assert_eq!(
-                chosen,
-                split(if solemnity { 1 } else { 2 }),
-                "Solemnity={solemnity}"
-            );
-            let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
-            assert!(!damage.kills(state, &creature, 1));
-            assert_eq!(
-                damage.kills(state, &creature, 2),
-                !solemnity,
-                "two-point kill credit"
-            );
-            runner.act(chosen).expect("submit the chosen division");
-            assert_eq!(runner.state().stack.len(), 1);
-            runner.resolve_top();
-            let state = runner.state();
-            assert!(state.stack.is_empty());
-            if solemnity {
-                assert_eq!(state.objects[&bears].zone, Zone::Battlefield);
-                assert!(state.objects[&bears].counters.is_empty());
-                assert_eq!(state.players[1].life, 0);
-                assert!(matches!(
-                    state.waiting_for,
-                    WaitingFor::GameOver { winner: Some(P0) }
-                ));
-            } else {
-                assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
-                assert_eq!(state.players[1].life, 1);
-                assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            for player_first in [false, true] {
+                let (mut scenario, spell) = arc_lightning_under_torment();
+                let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+                if solemnity {
+                    scenario.add_enchantment_from_oracle(
+                        P1, "Solemnity",
+                        "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+                    );
+                }
+                let mut runner = scenario.build();
+                engine::game::layers::evaluate_layers(runner.state_mut());
+                let mut targets = vec![TargetRef::Object(bears), TargetRef::Player(P1)];
+                if player_first {
+                    targets.reverse();
+                }
+                choose_and_resolve_arc_lightning(&mut runner, spell, bears, targets, !solemnity);
+                if solemnity {
+                    assert!(runner.state().objects[&bears].counters.is_empty());
+                }
             }
         }
+    }
+
+    fn park_announced_division(state: &mut GameState, total: u32, targets: Vec<TargetRef>) {
+        let source = add_spell_to_hand(state, P0, "Divided damage", 0);
+        let pending = ResolvedAbility::new(
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed {
+                    value: total as i32,
+                },
+                target: TargetFilter::Any,
+                damage_source: None,
+                excess: None,
+            },
+            targets.clone(),
+            source,
+            P0,
+        );
+        state.pending_cast = Some(Box::new(engine::types::game_state::PendingCast::new(
+            source,
+            CardId(source.0),
+            pending,
+            ManaCost::NoCost,
+        )));
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total,
+            targets,
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::AnnouncedTargets,
+        };
     }
 
     /// CR 601.2d + CR 704.5g: `WaitingFor::DistributeAmong` is settled
@@ -18490,13 +18620,7 @@ mod tests {
         let tough = add_creature(&mut state, PlayerId(1), 1, 3);
         let frail = add_creature(&mut state, PlayerId(1), 1, 1);
         let targets = vec![TargetRef::Object(tough), TargetRef::Object(frail)];
-        state.waiting_for = WaitingFor::DistributeAmong {
-            player: P0,
-            total: 5,
-            targets: targets.clone(),
-            unit: DistributionUnit::Damage,
-            scope: engine::types::game_state::DistributionScope::AnnouncedTargets,
-        };
+        park_announced_division(&mut state, 5, targets.clone());
 
         let even = GameAction::DistributeAmong {
             distribution: vec![(targets[0].clone(), 2), (targets[1].clone(), 3)],
@@ -18747,13 +18871,11 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let frail = add_creature(&mut state, P0, 1, 1);
         let tough = add_creature(&mut state, P0, 1, 3);
-        state.waiting_for = WaitingFor::DistributeAmong {
-            player: P0,
-            total: 4,
-            targets: vec![TargetRef::Object(frail), TargetRef::Object(tough)],
-            unit: DistributionUnit::Damage,
-            scope: DistributionScope::AnnouncedTargets,
-        };
+        park_announced_division(
+            &mut state,
+            4,
+            vec![TargetRef::Object(frail), TargetRef::Object(tough)],
+        );
         let one_kill = division(&[(frail, 2), (tough, 2)]);
         let two_kills = division(&[(frail, 1), (tough, 3)]);
         assert_eq!(

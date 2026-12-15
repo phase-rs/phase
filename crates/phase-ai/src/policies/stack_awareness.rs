@@ -24,7 +24,6 @@ use super::context::{collect_resolved_abilities, PolicyContext};
 use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
-use super::self_protection_classify::source_has_effective_deathtouch;
 
 pub struct StackAwarenessPolicy;
 
@@ -530,17 +529,15 @@ pub(crate) fn node_damage(
     object: &GameObject,
 ) -> Option<DamageOutcome> {
     let amount = reach.damage_to(&TargetRef::Object(object.id))?;
-    if protection_prevents_stack_damage(state, reach.damage_source, object) {
+    // CR 608.2h: the object now occupying the same id may have lost its grants.
+    let source = reach.damage_source;
+    if protection_prevents_stack_damage(state, source.map(|dealer| dealer.source_id), object) {
         return Some(DamageOutcome::default());
     }
-    let source = reach.damage_source.and_then(|id| state.objects.get(&id));
     // CR 120.3d: wither and infect damage is dealt to a creature as counters.
-    let as_counters = stack_damage_would_result_in_counters(
-        state,
-        reach.damage_source,
-        &TargetRef::Object(object.id),
-    );
-    let deathtouch = amount > 0 && source_has_effective_deathtouch(state, source);
+    let as_counters =
+        stack_damage_would_result_in_counters(state, source, &TargetRef::Object(object.id));
+    let deathtouch = amount > 0 && source.is_some_and(|dealer| dealer.has_deathtouch);
     if as_counters
         && damage_counter_placement_can_change(
             state,
@@ -1956,11 +1953,125 @@ mod tests {
         }));
     }
 
+    fn darksteel_myr(scenario: &mut GameScenario) -> ObjectId {
+        scenario
+                .add_creature(P1, "Darksteel Myr", 0, 1)
+                .as_artifact_creature()
+                .from_oracle_text_with_keywords(
+                    &["Indestructible"],
+                    r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
+                )
+                .id()
+    }
+
+    fn tainted_strike(scenario: &mut GameScenario) -> ObjectId {
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        scenario
+                .add_spell_to_hand_from_oracle(P0, "Tainted Strike", true,
+                    "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)")
+                .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
+                .id()
+    }
+
+    /// CR 602.2b + CR 608.2h: sacrifice is paid before the pending ability
+    /// deals damage. The dealer's last-known infect changes the result under
+    /// CR 120.3d and can kill an indestructible creature under CR 704.5f.
+    #[test]
+    fn sacrificed_fanatic_uses_last_known_infect() {
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        for infect in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+            );
+            let fanatic = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Mogg Fanatic",
+                    1,
+                    1,
+                    "Sacrifice this creature: It deals 1 damage to any target.",
+                )
+                .id();
+            let myr = darksteel_myr(&mut scenario);
+            let strike = tainted_strike(&mut scenario);
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            if infect {
+                runner.cast(strike).target_object(fanatic).resolve();
+            }
+            assert_eq!(
+                runner.state().objects[&fanatic].has_keyword(&Keyword::Infect),
+                infect
+            );
+            assert!(runner.state().objects[&myr].has_keyword(&Keyword::Indestructible));
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: fanatic,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("announce Mogg Fanatic's ability");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(myr)),
+                })
+                .expect("target Darksteel Myr");
+            let state = runner.state();
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.stack.len(), 1);
+            assert_eq!(state.stack[0].source_id, fanatic);
+            assert_eq!(state.objects[&fanatic].zone, Zone::Graveyard);
+            assert!(!state.objects[&fanatic].has_keyword(&Keyword::Infect));
+            assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
+            let predicted = will_target_die_from_stack(state, myr);
+            assert_eq!(
+                predicted, infect,
+                "pending Fanatic damage with infect={infect}"
+            );
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            let target = &state.objects[&myr];
+            assert_eq!(
+                target.zone,
+                if predicted {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            assert_eq!(
+                state
+                    .counter_added_this_turn
+                    .iter()
+                    .any(|record| record.object_id == myr
+                        && record.counter_type == CounterType::Minus1Minus1
+                        && record.count == 1),
+                infect
+            );
+            if !infect {
+                assert_eq!(target.damage_marked, 1);
+            }
+        }
+    }
+
     #[test]
     fn asmo_self_damage_uses_the_myrs_infect_and_protection() {
         use engine::types::counter::CounterType;
         use engine::types::game_state::{CastPaymentMode, PayCostKind};
-        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::mana::{ManaType, ManaUnit};
         use engine::types::phase::Phase;
 
         for (torment, infect, protected, expected_counters) in [
@@ -1985,14 +2096,7 @@ mod tests {
                     vec![],
                 )],
             );
-            let myr = scenario
-                .add_creature(P1, "Darksteel Myr", 0, 1)
-                .as_artifact_creature()
-                .from_oracle_text_with_keywords(
-                    &["Indestructible"],
-                    r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
-                )
-                .id();
+            let myr = darksteel_myr(&mut scenario);
             let asmo = scenario
                 .add_creature_from_oracle(
                     P0, "Asmoranomardicadaistinaculdacar", 3, 3,
@@ -2005,11 +2109,7 @@ mod tests {
                     .with_subtypes(vec!["Food", "Clue"])
                     .id()
             });
-            let strike = scenario
-                .add_spell_to_hand_from_oracle(P0, "Tainted Strike", true,
-                    "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)")
-                .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
-                .id();
+            let strike = tainted_strike(&mut scenario);
             let tower = scenario
                 .add_land_from_oracle(P1, "Tower of the Magistrate",
                     "{T}: Add {C}.\n{1}, {T}: Target creature gains protection from artifacts until end of turn.")
@@ -2086,8 +2186,8 @@ mod tests {
                         acts_on(step, myr) && matches!(step.node.effect, Effect::DealDamage { .. })
                     })
                     .expect("self-damage reaches the Myr before protection");
-                assert_eq!(hit.damage_source, Some(myr));
-                (hit.node.clone(), hit.damage_shares)
+                assert_eq!(hit.damage_source.map(|source| source.source_id), Some(myr));
+                (hit.node.clone(), hit.damage_source, hit.damage_shares)
             });
             if protected {
                 if matches!(
@@ -2137,11 +2237,12 @@ mod tests {
                     "fresh reach must exclude prevented self-damage"
                 );
                 // Fresh reach filters prevented hits before node_damage can check the dealer.
-                let (node, damage_shares) = unprotected_damage_node.expect("captured damage node");
+                let (node, damage_source, damage_shares) =
+                    unprotected_damage_node.expect("captured damage node");
                 let probe = NodeReach {
                     node: &node,
                     acted_on: vec![TargetRef::Object(myr)],
-                    damage_source: Some(myr),
+                    damage_source,
                     damage_shares,
                 };
                 let target = &state.objects[&myr];
@@ -2151,7 +2252,7 @@ mod tests {
                 0
             } else {
                 let hit = hit.expect("unprevented self-damage reaches the Myr");
-                assert_eq!(hit.damage_source, Some(myr));
+                assert_eq!(hit.damage_source.map(|source| source.source_id), Some(myr));
                 node_damage(state, hit, &state.objects[&myr])
                     .expect("fixed self-damage prediction")
                     .minus_counters

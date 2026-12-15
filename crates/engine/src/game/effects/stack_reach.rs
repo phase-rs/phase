@@ -12,8 +12,9 @@ use crate::game::replacement::{
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
-    AbilityCondition, Effect, EffectOutcomeSignal, EffectScope, FilterProp, ObjectScope,
-    ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter, TargetRef, TypedFilter,
+    AbilityCondition, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter, TargetRef,
+    TypedFilter,
 };
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
 use crate::types::identifiers::ObjectId;
@@ -30,8 +31,8 @@ pub struct NodeReach<'a> {
     pub node: &'a ResolvedAbility,
     /// What the node's resolver acts on (see [`stack_entry_node_reach`]).
     pub acted_on: Vec<TargetRef>,
-    /// The dealer identified by the bound damage instruction, if known.
-    pub damage_source: Option<ObjectId>,
+    /// CR 608.2h: the bound dealer’s live or last-known characteristics.
+    pub damage_source: Option<DamageContextSnapshot>,
     /// Amounts bound by the performed damage instruction.
     pub damage_shares: Vec<(TargetRef, u32)>,
 }

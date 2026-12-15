@@ -3,7 +3,7 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser,
+    apply_damage_after_replacement, combat_object_damage_result_chooser, damage_is_not_fixed,
     damage_results_in_counters, owed_toxic_poison, pre_replacement_damage_gate,
     settle_parked_player_damage_results, tally_map_from_record_entries,
     wither_infect_post_counter_core, DamageContext, DamageGateOutcome, DamagePostLossDrainOutcome,
@@ -861,30 +861,6 @@ fn combatant_has_regeneration_shield(object: &GameObject) -> bool {
         .any(|replacement| replacement.shield_kind == ShieldKind::Regeneration)
 }
 
-fn damage_is_not_fixed(
-    state: &GameState,
-    context: &DamageContext,
-    target: &TargetRef,
-    amount: u32,
-) -> bool {
-    if amount == 0 {
-        return false;
-    }
-
-    let DamageGateOutcome::Proposed(proposed) =
-        pre_replacement_damage_gate(state, context, target, amount, true)
-    else {
-        return true;
-    };
-
-    !replacement::find_applicable_replacements(
-        state,
-        &proposed,
-        replacement::replacement_registry(),
-    )
-    .is_empty()
-}
-
 fn lethal_destruction_is_not_fixed(state: &GameState, object_id: ObjectId) -> bool {
     let proposed = ProposedEvent::Destroy {
         object_id,
@@ -1044,11 +1020,13 @@ pub(crate) fn assess_combat_impact(
         &attacker_context,
         &TargetRef::Object(blocker.object_id),
         damage.attacker_to_blocker,
+        true,
     ) || damage_is_not_fixed(
         state,
         &blocker_context,
         &TargetRef::Object(attacker.object_id),
         damage.blocker_to_attacker,
+        true,
     ) {
         return CombatImpact::Indeterminate;
     }
@@ -2171,7 +2149,7 @@ fn preview_first_step(
             DamageTarget::Player(id) => TargetRef::Player(id),
         };
         let damage_can_change = DamageContext::from_source(state, *source).is_some_and(|context| {
-            damage_is_not_fixed(state, &context, &target, assignment.amount)
+            damage_is_not_fixed(state, &context, &target, assignment.amount, true)
                 || damage_results_in_counters(state, &context, &target)
                 // CR 702.15b: a double striker's own lifelink gain, from damage to a blocker
                 // or the attack target, can change what it assigns in the regular step.
