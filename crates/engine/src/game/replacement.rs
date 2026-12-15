@@ -4221,7 +4221,7 @@ fn damage_done_applier(
                 PreventionShieldRoute::Prevent => {}
             }
 
-            let prevented_amount;
+            let prevented_amount = shield_prevention_amount(amount, dmg);
             let result;
             // CR 510.2 + CR 615.7: A `Prevention::All` shield encountered during a
             // simultaneous combat-damage batch defers its prevented-amount
@@ -4245,7 +4245,6 @@ fn damage_done_applier(
                     // event in the turn — wrong for the whole "all damage"
                     // family. Leave the shield active so subsequent damage
                     // events in the same turn re-fire the prevention.
-                    prevented_amount = dmg;
                     result = ApplyResult::Prevented;
                     // CR 510.2 + CR 615.7: In a combat-damage batch, route the
                     // prevented amount into the per-shield aggregate keyed by
@@ -4270,7 +4269,7 @@ fn damage_done_applier(
                         accumulated_in_batch = true;
                     }
                 }
-                PreventionAmount::AllBut(keep) => {
+                PreventionAmount::AllBut(_) => {
                     // CR 615.1a + CR 615.6: "Prevent all but N damage" is a
                     // continuous prevention shield like `All`, but only the
                     // excess above `keep` is prevented; the first `keep` points
@@ -4278,29 +4277,15 @@ fn damage_done_applier(
                     // duration-bound (not depletion-based per CR 615.7), so the
                     // shield is never consumed here and re-fires for every damage
                     // event within its lifetime.
-                    let remaining_damage = dmg.min(keep);
-                    prevented_amount = dmg.saturating_sub(remaining_damage);
-                    if prevented_amount == 0 {
-                        result = ApplyResult::Modified(ProposedEvent::Damage {
-                            source_id,
-                            target: target.clone(),
-                            amount: dmg,
-                            is_combat,
-                            source_name,
-                            source_incarnation,
-                            applied,
-                        });
-                    } else {
-                        result = ApplyResult::Modified(ProposedEvent::Damage {
-                            source_id,
-                            target: target.clone(),
-                            amount: remaining_damage,
-                            is_combat,
-                            source_name,
-                            source_incarnation,
-                            applied,
-                        });
-                    }
+                    result = ApplyResult::Modified(ProposedEvent::Damage {
+                        source_id,
+                        target: target.clone(),
+                        amount: dmg - prevented_amount,
+                        is_combat,
+                        source_name,
+                        source_incarnation,
+                        applied,
+                    });
                     // CR 510.2 + CR 615.13: like `All`, one application over
                     // simultaneous events is ONE trigger — accumulate the
                     // public amount per (shield, recipient). The rider (if any)
@@ -4317,7 +4302,6 @@ fn damage_done_applier(
                     }
                 }
                 PreventionAmount::Next(n) => {
-                    prevented_amount = dmg.min(n);
                     accumulated_in_batch = debit_next_prevention(
                         state,
                         applied_key,
@@ -7342,6 +7326,24 @@ fn intercepts_redirect(state: &GameState, event: &ProposedEvent, rid: Replacemen
         && stored_replacement_definition(state, rid).is_some_and(is_finite_redirect)
 }
 
+/// CR 615.7: a finite shield limits prevention for any damage it covers.
+fn finite_next(amount: PreventionAmount) -> Option<u32> {
+    match amount {
+        PreventionAmount::Next(n) => Some(n),
+        PreventionAmount::All | PreventionAmount::AllBut(_) => None,
+    }
+}
+
+/// CR 615.6 + CR 615.7 + CR 615.10: both the prompt and application
+/// measure prevention against the current damage to this recipient.
+fn shield_prevention_amount(amount: PreventionAmount, incoming: u32) -> u32 {
+    if let PreventionAmount::AllBut(keep) = amount {
+        incoming.saturating_sub(keep)
+    } else {
+        finite_next(amount).map_or(incoming, |n| incoming.min(n))
+    }
+}
+
 /// CR 510.2 + CR 615.7 + CR 615.12: only positive, preventable combat
 /// damage can spend a share. Optional branches, templates and per-dealer
 /// follow-ups retain their ordinary per-event application.
@@ -7361,12 +7363,10 @@ fn combat_prevention_capacity(
         return None;
     }
     let def = stored_replacement_definition(state, rid)?;
-    let ShieldKind::Prevention {
-        amount: PreventionAmount::Next(n),
-    } = def.shield_kind
-    else {
+    let ShieldKind::Prevention { amount } = def.shield_kind else {
         return None;
     };
+    let n = finite_next(amount)?;
     (n > 0
         && !def.is_consumed
         && matches!(def.mode, ReplacementMode::Mandatory)
@@ -7935,11 +7935,32 @@ pub(crate) fn choose_damage_operation(
 
 impl DamageOffer<'_> {
     fn rows(&self, state: &GameState, offers: &[Self]) -> Vec<DamageRow> {
-        // CR 615.7: advertise the exact step the selected operation takes.
+        // CR 615.7: contested prevention spends just one point per choice.
         let capacity = self
-            .capacity()
-            .or_else(|| self.contested_prevention(offers).map(|_| 1))
-            .or(self.prevention_capacity);
+            .contested_prevention(offers)
+            .map(|_| 1)
+            .or_else(|| self.capacity());
+        let maximum = |incoming: u32| {
+            if let Some(n) = capacity {
+                return incoming.min(n);
+            }
+            let Some(def) = self.operation.definition.as_deref() else {
+                return incoming;
+            };
+            // CR 615.1a + CR 615.10: follow damage_done_applier's precedence.
+            match &def.damage_modification {
+                Some(DamageModification::PreventionMinus { value }) => {
+                    resolve_prevention_formula(state, self.operation.rid, value, incoming)
+                        .unwrap_or(0)
+                        .min(incoming)
+                }
+                Some(_) => incoming,
+                None => match def.shield_kind {
+                    ShieldKind::Prevention { amount } => shield_prevention_amount(amount, incoming),
+                    _ => incoming,
+                },
+            }
+        };
         self.members
             .iter()
             .map(|member| {
@@ -7959,7 +7980,7 @@ impl DamageOffer<'_> {
                         })
                         .collect(),
                     incoming: leg.amount,
-                    max: capacity.map_or(leg.amount, |n| n.min(leg.amount)),
+                    max: maximum(leg.amount),
                 }
             })
             .collect()

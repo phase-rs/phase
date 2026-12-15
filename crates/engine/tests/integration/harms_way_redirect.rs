@@ -4270,15 +4270,15 @@ mod finite_allocation {
         assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
     }
 
-    fn competing(passages: usize) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+    fn competing(prevention: &str, count: usize) -> (GameRunner, ObjectId, [ObjectId; 2]) {
         let mut s = board(2);
         let ids = angels(&mut s);
         let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
         let [way] = shields(&mut s);
         let spells: Vec<_> = ids
             .iter()
-            .take(passages)
-            .map(|id| (card(&mut s, P1, "Shielded Passage", Zone::Hand), *id))
+            .take(count)
+            .map(|id| (card(&mut s, P1, prevention, Zone::Hand), *id))
             .collect();
         let mut r = s.build();
         for (spell, id) in spells {
@@ -4290,11 +4290,104 @@ mod finite_allocation {
         (r, lightning, ids)
     }
 
+    // CR 615.10 + CR 616.1f. Prevent on each Dinosaur before redirecting.
+    // Two single points force the split. Two pairs still require a choice.
+    #[test]
+    fn static_prevention_max_matches_each_application_after_reload() {
+        for (host, max, marked, redirected) in [
+            ("Temple Altisaur", 3, 0, 2),
+            ("Gisela, Blade of Goldnight", 2, 1, 4),
+        ] {
+            let mut s = board(2);
+            card(&mut s, P1, host, Zone::Battlefield);
+            let ids = [(); 2].map(|_| card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield));
+            let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+            let [way] = shields(&mut s);
+            let mut r = s.build();
+            r.cast(lightning).target_object(ids[0]).commit();
+            protect(&mut r, way, Player(P0), lightning);
+            paused(&mut r, lightning, &ids, &[2]);
+
+            let mut events = Vec::new();
+            for id in ids {
+                let index = operation(r.state(), |op| {
+                    if op.destination.is_some() {
+                        return false;
+                    }
+                    let [row] = op.rows.as_slice() else {
+                        panic!("one row per Dinosaur")
+                    };
+                    assert_eq!(row.source, Some(lightning));
+                    assert_eq!((row.incoming, row.max), (4, max), "{host}");
+                    row.recipient == Object(id)
+                });
+                events.extend(order(&mut r, index));
+            }
+            if marked > 0 {
+                events.extend(allocate(&mut r, Player(P0), |_| 1));
+            }
+            let [a, b] = ids;
+            settled(
+                &r,
+                &events,
+                lightning,
+                &[
+                    (Object(a), marked),
+                    (Object(b), marked),
+                    (Player(P0), redirected),
+                ],
+            );
+            for id in ids {
+                assert_eq!(damage_marked(&r, id), marked);
+                assert!(events.iter().any(|e| matches!(e, GameEvent::DamagePrevented { target: Object(victim), amount, .. } if *victim == id && *amount == max)));
+            }
+        }
+    }
+
+    // CR 615.7 + CR 616.1f. The finite shield leaves one point on A
+    // eligible for redirection. Unlimited prevention leaves none.
+    #[test]
+    fn noncombat_prevention_limit_survives_reload() {
+        for (spell, max, damage_b) in [("Test of Faith", 3, 3), ("Shielded Passage", 4, 2)] {
+            let (mut r, lightning, [a, b]) = competing(spell, 1);
+            let prevention = |state: &GameState| {
+                operation(state, |op| {
+                    if op.destination.is_some() {
+                        return false;
+                    }
+                    let [row] = op.rows.as_slice() else {
+                        panic!("one prevention row for {spell}");
+                    };
+                    assert_eq!(row.source, Some(lightning));
+                    assert_eq!(row.recipient, Object(a));
+                    assert_eq!((row.incoming, row.max), (4, max), "{spell}");
+                    true
+                })
+            };
+            let index = prevention(r.state());
+            r = reload_redirect(&r);
+            assert_eq!(prevention(r.state()), index);
+            let mut events = order(&mut r, index);
+            if max == 3 {
+                events.extend(allocate(&mut r, Player(P0), |_| 1));
+                assert_eq!(counters(&r, a), 3);
+            }
+            settled(
+                &r,
+                &events,
+                lightning,
+                &[(Object(b), damage_b), (Player(P0), 2)],
+            );
+            assert_eq!(damage_marked(&r, a), 0);
+            assert_eq!(r.life(P0), 18);
+        }
+    }
+
     // CR 616.1e + CR 616.1f. Preventing A first forces both points off B.
     // Redirecting first allows a split before preventing A's remainder.
     #[test]
     fn prevention_and_redirect_are_distinct_next_operations() {
-        let (r, lightning, [a, b]) = competing(1);
+        let (r, lightning, [a, b]) = competing("Shielded Passage", 1);
         for prevent_first in [true, false] {
             let mut live = reload_redirect(&r);
             let (events, prevented, damage) = if prevent_first {
@@ -4321,7 +4414,7 @@ mod finite_allocation {
     // text. Choose the second creature's protection first, then the cap on A.
     #[test]
     fn second_passage_first_preserves_the_remaining_local_choice() {
-        let (mut r, lightning, [a, b]) = competing(2);
+        let (mut r, lightning, [a, b]) = competing("Shielded Passage", 2);
         let index = local(r.state(), b);
         assert_ne!(index, local(r.state(), a));
         order(&mut r, index);
@@ -4632,7 +4725,7 @@ mod finite_allocation {
             .into_game_state()
             .is_err());
 
-        let (r, _, [a, b]) = competing(2);
+        let (r, _, [a, b]) = competing("Shielded Passage", 2);
         let first = local(r.state(), a);
         let second = local(r.state(), b);
         let mut state = r.state().clone();
@@ -4662,7 +4755,7 @@ mod finite_allocation {
     // Only the outstanding leg remains eligible when that save resumes.
     #[test]
     fn legacy_local_order_without_occurrence_fields_resumes_once() {
-        let (mut r, lightning, [a, b]) = competing(2);
+        let (mut r, lightning, [a, b]) = competing("Shielded Passage", 2);
         let index = local(r.state(), b);
         order(&mut r, index);
         assert!(r.state().pending_replacement.is_some());
