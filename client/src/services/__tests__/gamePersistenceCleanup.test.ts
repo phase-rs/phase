@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { buildGameState } from "../../test/factories/gameStateFactory";
 import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
-import { clearGameStrict, loadGameStrict, saveActiveGame } from "../gamePersistence";
+import { clearGameStrict, loadGameStrict, loadCheckpoints, markConceded, needsDiscard, saveActiveGame, saveOwnedLocalGame } from "../gamePersistence";
 import { getGameStore } from "../gamePersistenceStore";
 
 function keys(id: string) {
@@ -65,4 +65,35 @@ it("queues a concurrent resume behind the complete discard", async () => {
     pending: [{ name: GAME_KEY_PREFIX + id, mode: "shared" }],
   });
   expect(await reading).toBeNull();
+});
+
+it("refuses a primary read followed by history from a conceded game", async () => {
+  const id = "retired-during-resume";
+  await seed(id);
+  const saved = await loadGameStrict(id);
+  expect(saved).toMatchObject({ turn_number: 3 });
+  await markConceded(id);
+  await clearGameStrict(id);
+  expect(await loadCheckpoints(id).then(() => "installed", () => "stopped")).toBe("stopped");
+});
+
+it("keeps the discard pending if retirement storage fails and rejects a stale writer after retry", async () => {
+  const id = "retirement-failure";
+  const existing = await seed(id);
+  const put = IDBObjectStore.prototype.put;
+  const interrupted = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(function (this: IDBObjectStore, value, key) {
+    const request = put.call(this, value, key);
+    request.onsuccess = () => this.transaction.abort();
+    return request;
+  });
+  await markConceded(id);
+  const failed = await clearGameStrict(id).then(() => false, () => true);
+  expect(failed).toBe(true);
+  expect(needsDiscard(id)).toBe(true);
+  expect(await getMany(keys(id), getGameStore())).toEqual(existing);
+  interrupted.mockRestore();
+  await clearGameStrict(id);
+  expect(needsDiscard(id)).toBe(false);
+  expect(await saveOwnedLocalGame(id, buildGameState(), () => true)).toBe(false);
+  expect(await getMany(keys(id), getGameStore())).toEqual([undefined, undefined, undefined]);
 });
