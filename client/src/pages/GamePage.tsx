@@ -218,7 +218,7 @@ import { withChallengeDeck } from "../data/challengeDeckRegistry.ts";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
-import { exitAfterConcede } from "../hooks/useConcedeHandler.ts";
+import { useExitAfterConcede } from "../hooks/useConcedeHandler.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
@@ -3751,6 +3751,7 @@ export function GameOverScreen({
   const isDraftPodMatch = mode === "draft-match";
   const gameId = useGameStore((s) => s.gameId);
 
+  const exitAfterConcede = useExitAfterConcede(gameId);
   const [resultRecorded, setResultRecorded] = useState(false);
   const [runOver, setRunOver] = useState(false);
 
@@ -3976,7 +3977,7 @@ export function GameOverScreen({
             ) : (
               <>
                 <button
-                  onClick={() => exitAfterConcede(gameId, () => navigate("/"))}
+                  onClick={() => exitAfterConcede(() => navigate("/"))}
                   className={gameButtonClass({
                     tone: isVictory ? "amber" : "slate",
                     size: "lg",
@@ -3986,7 +3987,7 @@ export function GameOverScreen({
                   {t("gamePage.actions.returnToMenu")}
                 </button>
                 <button
-                  onClick={() => exitAfterConcede(gameId, handleRematch)}
+                  onClick={() => exitAfterConcede(handleRematch)}
                   className={gameButtonClass({
                     tone: isVictory ? "emerald" : "neutral",
                     size: "lg",

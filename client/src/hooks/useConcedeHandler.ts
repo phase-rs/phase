@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 
 import { clearPromptOverlayState } from "../game/sessionCleanup";
@@ -103,13 +103,29 @@ function discardFailed(gameId: string, error: unknown): void {
   });
 }
 
-/** Result and board-review exits must finish a failed discard without conceding twice. */
-export function exitAfterConcede(gameId: string | null, exit: () => void): void {
-  if (gameId && leaving.has(gameId)) return;
-  if (!gameId || !needsDiscard(gameId)) return exit();
-  leaving.add(gameId);
-  void clearGameStrict(gameId).then(exit, (error) => discardFailed(gameId, error))
-    .finally(() => leaving.delete(gameId));
+/** A pending discard may finish after another game has taken over the route. */
+function useExitOwner(gameId: string | null) {
+  const owner = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const current = new AbortController();
+    owner.current = current;
+    return () => current.abort();
+  }, [gameId]);
+  return owner;
+}
+
+/** Result and board-review exits finish a failed discard without conceding twice. */
+export function useExitAfterConcede(gameId: string | null) {
+  const owner = useExitOwner(gameId);
+  return (exit: () => void) => {
+    if (gameId && leaving.has(gameId)) return;
+    if (!gameId || !needsDiscard(gameId)) return exit();
+    const current = owner.current;
+    leaving.add(gameId);
+    void clearGameStrict(gameId).then(() => {
+      if (current && !current.signal.aborted) exit();
+    }, (error) => discardFailed(gameId, error)).finally(() => leaving.delete(gameId));
+  };
 }
 
 export function useConcedeHandler({
@@ -120,6 +136,7 @@ export function useConcedeHandler({
   onConcede: _onConcede,
 }: ConcedeHandlerOptions): () => void {
   const navigate = useNavigate();
+  const owner = useExitOwner(gameId);
 
   return useCallback(() => {
     if (isDraft) {
@@ -151,6 +168,7 @@ export function useConcedeHandler({
     // await, the WasmAdapter singleton retains the conceded game and the
     // user can resume it by navigating back.
     if (leaving.has(gameId)) return;
+    const current = owner.current;
     leaving.add(gameId);
     void useGameStore
       .getState()
@@ -168,8 +186,8 @@ export function useConcedeHandler({
           discardFailed(gameId, error);
           return;
         }
-        navigate("/");
+        if (current && !current.signal.aborted) navigate("/");
       })
       .finally(() => leaving.delete(gameId));
-  }, [gameId, isDraft, isDraftPodMatch, navigate]);
+  }, [gameId, isDraft, isDraftPodMatch, navigate, owner]);
 }
