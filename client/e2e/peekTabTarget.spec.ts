@@ -634,6 +634,14 @@ for (const { width, height, rootFont, log } of [
       await expect(restore, "the dialog is still moved aside").toHaveCount(1);
       await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
       await expect(restore).toBeVisible();
+      if (log) {
+        const close = page.getByRole("button", { name: "Close game log", exact: true });
+        await expect(page.locator('[role="dialog"]').first()).not.toBeInViewport({ timeout: 3000 });
+        const r = (await close.boundingBox())!;
+        await page.touchscreen.tap(r.x + r.width - 3, r.y + r.height / 2);
+        await expect(close).toHaveCount(0);
+        await expect(restore).toBeVisible();
+      }
       await restore.tap();
       await expect(restore).toHaveCount(0);
     });
