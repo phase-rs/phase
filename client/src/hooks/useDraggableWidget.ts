@@ -69,7 +69,7 @@ function placementArea(el: HTMLElement) {
   return el.closest(PLACEMENT_AREA);
 }
 
-function placementBounds(el: HTMLElement): WidgetOffsetBounds {
+function placementBounds(el: HTMLElement, savedY?: number): WidgetOffsetBounds {
   const area = placementArea(el)?.getBoundingClientRect();
   const widget = el.getBoundingClientRect();
   // Undo is absolutely positioned beyond the HUD's own border. Include
@@ -88,11 +88,25 @@ function placementBounds(el: HTMLElement): WidgetOffsetBounds {
   const zoom = el.currentCSSZoom || 1;
   const left = (matrix?.e ?? 0) + ((area?.left ?? 0) - box.left) / zoom;
   const top = (matrix?.f ?? 0) + ((area?.top ?? 0) - box.top) / zoom;
-  return {
-    left, top,
-    right: left + Math.max(0, (area?.width ?? window.innerWidth) - box.width) / zoom,
-    bottom: top + Math.max(0, (area?.height ?? window.innerHeight) - box.height) / zoom,
-  };
+  const right = left + Math.max(0, (area?.width ?? window.innerWidth) - box.width) / zoom;
+  const bottom = top + Math.max(0, (area?.height ?? window.innerHeight) - box.height) / zoom;
+  const bounds = { left, right, top, bottom };
+  // The desktop bar is outside the battlefield, so allocating a stack
+  // column alone cannot move it clear. Fit only its displayed position,
+  // leaving both pointer travel and the saved offset independent of the stack.
+  if (savedY !== undefined && el.closest("[data-player-bar-slot]")) {
+    const dock = el.closest("[data-board-grid]")?.querySelector<HTMLElement>("[data-reserved-stack-side]");
+    const panel = dock?.querySelector('[data-flex-zone="stackPanel"]')?.getBoundingClientRect();
+    const y = box.top + (Math.max(top, Math.min(bottom, savedY)) - (matrix?.f ?? 0)) * zoom;
+    if (dock && panel?.width && panel.height && y < panel.bottom && y + box.height > panel.top) {
+      if (dock.dataset.reservedStackSide === "right") {
+        bounds.right = Math.max(left, Math.min(right, (matrix?.e ?? 0) + (panel.left - box.right) / zoom));
+      } else {
+        bounds.left = Math.min(right, Math.max(left, (matrix?.e ?? 0) + (panel.right - box.left) / zoom));
+      }
+    }
+  }
+  return bounds;
 }
 
 function useTargetOffset(target: DraggableTarget): WidgetOffset | undefined {
@@ -175,7 +189,7 @@ export function useDraggableWidget(
       return;
     }
     const customized = offset?.dx || offset?.dy || offset?.manualHome;
-    boundsRef.current = offsetBounds ?? (el && (held || customized) ? placementBounds(el) : undefined);
+    boundsRef.current = offsetBounds ?? (el && (held || customized) ? placementBounds(el, held ? undefined : offset?.dy) : undefined);
     if (held) fit(x.get(), y.get());
     else fit(offset?.dx ?? 0, offset?.dy ?? 0);
   }, [offsetBounds, offset, fit, measureAnchor, x, y]);

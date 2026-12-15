@@ -2073,6 +2073,7 @@ function GamePageContent({
 
         <div
           data-stack-dock=""
+          data-reserved-stack-side={layout.reservedStackSide}
           className="pointer-events-none absolute z-[35] min-h-0 min-w-0"
           style={layout.floatingStack ? { inset: 0 } : { left: stack.x, top: stack.y, width: stack.width, height: stack.height }}
         >

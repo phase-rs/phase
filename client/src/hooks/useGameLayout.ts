@@ -206,5 +206,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     return () => window.clearTimeout(timer);
   }, [plan.fanReach, heldReach, held, hand.count, sizes.width, sizes.height]);
   useLayoutEffect(() => setPreviousSideDock(plan.sideDock), [plan.sideDock]);
-  return { root, battlefield, plan, setHand, setStackWidth, floatingStack };
+  const reservedStackSide = !floatingStack && !mobile && !compact && !split && stackWidth > 0
+    && !stackOffset?.dx && !stackOffset?.dy && plan.stack.y === 0 ? stackSide : undefined;
+  return { root, battlefield, plan, setHand, setStackWidth, floatingStack, reservedStackSide };
 }

@@ -2146,13 +2146,18 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
     await hud.hover({ trial: true });
     await panel.getByRole("button", { name: "Collapse stack panel", exact: true }).click({ trial: true });
   };
-  const dx = floating.x + 60 - (home.x + home.width);
+  // Drag past the floating inset into the space the dock will occupy.
+  const dx = floating.x + 180 - (home.x + home.width);
   const dy = floating.y + floating.height / 2 - (home.y + home.height / 2);
   await drag(dx, dy);
   await expect.poll(boardWidth).toBeLessThan(1920);
   expect((await hud.boundingBox())!.x + home.width).toBeGreaterThan(floating.x + 50);
   await checkClear();
-  await drag(-dx, -dy);
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud);
+  expect(saved.dx).toBeCloseTo(dx, 0);
+  const fitted = (await hud.boundingBox())!;
+  await drag(home.x - fitted.x, home.y - fitted.y);
   await expect.poll(boardWidth).toBe(1920);
   await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
   await checkClear();
