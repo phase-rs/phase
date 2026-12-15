@@ -5,7 +5,7 @@ import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { clearGameStrict, needsDiscard, markConceded } from "../services/gamePersistence";
 import { useAppNotificationStore } from "../stores/appToastStore";
 import i18n from "../i18n";
-import { clearGame, useGameStore } from "../stores/gameStore";
+import { clearGame, isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { useDraftStore } from "../stores/draftStore";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
 import { supportsMatchConcede } from "../adapter/types";
@@ -184,7 +184,7 @@ export function useConcedeHandler({
           if (useGameStore.getState().waitingFor?.type !== "GameOver") clearPromptOverlayState();
           releaseCommanderPodState();
         }
-        if (mode === "ai" || mode === "local") {
+        if (mode != null && !isAuthorityRemote(mode)) {
           // A reload can cancel a queued lock request without running its catch.
           markConceded(gameId);
           try {
