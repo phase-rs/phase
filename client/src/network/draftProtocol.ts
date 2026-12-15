@@ -1922,8 +1922,11 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
     draft_effects: normalizeArrayField(view, "draft_effects"),
     seats,
     // Bounded, validated, and listed AFTER the spread so the checked value is
-    // the one that survives; an absent field stays absent.
-    ...(view.addable_cards !== undefined ? { addable_cards: normalizeAddableCards(view.addable_cards) } : {}),
+    // the one that survives. `addable_cards` is REQUIRED: every engine view
+    // publishes it (an empty list when nothing is addable), and the deck
+    // builder reads it as it renders, so a frame without it is malformed and
+    // never installed. Absent grants stay absent; the builder reads them `?? []`.
+    addable_cards: normalizeAddableCards(view.addable_cards),
     ...(view.grantable_commander_fillers !== undefined
       ? { grantable_commander_fillers: normalizeGrantableCommanderFillers(view.grantable_commander_fillers) }
       : {}),

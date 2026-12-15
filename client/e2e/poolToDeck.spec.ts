@@ -483,7 +483,7 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
 
   test.describe(`${mode} touch builder`, () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-    test("moves the nonbasic land and steps basic copies without changing the Deck tab count", async ({ page }) => {
+    test("moves the nonbasic land and counts each basic copy in the Deck tab", async ({ page }) => {
       await startBuilder(page, mode, "touch");
       const poolTab = page.locator('[data-pool-tab="sideboard"]');
       const deckTab = page.locator('[data-pool-tab="deck"]');
@@ -517,10 +517,12 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
       await expect(dock).toContainText("40 / 40 cards");
       await expect(dock).toContainText("1 spell + 39 lands");
       await expect(dock).toContainText("ready to submit");
-      await expect(deckTab).toHaveText("Deck (2)");
+      // Review F6: the Deck tab counts the whole zone, basics included.
+      await expect(deckTab).toHaveText("Deck (40)");
       await expect(submit).toBeEnabled();
       await forest.getByRole("button", { name: "Remove Forest" }).tap();
       await expect(forest).toContainText("37");
+      await expect(deckTab).toHaveText("Deck (39)");
       await expect(dock).toContainText("1 spell + 38 lands");
       await expect(submit).toBeDisabled();
       await forest.getByRole("button", { name: "Add Forest" }).tap();

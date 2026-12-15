@@ -1317,28 +1317,53 @@ describe("LimitedDeckBuilder deck export", () => {
     expect(await openExportText()).toHaveValue("[Main]\n1 Wind Drake\n");
   });
 
-  it("exports sideboard-zone pool cards and virtual basics as the sideboard", async () => {
+  // Review F3, CR 100.4b: before a match the exported sideboard is the
+  // registration's -- the unused drafted copies -- so additions staged in the
+  // Pool (an Island, an Academy Ruins) stay in the workspace but not the export.
+  const stagedAdditions: DraftWorkspaceState = {
+    schemaVersion: 1,
+    placements: {
+      "card-1": { zone: "deck", row: 0, column: 0, order: 0 },
+      "card-2": { zone: "sideboard", row: 0, column: 0, order: 0 },
+      "island-1": { zone: "sideboard", row: 0, column: 0, order: 1 },
+      "ruins-1": { zone: "sideboard", row: 0, column: 0, order: 2 },
+    },
+    virtualBasics: [
+      { instanceId: "island-1", name: "Island" },
+      { instanceId: "ruins-1", name: "Academy Ruins" },
+    ],
+  };
+
+  it("exports the unused drafted copies as the sideboard, never a staged addition", async () => {
     render(
       <LimitedDeckBuilder
-        local={editableLocal(
-          { ...TEST_VIEW, pool: [WIND_DRAKE, SECOND_WIND_DRAKE] },
-          {
-            schemaVersion: 1,
-            placements: {
-              "card-1": { zone: "deck", row: 0, column: 0, order: 0 },
-              "card-2": { zone: "sideboard", row: 0, column: 0, order: 0 },
-              "island-1": { zone: "sideboard", row: 0, column: 0, order: 1 },
-            },
-            virtualBasics: [{ instanceId: "island-1", name: "Island" }],
-          },
-        )}
+        local={editableLocal({ ...TEST_VIEW, pool: [WIND_DRAKE, SECOND_WIND_DRAKE] }, stagedAdditions)}
         responsiveLayout="desktop"
         showSuggestions={false}
       />,
     );
 
     expect(await openExportText()).toHaveValue(
-      "[Main]\n1 Wind Drake\n[Sideboard]\n1 Wind Drake\n1 Island\n",
+      "[Main]\n1 Wind Drake\n[Sideboard]\n1 Wind Drake\n",
+    );
+  });
+
+  // In a Bo3 match's sideboarding every added copy was registered, so a
+  // registered addition sided out between games stays in the sideboard.
+  it("exports a registered addition sided out between games in the sideboard", async () => {
+    render(
+      <LimitedDeckBuilder
+        local={{
+          ...editableLocal({ ...TEST_VIEW, pool: [WIND_DRAKE, SECOND_WIND_DRAKE] }, stagedAdditions),
+          capabilities: { kind: "fixed-pool" },
+        }}
+        responsiveLayout="desktop"
+        showSuggestions={false}
+      />,
+    );
+
+    expect(await openExportText()).toHaveValue(
+      "[Main]\n1 Wind Drake\n[Sideboard]\n1 Wind Drake\n1 Island\n1 Academy Ruins\n",
     );
   });
 
@@ -4273,10 +4298,18 @@ describe("Pool-first phone deckbuilding", () => {
     fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
     expect(add).toHaveBeenCalledExactlyOnceWith("Wastes");
     await settleWorkspaceAnalysis();
-    fireEvent.click(screen.getByRole("tab", { name: "Deck (0)" }));
+    // Review F6: the Deck tab counts its basics, and a basic-only Deck is not
+    // empty: its land rows show the Wastes.
+    fireEvent.click(screen.getByRole("tab", { name: "Deck (1)" }));
     expect(screen.getByText("Basic lands (1)")).toBeVisible();
     expect(screen.getByText("Wastes")).toBeVisible();
-    expect(screen.getByRole("tab", { name: "Deck (0)" })).toBeVisible();
+    expect(screen.queryByText("No cards in this view")).toBeNull();
+    // Removing the basic moves the count back and empties the Deck.
+    fireEvent.click(within(document.querySelector<HTMLElement>('[data-land-row="Wastes"]')!)
+      .getByRole("button", { name: "Remove Wastes" }));
+    await settleWorkspaceAnalysis();
+    expect(screen.getByRole("tab", { name: "Deck (0)" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("No cards in this view")).toBeVisible();
   });
 
   it("shows the compact curve above the sticky Deck status on Pool and Deck", async () => {
@@ -4365,7 +4398,8 @@ describe("Pool-first phone deckbuilding", () => {
     initial = addVirtualBasic(initial, view.pool, { name: "Island", instanceId: "virtual-island" });
     const { container } = render(<PhoneBuilder view={view} initial={initial} />);
     await settleWorkspaceAnalysis();
-    fireEvent.click(screen.getByRole("tab", { name: "Deck (1)" }));
+    // Every Deck card counts: three drafted and two added.
+    fireEvent.click(screen.getByRole("tab", { name: "Deck (5)" }));
     const dock = container.querySelector("[data-mobile-builder-submit-dock]")!;
     const landRow = (name: string) => within(container.querySelector<HTMLElement>(`[data-land-row="${name}"]`)!);
     expect(landRow("Wastes").getByRole("button", { name: "Add Wastes" })).toBeDisabled();
@@ -4381,7 +4415,7 @@ describe("Pool-first phone deckbuilding", () => {
     fireEvent.click(increment);
     await settleWorkspaceAnalysis();
     expect(dock).toHaveTextContent("ready to submit");
-    expect(screen.getByRole("tab", { name: "Deck (1)" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "Deck (7)" })).toBeVisible();
 
     const removeSnow = landRow(snow.name).getByRole("button", { name: `Remove ${snow.name}` });
     fireEvent.click(removeSnow);
@@ -4571,8 +4605,9 @@ describe("review round: Deck analysis from the engine", () => {
         { instance_id: "ruins", name: "Academy Ruins", zone: "deck" },
         { instance_id: "corpse", name: "Walking Corpse", zone: "deck" },
       ],
-      virtual_pool: [{ instance_id: "corpse-pool", name: "Walking Corpse", zone: "pool" }],
     });
+    // The analysis reads the Deck alone: the Pool copy is not in the request.
+    expect(analysisRequests.at(-1)).not.toHaveProperty("virtual_pool");
     expect(container.querySelector("[data-deck-status]")).toHaveTextContent("2 spells + 1 land");
     expect(screen.getByRole("meter", { name: "Mana value 2" })).toHaveAttribute("aria-valuenow", "1");
     expect(screen.getByRole("meter", { name: "Mana value 3" })).toHaveAttribute("aria-valuenow", "1");
@@ -4654,6 +4689,43 @@ describe("review round: Deck analysis from the engine", () => {
     expect(cells("Land")).toEqual(["1", "100%"]);
     expect(cells("Basic Land")).toEqual(["1", "100%"]);
     expect(cells("Total")).toEqual(["1", "100%"]);
+  });
+
+  // Review F4: Clear empties the Deck. An addition the player staged in the
+  // Pool is theirs to keep, and once only it remains there is nothing to clear.
+  it("clears Deck additions, keeps an addition staged in the Pool, then has nothing to clear", async () => {
+    const view = { ...TEST_VIEW, pool: [], addable_cards: ["Academy Ruins"] };
+    const initial: DraftWorkspaceState = {
+      ...createDraftWorkspaceState(),
+      placements: { "ruins-deck": deckAt(0), "ruins-pool": poolAt(0) },
+      virtualBasics: [
+        { instanceId: "ruins-deck", name: "Academy Ruins" },
+        { instanceId: "ruins-pool", name: "Academy Ruins" },
+      ],
+    };
+    const transaction = vi.fn((_next: DraftWorkspaceState) => true);
+    render(<ReviewBuilder view={view} initial={initial} transaction={transaction} />);
+    await settleWorkspaceAnalysis();
+    const clear = screen.getByRole("button", { name: "Clear deck" });
+    expect(clear).toBeEnabled();
+    fireEvent.click(clear);
+    expect(transaction).toHaveBeenCalledOnce();
+    const cleared = transaction.mock.calls[0]![0];
+    expect(cleared.virtualBasics).toEqual([{ instanceId: "ruins-pool", name: "Academy Ruins" }]);
+    expect(cleared.placements["ruins-pool"]).toEqual(poolAt(0));
+    await settleWorkspaceAnalysis();
+    expect(screen.getByRole("button", { name: "Clear deck" })).toBeDisabled();
+  });
+
+  // Review F1: an event that authorizes no additions publishes an empty list,
+  // and the builder opens on it, with nothing to add.
+  it("opens with an empty addable list", async () => {
+    render(<ReviewBuilder view={{ ...TEST_VIEW, addable_cards: [] }} initial={createDraftWorkspaceState()} />);
+    await settleWorkspaceAnalysis();
+    expect(screen.getByRole("button", { name: "Submit Deck" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    expect(picker.queryAllByRole("button", { name: /^Add (?!Lands$)/ })).toEqual([]);
   });
 
   it.each([
@@ -4873,6 +4945,45 @@ describe("review round: Clear's Undo restores the Commander designation", () => 
     await waitFor(() => expect(submitButton).toBeEnabled());
     fireEvent.click(submitButton);
     expect(submit).toHaveBeenCalledWith(["Vehicle Commander"]);
+  });
+
+  // Review F5: another seat reconnecting makes the pod re-broadcast a fresh
+  // view of the same draft. The cleared workspace is unchanged, so Clear's
+  // Undo survives it and still restores the exact copies and the backed
+  // designation, checked against the view the store holds now.
+  it("keeps Undo through another seat's reconnect and restores the copies and designation", async () => {
+    offerCandidates("Vehicle Commander", "Second Commander");
+    const transaction = vi.fn((_next: DraftWorkspaceState, _baseline: WorkspaceEditBaseline) => true);
+    const { rerender } = render(<ReviewBuilder view={view} initial={initial} transaction={transaction} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(await screen.findByRole("button", { name: "Vehicle Commander" }));
+    await waitFor(() => expect(designated()).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Clear deck" }));
+    await settleWorkspaceAnalysis();
+    await waitFor(() => expect(designated()).toBe(0));
+    const cleared = transaction.mock.calls[0]![0];
+
+    // The re-broadcast, decoded afresh: the same draft and pool, new objects.
+    const rebroadcast: BuilderView = {
+      ...view,
+      seats: [...view.seats],
+      pool: view.pool.map((card) => ({ ...card })),
+    };
+    rerender(<ReviewBuilder view={rebroadcast} initial={initial} transaction={transaction} />);
+    await settleWorkspaceAnalysis();
+    const undo = screen.getByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await settleWorkspaceAnalysis();
+    const [restored, baseline] = transaction.mock.calls[1]!;
+    // The exact copies Clear took back in the Deck, against the view the store holds now.
+    const deckIds = (workspace: DraftWorkspaceState) => Object.entries(workspace.placements)
+      .filter(([, placement]) => placement.zone === "deck").map(([id]) => id).sort();
+    expect(deckIds(restored)).toEqual(deckIds(initial));
+    expect(deckIds(cleared)).not.toEqual(deckIds(initial));
+    expect(baseline.view).toBe(rebroadcast);
+    expect(baseline.workspace).toEqual(cleared);
+    await waitFor(() => expect(designated()).toBe(1));
+    expect(designatedNames()).toEqual(["Vehicle Commander"]);
   });
 
   it.each(["before", "after"] as const)(
@@ -5101,7 +5212,7 @@ describe("implementation review round: picker queue, breakdown and card data", (
     const dock = container.querySelector("[data-mobile-builder-submit-dock]")!;
     expect(dock.querySelector("[data-mobile-deck-breakdown]")).toHaveTextContent("0 spells + 1 land");
     analysisControl.mode = "hold";
-    fireEvent.click(screen.getByRole("tab", { name: "Deck (0)" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Deck (1)" }));
     fireEvent.click(within(container.querySelector<HTMLElement>('[data-land-row="Forest"]')!)
       .getByRole("button", { name: "Remove Forest" }));
     await settleWorkspaceAnalysis();

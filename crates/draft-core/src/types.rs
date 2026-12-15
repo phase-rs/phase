@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{LimitedDeckError, STANDARD_BASIC_LANDS};
+use crate::validation::{LimitedDeckError, BASIC_LAND_TYPE_SOURCES, STANDARD_BASIC_LANDS};
 use engine::types::card::DraftEffect;
 use engine::types::card_printing::{CardPrinting, DeckPrinting};
 use engine::types::match_config::{MatchConfig, MatchType};
@@ -1267,6 +1267,23 @@ impl DeckAddableCards {
             });
         }
         Ok(())
+    }
+
+    /// CR 305.6: the authorized standard basic land that produces what the
+    /// basic land `basic` produces -- `basic` itself when the event authorizes
+    /// it, else the other basic of the same basic land type (its snow-covered
+    /// or plain form, CR 205.4g), else `None`: the event offers no basic
+    /// source of that mana.
+    pub fn authorized_basic_source(&self, basic: &str) -> Option<&'static str> {
+        if let Some(standard) = STANDARD_BASIC_LANDS.iter().find(|name| **name == basic) {
+            if self.is_addable(standard) {
+                return Some(standard);
+            }
+        }
+        BASIC_LAND_TYPE_SOURCES
+            .iter()
+            .find(|forms| forms.contains(&basic))
+            .and_then(|forms| forms.iter().copied().find(|form| self.is_addable(form)))
     }
 
     pub fn is_addable(&self, name: &str) -> bool {
@@ -3495,6 +3512,41 @@ mod tests {
     #[test]
     fn spectator_visibility_default_is_public() {
         assert_eq!(SpectatorVisibility::default(), SpectatorVisibility::Public);
+    }
+
+    // CR 305.6: a color's basic source is the plain basic when the event
+    // authorizes it, else the snow-covered basic of the same basic land type
+    // (CR 205.4g), else none.
+    #[test]
+    fn a_basic_resolves_to_the_authorized_basic_of_its_type() {
+        let addable = |policy, custom: &[&str]| DeckAddableCards {
+            policy,
+            custom: custom.iter().map(|name| (*name).to_string()).collect(),
+        };
+        let snow_only = addable(DeckAddableCardPolicy::CustomOnly, &["Snow-Covered Swamp"]);
+        assert_eq!(
+            snow_only.authorized_basic_source("Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(
+            snow_only.authorized_basic_source("Snow-Covered Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(snow_only.authorized_basic_source("Island"), None);
+        assert_eq!(snow_only.authorized_basic_source("Wastes"), None);
+
+        let plain_only = addable(DeckAddableCardPolicy::CustomOnly, &["Island"]);
+        assert_eq!(
+            plain_only.authorized_basic_source("Snow-Covered Island"),
+            Some("Island")
+        );
+
+        let standard = DeckAddableCards::standard_basics();
+        for basic in STANDARD_BASIC_LANDS {
+            assert_eq!(standard.authorized_basic_source(basic), Some(*basic));
+        }
+        // Not a basic land: no source.
+        assert_eq!(standard.authorized_basic_source("Academy Ruins"), None);
     }
 
     #[test]

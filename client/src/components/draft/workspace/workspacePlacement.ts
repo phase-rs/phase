@@ -1085,9 +1085,10 @@ export const NO_DECK_ONLY_IDS: ReadonlySet<string> = new Set();
 /**
  * Clear the Deck by the engine's classification (CR 205.4c): every physical
  * Deck card it resolved as anything but a basic land returns to the Pool in
- * board order, every virtual addition it resolved likewise is removed, and
- * basic lands -- physical or virtual, authorized or not -- stay. A card the
- * engine could not classify is in neither list and is left where it is.
+ * board order, every virtual addition in the Deck it resolved likewise is
+ * removed, and basic lands -- physical or virtual, authorized or not -- stay.
+ * A card the engine could not classify is in neither list and is left where
+ * it is, and nothing already in the Pool is touched.
  */
 export function clearWorkspaceDeck(
   state: DraftWorkspaceState,
@@ -1109,8 +1110,11 @@ export function clearWorkspaceDeck(
     workspace = activateWorkspaceInstance(workspace, pool, groups, preferences, card.instance_id);
   }
 
+  // Clear empties the Deck: an addition already in the Pool is the player's
+  // to keep, whatever the analysis it is handed names.
   let removed = 0;
   for (const instanceId of new Set(analysis.removable_virtual_ids)) {
+    if (state.placements[instanceId]?.zone !== "deck") continue;
     const next = removeVirtualInstance(workspace, instanceId);
     if (next !== workspace) removed += 1;
     workspace = next;

@@ -140,8 +140,15 @@ export function planWorkspaceSuggestionFake(request: DraftWorkspaceSuggestionReq
   const { policy } = request;
   const removed = [...resolveWorkspacePolicyFake(policy).remove_virtual_ids];
   const inScope = (name: string) => request.mode === "FullDeck" || STANDARD_BASIC_LANDS.has(name);
+  const honored = (name: string) =>
+    inScope(name) && (policy.addable_cards ?? []).includes(name) && grantFor(policy, name) === undefined;
+  // An Auto Lands suggestion naming a basic the event does not authorize plans only the repair.
+  if (request.mode === "AutoLands"
+    && Object.entries(request.requested).some(([name, count]) => count > 0 && inScope(name) && !honored(name))) {
+    return { remove_virtual_ids: removed, additions: [] };
+  }
   const wanted = new Map(Object.entries(request.requested)
-    .filter(([name]) => inScope(name) && (policy.addable_cards ?? []).includes(name) && grantFor(policy, name) === undefined)
+    .filter(([name]) => honored(name))
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
   const kept = new Map<string, number>();
   let retained = 0;
@@ -176,9 +183,6 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
   ];
   const unresolved = deck.filter(({ card }) => card === null).map(({ id }) => id);
   const deckResolved = unresolved.length === 0;
-  for (const copy of request.virtual_pool) {
-    if (resolve(copy.name) === null) unresolved.push(copy.instance_id);
-  }
   const resolvedDeck = deck.flatMap(({ card }) => (card === null ? [] : [card]));
   const curve = [0, 0, 0, 0, 0, 0, 0];
   const pips = [0, 0, 0, 0, 0];
@@ -212,7 +216,7 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
         return card !== null && !isBasicLand(card);
       })
       .map((physical) => physical.instance_id),
-    removable_virtual_ids: [...request.virtual_deck, ...request.virtual_pool]
+    removable_virtual_ids: request.virtual_deck
       .filter((copy) => {
         const card = resolve(copy.name);
         return card !== null && !isBasicLand(card);

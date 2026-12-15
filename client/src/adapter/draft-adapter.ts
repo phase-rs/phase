@@ -1420,7 +1420,6 @@ export interface DraftWorkspaceSuggestionPlan {
 export interface DraftWorkspaceDeckRequest {
   physical_deck: DraftCardInstance[];
   virtual_deck: DraftWorkspaceVirtualCopy[];
-  virtual_pool: DraftWorkspaceVirtualCopy[];
   authorized_addition_names: string[];
 }
 

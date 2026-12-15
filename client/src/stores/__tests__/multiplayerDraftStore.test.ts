@@ -4096,12 +4096,22 @@ describe("multiplayerDraftStore", () => {
       });
       handler({ type: "viewUpdated", view: { ...mockView("Deckbuilding"), addable_cards: ["Island", "Academy Ruins"] } });
       adapter.updateWorkspace.mockClear();
+      // Review F2: a suggestion naming a basic the event does not authorize
+      // (Plains, with no Snow-Covered Plains either) has no replacement for
+      // white, so the Deck keeps its lands and nothing is published.
+      const before = useMultiplayerDraftStore.getState().workspaceState;
       adapter.suggestLands.mockResolvedValueOnce({ Plains: 7, Island: 9 });
+      await useMultiplayerDraftStore.getState().autoSuggestLands();
+      expect(useMultiplayerDraftStore.getState().workspaceState).toBe(before);
+      expect(adapter.updateWorkspace).not.toHaveBeenCalled();
 
+      // The suggester resolves against the event's authority, so it names only
+      // authorized sources; those install.
+      adapter.suggestLands.mockResolvedValueOnce({ Island: 9 });
       await useMultiplayerDraftStore.getState().autoSuggestLands();
 
       const names = useMultiplayerDraftStore.getState().workspaceState!.virtualBasics.map(({ name }) => name);
-      expect(adapter.suggestLands).toHaveBeenCalledOnce();
+      expect(adapter.suggestLands).toHaveBeenCalledTimes(2);
       expect(names).not.toContain("Plains");
       expect(names.filter((name) => name === "Island")).toHaveLength(9);
       expect(names).toContain("Academy Ruins");

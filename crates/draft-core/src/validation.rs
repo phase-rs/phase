@@ -27,6 +27,18 @@ pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Snow-Covered Forest",
 ];
 
+/// CR 305.6 + CR 205.4g: each basic land type's two standard basic lands, the
+/// plain basic and its snow-covered basic. Snow is a supertype, so both carry
+/// the basic land type and with it the intrinsic "{T}: Add [mana symbol]": an
+/// event that authorizes only one of them still offers that color's source.
+pub const BASIC_LAND_TYPE_SOURCES: [[&str; 2]; 5] = [
+    ["Plains", "Snow-Covered Plains"],
+    ["Island", "Snow-Covered Island"],
+    ["Swamp", "Snow-Covered Swamp"],
+    ["Mountain", "Snow-Covered Mountain"],
+    ["Forest", "Snow-Covered Forest"],
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum LimitedDeckError {
     #[error("deck has {actual} cards, minimum is {minimum}")]

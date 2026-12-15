@@ -174,10 +174,17 @@ describe("multiplayerDraftStore Bo3", () => {
       await useMultiplayerDraftStore.getState().submitDeck();
 
       expect(mocks.submitDeck).toHaveBeenCalledWith(["Twin", "Island"], [], undefined, undefined, expect.any(Function));
+      // Review F3, CR 100.4b: the registration's sideboard is the unused
+      // drafted copy; the Forest staged in the Pool was never registered.
       expect(useMultiplayerDraftStore.getState().submittedPartition).toEqual({
-        mainDeck: ["Twin", "Island"], sideboard: ["Twin", "Forest"],
+        mainDeck: ["Twin", "Island"], sideboard: ["Twin"],
       });
       expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["twin-b"]?.zone)
+        .toBe("sideboard");
+      expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements)
+        .not.toHaveProperty(forest.instanceId);
+      // The staged Forest is still the player's, in the Pool.
+      expect(useMultiplayerDraftStore.getState().workspaceState?.placements[forest.instanceId]?.zone)
         .toBe("sideboard");
       useMultiplayerDraftStore.setState({
         seatIndex: 0,
@@ -191,7 +198,9 @@ describe("multiplayerDraftStore Bo3", () => {
           opponentName: "Guest",
           matchHostPeerId: "peer-0",
           deckPayload: {
-            player: { main_deck: ["Twin", "Island"], sideboard: ["Twin", "Forest"], commander: [] },
+            // What the host registers for a names-only deck: the pool's copies
+            // outside the main deck (`sideboardFromPool`).
+            player: { main_deck: ["Twin", "Island"], sideboard: ["Twin"], commander: [] },
             opponent: { main_deck: [], sideboard: [], commander: [] },
             ai_decks: [],
           },
@@ -231,7 +240,7 @@ describe("multiplayerDraftStore Bo3", () => {
       expect(mocks.submitAuthorized.mock.calls[0][1].payload).toEqual({
         type: "SubmitSideboard",
         main: [{ name: "Twin", count: 1 }, { name: "Island", count: 1 }],
-        sideboard: [{ name: "Twin", count: 1 }, { name: "Forest", count: 1 }],
+        sideboard: [{ name: "Twin", count: 1 }],
       });
 
       useMultiplayerDraftStore.getState().submitSideboard(

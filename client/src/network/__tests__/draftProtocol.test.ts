@@ -79,12 +79,15 @@ const validWinstonView = {
   // many this frame carries -- `active_seat`, every history `seat`, and
   // `play_first_chooser`. A frame with no seats would refuse them all.
   seats: [winstonSeat(0), winstonSeat(1)],
+  addable_cards: [] as string[],
 };
 
 const validDraftView = {
   launch_capability: "None" as const,
   commanders_required: 0,
   distribution: "PickAndPass" as const,
+  // Every engine view publishes its addable names; an empty list is valid.
+  addable_cards: [] as string[],
 };
 
 /** A well-formed `DraftCommanderLaunch`, rebuilt per case so mutations cannot leak. */
@@ -865,7 +868,7 @@ describe("draftProtocol", () => {
         view: { ...validDraftView, ...overrides },
       }) as Extract<DraftP2PMessage, { type: "draft_state_update" }>;
 
-      it("keeps lists at their caps, and an absent list absent", () => {
+      it("keeps lists at their caps, an empty addable list, and absent grants absent", () => {
         const addable = Array.from({ length: 1011 }, (_, index) => `Card ${index}`);
         const grants = Array.from({ length: 16 }, (_, index) => grant(`Filler ${index}`));
         const accepted = viewWith({
@@ -877,8 +880,25 @@ describe("draftProtocol", () => {
         expect(accepted.view.grantable_commander_fillers).toEqual(grants);
         expect(viewWith({ grantable_commander_fillers: null }).view.grantable_commander_fillers).toBeNull();
         const bare = viewWith({}).view;
-        expect("addable_cards" in bare).toBe(false);
+        expect(bare.addable_cards).toEqual([]);
         expect("grantable_commander_fillers" in bare).toBe(false);
+      });
+
+      // Review F1: every engine view publishes `addable_cards`, and the deck
+      // builder reads it as it renders, so a frame without it never installs.
+      it("rejects a view without its addable names", () => {
+        const { addable_cards: _omitted, ...withoutAddables } = validDraftView;
+        for (const type of ["draft_state_update", "draft_welcome", "draft_pick_ack"] as const) {
+          expect(() => validateDraftMessage({
+            type,
+            view: withoutAddables,
+            ...(type === "draft_welcome" ? { workspaceState: null } : {}),
+          })).toThrow("Invalid draft message: addable_cards must be an array of at most 1011 entries");
+        }
+        expect(() => validateDraftMessage({
+          type: "draft_state_update",
+          view: { ...validDraftView, addable_cards: null },
+        })).toThrow(/addable_cards/);
       });
 
       it.each([

@@ -725,15 +725,17 @@ describe("clearing the Deck by the engine's classification", () => {
     ],
   };
   // What `analyze_workspace_deck` answers for this workspace: Mystery Card is
-  // unresolved, so it is in neither list.
+  // unresolved, so it is in neither list. Review F4: the engine names only Deck
+  // additions; "pool-custom" is listed anyway to prove Clear never takes a
+  // Pool copy whatever it is handed.
   const analysis = {
     nonbasic_physical_deck_ids: ["drafted", "ruins"],
     removable_virtual_ids: ["grant", "custom", "pool-custom"],
   };
 
-  it("returns classified nonbasics, removes classified additions and keeps basics and unknowns", () => {
+  it("returns classified nonbasics, removes classified Deck additions and keeps basics, unknowns and the Pool", () => {
     const cleared = clearWorkspaceDeck(state, pool, groups(), boardPreferences(), analysis);
-    expect(cleared).toMatchObject({ returned: 2, removed: 3 });
+    expect(cleared).toMatchObject({ returned: 2, removed: 2 });
     const { workspace } = cleared;
     expect(workspace.placements.drafted.zone).toBe("sideboard");
     expect(workspace.placements.ruins.zone).toBe("sideboard");
@@ -743,8 +745,12 @@ describe("clearing the Deck by the engine's classification", () => {
     expect(workspace.placements.basic).toBe(state.placements.basic);
     expect(workspace.placements).not.toHaveProperty("grant");
     expect(workspace.placements).not.toHaveProperty("custom");
-    expect(workspace.placements).not.toHaveProperty("pool-custom");
-    expect(workspace.virtualBasics).toEqual([{ instanceId: "basic", name: "Snow-Covered Wastes" }]);
+    // An ordinary addition already in the Pool stays in the Pool.
+    expect(workspace.placements["pool-custom"]?.zone).toBe("sideboard");
+    expect(workspace.virtualBasics).toEqual([
+      { instanceId: "basic", name: "Snow-Covered Wastes" },
+      { instanceId: "pool-custom", name: "Walking Corpse" },
+    ]);
     // Clearing again with the engine's answer for the cleared Deck is a no-op.
     expect(clearWorkspaceDeck(workspace, pool, groups(), boardPreferences(), {
       nonbasic_physical_deck_ids: [],

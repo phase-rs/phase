@@ -76,6 +76,8 @@ function view(...instanceIds: string[]): DraftPlayerView {
     launch_capability: "None",
     commanders_required: 0,
     distribution: "PickAndPass",
+    // Required at the decoder as every engine view publishes it (empty here).
+    addable_cards: [],
     pool: instanceIds.map(card),
   } as unknown as DraftPlayerView;
 }

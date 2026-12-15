@@ -1537,7 +1537,12 @@ fn human_land_suggestion(
     spell_names: &[String],
 ) -> std::collections::HashMap<String, u8> {
     let pool = &session.pools[0];
-    suggest::suggest_lands(spell_names, pool, session.config.min_deck_size)
+    suggest::suggest_lands(
+        spell_names,
+        pool,
+        session.config.min_deck_size,
+        &session.config.addable_cards,
+    )
 }
 
 /// Suggest land counts for spells in a specific multiplayer seat's pool.
@@ -1568,6 +1573,7 @@ fn suggest_lands_for_seat_inner(
             &spell_names,
             pool,
             session.config.min_deck_size,
+            &session.config.addable_cards,
         ))
     })
 }
@@ -6263,6 +6269,134 @@ mod create_multiplayer_draft_tests {
             panic!("the P2P cube pod is refused");
         };
         assert_eq!(pod, format!("Failed to resolve addable cards: {expected}"));
+        clear_state();
+    }
+
+    /// Review F2, through the production chain the stores run: the seat's
+    /// land suggestion (P2P `suggest_lands_for_seat`, local
+    /// `human_land_suggestion`) and the workspace planner the client applies
+    /// it with. A Custom Only cube offering only Snow-Covered Swamp keeps a
+    /// black deck's black sources: the suggestion names the authorized
+    /// Snow-Covered Swamp (CR 305.6: it has the Swamp type, so it taps for
+    /// {B}), and the plan leaves the Deck's Snow-Covered Swamps in place.
+    #[test]
+    fn auto_lands_in_a_snow_only_cube_keeps_the_decks_black_sources() {
+        use draft_core::workspace::{
+            plan_workspace_suggestion, DraftWorkspacePolicyRequest, DraftWorkspaceSuggestionMode,
+            DraftWorkspaceSuggestionRequest, DraftWorkspaceVirtualCopy, DraftWorkspaceZone,
+        };
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        clear_state();
+        const SNOW_SWAMP: &str = "Snow-Covered Swamp";
+        let cards = serde_json::json!({
+            "snow-covered swamp": CardFace {
+                name: SNOW_SWAMP.into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic, Supertype::Snow],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Swamp".into()]
+                },
+                ..Default::default()
+            },
+            "walking corpse": CardFace {
+                name: "Walking Corpse".into(),
+                mana_cost: parse_mtgjson_mana_cost("{1}{B}"),
+                card_type: CardType {
+                    core_types: vec![CoreType::Creature],
+                    subtypes: vec!["Zombie".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+        let cube = serde_json::json!({
+            "type": "Cube",
+            "data": {
+                "cube_list_text": "4 Walking Corpse",
+                "cube_name": "Snow pool",
+                "cube_draft_settings": {
+                    "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 40,
+                    "addable_cards": { "policy": "CustomOnly", "custom": [SNOW_SWAMP] }
+                }
+            }
+        });
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let view = create_multiplayer_draft_inner(
+            &cube.to_string(),
+            seats,
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2,
+        )
+        .expect("the snow cube opens");
+        assert_eq!(view.addable_cards, vec![SNOW_SWAMP.to_string()]);
+        // The seat drafted its Walking Corpses ({1}{B}).
+        let corpses: Vec<DraftCardInstance> = (0..2)
+            .map(|index| {
+                serde_json::from_value(serde_json::json!({
+                    "instance_id": format!("corpse-{index}"), "name": "Walking Corpse",
+                    "set_code": "CUBE", "collector_number": "1", "rarity": "common",
+                    "colors": ["B"], "cmc": 2, "type_line": "Creature — Zombie"
+                }))
+                .unwrap()
+            })
+            .collect();
+        session_cell::with_installed_mut(|session| session.pools[0] = corpses);
+        let spells = vec!["Walking Corpse".to_string(); 2];
+
+        let p2p = suggest_lands_for_seat_inner(0, &serde_json::to_string(&spells).unwrap())
+            .expect("the seat's land suggestion");
+        let local = session_cell::with_installed(|session| human_land_suggestion(session, &spells));
+        assert_eq!(p2p, local, "both stores ask the same suggester");
+        let suggested = p2p.get(SNOW_SWAMP).copied().unwrap_or(0);
+        assert!(
+            suggested >= 16,
+            "the suggestion names the authorized source: {p2p:?}"
+        );
+        assert_eq!(p2p.len(), 1, "{p2p:?}");
+
+        // The Deck already holds 17 added Snow-Covered Swamps.
+        let swamps: Vec<DraftWorkspaceVirtualCopy> = (0..17)
+            .map(|index| DraftWorkspaceVirtualCopy {
+                instance_id: format!("swamp-{index}"),
+                name: SNOW_SWAMP.to_string(),
+                zone: DraftWorkspaceZone::Deck,
+            })
+            .collect();
+        let plan = plan_workspace_suggestion(&DraftWorkspaceSuggestionRequest {
+            policy: DraftWorkspacePolicyRequest {
+                addable_cards: view.addable_cards.clone(),
+                grantable_commander_fillers: view.grantable_commander_fillers.clone(),
+                virtual_copies: swamps.clone(),
+            },
+            mode: DraftWorkspaceSuggestionMode::AutoLands,
+            requested: p2p
+                .iter()
+                .map(|(name, count)| (name.clone(), u32::from(*count)))
+                .collect(),
+        });
+        let kept = swamps
+            .iter()
+            .filter(|copy| !plan.remove_virtual_ids.contains(&copy.instance_id))
+            .count() as u32;
+        let added: u32 = plan
+            .additions
+            .iter()
+            .filter(|addition| addition.name == SNOW_SWAMP)
+            .map(|addition| addition.count)
+            .sum();
+        assert_eq!(kept + added, u32::from(suggested), "{plan:?}");
         clear_state();
     }
 
@@ -11617,21 +11751,34 @@ mod workspace_bridge_tests {
     }
 
     #[test]
-    fn the_suggestion_bridge_drops_unauthorized_names() {
-        let request = json!({
-            "policy": {
-                "addable_cards": ["Island", "Academy Ruins"],
-                "virtual_copies": [
-                    { "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }
-                ]
-            },
-            "mode": "AutoLands",
-            "requested": { "Plains": 7, "Island": 9 }
-        });
-        let plan = workspace_suggestion_inner(&request.to_string()).expect("well-formed");
+    fn the_suggestion_bridge_plans_only_what_the_event_authorizes() {
+        let request = |requested: serde_json::Value| {
+            json!({
+                "policy": {
+                    "addable_cards": ["Island", "Academy Ruins"],
+                    "virtual_copies": [
+                        { "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" },
+                        { "instance_id": "island", "name": "Island", "zone": "deck" }
+                    ]
+                },
+                "mode": "AutoLands",
+                "requested": requested
+            })
+            .to_string()
+        };
+        let plan =
+            workspace_suggestion_inner(&request(json!({ "Island": 9 }))).expect("well-formed");
         assert_eq!(
             serde_json::to_value(plan).unwrap(),
-            json!({ "remove_virtual_ids": [], "additions": [{ "name": "Island", "count": 9 }] })
+            json!({ "remove_virtual_ids": [], "additions": [{ "name": "Island", "count": 8 }] })
+        );
+        // Review F2: Plains is not authorized, so the white lands could not be
+        // replaced: the Deck keeps its lands.
+        let refused = workspace_suggestion_inner(&request(json!({ "Plains": 7, "Island": 9 })))
+            .expect("well-formed");
+        assert_eq!(
+            serde_json::to_value(refused).unwrap(),
+            json!({ "remove_virtual_ids": [], "additions": [] })
         );
     }
 
@@ -11645,7 +11792,6 @@ mod workspace_bridge_tests {
                 "collector_number": "183", "rarity": "common"
             }],
             "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
-            "virtual_pool": [],
             "authorized_addition_names": ["Academy Ruins"]
         })
         .to_string();

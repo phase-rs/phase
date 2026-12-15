@@ -155,15 +155,18 @@ function ControlledPoolPanel({
     ...liveCards.keys(),
     ...value.workspace.virtualBasics.map((basic) => basic.instanceId),
   ]);
-  const countFor = (filter: DraftWorkspaceFilter) => [...liveIds].filter((instanceId) => (
-    filter === "combined" || (value.workspace.placements[instanceId]?.zone === filter
-      && !(filter === "deck" && value.builderTabs?.basicIds?.has(instanceId)))
-  )).length;
+  const inFilter = (instanceId: string, filter: DraftWorkspaceFilter) => (
+    filter === "combined" || value.workspace.placements[instanceId]?.zone === filter
+  );
+  // A tab counts every card of its zone, basic lands included: the Deck tab
+  // shows its basics too, in their own land rows below the list.
+  const countFor = (filter: DraftWorkspaceFilter) => [...liveIds].filter((instanceId) => inFilter(instanceId, filter)).length;
+  // The ungrouped list leaves the Deck's basics to those land rows.
   const visibleIds = new Set([...liveIds].filter((instanceId) => (
-    value.filter === "combined"
-    || (value.workspace.placements[instanceId]?.zone === value.filter
-      && !(value.filter === "deck" && value.builderTabs?.basicIds?.has(instanceId)))
+    inFilter(instanceId, value.filter)
+      && !(value.filter === "deck" && value.builderTabs?.basicIds?.has(instanceId))
   )));
+  const zoneEmpty = countFor(value.filter) === 0;
   const seenIds = new Set<string>();
   const renderedGroups = groupsForSort(effectiveSort, value.poolGroups).flatMap((group) => {
     const cards = group.cards.flatMap((entry) => entry.instance_ids.flatMap((instanceId) => {
@@ -394,7 +397,7 @@ function ControlledPoolPanel({
             {supplemental.map((instanceId) => renderCard(instanceId, liveCards.get(instanceId)))}
           </section>
         )}
-        {visibleIds.size === 0 && (
+        {zoneEmpty && (
           <div className="py-4 text-center text-xs text-white/30">
             {t("workspace.pool.empty")}
           </div>

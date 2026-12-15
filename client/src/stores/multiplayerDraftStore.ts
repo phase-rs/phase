@@ -53,6 +53,7 @@ import {
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
   projectWorkspaceSubmission,
+  registeredWorkspace,
   removeVirtualBasic,
   type DraftWorkspacePartition,
 } from "../components/draft/workspace/workspaceProjection";
@@ -2068,7 +2069,9 @@ function acceptedSubmissionPatch(input: AcceptedSubmission): Partial<Multiplayer
     submittedDeck: [...input.mainDeck],
     submittedPartition: input.partition,
     submittedCompanion: input.companion,
-    submittedWorkspaceState: input.workspace ? cloneWorkspace(input.workspace) : null,
+    // What the submission registered: a Bo3 match's sideboarding starts from
+    // it, so an addition staged in the Pool (never registered) is not in it.
+    submittedWorkspaceState: input.workspace ? registeredWorkspace(cloneWorkspace(input.workspace)) : null,
   };
 }
 
@@ -2132,7 +2135,8 @@ function prepareAcceptedDeckOwner(
       : submittedNamesOnlyWorkspaces.get(record.submissionId);
     if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
     const submitted = captured ?? base;
-    const projected = projectWorkspacePartition(submitted, view.pool);
+    // CR 100.4b: the registration's sideboard, never an addition staged in the Pool.
+    const { mainCopySelection: _registeredCopies, ...projected } = projectWorkspaceSubmission(submitted, view.pool);
     if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
       workspace = submitted;
       partition = projected;

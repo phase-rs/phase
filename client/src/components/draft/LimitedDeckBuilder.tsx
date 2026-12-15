@@ -53,6 +53,7 @@ import {
   countProjectedNames,
   projectDeckNames,
   projectWorkspacePartition,
+  projectWorkspaceSubmission,
 } from "./workspace/workspaceProjection";
 
 // ── Constants ───────────────────────────────────────────────────────────
@@ -668,17 +669,13 @@ function useWorkspaceDeckAnalysis(
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const request = useMemo<DraftWorkspaceDeckRequest>(() => {
-    const virtualDeck: DraftWorkspaceVirtualCopy[] = [];
-    const virtualPool: DraftWorkspaceVirtualCopy[] = [];
-    for (const basic of workspace.virtualBasics) {
-      const zone = workspace.placements[basic.instanceId]?.zone;
-      if (zone === "deck") virtualDeck.push({ instance_id: basic.instanceId, name: basic.name, zone: "deck" });
-      if (zone === "sideboard") virtualPool.push({ instance_id: basic.instanceId, name: basic.name, zone: "pool" });
-    }
+    // The Deck alone: its statistics and Clear's dispositions both read it.
+    const virtualDeck: DraftWorkspaceVirtualCopy[] = workspace.virtualBasics
+      .filter((basic) => workspace.placements[basic.instanceId]?.zone === "deck")
+      .map((basic) => ({ instance_id: basic.instanceId, name: basic.name, zone: "deck" }));
     return {
       physical_deck: view.pool.filter((card) => workspace.placements[card.instance_id]?.zone === "deck"),
       virtual_deck: virtualDeck,
-      virtual_pool: virtualPool,
       authorized_addition_names: [...new Set([
         ...view.addable_cards,
         ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
@@ -707,6 +704,12 @@ function useWorkspaceDeckAnalysis(
   }, [request]);
   const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
   return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
+}
+
+/** The same drafted copies, in the same order: the pool a workspace's placements refer to. */
+function sameDraftedPool(left: readonly DraftCardInstance[], right: readonly DraftCardInstance[]): boolean {
+  return left === right
+    || (left.length === right.length && left.every((card, index) => card.instance_id === right[index]!.instance_id));
 }
 
 /** One readiness verdict, read by every deck status and every Submit control. */
@@ -844,7 +847,11 @@ function WorkspaceDeckBuilder({
     commanders: readonly string[];
     commanderRevision: number;
   } | null>(null);
-  const clearAccepted = clearEntry !== null && clearEntry.view === view
+  // Undo stands while the workspace is the one Clear left, for the same drafted
+  // pool -- not the same view object: a pod re-broadcasts fresh views (another
+  // seat reconnecting, say) without touching this deck. Undo itself is checked
+  // against the view the store holds now.
+  const clearAccepted = clearEntry !== null && sameDraftedPool(clearEntry.view.pool, view.pool)
     && clearEntry.preferences === preferences && workspaceStatesEqual(clearEntry.after, workspace);
   useEffect(() => {
     if (clearEntry !== null && !clearAccepted) setClearEntry(null);
@@ -945,10 +952,14 @@ function WorkspaceDeckBuilder({
   const enforceCompatibility = designationRequired || companion !== null;
 
   // Use the same deck projection and companion handling as draft autosave.
+  // CR 100.4b: before a match the sideboard is the registration's -- the
+  // drafted copies outside the deck, never an addition staged in the Pool;
+  // in a Bo3 match's sideboarding every added copy was registered, so a
+  // sided-out one stays in the sideboard.
   const exportableDeck = useMemo(
     () => netCompanionFromPoolSideboard(
       draftSubmissionToParsedDeck(
-        projectWorkspacePartition(workspace, pool),
+        poolChangesEnabled ? projectWorkspaceSubmission(workspace, pool) : projectWorkspacePartition(workspace, pool),
         commandersRequired > 0 ? commanders : [],
         // CR 100.4b: exported only while an actual outside-the-deck copy backs
         // it, so one drafted card never exports as two.
@@ -956,7 +967,7 @@ function WorkspaceDeckBuilder({
       ),
       effectiveFormat ?? "Limited",
     ),
-    [workspace, pool, commandersRequired, commanders, companion, companionBacked, effectiveFormat],
+    [workspace, pool, poolChangesEnabled, commandersRequired, commanders, companion, companionBacked, effectiveFormat],
   );
   const compatibility = useCommanderDraftCompatibility({
     enforceCompatibility,

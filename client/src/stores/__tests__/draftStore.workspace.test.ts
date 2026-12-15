@@ -2417,15 +2417,19 @@ describe("draft store workspace authority", () => {
           virtualBasics: [{ instanceId: "ruins", name: "Academy Ruins" }],
         },
       });
+      // The land suggester resolves against the event's authority, so it names
+      // only authorized sources; a full suggested deck's lands may include a
+      // name the planner drops.
+      const requested = control === "Auto Lands" ? { Island: 9 } : { Plains: 7, Island: 9 };
       if (control === "Auto Lands") {
-        wasm.suggest_lands.mockReturnValue({ Plains: 7, Island: 9 });
+        wasm.suggest_lands.mockReturnValue(requested);
         await useDraftStore.getState().autoSuggestLands();
       } else {
-        wasm.suggest_deck.mockReturnValue({ main_deck: ["Spell"], lands: { Plains: 7, Island: 9 } });
+        wasm.suggest_deck.mockReturnValue({ main_deck: ["Spell"], lands: requested });
         await useDraftStore.getState().autoSuggestDeck();
       }
       const plan = JSON.parse(wasm.plan_workspace_suggestion.mock.lastCall![0]);
-      expect(plan).toMatchObject({ mode: control === "Auto Lands" ? "AutoLands" : "FullDeck", requested: { Plains: 7, Island: 9 } });
+      expect(plan).toMatchObject({ mode: control === "Auto Lands" ? "AutoLands" : "FullDeck", requested });
       const installed = useDraftStore.getState().workspaceState!;
       const names = installed.virtualBasics.map(({ name }) => name);
       expect(names).not.toContain("Plains");
@@ -2438,6 +2442,23 @@ describe("draft store workspace authority", () => {
       );
     },
   );
+
+  // Review F2: a land suggestion naming a basic the event authorizes in no
+  // form has no replacement for that color, so the Deck keeps its lands.
+  it("keeps the Deck's lands when Auto Lands cannot be honored", async () => {
+    const cube = { ...view([card("spell", "Spell")]), draft_set_codes: ["custom-cube"], addable_cards: ["Snow-Covered Swamp"] };
+    const workspace = {
+      ...createDraftWorkspaceState(),
+      placements: { spell: { zone: "deck", row: 0, column: 0, order: 0 }, swamp: { zone: "deck", row: 0, column: 0, order: 1 } },
+      virtualBasics: [{ instanceId: "swamp", name: "Snow-Covered Swamp" }],
+    } as ReturnType<typeof createDraftWorkspaceState>;
+    await restoreLegacyQuick({ view: cube, workspace });
+    const before = useDraftStore.getState().workspaceState;
+    wasm.suggest_lands.mockReturnValue({ Plains: 8, "Snow-Covered Swamp": 9 });
+    await useDraftStore.getState().autoSuggestLands();
+    expect(useDraftStore.getState().workspaceState).toBe(before);
+    expect(before!.virtualBasics).toEqual([{ instanceId: "swamp", name: "Snow-Covered Swamp" }]);
+  });
 
   it("installs nothing when an unchanged suggestion plans no edit", async () => {
     await restoreLegacyQuick({
@@ -2996,6 +3017,31 @@ describe("draft store workspace authority", () => {
         { name: "Bolt", count: 1 }, { name: "Plains", count: 1 },
       ]));
       expect(saved?.sideboard).toEqual([{ name: "Plains", count: 1 }]);
+    });
+
+    // Review F3, CR 100.4b: the saved sideboard is the registration's -- the
+    // unused drafted copies -- so an addition staged in the Pool stays in the
+    // workspace but is no card of the saved deck.
+    it("saves the registration sideboard: an unused drafted copy, never a staged addition", async () => {
+      const pool = [card("bolt", "Bolt"), card("spare", "Spare")];
+      await restoreLegacyQuick({ view: { ...view(pool), addable_cards: ["Academy Ruins", "Plains"] } });
+      useDraftStore.getState().setWorkspacePlacement("bolt", { zone: "deck", row: 0, column: 0, order: 0 });
+      useDraftStore.getState().setWorkspacePlacement("spare", { zone: "sideboard", row: 0, column: 0, order: 0 });
+      useDraftStore.getState().addBasicLand("Academy Ruins");
+      const ruins = useDraftStore.getState().workspaceState!.virtualBasics.find(({ name }) => name === "Academy Ruins")!;
+      useDraftStore.getState().setWorkspacePlacement(ruins.instanceId, { zone: "sideboard", row: 0, column: 0, order: 1 });
+      wasm.submit_deck.mockReturnValue({ ...view(pool), addable_cards: ["Academy Ruins", "Plains"], status: "Pairing" });
+
+      await useDraftStore.getState().submitDeck();
+      await awaitSavedDeckLibraryIdle();
+
+      const saved = loadSavedDeck("[Autosave] Quick Draft");
+      expect(saved?.main).toEqual([{ name: "Bolt", count: 1 }]);
+      expect(saved?.sideboard).toEqual([{ name: "Spare", count: 1 }]);
+      // The staged addition is still the player's, in the Pool.
+      const workspace = useDraftStore.getState().workspaceState!;
+      expect(workspace.virtualBasics.map(({ name }) => name)).toContain("Academy Ruins");
+      expect(workspace.placements[ruins.instanceId]?.zone).toBe("sideboard");
     });
 
     it("saves a solo sealed submission as the Sealed autosave", async () => {

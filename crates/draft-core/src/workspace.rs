@@ -235,7 +235,9 @@ pub struct DraftWorkspaceSuggestionPlan {
 /// Repairs first, then replaces the mode's scope. A suggested name is honored
 /// only when the event authorizes it as an ordinary (uncapped) addition and it
 /// lies in the mode's scope; a granted filler is never a suggested land, since
-/// CR 903.13e lets it be added only as a commander. Quantities are allocated in
+/// CR 903.13e lets it be added only as a commander. An Auto Lands suggestion
+/// naming a basic land the event does not authorize plans only the repair, so
+/// the Deck keeps its current lands instead of losing them unreplaced. Quantities are allocated in
 /// stable name order under the shared materialization ceiling. A name whose
 /// Deck quantity already matches keeps its existing copies rather than being
 /// removed and recreated, so an unchanged suggestion plans no edit at all.
@@ -253,12 +255,29 @@ pub fn plan_workspace_suggestion(
         DraftWorkspaceSuggestionMode::FullDeck => true,
         DraftWorkspaceSuggestionMode::AutoLands => STANDARD_BASIC_LANDS.contains(&name),
     };
+    let honored =
+        |name: &str| in_scope(name) && addable.contains(name) && !grants.contains_key(name);
+    // Suggested lands replace the Deck's basics, so a land suggestion naming a
+    // basic the event does not authorize -- a color whose basic it offers in no
+    // form (CR 305.6) -- plans nothing but the repair: the Deck keeps its
+    // current lands rather than losing that color's sources without a
+    // replacement. A name outside the mode's scope replaces nothing; it is
+    // dropped.
+    if request.mode == DraftWorkspaceSuggestionMode::AutoLands
+        && request
+            .requested
+            .iter()
+            .any(|(name, count)| *count > 0 && in_scope(name) && !honored(name))
+    {
+        return DraftWorkspaceSuggestionPlan {
+            remove_virtual_ids: removed,
+            additions: Vec::new(),
+        };
+    }
     let wanted: BTreeMap<&str, u32> = request
         .requested
         .iter()
-        .filter(|(name, _)| {
-            in_scope(name) && addable.contains(name.as_str()) && !grants.contains_key(name.as_str())
-        })
+        .filter(|(name, _)| honored(name))
         .map(|(name, count)| (name.as_str(), *count))
         .collect();
 
@@ -316,10 +335,6 @@ pub struct DraftWorkspaceDeckRequest {
     /// Deck seat).
     #[serde(default)]
     pub virtual_deck: Vec<DraftWorkspaceVirtualCopy>,
-    /// The virtual additions placed in the Pool: classified for Clear's
-    /// dispositions only, never counted in the deck statistics.
-    #[serde(default)]
-    pub virtual_pool: Vec<DraftWorkspaceVirtualCopy>,
     /// Every name the event authorizes the player to add.
     #[serde(default)]
     pub authorized_addition_names: Vec<String>,
@@ -376,9 +391,12 @@ pub struct DraftWorkspaceDeckAnalysis {
     pub basic_land_ids: Vec<String>,
     /// Physical Deck instances resolved as anything but a basic land.
     pub nonbasic_physical_deck_ids: Vec<String>,
-    /// Virtual additions, in either zone, resolved as anything but a basic land.
+    /// Virtual additions in the Deck resolved as anything but a basic land:
+    /// what Clear removes. An addition the player staged in the Pool is never
+    /// Clear's -- Clear empties the Deck -- and a CR 903.13e filler displaced
+    /// there is repaired by the workspace policy, not here.
     pub removable_virtual_ids: Vec<String>,
-    /// Instances the card database could not classify, in either zone.
+    /// Deck instances the card database could not classify.
     pub unresolved_ids: Vec<String>,
     /// `None` whenever a Deck instance is unresolved.
     pub statistics: Option<DraftWorkspaceDeckStatistics>,
@@ -439,7 +457,6 @@ pub fn analyze_workspace_deck(
         .iter()
         .map(|card| card.name.as_str())
         .chain(request.virtual_deck.iter().map(|copy| copy.name.as_str()))
-        .chain(request.virtual_pool.iter().map(|copy| copy.name.as_str()))
         .chain(request.authorized_addition_names.iter().map(String::as_str));
     for name in names {
         cache.entry(name).or_insert_with(|| resolve_card(db, name));
@@ -499,19 +516,10 @@ pub fn analyze_workspace_deck(
         .filter(|card| lookup(&card.name).is_some_and(|resolved| !resolved.is_basic_land()))
         .map(|card| card.instance_id.clone())
         .collect();
-    // The Deck's unresolved copies are already listed; the Pool's join them.
     let deck_resolved = unresolved_ids.is_empty();
-    unresolved_ids.extend(
-        request
-            .virtual_pool
-            .iter()
-            .filter(|copy| lookup(&copy.name).is_none())
-            .map(|copy| copy.instance_id.clone()),
-    );
     let removable_virtual_ids = request
         .virtual_deck
         .iter()
-        .chain(&request.virtual_pool)
         .filter(|copy| lookup(&copy.name).is_some_and(|card| !card.is_basic_land()))
         .map(|copy| copy.instance_id.clone())
         .collect();
@@ -884,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_lands_replaces_standard_basics_and_honors_only_authorized_names() {
+    fn auto_lands_replaces_standard_basics_with_an_authorized_suggestion() {
         // A CustomOnly cube authorizing Island and Academy Ruins.
         let plan = suggestion(
             &["Island", "Academy Ruins"],
@@ -895,13 +903,50 @@ mod tests {
                 copy("stale-plains", "Plains", DraftWorkspaceZone::Deck),
             ],
             DraftWorkspaceSuggestionMode::AutoLands,
-            &[("Plains", 7), ("Island", 9)],
+            &[("Island", 9)],
         );
         assert_eq!(
             plan.remove_virtual_ids,
             names(&["old-island", "stale-plains"])
         );
         assert_eq!(plan.additions, vec![quantity("Island", 9)]);
+    }
+
+    // Review F2: a land suggestion naming a basic the event does not authorize
+    // (here Plains, for a white deck in a cube without it) has no replacement
+    // for that color, so the Deck keeps its lands; only the CR 903.13e repair
+    // of a Pool filler still applies.
+    #[test]
+    fn auto_lands_keeps_the_lands_when_the_event_cannot_honor_the_suggestion() {
+        let plan = suggestion(
+            &["Island", "Snow-Covered Swamp"],
+            vec![
+                copy("swamp-1", "Snow-Covered Swamp", DraftWorkspaceZone::Deck),
+                copy("island-1", "Island", DraftWorkspaceZone::Deck),
+                copy("displaced", PIPER, DraftWorkspaceZone::Pool),
+            ],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Plains", 7), ("Island", 9)],
+        );
+        assert_eq!(plan.remove_virtual_ids, names(&["displaced"]));
+        assert!(plan.additions.is_empty());
+        // A zero count names nothing to replace.
+        let zero = suggestion(
+            &["Island"],
+            vec![copy("island-1", "Island", DraftWorkspaceZone::Deck)],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Plains", 0), ("Island", 2)],
+        );
+        assert_eq!(zero.additions, vec![quantity("Island", 1)]);
+        // A name outside Auto Lands' scope (no standard basic) replaces no
+        // land: it is dropped, and the authorized basics are planned.
+        let outside = suggestion(
+            &["Island", "Academy Ruins"],
+            vec![copy("island-1", "Island", DraftWorkspaceZone::Deck)],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Academy Ruins", 3), ("Island", 2)],
+        );
+        assert_eq!(outside.additions, vec![quantity("Island", 1)]);
     }
 
     #[test]
@@ -1165,11 +1210,6 @@ mod tests {
                     copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck),
                     copy("corpse", "Walking Corpse", DraftWorkspaceZone::Deck),
                 ],
-                virtual_pool: vec![copy(
-                    "corpse-pool",
-                    "Walking Corpse",
-                    DraftWorkspaceZone::Pool,
-                )],
                 authorized_addition_names: Vec::new(),
             },
         );
@@ -1183,10 +1223,7 @@ mod tests {
         assert_eq!(row(&statistics, CoreType::Creature), 2);
         assert_eq!(statistics.color_pips, [0, 0, 1, 0, 1]);
         assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["elves"]));
-        assert_eq!(
-            analysis.removable_virtual_ids,
-            names(&["ruins", "corpse", "corpse-pool"])
-        );
+        assert_eq!(analysis.removable_virtual_ids, names(&["ruins", "corpse"]));
         assert!(analysis.unresolved_ids.is_empty());
     }
 
@@ -1297,7 +1334,6 @@ mod tests {
                     "Snow-Covered Wastes",
                     DraftWorkspaceZone::Deck,
                 )],
-                virtual_pool: Vec::new(),
                 authorized_addition_names: names(&[
                     "Snow-Covered Wastes",
                     "Academy Ruins",
