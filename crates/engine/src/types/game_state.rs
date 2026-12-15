@@ -101,7 +101,7 @@ use super::resolved_commands::{
     ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedRandomDrawCommand,
     ResolvedRandomDrawReplayInvariantError, ResolvedRngReplayInvariantError, ResolvedRowEdit,
     ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    RulesExecutionNodeRef,
+    ResolvedRulesJournalError, RulesExecutionNodeRef,
 };
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
@@ -25363,6 +25363,27 @@ impl GameState {
         Ok(())
     }
 
+    /// Refuses a state whose resolved-rules journal, or whose staged payment's
+    /// recovery checkpoint journal, is too close to an allocator limit to be
+    /// restored ([`ResolvedRulesJournal::ensure_restore_reserve`]).
+    pub fn refuse_exhausted_rules_journal(&self) -> Result<(), PersistedRestoreError> {
+        self.resolved_rules_journal
+            .ensure_restore_reserve()
+            .map_err(PersistedRestoreError::ExhaustedRulesJournal)?;
+        if let Some(checkpoint) = self
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            checkpoint
+                .state
+                .resolved_rules_journal
+                .ensure_restore_reserve()
+                .map_err(PersistedRestoreError::ExhaustedRulesJournal)?;
+        }
+        Ok(())
+    }
+
     /// Validate entries that can still resolve. Historical stack entries in the
     /// rules journal can be decoded without either Equip incarnation.
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
@@ -26078,6 +26099,10 @@ pub enum PersistedRestoreError {
     /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
     #[error("persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
     MissingResolutionMetadata,
+    /// The resolved-rules journal has too few ordinals left for restore to
+    /// repair the state and for play to continue.
+    #[error("persisted resolved-rules journal is exhausted: {0}")]
+    ExhaustedRulesJournal(ResolvedRulesJournalError),
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks
@@ -26257,6 +26282,9 @@ impl PreparedPersistedGameState {
         {
             crate::game::turns::validate_legacy_hand_size_order(&checkpoint.state)?;
         }
+        // The repairs above allocate ordinals: publish nothing that the next
+        // restore would refuse.
+        state.refuse_exhausted_rules_journal()?;
         Ok(state)
     }
 
@@ -26449,6 +26477,12 @@ impl PersistedGameState {
         self,
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
+        // The repairs below write through the journal, so an exhausted one is
+        // refused before any of them runs.
+        match &self {
+            Self::Raw(state) => state.refuse_exhausted_rules_journal()?,
+            Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
+        }
         let mut state = self.into_game_state_unchecked();
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state

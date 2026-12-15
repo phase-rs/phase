@@ -5076,6 +5076,10 @@ fn decode_and_rehydrate_restored_game_state(
     // CR 509.1a + CR 613.1f: rebuild combat declarations only after layers reapply
     // ability grants, so legal blocker targets and available room use the same board.
     engine::game::combat::refresh_combat_declaration_waiting_for(&mut state);
+    // The rebuild writes through the journal after the engine's last check.
+    state
+        .refuse_exhausted_rules_journal()
+        .map_err(|error| format!("Failed to restore GameState: {error}"))?;
     let restored = DecodedRestoredGameState {
         state,
         debug_permitted_was_serialized,
@@ -9104,6 +9108,69 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored target choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_refuses_an_exhausted_journal_before_and_after_the_declaration_rebuild() {
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::DeclareAttackers);
+        let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        let WaitingFor::DeclareAttackers {
+            valid_attack_targets,
+            valid_attack_targets_by_attacker,
+            ..
+        } = &mut runner.state_mut().waiting_for
+        else {
+            panic!("scenario must enter DeclareAttackers");
+        };
+        valid_attack_targets.clear();
+        *valid_attack_targets_by_attacker =
+            Some(std::collections::HashMap::from([(attacker, Vec::new())]));
+        let save = serde_json::to_value(runner.state())
+            .expect("stale externally exported prompt serializes");
+
+        let save_at = |next_command: u64| {
+            let mut save = save.clone();
+            let slot = save
+                .get_mut("resolved_rules_journal")
+                .and_then(|journal| journal.get_mut("next_command_ordinal"))
+                .expect("the save carries its journal");
+            *slot = serde_json::json!(next_command);
+            save.to_string()
+        };
+
+        // Reach guard: at the last admitted ordinal the engine restore accepts this
+        // save and writes nothing, so only the check after the rebuild can refuse it.
+        let last_admitted = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let admitted = prepare_restored_game_state(&save_at(last_admitted))
+            .expect("the engine restore prepares the save")
+            .state
+            .finalize_after_rehydration(|state| {
+                rehydrate_restored_state_from_card_db(state)?;
+                state.rehydrate_rng();
+                Ok(())
+            })
+            .expect("the engine restore admits the save");
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            last_admitted
+        );
+
+        for next_command in [u64::MAX, last_admitted] {
+            clear_game_state();
+            let error = restore_game_state_inner(&save_at(next_command))
+                .expect_err("an exhausted journal is refused");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{next_command}: {error}"
+            );
+        }
         clear_game_state();
     }
 

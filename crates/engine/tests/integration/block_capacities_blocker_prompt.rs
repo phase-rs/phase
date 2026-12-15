@@ -16,8 +16,8 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, FirstPass, GameState, PersistedGameState, StackEntryKind, TurnBoundary,
-    WaitingFor,
+    AutoPassRequest, FirstPass, GameState, PersistedGameState, PersistedRestoreError,
+    StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -27,8 +27,10 @@ use engine::types::interaction::{
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
 use engine::types::zones::Zone;
-use serde_json::json;
+use engine::types::ResolvedRulesJournalError;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -855,13 +857,83 @@ fn each_defender_seat_is_offered_its_own_rooms() {
     assert_eq!(p2_rooms, expected);
 }
 
-/// A blocker prompt parked before `block_capacities` existed (neither map) or
-/// before `block_draft_rooms` existed (capacities only, a protocol-88 save)
-/// restores with an empty map. Every restore path reissues every blocker's
-/// capacity and rooms, so the offered rooms do not collapse to "no additions"
-/// for the Brigade and Guard.
-#[test]
-fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
+/// The two older blocker-prompt shapes, each with the prompt maps it was saved without.
+const LEGACY_BLOCKER_PROMPTS: [(&str, &[&str]); 2] = [
+    (
+        "saved before capacities existed",
+        &["block_capacities", "block_draft_rooms"],
+    ),
+    (
+        "saved after capacities, before rooms (protocol 88)",
+        &["block_draft_rooms"],
+    ),
+];
+
+/// The two persisted forms restore accepts: a bare game state and the trusted envelope.
+#[derive(Debug, Clone, Copy)]
+enum SaveForm {
+    Raw,
+    Trusted,
+}
+
+const SAVE_FORMS: [SaveForm; 2] = [SaveForm::Raw, SaveForm::Trusted];
+
+fn save_of(state: &GameState, form: SaveForm) -> Value {
+    match form {
+        SaveForm::Raw => serde_json::to_value(state),
+        SaveForm::Trusted => serde_json::to_value(PersistedGameState::capture(state.clone())),
+    }
+    .expect("the state serializes")
+}
+
+fn saved_state(save: &mut Value, form: SaveForm) -> &mut Value {
+    match form {
+        SaveForm::Raw => save,
+        SaveForm::Trusted => save.get_mut("state").expect("the envelope carries a state"),
+    }
+}
+
+/// `state` saved in `form` by a writer that did not publish the `removed` prompt maps.
+fn legacy_blocker_save(state: &GameState, form: SaveForm, removed: &[&str]) -> Value {
+    let mut save = save_of(state, form);
+    for field in removed {
+        assert!(
+            saved_state(&mut save, form)["waiting_for"]["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove(*field)
+                .is_some(),
+            "{form:?}: the live save carries {field}"
+        );
+    }
+    save
+}
+
+fn set_allocator(state: &mut Value, allocator: &str, value: u64) {
+    let slot = state
+        .get_mut("resolved_rules_journal")
+        .and_then(|journal| journal.get_mut(allocator))
+        .unwrap_or_else(|| panic!("the save carries the journal's {allocator}"));
+    *slot = json!(value);
+}
+
+/// The highest allocator value restore admits.
+const LAST_ADMITTED_ORDINAL: u64 = u64::MAX - RESTORE_ORDINAL_RESERVE;
+
+fn set_both_allocators_to_the_reserve(state: &mut Value) {
+    set_allocator(state, "next_command_ordinal", LAST_ADMITTED_ORDINAL);
+    set_allocator(state, "next_settlement_node_ordinal", LAST_ADMITTED_ORDINAL);
+}
+
+fn restore_save(save: Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save decodes")
+        .into_game_state()
+}
+
+/// Three Grizzly Bears attack P1, parked at the live prompt for its Foriysian Brigade,
+/// Palace Guard and Grizzly Bears. Returns those attackers and blockers, in that order.
+fn parked_blocker_prompt() -> (GameRunner, Vec<ObjectId>, [ObjectId; 3]) {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let attackers: Vec<ObjectId> = (0..3)
@@ -887,6 +959,17 @@ fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
         })
         .expect("declaring attackers should succeed");
     drive_to_declare_blockers(&mut runner);
+    (runner, attackers, [brigade, guard, bear])
+}
+
+/// A blocker prompt parked before `block_capacities` existed (neither map) or
+/// before `block_draft_rooms` existed (capacities only, a protocol-88 save)
+/// restores with an empty map. Every restore path reissues every blocker's
+/// capacity and rooms, so the offered rooms do not collapse to "no additions"
+/// for the Brigade and Guard, and the reissued prompt can be answered.
+#[test]
+fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
+    let (runner, attackers, [brigade, guard, bear]) = parked_blocker_prompt();
     let published = block_capacities(&runner);
     assert_eq!(
         published,
@@ -904,40 +987,108 @@ fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
         "reach guard: the live prompt publishes all three room rows"
     );
 
-    for (case, removed) in [
-        (
-            "saved before capacities existed",
-            &["block_capacities", "block_draft_rooms"][..],
-        ),
-        (
-            "saved after capacities, before rooms (protocol 88)",
-            &["block_draft_rooms"][..],
-        ),
-    ] {
-        let mut save =
-            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-        for field in removed {
-            assert!(
-                save["state"]["waiting_for"]["data"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove(*field)
-                    .is_some(),
-                "{case}: the live save carries {field}"
+    for (case, removed) in LEGACY_BLOCKER_PROMPTS {
+        for form in SAVE_FORMS {
+            let save = legacy_blocker_save(runner.state(), form, removed);
+            let mut restored = GameRunner::from_state(restore_save(save).unwrap());
+            assert_eq!(
+                block_capacities(&restored),
+                published,
+                "{case}, {form:?}: the restored prompt reissues every published capacity"
+            );
+            assert_eq!(
+                block_draft_rooms_published(&restored),
+                published_rooms,
+                "{case}, {form:?}: the restored prompt reissues every blocker's rooms"
+            );
+            commit_p1_blocks(
+                &mut restored,
+                &[(brigade, attackers[0]), (brigade, attackers[1])],
             );
         }
-        let legacy: PersistedGameState = serde_json::from_value(save).unwrap();
-        let restored = GameRunner::from_state(legacy.into_game_state().unwrap());
-        assert_eq!(
-            block_capacities(&restored),
-            published,
-            "{case}: the restored prompt reissues every published capacity"
-        );
-        assert_eq!(
-            block_draft_rooms_published(&restored),
-            published_rooms,
-            "{case}: the restored prompt reissues every blocker's rooms"
-        );
+    }
+}
+
+/// A save whose resolved-rules journal is out of ordinals is refused with a typed error
+/// before the prompt reissue writes through that journal.
+#[test]
+fn an_exhausted_journal_refuses_a_legacy_blocker_prompt() {
+    use ResolvedRulesJournalError::{CommandOrdinalOverflow, SettlementNodeOrdinalOverflow};
+    let (runner, ..) = parked_blocker_prompt();
+    let inside_reserve = LAST_ADMITTED_ORDINAL + 1;
+    for (case, removed) in LEGACY_BLOCKER_PROMPTS {
+        for form in SAVE_FORMS {
+            for (allocator, value, expected) in [
+                ("next_command_ordinal", u64::MAX, CommandOrdinalOverflow),
+                ("next_command_ordinal", u64::MAX - 1, CommandOrdinalOverflow),
+                (
+                    "next_command_ordinal",
+                    inside_reserve,
+                    CommandOrdinalOverflow,
+                ),
+                (
+                    "next_settlement_node_ordinal",
+                    u64::MAX,
+                    SettlementNodeOrdinalOverflow,
+                ),
+                (
+                    "next_settlement_node_ordinal",
+                    inside_reserve,
+                    SettlementNodeOrdinalOverflow,
+                ),
+            ] {
+                let mut save = legacy_blocker_save(runner.state(), form, removed);
+                set_allocator(saved_state(&mut save, form), allocator, value);
+                assert_eq!(
+                    restore_save(save).err(),
+                    Some(PersistedRestoreError::ExhaustedRulesJournal(expected)),
+                    "{case}, {form:?}: {allocator} = {value}"
+                );
+            }
+        }
+    }
+}
+
+/// A current save with both allocators at the last admitted ordinal needs no repair, so
+/// it restores, and the state captured from it restores again.
+#[test]
+fn a_current_blocker_prompt_at_the_journal_reserve_restores_twice() {
+    let (runner, ..) = parked_blocker_prompt();
+    for form in SAVE_FORMS {
+        let mut save = save_of(runner.state(), form);
+        set_both_allocators_to_the_reserve(saved_state(&mut save, form));
+        let restored = restore_save(save).unwrap_or_else(|error| panic!("{form:?}: {error}"));
+
+        let mut again = save_of(&restored, SaveForm::Trusted);
+        let journal = &saved_state(&mut again, SaveForm::Trusted)["resolved_rules_journal"];
+        for allocator in ["next_command_ordinal", "next_settlement_node_ordinal"] {
+            assert_eq!(
+                journal[allocator],
+                json!(LAST_ADMITTED_ORDINAL),
+                "{form:?}: restore kept the saved {allocator}"
+            );
+        }
+        restore_save(again).unwrap_or_else(|error| panic!("{form:?}, again: {error}"));
+    }
+}
+
+/// The same allocators on a legacy save: the prompt reissue spends ordinals past the
+/// reserve, so restore refuses the repaired state instead of publishing it.
+#[test]
+fn a_legacy_blocker_prompt_at_the_journal_reserve_is_refused_after_its_repair() {
+    let (runner, ..) = parked_blocker_prompt();
+    for (case, removed) in LEGACY_BLOCKER_PROMPTS {
+        for form in SAVE_FORMS {
+            let mut save = legacy_blocker_save(runner.state(), form, removed);
+            set_both_allocators_to_the_reserve(saved_state(&mut save, form));
+            assert_eq!(
+                restore_save(save).err(),
+                Some(PersistedRestoreError::ExhaustedRulesJournal(
+                    ResolvedRulesJournalError::CommandOrdinalOverflow
+                )),
+                "{case}, {form:?}"
+            );
+        }
     }
 }
 
