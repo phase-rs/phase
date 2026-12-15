@@ -5526,6 +5526,43 @@ mod tests {
             .expect("the fresh post-restart capability must remain usable");
     }
 
+    mod momir {
+        include!("../../engine/tests/fixtures/player_damage/momir.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-momir.json");
+    }
+
+    #[test]
+    fn momir_player_damage_history_after_token_departs() {
+        let db = momir::database();
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut current = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy["state"] = serde_json::from_str(momir::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("missing Momir history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+
+        let state = momir::after_cleanup(db.clone());
+        let seed = state.rng_seed;
+        let rng = state.rng.clone();
+        current.state = PersistedGameState::capture(state);
+        let mut restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+        // Server restore deliberately reseeds. Continue the scenario's seeded
+        // stream so both adapters exercise the same two public rolls.
+        restored.state.rng_seed = seed;
+        restored.state.rng = rng;
+        momir::assert_payoff(restored.state);
+    }
+
     mod damage_restore {
         include!("../../engine/tests/fixtures/player_damage/restore.rs");
     }

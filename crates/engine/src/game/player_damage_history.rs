@@ -3,15 +3,18 @@ use std::cell::RefCell;
 use std::ops::ControlFlow;
 
 use crate::database::CardDatabase;
+use crate::game::effects::{create_token_copy_from_pool, open_booster_pack};
+use crate::game::game_object::BackFaceData;
+use crate::game::printed_cards::printed_prepare_face;
 use crate::types::ability::{
     filter_grammar_any, lifetime_damage_source_name, player_filter_grammar_any,
-    quantity_expr_grammar_any, AbilityCondition, AbilityDefinition, DamageKindFilter, Effect,
-    FilterGrammarNode, HistoryWindow, PlayerFilter, ReplacementDefinition, ResolvedAbility,
-    StaticDefinition, TriggerDefinition,
+    quantity_expr_grammar_any, AbilityCondition, AbilityDefinition, CardSelectionMode,
+    DamageKindFilter, Effect, FilterGrammarNode, HistoryWindow, PlayerFilter, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, StaticDefinition, TriggerDefinition,
 };
 use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card::{CardFace, PrintedCardRef};
-use crate::types::game_state::GameState;
+use crate::types::game_state::{BoosterShelf, GameState, OutsideGameChoiceSource, WaitingFor};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LifetimeDamagePredicate {
@@ -35,6 +38,8 @@ pub(crate) fn lifetime_damage_predicates(state: &GameState) -> Vec<LifetimeDamag
     for face in state.card_face_registry.values() {
         scan.outside(face, state.card_db.as_deref());
     }
+    // Recovery uses the live database and booster shelf too.
+    scan.expand_producers(state);
     scan.predicates.into_inner()
 }
 
@@ -43,6 +48,9 @@ struct ReaderScan {
     // Grammar predicates take Fn. Always return false so the walk collects
     // every admitted alternative, even when a prior branch matched.
     predicates: RefCell<Vec<LifetimeDamagePredicate>>,
+    // A card in one pool can itself produce cards. Keep the visited prefix
+    // so equivalent emblems and cycles never start another scan.
+    producers: RefCell<Vec<Effect>>,
 }
 
 impl ReaderScan {
@@ -79,6 +87,18 @@ impl ReaderScan {
         condition: Option<&AbilityCondition>,
         effect: &Effect,
     ) {
+        if matches!(
+            effect,
+            Effect::CreateTokenCopyFromPool {
+                selection: CardSelectionMode::Random,
+                ..
+            } | Effect::OpenBoosterPack { .. }
+        ) {
+            let mut producers = self.producers.borrow_mut();
+            if !producers.contains(effect) {
+                producers.push(effect.clone());
+            }
+        }
         let visit = |node: FilterGrammarNode<'_>| self.collect(node);
         if let Some(scope) = scope {
             player_filter_grammar_any(scope, &visit);
@@ -92,6 +112,75 @@ impl ReaderScan {
         effect.for_each_quantity_expr(&mut |expr| {
             quantity_expr_grammar_any(expr, &visit);
         });
+    }
+
+    fn expand_producers(&self, state: &GameState) {
+        let db = state.card_db.as_deref();
+        for index in 0.. {
+            // Release the borrow before scanning a candidate's definitions.
+            let Some(producer) = self.producers.borrow().get(index).cloned() else {
+                break;
+            };
+            match producer {
+                Effect::CreateTokenCopyFromPool {
+                    type_filter,
+                    mv,
+                    mv_bound,
+                    count,
+                    ..
+                } => {
+                    let Some(db) = db else { continue };
+                    if matches!(count, QuantityExpr::Fixed { value } if value <= 0) {
+                        continue;
+                    }
+                    // CR 107.3 + CR 202.3: the next activation's X is unknown.
+                    // A printed constant still constrains every future draw.
+                    let constraint = match mv_bound {
+                        QuantityExpr::Fixed { value } => Some((mv, value)),
+                        _ => None,
+                    };
+                    for key in
+                        create_token_copy_from_pool::candidate_keys(db, &type_filter, constraint)
+                    {
+                        let face = db
+                            .face_for_key(key)
+                            .expect("candidate belongs to this database");
+                        self.face(face);
+                        // CR 707.2 + CR 722.2b: the copy carries a prepare spell,
+                        // but it does not acquire an arbitrary second face.
+                        if let Some(prepare) = printed_prepare_face(db, face) {
+                            self.back(&prepare);
+                        }
+                    }
+                }
+                Effect::OpenBoosterPack { filter, count, .. } => {
+                    if matches!(count.peel_up_to().0, QuantityExpr::Fixed { value } if *value <= 0)
+                    {
+                        continue;
+                    }
+                    let visit = |face: &CardFace| {
+                        if open_booster_pack::can_take(state, face, &filter) {
+                            self.outside(face, db);
+                        }
+                    };
+                    match state.booster_shelf.as_ref() {
+                        BoosterShelf::Cube(cards) => cards.iter().for_each(visit),
+                        BoosterShelf::Products(products) => {
+                            for product in products {
+                                product
+                                    .commons
+                                    .iter()
+                                    .chain(&product.uncommons)
+                                    .chain(&product.rares)
+                                    .chain(&product.mythics)
+                                    .for_each(visit);
+                            }
+                        }
+                    }
+                }
+                _ => unreachable!("only pool and booster producers are queued"),
+            }
+        }
     }
 
     fn node(&self, node: DefinitionNode<'_>) -> ControlFlow<()> {
@@ -150,6 +239,15 @@ impl ReaderScan {
         );
     }
 
+    fn back(&self, back: &BackFaceData) {
+        self.definitions(
+            back.abilities.iter(),
+            back.trigger_definitions.iter_all(),
+            back.static_definitions.iter_all(),
+            back.replacement_definitions.iter_all(),
+        );
+    }
+
     fn printed(&self, db: &CardDatabase, identity: &PrintedCardRef) {
         if let Some(face) = db.get_face_by_printed_ref(identity) {
             self.face(face);
@@ -199,12 +297,7 @@ impl ReaderScan {
                 .chain(obj.copied_prepare_face.as_deref())
                 .chain(obj.specialize_faces.iter().flat_map(|faces| faces.values()))
             {
-                self.definitions(
-                    back.abilities.iter(),
-                    back.trigger_definitions.iter_all(),
-                    back.static_definitions.iter_all(),
-                    back.replacement_definitions.iter_all(),
-                );
+                self.back(back);
                 if let (Some(db), Some(identity)) = (db, &back.printed_ref) {
                     self.printed(db, identity);
                 }
@@ -224,6 +317,15 @@ impl ReaderScan {
                 self.outside(&entry.card, db);
             }
         }
+        // CR 400.11b: an opened pack remains selectable even if the opener
+        // has left the game or the rehydrated shelf has changed.
+        if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+            for choice in choices {
+                if let OutsideGameChoiceSource::BoosterPack { card, .. } = &choice.source {
+                    self.outside(card, db);
+                }
+            }
+        }
         // CR 113.7a: pending and stacked abilities outlive their sources.
         state.for_each_loop_ability_carrier(&mut |_, ability| self.resolved(ability));
     }
@@ -232,10 +334,13 @@ impl ReaderScan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::deck_loading::DeckEntry;
+    use crate::game::deck_loading::{momir_emblem_ability, DeckEntry};
+    use crate::game::effects::create_emblem::grant_emblem;
     use crate::game::scenario::{GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::test_support::gollum_db;
+    use crate::types::ability::{AbilityKind, TargetFilter, TypedFilter};
+    use crate::types::game_state::BoosterProduct;
     use crate::types::game_state::{PersistedGameState, PersistedRestoreError, PlayerDeckPool};
     use crate::types::phase::Phase;
     use crate::types::zones::Zone;
@@ -271,6 +376,97 @@ mod tests {
         assert!(lifetime_damage_predicates(&state).is_empty());
         state.deck_pools[0].current_sideboard = Arc::new(vec![stale]);
         assert_reader(&state);
+    }
+
+    #[test]
+    fn pool_readers_respect_mana_value_and_type_filter() {
+        let db = gollum_db();
+        let pool = |bound, filter| {
+            let mut state = GameState::new_two_player(1);
+            crate::game::install_card_db(&mut state, db.clone());
+            let mut ability = momir_emblem_ability();
+            let Effect::CreateTokenCopyFromPool {
+                mv_bound,
+                type_filter,
+                ..
+            } = ability.effect.as_mut()
+            else {
+                panic!("expected a pool ability")
+            };
+            *mv_bound = QuantityExpr::Fixed { value: bound };
+            *type_filter = TargetFilter::Typed(filter);
+            grant_emblem(&mut state, P0, vec![], vec![], vec![ability]);
+            state
+        };
+        // CR 202.3: the reader costs {1}{B}.
+        assert!(lifetime_damage_predicates(&pool(1, TypedFilter::creature())).is_empty());
+        assert!(lifetime_damage_predicates(&pool(2, TypedFilter::land())).is_empty());
+        assert_reader(&pool(2, TypedFilter::creature()));
+    }
+
+    #[test]
+    fn only_an_admitting_opener_reaches_the_booster_shelf() {
+        let db = gollum_db();
+        let face = db.get_face_by_name(NAME).unwrap();
+        let mut state = GameState::new_two_player(1);
+        state.booster_shelf = Arc::new(BoosterShelf::Products(vec![BoosterProduct {
+            mythics: vec![face.clone()],
+            ..Default::default()
+        }]));
+        assert!(lifetime_damage_predicates(&state).is_empty());
+        // Exercise the filter axis independently of printed opener wordings.
+        let opener = |filter| {
+            AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::OpenBoosterPack {
+                    filter: TargetFilter::Typed(filter),
+                    count: QuantityExpr::Fixed { value: 1 },
+                    destination: Zone::Hand,
+                    reveal: true,
+                },
+            )
+        };
+        grant_emblem(
+            &mut state,
+            P0,
+            vec![],
+            vec![],
+            vec![opener(TypedFilter::land())],
+        );
+        assert!(lifetime_damage_predicates(&state).is_empty());
+        grant_emblem(
+            &mut state,
+            P0,
+            vec![],
+            vec![],
+            vec![opener(TypedFilter::creature())],
+        );
+        assert_reader(&state);
+    }
+
+    #[test]
+    fn an_opened_pack_remains_a_reader_without_the_shelf_or_opener() {
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        let db = gollum_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Black);
+        let tutor = scenario.add_spell_to_hand_from_oracle(P0, "Booster Tutor", true,
+            "Open a sealed Magic booster pack, reveal the cards, and put one of them into your hand. (Remove that card from your deck before beginning a new game.)").with_mana_cost(parse_mtgjson_mana_cost("{B}")).id();
+        let mut runner = scenario.build();
+        runner.state_mut().booster_shelf = Arc::new(crate::game::boosters::build_pool_shelf(
+            &db,
+            &[NAME.to_owned()],
+        ));
+        assert_reader(runner.state());
+        let outcome = runner.cast(tutor).resolve();
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::OutsideGameChoice { .. }
+        ));
+        let mut isolated = GameState::new_two_player(1);
+        isolated.set_waiting_for(outcome.final_waiting_for().clone());
+        assert_reader(&isolated);
     }
 
     #[test]

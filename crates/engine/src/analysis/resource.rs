@@ -10860,6 +10860,16 @@ mod tests {
         crate::game::install_card_db(&mut bare, db.clone());
         assert!(recurs(&bare, &hit));
 
+        // CR 608.2i: a later pool draw can read the hit after the token is gone.
+        crate::game::effects::create_emblem::grant_emblem(
+            &mut bare,
+            PlayerId(0),
+            Vec::new(),
+            Vec::new(),
+            vec![crate::game::deck_loading::momir_emblem_ability()],
+        );
+        assert!(!recurs(&bare, &hit));
+
         let mut board = GameScenario::new();
         board.add_real_card(PlayerId(0), name, Zone::Library, &db);
         let hidden = board.build().state().clone();

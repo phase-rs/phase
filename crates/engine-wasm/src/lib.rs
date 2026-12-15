@@ -5617,6 +5617,32 @@ mod restored_card_db_requirements_tests {
         }
     }
 
+    mod momir {
+        include!("../../engine/tests/fixtures/player_damage/momir.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-momir.json");
+    }
+
+    #[test]
+    fn momir_player_damage_history_after_token_departs() {
+        let db = momir::database();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(momir::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        let mut state = momir::after_cleanup(db);
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        restore_game_state_inner(&json).unwrap();
+        momir::assert_payoff(with_state(Clone::clone).unwrap());
+        clear_game_state();
+    }
+
     mod damage_restore {
         include!("../../engine/tests/fixtures/player_damage/restore.rs");
     }

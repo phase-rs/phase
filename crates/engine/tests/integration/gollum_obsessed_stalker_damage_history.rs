@@ -167,6 +167,61 @@ fn turn_hit(state: &GameState, source: ObjectId, player: PlayerId, combat: bool)
 }
 
 #[test]
+fn generated_gollum_names_the_creature_and_rewards_an_earlier_hit() {
+    use engine::database::CardDatabase;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::{
+        lifetime_damage_source_name, DamageKindFilter, HistoryWindow, PlayerFilter,
+    };
+
+    let db = CardDatabase::from_integration_fixture_cached().expect("generated card fixture");
+    let mut board = ffa(&[P0, P1]);
+    let stalker = board.add_real_card(P0, GOLLUM, Zone::Battlefield, &db);
+    let gain = board.add_real_card(P0, "Sacred Nectar", Zone::Hand, &db);
+    lands(&mut board, P0, ManaColor::White, 2);
+    let mut runner = board.build();
+
+    // SHAPE: the decoded end-step scope must retain the literal Named property.
+    let scope = runner.state().objects[&stalker]
+        .base_trigger_definitions
+        .iter()
+        .find(|trigger| trigger.phase == Some(Phase::End))
+        .and_then(|trigger| trigger.execute.as_ref())
+        .and_then(|ability| ability.player_scope.as_ref());
+    let Some(PlayerFilter::OpponentDealtDamage {
+        window: HistoryWindow::ThisGame,
+        kind: DamageKindFilter::CombatOnly,
+        source,
+        min_sources,
+        ..
+    }) = scope
+    else {
+        panic!("expected lifetime combat scope, got {scope:?}");
+    };
+    assert_eq!(
+        lifetime_damage_source_name(source.as_deref(), *min_sources),
+        Some(GOLLUM)
+    );
+
+    // CR 120.2a + CR 120.3a: establish the qualifying combat hit before cleanup.
+    attack(&mut runner, &[(stalker, P1)]);
+    assert!(turn_hit(runner.state(), stalker, P1, true));
+    assert_eq!(runner.life(P1), 19);
+    next_main(&mut runner, P0);
+    assert!(runner.state().damage_dealt_this_turn.is_empty());
+
+    // CR 608.2i + CR 119.3: the earlier hit makes P1 lose this turn's gain.
+    runner.cast(gain).resolve().assert_life_delta(P0, 4);
+    let before = runner.life(P1);
+    resolve_end_step_trigger(&mut runner, stalker);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.life(P1), before - 4);
+}
+
+#[test]
 fn r1_lifetime_hit_survives_cleanup_and_r5_only_current_gain_counts() {
     let mut board = ffa(&[P0, P1, P2]);
     let stalker = gollum(&mut board, P0);
