@@ -58,6 +58,9 @@ const HIT_BOTH_SIDES =
 /** The narrow screen's square restore tab: 4px past the drawn box on every side. */
 export const PEEK_SQUARE_TOUCH_AREA =
   "pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']";
+/** Below `lg` the open game log takes the bottom half of the screen, so the square tab stands above
+ * the board's middle, its whole touch area clear of the log's controls. */
+export const PEEK_SQUARE_ABOVE_LOG = "max-lg:[body:has([data-log-open])_&]:top-[calc(50%_-_1.75rem)]";
 const HIT_INWARD =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[9px] pointer-coarse:before:-right-px pointer-coarse:before:content-['']";
 
@@ -130,8 +133,9 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * viewers) open over the board, all beneath the tab's layer, so the tab is hidden while any
  * of them is open (`data-peek-yields`).
  *
- * Below `lg` the open game log takes the bottom half of the screen, so there the tab stands just
- * above the board's middle instead (`data-log-open`), clear of the log's controls.
+ * Below `lg` the open game log takes the bottom half of the screen (`data-log-open`), so on a short
+ * screen the board is under 250px tall and its land piles sit just above the log. There the tab
+ * stands under the Game Menu button, clear of both.
  *
  * The attack picker's tab is positioned in the board column, which the open log halves, so every
  * `top` here is also held inside its box, but never above the Game Menu button's foot (3rem, plus the top inset and the offset the
@@ -148,7 +152,7 @@ export const PEEK_RESTORE_TAB = [
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,
   // Important, to outrank the stack tab's rule above.
-  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(50%_-_3.5rem)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]!`,
+  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]!`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,

@@ -11,7 +11,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
-import { PEEK_RESTORE_TAB, PEEK_SQUARE_TOUCH_AREA } from "./peekTabGeometry.ts";
+import { PEEK_RESTORE_TAB, PEEK_SQUARE_ABOVE_LOG, PEEK_SQUARE_TOUCH_AREA } from "./peekTabGeometry.ts";
 
 // `WaitingFor` variants that do NOT render a centered dialog/overlay.
 // Board-level interactions (Priority, combat declarations) and pre-game
@@ -267,7 +267,7 @@ export function PeekRestoreTab({
   const positionClass =
     direction === "right"
       ? `right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
-      : `left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_TOUCH_AREA}`;
+      : `left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_ABOVE_LOG} ${PEEK_SQUARE_TOUCH_AREA}`;
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
 
@@ -275,8 +275,8 @@ export function PeekRestoreTab({
     <motion.button
       type="button"
       data-peek-restore=""
-      // The Un-actions button stands clear of a restore tab (`UnActionsMenu`).
-      data-peek-tab=""
+      // The Un-actions button stands clear of a restore tab on its side of the screen (`UnActionsMenu`).
+      data-peek-tab={direction === "right" ? "" : "square"}
       onClick={onClick}
       onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}
