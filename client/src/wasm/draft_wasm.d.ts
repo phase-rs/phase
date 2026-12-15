@@ -377,6 +377,15 @@ export function pool_filter_options(pool_json: string): any;
 export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_selection_json: string): any;
 
 /**
+ * The deck a submission registers -- its main deck, the drafted copies
+ * outside it (CR 100.4b) and, on the names route, which drafted copy each
+ * added copy registers as (`draft_core::workspace::resolve_deck_registration`).
+ * Stateless and database-free: the P2P host launches with it, and every
+ * export, saved deck and Bo3 sideboarding seed reads it.
+ */
+export function resolve_deck_registration(request_json: string): any;
+
+/**
  * Resolve every consecutive shared-stack turn owned by a bot seat, and return
  * the `DraftDelta`s produced (an empty array when the active seat is human, the
  * draft is over, or the session has no shared stack).
@@ -614,6 +623,7 @@ export interface InitOutput {
     readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
+    readonly resolve_deck_registration: (a: number, b: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;

@@ -24,6 +24,7 @@ import { netCompanionFromPoolSideboard } from "../../services/savedDeckProjectio
 import { companionHasDraftedCopyOutsideDeck } from "../../viewmodel/limitedCompanion";
 import {
   analyzeWorkspaceDeck,
+  type DeckRegistrationRoute,
   type DraftCardInstance,
   type DraftPlayerView,
   type DraftWorkspaceDeckAnalysis,
@@ -41,6 +42,7 @@ import {
   activateWorkspaceInstance,
   clearWorkspaceDeck,
   normalizeWorkspaceForBoardGeometry,
+  projectWorkspaceRegistration,
   resolveDraftWorkspacePolicy,
   workspaceAdditionCapacity,
 } from "./workspace/workspacePlacement";
@@ -53,8 +55,6 @@ import {
   countProjectedNames,
   projectDeckNames,
   projectWorkspacePartition,
-  projectWorkspaceRegistration,
-  type DeckRegistrationRoute,
 } from "./workspace/workspaceProjection";
 
 // ── Constants ───────────────────────────────────────────────────────────
@@ -958,15 +958,18 @@ function WorkspaceDeckBuilder({
   const enforceCompatibility = designationRequired || companion !== null;
 
   // Use the same deck projection and companion handling as draft autosave.
-  // CR 100.4b: before a match the sideboard is the registration's -- the
-  // drafted copies outside the deck, never an addition staged in the Pool;
-  // in a Bo3 match's sideboarding every added copy was registered, so a
-  // sided-out one stays in the sideboard.
+  // CR 100.4b: before a match the sideboard is the registration's, as the
+  // engine resolves it for this deck's route (never an addition staged in the
+  // Pool; on a names route an added copy counts for its drafted twin); while
+  // the engine is not prepared the export carries the main deck alone. In a
+  // Bo3 match's sideboarding every added copy was registered, so a sided-out
+  // one stays in the sideboard.
   const exportableDeck = useMemo(
     () => netCompanionFromPoolSideboard(
       draftSubmissionToParsedDeck(
         poolChangesEnabled
           ? projectWorkspaceRegistration(workspace, pool, controller.registrationRoute ?? "exact-copies")
+            ?? { mainDeck: projectDeckNames(workspace, pool), sideboard: [] }
           : projectWorkspacePartition(workspace, pool),
         commandersRequired > 0 ? commanders : [],
         // CR 100.4b: exported only while an actual outside-the-deck copy backs

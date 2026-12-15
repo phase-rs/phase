@@ -4,12 +4,8 @@ import { createDraftWorkspaceState } from "../workspace/workspacePlacement";
 import {
   addVirtualBasic,
   makeVirtualBasicInstanceId,
-  namesOnlySideboard,
   projectDeckNames,
-  projectWorkspacePartition,
-  projectWorkspaceRegistration,
   projectWorkspaceSubmission,
-  registeredWorkspace,
   removeVirtualBasic,
 } from "../workspace/workspaceProjection";
 import type { DraftWorkspaceState } from "../workspace/types";
@@ -68,7 +64,6 @@ describe("workspace projection", () => {
     expect(projectWorkspaceSubmission(state, pool)).toEqual({
       mainDeck: ["Walking Corpse", "Forest", "Forest"],
       mainCopySelection: ["foil", "forest", null],
-      sideboard: ["Walking Corpse"],
     });
   });
 
@@ -109,50 +104,5 @@ describe("workspace projection", () => {
     expect(addVirtualBasic(state, [], { instanceId: "", name: "Island" })).toBe(state);
     expect(addVirtualBasic(state, [], { instanceId: "new", name: "" })).toBe(state);
     expect(addVirtualBasic(state, [], { instanceId: "occupied", name: "Island" })).toBe(state);
-  });
-});
-// CR 100.4b: a deck registered by name. A main-deck name accounts for a
-// drafted copy of its card first, so an added Forest beside a drafted Forest
-// left in the Pool registers as the drafted one.
-describe("the names-only registration", () => {
-  const pool = [card("forest", "Forest"), card("bear-1", "Bear"), card("bear-2", "Bear")];
-  const workspace: DraftWorkspaceState = {
-    ...createDraftWorkspaceState(),
-    placements: {
-      forest: { zone: "sideboard", row: 0, column: 0, order: 0 },
-      "bear-1": { zone: "deck", row: 0, column: 0, order: 0 },
-      "bear-2": { zone: "sideboard", row: 0, column: 0, order: 1 },
-      "added-forest": { zone: "deck", row: 0, column: 1, order: 0 },
-      "added-island": { zone: "deck", row: 0, column: 1, order: 1 },
-      "staged-ruins": { zone: "sideboard", row: 0, column: 0, order: 2 },
-    },
-    virtualBasics: [
-      { instanceId: "added-forest", name: "Forest" },
-      { instanceId: "added-island", name: "Island" },
-      { instanceId: "staged-ruins", name: "Academy Ruins" },
-    ],
-  };
-
-  it("subtracts the main deck from the drafted pool by name", () => {
-    expect(namesOnlySideboard(["Forest", "Bear", "Bear"], ["Bear", "Forest", "Island"])).toEqual(["Bear"]);
-    expect(projectWorkspaceRegistration(workspace, pool, "names"))
-      .toEqual({ mainDeck: ["Bear", "Forest", "Island"], sideboard: ["Bear"] });
-    // The exact-copy registration keeps the drafted Forest it was given.
-    expect(projectWorkspaceRegistration(workspace, pool, "exact-copies"))
-      .toEqual({ mainDeck: ["Bear", "Forest", "Island"], sideboard: ["Forest", "Bear"] });
-  });
-
-  it("arranges the registered workspace as its registration reads it", () => {
-    const names = registeredWorkspace(workspace, pool, "names");
-    // The drafted Forest takes the added Forest's Deck seat; the staged Ruins is gone.
-    expect(names.placements.forest).toEqual(workspace.placements["added-forest"]);
-    expect(names.virtualBasics).toEqual([{ instanceId: "added-island", name: "Island" }]);
-    const partition = projectWorkspacePartition(names, pool);
-    expect([...partition.mainDeck].sort()).toEqual(["Bear", "Forest", "Island"]);
-    expect(partition.sideboard).toEqual(namesOnlySideboard(pool.map(({ name }) => name), partition.mainDeck));
-
-    const exact = registeredWorkspace(workspace, pool, "exact-copies");
-    expect(exact.placements.forest).toEqual(workspace.placements.forest);
-    expect(exact.virtualBasics.map(({ name }) => name)).toEqual(["Forest", "Island"]);
   });
 });

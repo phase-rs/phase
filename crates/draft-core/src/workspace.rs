@@ -13,7 +13,7 @@
 //! database for [`analyze_workspace_deck`]), never a draft session, so a P2P
 //! guest, a native-server player and a local draft ask them alike.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use engine::database::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
@@ -322,6 +322,188 @@ pub fn plan_workspace_suggestion(
     DraftWorkspaceSuggestionPlan {
         remove_virtual_ids: removed,
         additions,
+    }
+}
+
+/// How a deck submission registers its main deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeckRegistrationRoute {
+    /// Each drafted main-deck card by its exact copy (an exact-copy route).
+    ExactCopies,
+    /// The main deck by card name alone (a P2P names-only route: Bo3, a
+    /// Commander pod, a NamesOnly host).
+    Names,
+}
+
+/// One drafted copy of the seat's pool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRegistrationCopy {
+    pub instance_id: String,
+    pub name: String,
+}
+
+/// One main-deck slot of a submission, as its submitter knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DraftRegistrationSlot {
+    /// A drafted copy, by its instance.
+    Drafted { instance_id: String },
+    /// A virtual addition, by its workspace identity.
+    Added { instance_id: String, name: String },
+    /// A card name alone: what a names-only host receives.
+    Named { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRegistrationRequest {
+    pub route: DeckRegistrationRoute,
+    /// The seat's drafted copies, in pool order.
+    #[serde(default)]
+    pub pool: Vec<DraftRegistrationCopy>,
+    /// The main deck, in submission order.
+    #[serde(default)]
+    pub main_deck: Vec<DraftRegistrationSlot>,
+}
+
+/// A drafted copy the names-only registration counts for an added main-deck copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRegistrationStandIn {
+    pub added_instance_id: String,
+    pub drafted_instance_id: String,
+}
+
+/// The deck a submission registers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftRegistration {
+    /// The main deck's names, in submission order.
+    pub main_deck: Vec<String>,
+    /// CR 100.4b: the drafted copies outside the registered main deck, by name.
+    pub sideboard: Vec<String>,
+    /// The same copies, by instance.
+    pub sideboard_instance_ids: Vec<String>,
+    /// Names route only: which drafted copy each added main-deck copy
+    /// registers as. Empty on the exact-copy route.
+    pub stand_ins: Vec<DraftRegistrationStandIn>,
+}
+
+/// The deck a submission registers -- its main deck and, CR 100.4b ("all cards
+/// in a player's card pool not included in their deck are in that player's
+/// sideboard"), the drafted copies outside it -- the one authority the P2P host
+/// launches with and every export, saved deck and Bo3 sideboarding seed reads.
+///
+/// A drafted main-deck copy is always its own copy. On the exact-copy route an
+/// added copy (or a bare name) accounts for no drafted copy. On the names
+/// route the deck is registered by name alone, which cannot say which copy a
+/// name is; this application's convention is that each added copy or bare name
+/// accounts for an unclaimed drafted copy of the same card first, in pool
+/// order (that copy stands in for an added one), so a names-only main-deck
+/// Forest beside a drafted Forest registers as the drafted one. The names
+/// route's sideboard groups its copies by name in first-pool order, the order
+/// names-only launches have always used.
+pub fn resolve_deck_registration(request: &DraftRegistrationRequest) -> DraftRegistration {
+    let mut claimed: HashSet<&str> = HashSet::new();
+    let pool_ids: HashSet<&str> = request
+        .pool
+        .iter()
+        .map(|copy| copy.instance_id.as_str())
+        .collect();
+    let names_by_id: HashMap<&str, &str> = request
+        .pool
+        .iter()
+        .map(|copy| (copy.instance_id.as_str(), copy.name.as_str()))
+        .collect();
+    let mut main_deck = Vec::with_capacity(request.main_deck.len());
+    // A drafted slot is its own copy, whatever the route.
+    for slot in &request.main_deck {
+        match slot {
+            DraftRegistrationSlot::Drafted { instance_id } => {
+                if pool_ids.contains(instance_id.as_str()) {
+                    claimed.insert(instance_id.as_str());
+                }
+                main_deck.push(
+                    names_by_id
+                        .get(instance_id.as_str())
+                        .copied()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+            DraftRegistrationSlot::Added { name, .. } | DraftRegistrationSlot::Named { name } => {
+                main_deck.push(name.clone());
+            }
+        }
+    }
+    let mut stand_ins = Vec::new();
+    if request.route == DeckRegistrationRoute::Names {
+        // Unclaimed drafted copies per name, in pool order.
+        let mut unclaimed: HashMap<&str, VecDeque<&str>> = HashMap::new();
+        for copy in &request.pool {
+            if !claimed.contains(copy.instance_id.as_str()) {
+                unclaimed
+                    .entry(copy.name.as_str())
+                    .or_default()
+                    .push_back(copy.instance_id.as_str());
+            }
+        }
+        for slot in &request.main_deck {
+            let (name, added) = match slot {
+                DraftRegistrationSlot::Drafted { .. } => continue,
+                DraftRegistrationSlot::Added { instance_id, name } => {
+                    (name.as_str(), Some(instance_id))
+                }
+                DraftRegistrationSlot::Named { name } => (name.as_str(), None),
+            };
+            let Some(drafted) = unclaimed
+                .get_mut(name)
+                .and_then(|copies| copies.pop_front())
+            else {
+                continue;
+            };
+            claimed.insert(drafted);
+            if let Some(added) = added {
+                stand_ins.push(DraftRegistrationStandIn {
+                    added_instance_id: added.clone(),
+                    drafted_instance_id: drafted.to_string(),
+                });
+            }
+        }
+    }
+    let outside: Vec<&DraftRegistrationCopy> = request
+        .pool
+        .iter()
+        .filter(|copy| !claimed.contains(copy.instance_id.as_str()))
+        .collect();
+    let ordered: Vec<&DraftRegistrationCopy> = match request.route {
+        DeckRegistrationRoute::ExactCopies => outside,
+        DeckRegistrationRoute::Names => {
+            // Grouped by name, groups in first-pool order (by hashing: the
+            // pool may arrive from a peer).
+            let mut order: Vec<&str> = Vec::new();
+            let mut groups: HashMap<&str, Vec<&DraftRegistrationCopy>> = HashMap::new();
+            for copy in outside {
+                groups
+                    .entry(copy.name.as_str())
+                    .or_insert_with(|| {
+                        order.push(copy.name.as_str());
+                        Vec::new()
+                    })
+                    .push(copy);
+            }
+            order
+                .into_iter()
+                .flat_map(|name| groups.remove(name).unwrap_or_default())
+                .collect()
+        }
+    };
+    DraftRegistration {
+        main_deck,
+        sideboard: ordered.iter().map(|copy| copy.name.clone()).collect(),
+        sideboard_instance_ids: ordered
+            .iter()
+            .map(|copy| copy.instance_id.clone())
+            .collect(),
+        stand_ins,
     }
 }
 
@@ -706,6 +888,109 @@ mod tests {
             elapsed < std::time::Duration::from_secs(5),
             "peer-sized policy and suggestion took {elapsed:?}"
         );
+    }
+
+    fn drafted_copy(instance_id: &str, name: &str) -> DraftRegistrationCopy {
+        DraftRegistrationCopy {
+            instance_id: instance_id.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    fn registration(
+        route: DeckRegistrationRoute,
+        main_deck: Vec<DraftRegistrationSlot>,
+    ) -> DraftRegistration {
+        resolve_deck_registration(&DraftRegistrationRequest {
+            route,
+            pool: vec![
+                drafted_copy("forest-d", "Forest"),
+                drafted_copy("bear-1", "Bear"),
+                drafted_copy("bear-2", "Bear"),
+            ],
+            main_deck,
+        })
+    }
+
+    fn workspace_deck() -> Vec<DraftRegistrationSlot> {
+        vec![
+            DraftRegistrationSlot::Drafted {
+                instance_id: "bear-1".into(),
+            },
+            DraftRegistrationSlot::Added {
+                instance_id: "added-forest".into(),
+                name: "Forest".into(),
+            },
+            DraftRegistrationSlot::Added {
+                instance_id: "added-island".into(),
+                name: "Island".into(),
+            },
+        ]
+    }
+
+    // CR 100.4b on the names route: the added Forest registers as the drafted
+    // Forest (this application's drafted-copy-first convention), so only the
+    // unused Bear is outside the deck.
+    #[test]
+    fn a_names_registration_counts_an_added_copy_as_its_drafted_twin() {
+        let by_name = registration(DeckRegistrationRoute::Names, workspace_deck());
+        assert_eq!(by_name.main_deck, names(&["Bear", "Forest", "Island"]));
+        assert_eq!(by_name.sideboard, names(&["Bear"]));
+        assert_eq!(by_name.sideboard_instance_ids, names(&["bear-2"]));
+        assert_eq!(
+            by_name.stand_ins,
+            vec![DraftRegistrationStandIn {
+                added_instance_id: "added-forest".into(),
+                drafted_instance_id: "forest-d".into(),
+            }]
+        );
+    }
+
+    // CR 100.4b on the exact-copy route: an added copy is no drafted copy, so
+    // the drafted Forest the player left in the Pool is in the sideboard.
+    #[test]
+    fn an_exact_registration_keeps_every_unused_drafted_copy_outside_the_deck() {
+        let exact = registration(DeckRegistrationRoute::ExactCopies, workspace_deck());
+        assert_eq!(exact.main_deck, names(&["Bear", "Forest", "Island"]));
+        assert_eq!(exact.sideboard, names(&["Forest", "Bear"]));
+        assert_eq!(exact.sideboard_instance_ids, names(&["forest-d", "bear-2"]));
+        assert!(exact.stand_ins.is_empty());
+    }
+
+    // A names-only host knows names alone: each takes a drafted copy of its
+    // card first, and the rest is grouped by name in first-pool order.
+    #[test]
+    fn a_names_only_host_registration_subtracts_the_main_deck_by_name() {
+        let host = resolve_deck_registration(&interleaved_host_request());
+        assert_eq!(host.main_deck, names(&["Twin", "Forest"]));
+        assert_eq!(host.sideboard, names(&["Bear", "Bear", "Twin"]));
+        assert_eq!(
+            host.sideboard_instance_ids,
+            names(&["bear-1", "bear-2", "twin-2"])
+        );
+        assert!(host.stand_ins.is_empty());
+    }
+
+    /// A names-only host's input: an interleaved pool and a main deck by name.
+    fn interleaved_host_request() -> DraftRegistrationRequest {
+        DraftRegistrationRequest {
+            route: DeckRegistrationRoute::Names,
+            pool: vec![
+                drafted_copy("bear-1", "Bear"),
+                drafted_copy("twin-1", "Twin"),
+                drafted_copy("forest-d", "Forest"),
+                drafted_copy("bear-2", "Bear"),
+                drafted_copy("twin-2", "Twin"),
+            ],
+            main_deck: vec![
+                DraftRegistrationSlot::Named {
+                    name: "Twin".into(),
+                },
+                DraftRegistrationSlot::Named {
+                    name: "Forest".into(),
+                },
+            ],
+        }
     }
 
     /// Mixed-grant fixture: a Commander Draft that contained both granting sets.

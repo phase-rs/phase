@@ -16,6 +16,9 @@
  */
 import type {
   DraftCardInstance,
+  DraftRegistration,
+  DraftRegistrationCopy,
+  DraftRegistrationRequest,
   DraftWorkspaceDeckAnalysis,
   DraftWorkspaceDeckRequest,
   DraftWorkspacePolicy,
@@ -238,6 +241,49 @@ export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckReques
   };
 }
 
+/** Mirrors `draft_core::workspace::resolve_deck_registration`. */
+export function resolveDeckRegistrationFake(request: DraftRegistrationRequest): DraftRegistration {
+  const claimed = new Set<string>();
+  const namesById = new Map(request.pool.map((copy) => [copy.instance_id, copy.name]));
+  const mainDeck: string[] = [];
+  for (const slot of request.main_deck) {
+    if (slot.kind === "drafted") {
+      if (namesById.has(slot.instance_id)) claimed.add(slot.instance_id);
+      mainDeck.push(namesById.get(slot.instance_id) ?? "");
+    } else {
+      mainDeck.push(slot.name);
+    }
+  }
+  const standIns: DraftRegistration["stand_ins"] = [];
+  if (request.route === "names") {
+    const unclaimed = new Map<string, string[]>();
+    for (const copy of request.pool) {
+      if (claimed.has(copy.instance_id)) continue;
+      unclaimed.set(copy.name, [...(unclaimed.get(copy.name) ?? []), copy.instance_id]);
+    }
+    for (const slot of request.main_deck) {
+      if (slot.kind === "drafted") continue;
+      const drafted = unclaimed.get(slot.name)?.shift();
+      if (drafted === undefined) continue;
+      claimed.add(drafted);
+      if (slot.kind === "added") standIns.push({ added_instance_id: slot.instance_id, drafted_instance_id: drafted });
+    }
+  }
+  const outside = request.pool.filter((copy) => !claimed.has(copy.instance_id));
+  let ordered: DraftRegistrationCopy[] = outside;
+  if (request.route === "names") {
+    const groups = new Map<string, DraftRegistrationCopy[]>();
+    for (const copy of outside) groups.set(copy.name, [...(groups.get(copy.name) ?? []), copy]);
+    ordered = [...groups.values()].flat();
+  }
+  return {
+    main_deck: mainDeck,
+    sideboard: ordered.map((copy) => copy.name),
+    sideboard_instance_ids: ordered.map((copy) => copy.instance_id),
+    stand_ins: standIns,
+  };
+}
+
 /** The adapter exports the fakes replace. */
 export const draftWorkspaceEngineFakeExports = {
   prepareWorkspacePolicy: async () => {},
@@ -245,4 +291,5 @@ export const draftWorkspaceEngineFakeExports = {
   resolveWorkspacePolicy: resolveWorkspacePolicyFake,
   planWorkspaceSuggestion: planWorkspaceSuggestionFake,
   analyzeWorkspaceDeck: analyzeWorkspaceDeckFake,
+  resolveDeckRegistration: resolveDeckRegistrationFake,
 };

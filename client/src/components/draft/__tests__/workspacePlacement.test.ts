@@ -16,7 +16,9 @@ import {
   clearWorkspaceDeck,
   moveWorkspaceInstance,
   NO_DECK_ONLY_IDS,
+  projectWorkspaceRegistration,
   reconcileDraftWorkspace,
+  registeredWorkspace,
   placeArrivingPoolCards,
   resolveWorkspacePickPlacement,
   rebuildWorkspaceZone,
@@ -32,15 +34,18 @@ import { addVirtualBasic } from "../workspace/workspaceProjection";
 const policyEngine = vi.hoisted(() => ({
   resolve: vi.fn(),
   plan: vi.fn(),
+  register: vi.fn(),
 }));
 vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
   resolveWorkspacePolicy: (request: unknown) => policyEngine.resolve(request),
   planWorkspaceSuggestion: (request: unknown) => policyEngine.plan(request),
+  resolveDeckRegistration: (request: unknown) => policyEngine.register(request),
 }));
 afterEach(() => {
   policyEngine.resolve.mockReset();
   policyEngine.plan.mockReset();
+  policyEngine.register.mockReset();
 });
 
 function card(instanceId: string, name = "Shared Name"): DraftCardInstance {
@@ -896,5 +901,74 @@ describe("the materialization ceiling", () => {
     const rust = readFileSync(resolve(__dirname, "../../../../../crates/draft-core/src/workspace.rs"), "utf8");
     const declared = /pub const MAX_MATERIALIZED_VIRTUAL_ADDITIONS: u32 = (\d+);/.exec(rust);
     expect(Number(declared?.[1])).toBe(MAX_MATERIALIZED_VIRTUAL_BASICS);
+  });
+});
+
+// Fix review F1: the registration is the engine's; the client builds the
+// request from Deck membership and applies the engine's answer as placement
+// geometry only.
+describe("the engine-resolved deck registration", () => {
+  const forest = card("forest", "Forest");
+  const bear1 = card("bear-1", "Bear");
+  const bear2 = card("bear-2", "Bear");
+  const pool = [forest, bear1, bear2];
+  const seat = (zone: "deck" | "sideboard", order: number) => ({ zone, row: 0, column: 0, order });
+  const workspace: DraftWorkspaceState = {
+    ...createDraftWorkspaceState(),
+    placements: {
+      forest: seat("sideboard", 0), "bear-1": seat("deck", 0), "bear-2": seat("sideboard", 1),
+      "added-forest": seat("deck", 1), "added-island": seat("deck", 2), "staged-ruins": seat("sideboard", 2),
+    },
+    virtualBasics: [
+      { instanceId: "added-forest", name: "Forest" },
+      { instanceId: "added-island", name: "Island" },
+      { instanceId: "staged-ruins", name: "Academy Ruins" },
+    ],
+  };
+  const answer = {
+    main_deck: ["Bear", "Forest", "Island"],
+    sideboard: ["Bear"],
+    sideboard_instance_ids: ["bear-2"],
+    stand_ins: [{ added_instance_id: "added-forest", drafted_instance_id: "forest" }],
+  };
+
+  it.each(["names", "exact-copies"] as const)("asks the engine on the %s route about the Deck alone", (route) => {
+    policyEngine.register.mockReturnValue(answer);
+    expect(projectWorkspaceRegistration(workspace, pool, route)).toEqual({
+      mainDeck: answer.main_deck, sideboard: answer.sideboard,
+    });
+    expect(policyEngine.register).toHaveBeenCalledWith({
+      route,
+      pool: [
+        { instance_id: "forest", name: "Forest" },
+        { instance_id: "bear-1", name: "Bear" },
+        { instance_id: "bear-2", name: "Bear" },
+      ],
+      main_deck: [
+        { kind: "drafted", instance_id: "bear-1" },
+        { kind: "added", instance_id: "added-forest", name: "Forest" },
+        { kind: "added", instance_id: "added-island", name: "Island" },
+      ],
+    });
+  });
+
+  it("seats each drafted stand-in where its addition sat, and drops staged additions", () => {
+    policyEngine.register.mockReturnValue(answer);
+    const registered = registeredWorkspace(workspace, pool, "names")!;
+    expect(registered.placements.forest).toEqual(workspace.placements["added-forest"]);
+    expect(registered.virtualBasics).toEqual([{ instanceId: "added-island", name: "Island" }]);
+    expect(registered.placements).not.toHaveProperty("added-forest");
+    expect(registered.placements).not.toHaveProperty("staged-ruins");
+    // No stand-ins (the exact-copy route): the drafted Forest stays in the Pool.
+    policyEngine.register.mockReturnValue({ ...answer, stand_ins: [] });
+    const exact = registeredWorkspace(workspace, pool, "exact-copies")!;
+    expect(exact.placements.forest).toEqual(workspace.placements.forest);
+    expect(exact.virtualBasics.map(({ name }) => name)).toEqual(["Forest", "Island"]);
+  });
+
+  it("resolves nothing while the engine is not prepared", () => {
+    policyEngine.register.mockReturnValue(null);
+    expect(projectWorkspaceRegistration(workspace, pool, "names")).toBeNull();
+    expect(registeredWorkspace(workspace, pool, "names")).toBeNull();
   });
 });

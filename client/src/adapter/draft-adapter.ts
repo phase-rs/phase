@@ -1417,6 +1417,39 @@ export interface DraftWorkspaceSuggestionPlan {
   additions: DraftWorkspaceAdditionQuantity[];
 }
 
+/** How a deck submission registers its main deck: by exact drafted copy, or by name. */
+export type DeckRegistrationRoute = "exact-copies" | "names";
+
+export interface DraftRegistrationCopy {
+  instance_id: string;
+  name: string;
+}
+
+export type DraftRegistrationSlot =
+  | { kind: "drafted"; instance_id: string }
+  | { kind: "added"; instance_id: string; name: string }
+  | { kind: "named"; name: string };
+
+export interface DraftRegistrationRequest {
+  route: DeckRegistrationRoute;
+  pool: DraftRegistrationCopy[];
+  main_deck: DraftRegistrationSlot[];
+}
+
+export interface DraftRegistrationStandIn {
+  added_instance_id: string;
+  drafted_instance_id: string;
+}
+
+/** The deck a submission registers (CR 100.4b: its sideboard is the drafted copies outside it). */
+export interface DraftRegistration {
+  main_deck: string[];
+  sideboard: string[];
+  sideboard_instance_ids: string[];
+  /** Names route only: the drafted copy each added main-deck copy registers as. */
+  stand_ins: DraftRegistrationStandIn[];
+}
+
 export interface DraftWorkspaceDeckRequest {
   physical_deck: DraftCardInstance[];
   virtual_deck: DraftWorkspaceVirtualCopy[];
@@ -1508,6 +1541,18 @@ export function resolveWorkspacePolicy(
   const wasm = wasmModule;
   if (wasm === null || typeof wasm.resolve_workspace_policy !== "function") return null;
   return wasm.resolve_workspace_policy(JSON.stringify(request)) as DraftWorkspacePolicy;
+}
+
+/**
+ * The deck a submission registers (`draft_core::workspace::resolve_deck_registration`),
+ * or `null` while the draft engine is not prepared. Stateless: the P2P host
+ * launches with it, and every export, saved deck and Bo3 sideboarding seed
+ * reads it.
+ */
+export function resolveDeckRegistration(request: DraftRegistrationRequest): DraftRegistration | null {
+  const wasm = wasmModule;
+  if (wasm === null || typeof wasm.resolve_deck_registration !== "function") return null;
+  return wasm.resolve_deck_registration(JSON.stringify(request)) as DraftRegistration;
 }
 
 /** The engine's edit applying a suggestion, or `null` while it is not prepared. */

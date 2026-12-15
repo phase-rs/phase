@@ -49,6 +49,7 @@ import {
 } from "../../components/draft/workspace/workspaceProjection";
 import {
   planWorkspaceSuggestionFake,
+  resolveDeckRegistrationFake,
   resolveWorkspacePolicyFake,
 } from "../../test/helpers/draftWorkspaceEngineFake";
 
@@ -86,6 +87,7 @@ const wasm = vi.hoisted(() => ({
   // (installed in beforeEach) through the real adapter's JSON boundary.
   resolve_workspace_policy: vi.fn((_json: string): unknown => null),
   plan_workspace_suggestion: vi.fn((_json: string): unknown => null),
+  resolve_deck_registration: vi.fn((_json: string): unknown => null),
 }));
 
 const persistence = vi.hoisted(() => ({
@@ -406,6 +408,7 @@ describe("draft store workspace authority", () => {
     vi.clearAllMocks();
     wasm.resolve_workspace_policy.mockImplementation((json) => resolveWorkspacePolicyFake(JSON.parse(json)));
     wasm.plan_workspace_suggestion.mockImplementation((json) => planWorkspaceSuggestionFake(JSON.parse(json)));
+    wasm.resolve_deck_registration.mockImplementation((json) => resolveDeckRegistrationFake(JSON.parse(json)));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("typed database")));
     formatGate.evaluate.mockResolvedValue({ compatible: true, reasons: [] });
     persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue(null);

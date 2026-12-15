@@ -1,8 +1,12 @@
 import type { ParseKeys } from "i18next";
 import {
   planWorkspaceSuggestion,
+  resolveDeckRegistration,
   resolveWorkspacePolicy,
+  type DeckRegistrationRoute,
   type DraftCardInstance,
+  type DraftRegistration,
+  type DraftRegistrationRequest,
   type DraftPoolGroup,
   type DraftPlayerView,
   type DraftPoolGroupKind,
@@ -17,7 +21,7 @@ import {
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
-import { addVirtualBasic, removeVirtualBasic } from "./workspaceProjection";
+import { addVirtualBasic, removeVirtualBasic, type DraftWorkspacePartition } from "./workspaceProjection";
 import {
   DRAFT_WORKSPACE_SCHEMA_VERSION,
   SORT_GROUP_KINDS,
@@ -110,6 +114,79 @@ export interface ReconciledDraftWorkspace {
   workspace: DraftWorkspaceState;
   /** The virtual identities the engine's policy removed. */
   repairedIds: readonly string[];
+}
+
+/**
+ * The registration request for a workspace's Deck on `route`: the seat's
+ * drafted copies, and each Deck card as the drafted copy it is or the addition
+ * it is (an addition staged in the Pool is no card of the deck).
+ */
+export function workspaceRegistrationRequest(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftRegistrationRequest {
+  return {
+    route,
+    pool: pool.map(({ instance_id, name }) => ({ instance_id, name })),
+    main_deck: [
+      ...pool
+        .filter((card) => state.placements[card.instance_id]?.zone === "deck")
+        .map((card) => ({ kind: "drafted" as const, instance_id: card.instance_id })),
+      ...state.virtualBasics
+        .filter(({ instanceId }) => state.placements[instanceId]?.zone === "deck")
+        .map(({ instanceId, name }) => ({ kind: "added" as const, instance_id: instanceId, name })),
+    ],
+  };
+}
+
+/** The engine's registration of a workspace's Deck on `route`, or `null` while the engine is not prepared. */
+export function resolveWorkspaceRegistration(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftRegistration | null {
+  return resolveDeckRegistration(workspaceRegistrationRequest(state, pool, route));
+}
+
+/**
+ * The deck a submission on `route` registers -- main deck and sideboard -- as
+ * the engine resolves it (CR 100.4b), or `null` while it is not prepared.
+ */
+export function projectWorkspaceRegistration(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftWorkspacePartition | null {
+  const registration = resolveWorkspaceRegistration(state, pool, route);
+  return registration === null ? null : { mainDeck: registration.main_deck, sideboard: registration.sideboard };
+}
+
+/**
+ * The workspace a submission on `route` registered, arranged as the engine's
+ * registration reads it, or `null` while the engine is not prepared: without
+ * the additions staged in the Pool (never part of the deck), and with each
+ * drafted copy the engine counts for an added Deck copy (`stand_ins`) placed
+ * where that addition sat, the addition removed. A Bo3 match's sideboarding
+ * starts from it, so its zones match the registered deck.
+ */
+export function registeredWorkspace(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  route: DeckRegistrationRoute,
+): DraftWorkspaceState | null {
+  const registration = resolveWorkspaceRegistration(state, pool, route);
+  if (registration === null) return null;
+  let next = state.virtualBasics
+    .filter(({ instanceId }) => state.placements[instanceId]?.zone !== "deck")
+    .reduce((current, { instanceId }) => removeVirtualBasic(current, instanceId), state);
+  for (const { added_instance_id: added, drafted_instance_id: drafted } of registration.stand_ins) {
+    const seat = next.placements[added];
+    if (seat === undefined) continue;
+    next = removeVirtualBasic(next, added);
+    next = { ...next, placements: { ...next.placements, [drafted]: seat } };
+  }
+  return next;
 }
 
 /**

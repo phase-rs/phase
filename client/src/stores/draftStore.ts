@@ -56,6 +56,7 @@ import {
   createDraftWorkspaceState,
   DEFAULT_PHYSICAL_DRAFT_ZONE,
   placeArrivingPoolCards,
+  projectWorkspaceRegistration,
   reconcileDraftWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
@@ -2184,7 +2185,14 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         },
         persistence: "schedule",
       });
-      void autosaveDraftDeck({ view: state.view, setCode: state.selectedSet, partition, commanders, companion });
+      // CR 100.4b: the saved deck is the registration, as the engine resolves
+      // it for these exact copies (no autosave while it is not prepared).
+      const registration = projectWorkspaceRegistration(state.workspaceState, state.view.pool, "exact-copies");
+      if (registration !== null) {
+        void autosaveDraftDeck({
+          view: state.view, setCode: state.selectedSet, partition: registration, commanders, companion,
+        });
+      }
     } catch (error) {
       retireExclusive(token);
       throw error;

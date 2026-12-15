@@ -10,7 +10,7 @@ import { workspaceStatesEqual } from "../components/draft/workspace/types";
  * Requirements: P2P-01, P2P-03, P2P-05, P2P-06, P2P-07.
  */
 
-import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, workspacePolicyPrepared } from "./draft-adapter";
+import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, resolveDeckRegistration, workspacePolicyPrepared } from "./draft-adapter";
 import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
@@ -56,7 +56,7 @@ import {
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
 import { reconcileDraftWorkspace } from "../components/draft/workspace/workspacePlacement";
-import { namesOnlySideboard, projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
+import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
 
 export function ordinaryP2PDraftRoute(kind: DraftKind, matchConfig: MatchConfig): boolean {
@@ -458,7 +458,7 @@ interface PickOptions {
 }
 
 interface ExportedDraftSession {
-  pools?: Array<Array<{ name: string }>>;
+  pools?: Array<Array<{ instance_id: string; name: string }>>;
   submitted_decks?: Record<
     string,
     {
@@ -544,15 +544,23 @@ function hashStringToSeed(value: string): number {
 }
 
 /**
- * CR 100.4b: a names-only registration's sideboard, by the one rule every
- * names-only consumer reads (`namesOnlySideboard`).
+ * CR 100.4b: a names-only registration's sideboard, as the draft engine
+ * resolves it (`resolveDeckRegistration` on the names route) -- the same
+ * registration every names-only export, saved deck and Bo3 seed reads. The
+ * host runs the draft engine, so it is always prepared here.
  */
 function sideboardFromPool(
   session: ExportedDraftSession,
   seat: number,
   mainDeck: string[],
 ): string[] {
-  return namesOnlySideboard((session.pools?.[seat] ?? []).map((card) => card.name), mainDeck);
+  const registration = resolveDeckRegistration({
+    route: "names",
+    pool: (session.pools?.[seat] ?? []).map(({ instance_id, name }) => ({ instance_id, name })),
+    main_deck: mainDeck.map((name) => ({ kind: "named" as const, name })),
+  });
+  if (registration === null) throw new Error("The draft engine is not ready to register this deck");
+  return registration.sideboard;
 }
 
 // ── P2PDraftHost ───────────────────────────────────────────────────────

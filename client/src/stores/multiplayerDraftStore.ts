@@ -17,6 +17,7 @@ import { activateOwnGameSleeve } from "../services/gameSleeves";
 import { create, type StateCreator } from "zustand";
 
 import type {
+  DeckRegistrationRoute,
   DraftCardInstance,
   DraftPlayerView,
   DraftViewPresentation,
@@ -41,7 +42,9 @@ import {
   createDraftWorkspaceState,
   DEFAULT_PHYSICAL_DRAFT_ZONE,
   placeArrivingPoolCards,
+  projectWorkspaceRegistration,
   reconcileDraftWorkspace,
+  registeredWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
 } from "../components/draft/workspace/workspacePlacement";
@@ -52,11 +55,8 @@ import {
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
   projectWorkspacePartition,
-  projectWorkspaceRegistration,
   projectWorkspaceSubmission,
-  registeredWorkspace,
   removeVirtualBasic,
-  type DeckRegistrationRoute,
   type DraftWorkspacePartition,
 } from "../components/draft/workspace/workspaceProjection";
 import type { AISeatBinding } from "../game/controllers/aiController";
@@ -2154,10 +2154,11 @@ function prepareAcceptedDeckOwner(
     if (record.submissionId !== undefined) submittedNamesOnlyWorkspaces.delete(record.submissionId);
     const submitted = captured ?? base;
     // CR 100.4b: a revision without copies registered its main deck by name,
-    // so its sideboard is the host's names-only registration -- the one the
-    // match launches with -- never an addition staged in the Pool.
+    // so its sideboard is the engine's names registration -- the one the host
+    // launches with -- never an addition staged in the Pool. Unresolvable
+    // while the engine is not prepared: then nothing is recorded or seeded.
     const projected = projectWorkspaceRegistration(submitted, view.pool, "names");
-    if (sameNameMultiset(projected.mainDeck, record.mainDeck)) {
+    if (projected !== null && sameNameMultiset(projected.mainDeck, record.mainDeck)) {
       workspace = submitted;
       partition = projected;
     }
@@ -4105,7 +4106,10 @@ export const useMultiplayerDraftStore = create<
     const native = installedNative();
     if (native) {
       if (!view.deck_submission_open) return;
-      const { mainCopySelection, ...partition } = projectWorkspaceSubmission(workspace, view.pool);
+      const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      // CR 100.4b: the registration the saved deck records, as the engine
+      // resolves it (`null`, and so no autosave, while it is not prepared).
+      const partition = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
       // Exact copies bind only without a commander designation; a Commander
       // deck is submitted by name, as a names-only submission always was.
       const copySelection = view.commanders_required > 0 ? undefined : mainCopySelection;
@@ -4113,7 +4117,7 @@ export const useMultiplayerDraftStore = create<
       let nextView: DraftPlayerView;
       try {
         nextView = await native.adapter.submitDeck(
-          partition.mainDeck, capturedCommanders, companion ?? undefined, copySelection,
+          mainDeck, capturedCommanders, companion ?? undefined, copySelection,
         );
       } catch (error) {
         if (isCurrentNativeOwner(native)) set({ error: error instanceof Error ? error.message : String(error) });
@@ -4125,7 +4129,7 @@ export const useMultiplayerDraftStore = create<
       if (get().view === view) installNativeDraftView(nextView);
       recordAcceptedSubmission({
         view,
-        mainDeck: partition.mainDeck,
+        mainDeck,
         partition,
         workspace,
         commanders: capturedCommanders,
@@ -4141,7 +4145,11 @@ export const useMultiplayerDraftStore = create<
     if (!adapter) return;
     if (usesExactP2PDraftDecks(view)) {
       if (!view.deck_submission_open) return;
-      const { mainDeck, sideboard, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      const { mainDeck, mainCopySelection } = projectWorkspaceSubmission(workspace, view.pool);
+      // CR 100.4b: the sideboard the engine registers with these exact copies.
+      const registration = projectWorkspaceRegistration(workspace, view.pool, "exact-copies");
+      if (registration === null) throw new Error("The draft engine is not ready to register this deck");
+      const { sideboard } = registration;
       const generation = lifecycleGeneration;
       const capturedCommanders = [...commanders];
       const { printings } = await submitDeckList({

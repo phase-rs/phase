@@ -4042,7 +4042,7 @@ describe("Limited companion support", () => {
     const dialog = await screen.findByRole("dialog", { name: "Export Deck" });
     const text = within(dialog).getByRole<HTMLTextAreaElement>("textbox").value;
     expect(text).toContain("[Companion]\n1 Lurrus of the Dream-Den\n");
-    expect(text).toContain("[Sideboard]\n1 Lurrus of the Dream-Den\n");
+    expect(text).toMatch(/\[Sideboard\]\n(?:1 [^\n[]+\n)*1 Lurrus of the Dream-Den\n/);
   });
 
   describe("workspace mode: designation backing, Cube minimum and resubmission", () => {
@@ -4167,7 +4167,7 @@ describe("Limited companion support", () => {
 
       const text = await exportedText();
       expect(text).toContain("[Companion]\n1 Lurrus of the Dream-Den\n");
-      expect(text).toContain("[Sideboard]\n1 Lurrus of the Dream-Den\n");
+      expect(text).toMatch(/\[Sideboard\]\n(?:1 [^\n[]+\n)*1 Lurrus of the Dream-Den\n/);
     });
 
     it("never exports or submits a companion once its only copy is moved back into the deck", async () => {

@@ -1318,6 +1318,28 @@ fn workspace_suggestion_inner(
     Ok(draft_core::workspace::plan_workspace_suggestion(&request))
 }
 
+/// The deck a submission registers -- its main deck, the drafted copies
+/// outside it (CR 100.4b) and, on the names route, which drafted copy each
+/// added copy registers as (`draft_core::workspace::resolve_deck_registration`).
+/// Stateless and database-free: the P2P host launches with it, and every
+/// export, saved deck and Bo3 sideboarding seed reads it.
+#[wasm_bindgen]
+pub fn resolve_deck_registration(request_json: &str) -> Result<JsValue, JsValue> {
+    deck_registration_inner(request_json)
+        .map(|registration| to_js(&registration))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `resolve_deck_registration`.
+fn deck_registration_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftRegistration, String> {
+    let request: draft_core::workspace::DraftRegistrationRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse deck registration request: {error}"))?;
+    Ok(draft_core::workspace::resolve_deck_registration(&request))
+}
+
 /// Whether a card database is installed. The workspace analysis needs one; a
 /// caller loads `card-data.json` first when this is false.
 #[wasm_bindgen]
@@ -11738,6 +11760,40 @@ mod workspace_bridge_tests {
             response["addable"][6],
             json!({ "name": "Faceless One", "remaining": 1 })
         );
+    }
+
+    #[test]
+    fn the_registration_bridge_reads_both_routes() {
+        let request = |route: &str| {
+            json!({
+                "route": route,
+                "pool": [
+                    { "instance_id": "forest-d", "name": "Forest" },
+                    { "instance_id": "twin", "name": "Twin" }
+                ],
+                "main_deck": [
+                    { "kind": "drafted", "instance_id": "twin" },
+                    { "kind": "added", "instance_id": "added-forest", "name": "Forest" }
+                ]
+            })
+            .to_string()
+        };
+        assert_eq!(
+            serde_json::to_value(deck_registration_inner(&request("names")).unwrap()).unwrap(),
+            json!({
+                "main_deck": ["Twin", "Forest"], "sideboard": [], "sideboard_instance_ids": [],
+                "stand_ins": [{ "added_instance_id": "added-forest", "drafted_instance_id": "forest-d" }]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(deck_registration_inner(&request("exact-copies")).unwrap())
+                .unwrap(),
+            json!({
+                "main_deck": ["Twin", "Forest"], "sideboard": ["Forest"],
+                "sideboard_instance_ids": ["forest-d"], "stand_ins": []
+            })
+        );
+        assert!(deck_registration_inner("{\"route\": \"by-name\"}").is_err());
     }
 
     #[test]
