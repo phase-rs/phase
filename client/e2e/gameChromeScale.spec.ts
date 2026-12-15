@@ -2742,12 +2742,22 @@ for (const drop of ["custom", "unadjusted centre"] as const) {
     await expect.poll(() => plate.evaluate((el) =>
       Math.abs(parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift"))))).toBeGreaterThan(40);
     await hud.hover({ trial: true });
+    // The edit toolbar and tapped card can finish moving on different frames.
+    await expect.poll(() => hud.evaluate(async (el) => {
+      const start = el.getBoundingClientRect();
+      for (let i = 0; i < 15; i++) {
+        await new Promise(requestAnimationFrame);
+        const rect = el.getBoundingClientRect();
+        if (rect.x !== start.x || rect.y !== start.y) return false;
+      }
+      return true;
+    })).toBe(true);
     const from = (await hud.boundingBox())!;
     const x = from.x + from.width / 2;
     const y = from.y + from.height / 2;
     const shift = await plate.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--rail-shift")));
     const dx = drop === "custom" ? (from.x > 300 ? -80 : 80) : Math.round(shift);
-    const moved = async () => Math.round((await hud.boundingBox())!.x - from.x);
+    const moved = async () => Math.round((await hud.boundingBox())!.x - from.x) || 0;
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + 10, y, { steps: 4 });

@@ -183,7 +183,9 @@ export function useDraggableWidget(
   // A new grid track or edit toolbar can move the anchor without resizing
   // either box. Reapply saved intent, never persist a temporary reflow fit.
   useLayoutEffect(() => {
-    ref.current?.toggleAttribute("data-manual-home", !!offset?.manualHome);
+    if (ref.current?.dataset.flexZone === "playerHud") {
+      ref.current.toggleAttribute("data-hud-placed", !!(offset?.dx || offset?.dy || offset?.manualHome));
+    }
     boundsRef.current = offsetBounds;
     refit();
   });

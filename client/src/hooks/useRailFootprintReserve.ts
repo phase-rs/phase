@@ -303,10 +303,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       resized.observe(plate);
       // Decided from where the plate sits unmoved, or a move would undo its own cause.
       const widget = plate.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
-      // The drag takes ownership of the painted position until release.
-      if (widget?.hasAttribute("data-widget-dragging")) return;
+      // Framer writes the first translate before React marks the drag.
+      // Preserve automatic clearance through that frame and until release.
+      const placed = widget?.hasAttribute("data-hud-placed");
+      if (widget && (widget.hasAttribute("data-widget-dragging") ||
+        (!placed && getComputedStyle(widget).transform !== "none"))) return;
       resetPlateAdjustment(plate);
-      if (widget && (widget.hasAttribute("data-manual-home") || getComputedStyle(widget).transform !== "none")) return;
+      if (placed) return;
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
@@ -364,7 +367,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
       scheduleSettled();
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-manual-home"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-hud-placed"] });
 
     resized.observe(area);
     area.addEventListener("scroll", schedule, true);
