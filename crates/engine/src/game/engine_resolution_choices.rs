@@ -1892,14 +1892,14 @@ fn process_search_found_batch(
                     events,
                 ) {
                     batch.remaining = remaining[index + 1..].to_vec();
-                    state.pending_search_found_batch = Some(batch);
+                    state.pending_search_found_batch = Some(Box::new(batch));
                     return Err(Box::new(state.waiting_for.clone()));
                 }
             }
             super::replacement::ReplacementResult::NeedsChoice(player) => {
                 batch.remaining = remaining[index + 1..].to_vec();
                 batch.current = Some(identity);
-                state.pending_search_found_batch = Some(batch);
+                state.pending_search_found_batch = Some(Box::new(batch));
                 let waiting = super::replacement::replacement_choice_waiting_for(player, state);
                 state.set_waiting_for(waiting.clone());
                 return Err(Box::new(waiting));
@@ -2117,7 +2117,7 @@ pub(crate) fn resume_search_found_after_replacement(
     event: crate::types::proposed_event::ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let Some(mut batch) = state.pending_search_found_batch.take() else {
+    let Some(mut batch) = state.pending_search_found_batch.take().map(|batch| *batch) else {
         return Err(EngineError::InvalidAction(
             "missing SearchFound batch resume".to_string(),
         ));
@@ -2142,7 +2142,7 @@ pub(crate) fn resume_search_found_after_replacement(
         ) {
             freeze_scoped_search_found_event(state, identity, &event, &mut batch.survivors);
         } else if deliver_search_found_event(state, identity, event, &mut batch.survivors, events) {
-            state.pending_search_found_batch = Some(batch);
+            state.pending_search_found_batch = Some(Box::new(batch));
             return Ok(state.waiting_for.clone());
         }
     }
@@ -2163,7 +2163,7 @@ fn resume_search_found_after_zone_delivery(
     events: &mut Vec<GameEvent>,
 ) {
     grant_search_found_permission_after_delivery(state, object_id, grant, events);
-    let Some(batch) = state.pending_search_found_batch.take() else {
+    let Some(batch) = state.pending_search_found_batch.take().map(|batch| *batch) else {
         return;
     };
     if let Ok(batch) = process_search_found_batch(state, batch, events) {
@@ -2182,7 +2182,7 @@ fn finish_search_found_batch(
         crate::types::game_state::PendingSearchFoundContinuation::Scoped
     ) && state.pending_scoped_library_search.is_none()
     {
-        state.pending_search_found_batch = Some(batch);
+        state.pending_search_found_batch = Some(Box::new(batch));
         return Err(EngineError::InvalidAction(
             "scoped SearchFound resume: missing scoped search resume".to_string(),
         ));
@@ -2198,7 +2198,7 @@ fn finish_search_found_batch(
                 batch.survivors,
                 events,
             ) {
-                state.pending_search_found_batch = Some(retry_batch);
+                state.pending_search_found_batch = Some(Box::new(retry_batch));
                 return Err(EngineError::InvalidAction(format!(
                     "scoped SearchFound resume: {error}"
                 )));
@@ -16237,8 +16237,8 @@ mod tests {
         );
         let identity =
             crate::types::identifiers::ObjectIncarnationRef::from_object(&state.objects[&found]);
-        state.pending_search_found_batch =
-            Some(crate::types::game_state::PendingSearchFoundBatch {
+        state.pending_search_found_batch = Some(Box::new(
+            crate::types::game_state::PendingSearchFoundBatch {
                 searcher: PlayerId(1),
                 library_owner: Some(PlayerId(1)),
                 remaining: Vec::new(),
@@ -16248,7 +16248,8 @@ mod tests {
                     split: None,
                 },
                 visibility: true.into(),
-            });
+            },
+        ));
         state.objects.get_mut(&found).unwrap().incarnation += 1;
         let event = crate::types::proposed_event::ProposedEvent::SearchFound {
             searcher: PlayerId(1),

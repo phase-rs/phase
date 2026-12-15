@@ -1618,6 +1618,9 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        // Un-card (no CR entry): a host-stamped observation of a spoken
+        // unless-payment names no library, so it opens no look boundary.
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -10836,7 +10839,7 @@ mod tests {
     #[test]
     fn search_found_batch_is_visible_only_to_searcher() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
-        state.pending_search_found_batch = Some(PendingSearchFoundBatch {
+        state.pending_search_found_batch = Some(Box::new(PendingSearchFoundBatch {
             searcher: PlayerId(1),
             library_owner: Some(PlayerId(1)),
             remaining: vec![ObjectIncarnationRef::of(ObjectId(101), 4)],
@@ -10846,7 +10849,7 @@ mod tests {
                 split: None,
             },
             visibility: crate::types::game_state::SearchFoundVisibility::Private,
-        });
+        }));
 
         let searcher_view = filter_state_for_viewer(&state, PlayerId(1));
         let batch = searcher_view.pending_search_found_batch.unwrap();

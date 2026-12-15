@@ -644,6 +644,7 @@ fn pass_turn_an_ai_stack_pass_does_not_switch_off_the_hand_back() {
                 &contract,
                 P0,
                 GameAction::PassPriority,
+                0,
             );
             assert!(
                 matches!(applied, AiProposalApplication::AppliedStackPass { .. }),
