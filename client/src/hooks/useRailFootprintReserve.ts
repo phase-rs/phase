@@ -80,7 +80,19 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         reserve();
       });
     };
-    const resized = new ResizeObserver(schedule);
+    // The log can change the column width before the cards finish sliding.
+    // The last transform frame changes no box size, so measure once more
+    // after the move. Row padding itself must not re-arm the timer.
+    let settle = 0;
+    const scheduleSettled = () => {
+      schedule();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(schedule, SETTLE_MS);
+    };
+    const resized = new ResizeObserver((entries) => {
+      if (entries.some(({ target }) => target === area || target === rail)) scheduleSettled();
+      else schedule();
+    });
     // Enlarging or moving the rail writes the rail's own style, and its parts mount and leave.
     // Nothing inside is watched for restyling: an animating control would re-measure every frame.
     const changed = new MutationObserver(schedule);
@@ -218,7 +230,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
 
     // A card arriving or leaving need not resize its row, nor a column the layout editor realigns
     // or resizes (its alignment is a class, its share of the row an inline style).
-    let settle = 0;
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
@@ -226,9 +237,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // The columns themselves changing places moves cards without adding or removing one.
         : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
-      schedule();
-      window.clearTimeout(settle);
-      settle = window.setTimeout(schedule, SETTLE_MS);
+      scheduleSettled();
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 
