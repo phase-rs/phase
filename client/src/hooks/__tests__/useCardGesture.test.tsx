@@ -406,6 +406,35 @@ describe("useCardGesture", () => {
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
 
+  it("invalidates a deferred play and the next press when the tab hides", () => {
+    const { result, commitPlay } = setup();
+    const offset = pan({ x: 0, y: -90 });
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), offset);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 1), offset);
+    });
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("guards both cancelled presses when the finger lifts during a mouse pan", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+    act(() => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, isPrimary: true })); });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 2)).toBe(true);
+  });
+
   it("keeps a released play when a foreign pointer cancels the next press", () => {
     const { result, commitPlay } = setup();
     const offset = pan({ x: 0, y: -90 });
