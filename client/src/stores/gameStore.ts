@@ -39,7 +39,7 @@ import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineReco
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
-import { loadCheckpoints, loadGame, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
+import { loadCheckpoints, loadGameForRecovery, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
@@ -1466,7 +1466,7 @@ export async function recoverLocalGame(
       const gameId = binding.gameId;
       const compatible = (saved: PersistedGameState | null | undefined): saved is PersistedGameState =>
         !!saved && (persistedGameStateView(saved).game_number ?? 1) === flight.gameNumber;
-      const saved = await loadGame(gameId).catch(() => null);
+      const saved = await loadGameForRecovery(gameId);
       if (!admit()) return { kind: "superseded" };
       ring = await loadCheckpoints(gameId);
       if (!admit()) return { kind: "superseded" };

@@ -558,21 +558,16 @@ async function readGameRecord(gameId: string): Promise<PersistedGameState | null
   return state === undefined ? null : migratePersistedGameState(state);
 }
 
+/** Do not roll back to the turn ring on an unconfirmed primary lookup. */
+export function loadGameForRecovery(gameId: string): Promise<PersistedGameState | null> {
+  return loadGameStrict(gameId).catch(() => loadGameStrict(gameId));
+}
+
+/** Best-effort callers still need the pointer if cleanup did not commit. */
 export async function clearGame(gameId: string): Promise<void> {
-  const pointer = activeGamePointerToken();
   try {
-    await withGameWriteLock(gameId, async () => {
-      await del(GAME_KEY_PREFIX + gameId, getGameStore());
-      await del(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore());
-      // P2P host meta is scoped to the same gameId — a completed/reset game
-      // must drop its resume metadata too, or the menu's Resume button
-      // would surface a game the engine has forgotten.
-      await del(P2P_HOST_KEY_PREFIX + gameId, getGameStore());
-    }, { retryRefusal: true });
-  } catch { /* best effort */ }
-  if (!ownsActiveGame(gameId, pointer)) return;
-  if (await hasTerminalCleanup(gameId).catch(() => true)) return;
-  if (ownsActiveGame(gameId, pointer)) clearActiveGame();
+    await clearGameStrict(gameId);
+  } catch { /* keep the pointer available for retry */ }
 }
 
 /** Remove every game-scoped record before reusing a game ID for a fresh start. */
