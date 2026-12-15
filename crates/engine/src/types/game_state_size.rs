@@ -2,9 +2,8 @@
 //! `GameState` stack frame.
 //!
 //! Not a rules invariant — a stack-budget one. `phase-server` moves `GameState`
-//! by value through the action + AI path (`pre_action_state` in
-//! `server-core/session.rs` and `boundary_snapshot` in `game/engine.rs` are
-//! live simultaneously), so inline size is multiplied by every live slot. A
+//! by value through the action + AI path, so inline size is multiplied by
+//! every live slot. A
 //! silent size regression there is an uncatchable guard-page abort in release,
 //! not a catchable panic: `[profile.server-release]` is `panic = "unwind"`, and
 //! unwinding cannot contain a stack overflow.
@@ -245,6 +244,14 @@
 //! `size_of` probe; the rule keeps the ceiling at
 //! 16,432.next_multiple_of(256) + 256 = 16,896.
 //!
+//! `GameState` measured on x86_64-unknown-linux-gnu (`nightly-2026-11-19`) at
+//! 16,912 B, with a const `size_of` probe, when the resolving entry's stack
+//! position and paid snapshot (`resolving_stack_metadata`, 128 B inline)
+//! landed. It is set only while a popped stack entry resolves, from
+//! `stack::resolve_top` to `stack::finish_resolving_stack_entry`, so it is
+//! boxed; `GameState` then measures 16,784 B, under the unchanged 16,896
+//! ceiling.
+//!
 //! With destruction provenance and main's die-roll tracking merged, x86_64 Linux
 //! measured 16,912 B. Boxing the exile duration carried by a paused replacement
 //! brought `PendingReplacement` from 784 to 608 B and `GameState` to 16,736 B.
@@ -264,6 +271,20 @@
 //! `pending_search_found_batch` (88 B inline, parked only across a search-found
 //! replacement choice) brings it back under the 16,896 B ceiling (16,832 B).
 //!
+//! `GameState` overflowed 16,896 on x86_64-unknown-linux-gnu (CI E0080) when
+//! #12036's `CombatState::declared_block_pairs` landed: a 24 B `Vec` written
+//! on every block declaration and read in the validation hot loop. The base
+//! was green in CI, so Linux measures in (16,896, 16,920], and the rule maps
+//! that whole range to 17,152 + 256 = 17,408 (Windows measures 16,880 B with
+//! a `size_of` probe). The field is an ordinary hot 24 B `Vec` exactly like
+//! its `removed_attacker_defenders` sibling, which the same rule admitted —
+//! not a large rarely-populated one — so the ceiling moves to 17,408.
+//!
+//! With the loop-shortcut fields merged with `main` at `7b2458c484` (16,848 B
+//! there), x86_64 Linux measured 16,896 B with a const `size_of` probe, at the
+//! ceiling. Boxing `taken_trigger_run` (72 B inline, set only by an accepted
+//! shortcut take and cleared at a later priority window) brings it to 16,832 B.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!
@@ -273,7 +294,7 @@
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<crate::types::game_state::GameState>() <= 16_896,
+        size_of::<crate::types::game_state::GameState>() <= 17_408,
         "GameState grew past its stack budget. It is moved by value through the \
          phase-server action + AI path, so an overrun is an uncatchable \
          guard-page abort, not a panic. Re-run the -Zprint-type-sizes command in \

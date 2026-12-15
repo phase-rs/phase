@@ -24,7 +24,8 @@ use nom::multi::many_till;
 use nom::sequence::{preceded, terminated};
 
 use super::oracle_effect::token::parse_complete_token_keyword_list;
-use crate::types::text_grammar::{oracle_subtypes, parse_subtype_entry};
+use crate::types::text_grammar::oracle_subtypes;
+pub use crate::types::text_grammar::parse_creature_subtype;
 pub use crate::types::text_grammar::{parse_subtype, OUTLAW_SUBTYPES};
 
 /// CR 108.3 + CR 102.3: "you don't own" — owned by anyone other than the
@@ -1751,32 +1752,6 @@ pub(crate) fn is_supertype_word(candidate_lower: &str) -> bool {
         candidate_lower,
         "basic" | "legendary" | "snow" | "world" | "tribal" | "ongoing"
     )
-}
-
-/// CR 205.3m creature-only subtype vocabulary, loaded from the committed
-/// `oracle-subtypes.json` (creature subtypes only — before the noncreature
-/// merge that `ORACLE_SUBTYPES` applies). Sorted longest-first so multi-word
-/// types (e.g. "Time Lord") match before shorter prefixes.
-static CREATURE_ONLY_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-    let mut creature: Vec<String> =
-        serde_json::from_str(include_str!("../../../phase-ast/data/oracle-subtypes.json"))
-            .expect("oracle-subtypes.json well-formed");
-    creature.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    creature
-});
-
-/// Try to match a *creature* subtype (CR 205.3m) at the start of `text`.
-/// Returns `(canonical_name, bytes_consumed)` or `None`. Unlike `parse_subtype`,
-/// which also matches noncreature subtypes (Aura, Saga, Equipment, …), this is
-/// restricted to creature types — the correct vocabulary for "secretly choose
-/// <T1>, <T2>, or <T3>" candidate enumeration.
-pub fn parse_creature_subtype(text: &str) -> Option<(String, usize)> {
-    for subtype in CREATURE_ONLY_SUBTYPES.iter() {
-        if let Some(parsed) = parse_subtype_entry(text, subtype) {
-            return Some(parsed);
-        }
-    }
-    None
 }
 
 /// Infer the core type for a known subtype name.

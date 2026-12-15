@@ -272,7 +272,7 @@ pub(crate) fn eval_shares_color_with_most_common_color(
             }
         }
     }
-    let Some(&max) = counts.values().max() else {
+    let Some(&max) = crate::game::extremum::greatest(counts.values()) else {
         return false; // no colored permanent — there is no "most common color"
     };
     // A source color is most-common (or tied) iff its board-wide count equals the

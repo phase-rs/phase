@@ -17,7 +17,14 @@ vi.mock("framer-motion", async (importOriginal) => ({
   useDragControls: () => animation.drag,
 }));
 
-import { useCardGesture } from "../useCardGesture";
+vi.mock("../../animation/unplayableCard.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../animation/unplayableCard.ts")>();
+  return { ...actual, fadeUnplayableRose: vi.fn(actual.fadeUnplayableRose) };
+});
+
+import { RETURN_SETTLE_FALLBACK_MS, useCardGesture } from "../useCardGesture";
+import type { CardCarry } from "../../animation/cardCarry.ts";
+import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
 import { decideCardRelease } from "../../game/cardGesture/release";
 import type { DispatchOutcome } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
@@ -63,6 +70,7 @@ async function flush(): Promise<void> {
 function setup(overrides: {
   disabled?: boolean;
   eligible?: boolean;
+  carry?: Pick<CardCarry, "begin" | "sample" | "holdForReturn" | "release">;
   outcome?: (call: number) => Promise<DispatchOutcome>;
 } = {}) {
   let call = 0;
@@ -76,6 +84,7 @@ function setup(overrides: {
   const { result, rerender, unmount } = renderHook(
     ({ disabled }: { disabled: boolean }) => useCardGesture({
       source: "hand",
+      carry: overrides.carry,
       draggable: true,
       playable: true,
       disabled,
@@ -108,6 +117,7 @@ beforeEach(() => {
     isDragging: false,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardCarrySettleOwners: new Set(),
     cardReturnPreviewOwners: new Set(),
     boardChoiceLayerActive: false,
   });
@@ -116,6 +126,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   useUiStore.getState().dismissPreview();
 });
 
@@ -234,6 +245,7 @@ describe("useCardGesture", () => {
     await flush();
     expect(result.current.refusing).toBe(refusing);
     expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("Cancelled");
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
     glide.resolve(undefined);
     await flush();
@@ -277,6 +289,59 @@ describe("useCardGesture", () => {
     expect(result.current.refusing).toBe(false);
     act(() => useUiStore.getState().inspectObject(7));
     expect(useUiStore.getState().inspectedObjectId).toBe(7);
+  });
+
+  it("glides and releases the carry even when the desktop shake never reports completion", async () => {
+    vi.useFakeTimers();
+    const neverFinished = deferred<undefined>();
+    const cancel = vi.fn();
+    Object.defineProperty(animation.scope.current, "animate", {
+      value: () => ({ finished: neverFinished.promise, cancel }),
+    });
+    const carry = { begin: vi.fn(), sample: vi.fn(), holdForReturn: vi.fn(), release: vi.fn() };
+    const { result } = setup({ eligible: false, carry });
+    vi.mocked(fadeUnplayableRose).mockClear();
+    act(() => {
+      result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 }));
+    });
+
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_SHAKE_MS));
+    // A late shake cannot spend the fade: it starts with the glide.
+    expect(fadeUnplayableRose).not.toHaveBeenCalled();
+    expect(result.current.refusing).toBe(true);
+    expect(carry.release).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETURN_SETTLE_FALLBACK_MS); });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fadeUnplayableRose).toHaveBeenCalledExactlyOnceWith(expect.anything(), UNPLAYABLE_GLIDE_MS);
+    expect(carry.release).toHaveBeenCalledOnce();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.refusing).toBe(false);
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+  });
+
+  it("holds the rose edge whole when a press pauses a refused return and lets it go again", async () => {
+    Object.defineProperty(animation.scope.current, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+    });
+    animation.animate.mockReturnValueOnce(deferred<undefined>().promise).mockReturnValueOnce(deferred<undefined>().promise);
+    const { result } = setup({ eligible: false });
+
+    act(() => {
+      result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 }));
+    });
+    await flush();
+    expect(result.current.roseShadow && result.current.roseShadow.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
+
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    });
+    expect(animation.animate).toHaveBeenCalledTimes(2);
+    expect(result.current.refusing).toBe(true);
+    expect(result.current.roseShadow).toBe("");
   });
 
   it("replaces the old refusal's suppression without letting its glide settle the new refusal", async () => {

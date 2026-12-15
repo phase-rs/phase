@@ -2176,6 +2176,9 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
+        QuantityRef::InstructionResultAmount { producer } => {
+            format!("instruction result amount {producer:?}")
+        }
         QuantityRef::PreviousEffectAmount { channel, aggregate } => match (channel, aggregate) {
             // Byte-identical to the pre-change string, so no existing card's
             // coverage signature moves. Must stay FIRST: the Excess-channel
@@ -3624,8 +3627,8 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 .map_or_else(|| "all".to_string(), |counter| counter.into_owned());
             d.push(("counter".into(), format!("{} {counter}", fmt_qty(count))));
             let subject_key = match scope {
-                EffectScope::Single => "target",
-                EffectScope::All => "filter",
+                crate::types::ability::CounterRemovalScope::Single => "target",
+                crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among => "filter",
             };
             d.push((subject_key.into(), fmt_target(target)));
         }
@@ -7603,6 +7606,7 @@ fn swallowed_clause_excerpt<'a>(detector: &str, oracle_text: &'a str) -> Option<
     };
 
     let lower = oracle_text.to_ascii_lowercase();
+    #[expect(clippy::disallowed_methods, reason = "earliest text position")]
     let (marker_start, marker) = markers
         .iter()
         .filter_map(|marker| lower.find(marker).map(|index| (index, *marker)))
@@ -8536,6 +8540,17 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
     }
 }
 
+/// Coverage-tooling detail (not a game rule): an unrecognized face keyword
+/// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
+/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// so it stays out of the executable spell chain. It counts as an unimplemented
+/// part so precon playability cannot read such a card as supported.
+///
+/// Parity: `unimplemented_mechanics` (the in-game warning) and the face
+/// support check flag exactly `Keyword::Unknown`, so this predicate flags the
+/// same set. Using `!keyword_supported` for every keyword would be stricter
+/// than the in-game warning and would also flip other cards (unsupported
+/// CumulativeUpkeep/Morph/Protection costs), which is a separate decision.
 pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
     ability_definitions_have_unimplemented_parts(&face.abilities)
         || face
@@ -8551,6 +8566,10 @@ pub fn card_face_has_unimplemented_parts(face: &CardFace) -> bool {
             .static_abilities
             .iter()
             .any(static_has_unimplemented_parts)
+        || face
+            .keywords
+            .iter()
+            .any(|kw| matches!(kw, Keyword::Unknown(_)))
 }
 
 fn static_has_unimplemented_parts(def: &StaticDefinition) -> bool {
@@ -12635,6 +12654,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
@@ -13177,6 +13197,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
+        QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
         QuantityRef::TrackedSetSize => ("TrackedSetSize", Handled),
         QuantityRef::FilteredTrackedSetSize { .. } => ("FilteredTrackedSetSize", Handled),
@@ -13455,8 +13476,7 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         // `combat.attackers` set. Every static-condition consumer (layers, combat's
         // `evaluate_condition_with_recipient` callers, `functioning_abilities`)
         // routes through that evaluator, and combat membership edits mark layers
-        // dirty. `OpponentPoisonAtLeast` / `CompletedADungeon` stay `Unhandled`:
-        // poison and dungeon-completion writes do not mark layers dirty.
+        // dirty.
         StaticCondition::SourceAttackingAlone => ("SourceAttackingAlone", Handled),
         // CR 508.1k / 509.1g / 509.1h: runtime-evaluated against the live combat
         // attacker/blocker sets (conditions.rs:81 / layers.rs:1118 / layers.rs:1123).
@@ -13473,11 +13493,17 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::IsMonarch { .. } => ("IsMonarch", Unhandled),
         // CR 122.1f: same subject rule as the monarch arm above — the layer
         // evaluator binds the source ("you") and recipient ("that creature's
-        // controller") subjects, and rejects any other scope at the entry
-        // gate. The unbound arm keeps a DISTINCT key so mixed scopes on one
+        // controller") subjects. The unbound arm keeps a DISTINCT key so mixed scopes on one
         // card resolve by restriction rather than HashMap insertion order.
         StaticCondition::PlayerIsPoisoned {
             player: PlayerScope::Controller | PlayerScope::RecipientController,
+        } => ("PlayerIsPoisoned", Handled),
+        // CR 122.1f: the layer evaluator reads "an opponent is poisoned" over every opponent.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
         } => ("PlayerIsPoisoned", Handled),
         StaticCondition::PlayerIsPoisoned { .. } => ("PlayerIsPoisonedUnboundScope", Unhandled),
         // CR 508.5: same scope rule as the monarch — the layers subject
@@ -28618,7 +28644,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 counter_type: Some(CounterType::Generic("depletion".to_string())),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         );
         face.triggers.push(
@@ -30217,6 +30243,37 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 FeatureSupport::Unhandled,
             );
             assert!(!StaticMode::CantUntap.binds_designation_scope(&scope));
+        }
+    }
+
+    /// CR 122.1f: Viridian Betrayers' "an opponent is poisoned" is supported; the other opponent
+    /// aggregates stay unhandled.
+    #[test]
+    fn viridian_betrayers_opponent_poison_condition_is_supported() {
+        let face = max_speed_matrix_face(
+            "Viridian Betrayers",
+            "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)",
+            &[],
+            &["Creature"],
+            &["Phyrexian", "Elf", "Warrior"],
+        );
+        let mut features = HashMap::new();
+        extract_card_features(&face, &mut features);
+        assert_eq!(
+            features.get("static_condition:PlayerIsPoisoned"),
+            Some(&FeatureSupport::Handled),
+            "{features:?}"
+        );
+        let card = coverage_result_for_face(face);
+        assert!(card.supported, "gaps: {:?}", card.gap_details);
+
+        for aggregate in [AggregateFunction::Min, AggregateFunction::Sum] {
+            assert_eq!(
+                static_condition_feature(&StaticCondition::PlayerIsPoisoned {
+                    player: PlayerScope::Opponent { aggregate },
+                }),
+                ("PlayerIsPoisonedUnboundScope", FeatureSupport::Unhandled),
+            );
         }
     }
 

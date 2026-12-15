@@ -2,12 +2,43 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UNPLAYABLE_GLIDE_MS } from "../../../animation/unplayableCard.ts";
+import * as cardCarry from "../../../animation/cardCarry.ts";
+import type { CardCarry } from "../../../animation/cardCarry.ts";
+import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
+import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore, isCardGestureHeld } from "../../../stores/uiStore.ts";
+import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 import { useHandScrubPreview } from "../useHandScrubPreview.ts";
+
+const returnMotion = vi.hoisted(() => ({
+  reduced: false,
+  shake: vi.fn<() => { promise: Promise<void>; stop: () => void }>(),
+  glide: vi.fn<() => Promise<void>>(),
+}));
+
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...await importOriginal<typeof import("framer-motion")>(),
+  useReducedMotion: () => returnMotion.reduced,
+  useAnimate: function useAnimate() {
+    return [useRef<HTMLDivElement>(null), returnMotion.glide];
+  },
+}));
+
+vi.mock("../../../animation/unplayableCard.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../animation/unplayableCard.ts")>();
+  return { ...actual, fadeUnplayableRose: vi.fn(actual.fadeUnplayableRose), shakeUnplayableX: returnMotion.shake };
+});
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: "card.png", isLoading: false }),
+  useCardBackImage: () => ({ src: "back.png", isLoading: false }),
+}));
+
+const REFUSAL_RETURN_MS = UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS;
 
 function rect(left: number, right: number): DOMRect {
   return {
@@ -77,6 +108,28 @@ function liftHeldCard(clientX = 40, pointerId = 8) {
   return () => fireEvent.pointerUp(hand, aboveLine);
 }
 
+function deferredMotion() {
+  let finish!: () => void;
+  const promise = new Promise<void>((resolve) => { finish = resolve; });
+  return { promise, finish, stop: vi.fn() };
+}
+
+const heldCards = new Map([
+  [11, buildGameObject({ id: 11, name: "Forest", zone: "Hand" })],
+  [12, buildGameObject({ id: 12, name: "Island", zone: "Hand" })],
+]);
+
+function HeldFace({ rendered = true }: { rendered?: boolean }) {
+  const gesture = useUiStore((s) => s.mobileHandGesture);
+  if (!rendered) return null;
+  return <MobileHeldHandCard gesture={gesture} object={gesture ? heldCards.get(gesture.objectId) ?? null : null} />;
+}
+
+// Hook-only cases drive the completion signal directly. HeldFace below exercises the renderer.
+function finishRenderedReturn() {
+  act(() => useUiStore.getState().mobileHandGesture?.completeReturn?.());
+}
+
 function deferredRefusal() {
   let settle!: (outcome: DispatchOutcome) => void;
   const submission = new Promise<DispatchOutcome>((resolve) => {
@@ -100,12 +153,18 @@ function deferredRefusal() {
 
 afterEach(() => {
   cleanup();
+  returnMotion.reduced = false;
+  returnMotion.shake.mockReset();
+  returnMotion.glide.mockReset();
+  vi.mocked(fadeUnplayableRose).mockClear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   useUiStore.getState().dismissPreview();
   useUiStore.setState({
     isDragging: false,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardCarrySettleOwners: new Set(),
     cardReturnPreviewOwners: new Set(),
     mobileHandGesture: null,
   });
@@ -183,7 +242,11 @@ describe("useHandScrubPreview", () => {
     const first = screen.getByTestId("card-11");
     const second = screen.getByTestId("card-12");
     first.getBoundingClientRect = () => rect(0, 100);
-    second.getBoundingClientRect = () => rect(70, 170);
+    second.getBoundingClientRect = () => rect(0, 100);
+    const carriedFace = document.createElement("div");
+    carriedFace.dataset.cardCarry = "";
+    carriedFace.getBoundingClientRect = () => rect(70, 170);
+    second.append(carriedFace);
 
     fireEvent.pointerDown(hand, {
       button: 0,
@@ -210,6 +273,11 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(12);
     expect(first).not.toHaveAttribute("data-hand-touch-active");
     expect(second).toHaveAttribute("data-hand-touch-active", "true");
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({
+      sourceOrigin: { centerX: 120 },
+      grabX: 20,
+      grabY: -10,
+    });
 
     fireEvent.pointerUp(hand, {
       button: 0,
@@ -452,7 +520,8 @@ describe("useHandScrubPreview", () => {
     });
 
     expect(onReleaseToCast).not.toHaveBeenCalled();
-    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ phase: "return", offsetY: -10, castReady: false });
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
 
   it("holds auto-pass while the mobile gesture is live and releases it after", () => {
@@ -536,7 +605,7 @@ describe("useHandScrubPreview", () => {
     });
 
     expect(onReleaseToCast).not.toHaveBeenCalled();
-    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ phase: "return", refused: false, castReady: false });
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
     // The cancelled gesture's synthetic click is swallowed, not treated as a tap.
     fireEvent.click(hand);
@@ -637,21 +706,36 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
   });
 
-  it("holds the pose and auto-pass until the cast submission settles", async () => {
+  it.each(["applied", "refused"] as const)("samples the pointerup pose without the drop outline until a %s cast settles", async (status) => {
     vi.useFakeTimers();
+    const useActualCardCarry = cardCarry.useCardCarry;
+    const sample = vi.fn<CardCarry["sample"]>();
+    vi.spyOn(cardCarry, "useCardCarry").mockImplementation(function useObservedCardCarry(...args) {
+      return { ...useActualCardCarry(...args), sample };
+    });
+    if (status === "refused") {
+      returnMotion.shake.mockReturnValueOnce(deferredMotion());
+      returnMotion.glide.mockResolvedValueOnce(undefined);
+    }
     let settle!: (outcome: DispatchOutcome) => void;
     const submission = new Promise<DispatchOutcome>((resolve) => {
       settle = resolve;
     });
     const onReleaseToCast = vi.fn(() => submission);
     render(
-      <ScrubHarness
-        onOpen={vi.fn()}
-        isPlayable={() => true}
-        canReleaseToCast={() => true}
-        onReleaseToCast={onReleaseToCast}
-      />,
+      <>
+        <div data-testid="drop-surface" data-play-surface />
+        <ScrubHarness
+          onOpen={vi.fn()}
+          isPlayable={() => true}
+          canReleaseToCast={() => true}
+          onReleaseToCast={onReleaseToCast}
+        />
+        <HeldFace />
+      </>,
     );
+    const surface = screen.getByTestId("drop-surface");
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
     const hand = screen.getByTestId("hand");
     hand.getBoundingClientRect = () => rect(0, 200);
     screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
@@ -666,21 +750,86 @@ describe("useHandScrubPreview", () => {
     });
     act(() => vi.advanceTimersByTime(400));
     fireEvent.pointerMove(hand, { clientX: 52, clientY: 10, isPrimary: true, pointerId: 35, pointerType: "touch" });
-    fireEvent.pointerUp(hand, { button: 0, clientX: 52, clientY: 10, isPrimary: true, pointerId: 35, pointerType: "touch" });
+    expect(surface).toHaveAttribute("data-play-drag-over");
+    const face = document.querySelector<HTMLElement>("[data-mobile-held-card]")!;
+    const { left, top } = face.style;
+    sample.mockClear();
+    // WebKit can report a new final coordinate only on pointerup.
+    fireEvent.pointerUp(hand, { button: 0, clientX: 70, clientY: 4, isPrimary: true, pointerId: 35, pointerType: "touch" });
 
     expect(onReleaseToCast).toHaveBeenCalledWith(11);
-    // In flight: neither the pose nor its auto-pass hold may be released yet.
-    expect(useUiStore.getState().mobileHandGesture).not.toBeNull();
+    expect(sample).toHaveBeenCalledExactlyOnceWith({ x: 30, y: -96 }, { x: 70, y: 4 });
+    expect(surface).not.toHaveAttribute("data-play-drag-over");
+    expect(face).toHaveStyle({ left: `${parseFloat(left) + 18}px`, top: `${parseFloat(top) - 6}px` });
+    expect(face).toHaveAttribute("data-mobile-held-card-state", "cast-ready");
+    expect(face).toBeInTheDocument();
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
 
     await act(async () => {
-      settle({ status: "applied" });
+      settle(status === "applied" ? { status } : { status, error: new Error("Action refused") });
       await submission;
       await Promise.resolve();
     });
-    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    if (status === "applied") expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    else expect(useUiStore.getState().mobileHandGesture).toMatchObject({
+      phase: "return", castReady: false, refused: true,
+    });
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
+
+  it.each(["undo", "takeback", "session", "unmount"] as const)(
+    "drops a released pose on %s instead of bringing it back when dispatch is superseded",
+    async (boundary) => {
+      vi.useFakeTimers();
+      let settle!: (outcome: DispatchOutcome) => void;
+      const submission = new Promise<DispatchOutcome>((resolve) => { settle = resolve; });
+      const { unmount } = render(
+        <ScrubHarness
+          onOpen={vi.fn()}
+          isPlayable={() => true}
+          canReleaseToCast={() => true}
+          onReleaseToCast={() => submission}
+        />,
+      );
+      const hand = screen.getByTestId("hand");
+      hand.getBoundingClientRect = () => rect(0, 200);
+      screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
+      const contact = { pointerId: 35, pointerType: "touch", isPrimary: true, button: 0, clientX: 40, clientY: 100 };
+      fireEvent.pointerDown(hand, contact);
+      act(() => vi.advanceTimersByTime(400));
+      fireEvent.pointerMove(hand, { ...contact, clientY: 10 });
+      fireEvent.pointerUp(hand, { ...contact, clientY: 10 });
+      expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11, phase: "submitted" });
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+
+      act(() => {
+        switch (boundary) {
+          case "undo":
+            useGameStore.setState({ pendingUndoId: 7 });
+            useGameStore.setState({ pendingUndoId: null });
+            break;
+          case "takeback":
+            useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+            break;
+          case "session":
+            useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 }));
+            break;
+          case "unmount":
+            unmount();
+            break;
+        }
+      });
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+
+      await act(async () => {
+        settle({ status: "superseded", cause: "abandoned" });
+        await submission;
+      });
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    },
+  );
 
   it.each(["unoffered", "ineligible", "refused", "rejected"] as const)(
     "keeps a %s release through the refusal glide and blocks wing hover until it ends",
@@ -706,9 +855,9 @@ describe("useHandScrubPreview", () => {
       expect(onReleaseToCast).toHaveBeenCalledTimes(submitted ? 1 : 0);
       expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
       expect(useUiStore.getState().mobileHandGesture).toMatchObject({
-        objectId: 11, phase: "drag", castReady: false, refused: true,
+        objectId: 11, phase: "return", castReady: false, refused: true,
       });
-      act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 1));
+      act(() => vi.advanceTimersByTime(REFUSAL_RETURN_MS));
       expect(useUiStore.getState().mobileHandGesture?.refused).toBe(true);
       const wing = screen.getByTestId("zone-wing");
       const { cardPreviewHoverDelayMs } = usePreferencesStore.getState();
@@ -716,7 +865,7 @@ describe("useHandScrubPreview", () => {
       try {
         fireEvent.mouseEnter(wing);
         expect(useUiStore.getState().inspectedObjectId).toBeNull();
-        act(() => vi.advanceTimersByTime(1));
+        finishRenderedReturn();
         expect(useUiStore.getState().mobileHandGesture).toBeNull();
         fireEvent.mouseLeave(wing);
         fireEvent.mouseEnter(wing);
@@ -726,6 +875,97 @@ describe("useHandScrubPreview", () => {
       }
     },
   );
+
+  it("keeps a delayed rendered refusal through its own shake and glide, then allows hover", async () => {
+    vi.useFakeTimers();
+    const shake = deferredMotion();
+    const glide = deferredMotion();
+    returnMotion.shake.mockReturnValueOnce(shake);
+    returnMotion.glide.mockReturnValueOnce(glide.promise);
+    const onOpen = vi.fn();
+    const { rerender } = render(<><ScrubHarness onOpen={onOpen} /><HeldFace rendered={false} /></>);
+    liftHeldCard()();
+
+    // The portal has not committed yet. The release's nominal deadline is not the end of its motion.
+    act(() => vi.advanceTimersByTime(REFUSAL_RETURN_MS));
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ phase: "return", refused: true });
+    rerender(<><ScrubHarness onOpen={onOpen} /><HeldFace /></>);
+    const portal = document.querySelector('[data-mobile-held-card-state="refused"]');
+    expect(portal).toBeInTheDocument();
+    expect(returnMotion.shake).toHaveBeenCalledOnce();
+    expect(returnMotion.glide).not.toHaveBeenCalled();
+    // A late shake cannot spend the fade: the edge is still whole.
+    await act(async () => { await vi.advanceTimersByTimeAsync(REFUSAL_RETURN_MS + 60); });
+    expect(portal!.querySelector<HTMLElement>("[data-card-carry] > div")?.style.boxShadow).toBe(UNPLAYABLE_ROSE_SHADOW);
+    expect(fadeUnplayableRose).not.toHaveBeenCalled();
+
+    await act(async () => { shake.finish(); });
+    expect(returnMotion.glide).toHaveBeenCalledOnce();
+    expect(fadeUnplayableRose).toHaveBeenCalledExactlyOnceWith(expect.anything(), UNPLAYABLE_GLIDE_MS);
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    expect(portal).toBeInTheDocument();
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(1);
+
+    await act(async () => { glide.finish(); });
+    expect(portal).not.toBeInTheDocument();
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    expect(useUiStore.getState().inspectedObjectId).toBe(13);
+  });
+
+  it("ignores a replaced return's late completion and bounds a stalled replacement glide", async () => {
+    vi.useFakeTimers();
+    const first = deferredMotion();
+    returnMotion.shake.mockImplementation(() => ({ promise: Promise.resolve(), stop: vi.fn() }));
+    returnMotion.glide.mockReturnValueOnce(first.promise).mockReturnValueOnce(deferredMotion().promise);
+    render(<><ScrubHarness onOpen={vi.fn()} /><HeldFace /></>);
+    await act(async () => { liftHeldCard()(); });
+    expect(returnMotion.glide).toHaveBeenCalledOnce();
+
+    await act(async () => { liftHeldCard(120, 9)(); });
+    expect(returnMotion.glide).toHaveBeenCalledTimes(2);
+    const [secondOwner] = useUiStore.getState().cardReturnPreviewOwners;
+    expect(secondOwner).toBeDefined();
+    await act(async () => { first.finish(); });
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, refused: true });
+    expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set([secondOwner]));
+
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS));
+    expect(document.querySelector("[data-mobile-held-card]")).toBeNull();
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+  });
+
+  it("unblocks inspections when an outside dismissal removes the rendered return", () => {
+    vi.useFakeTimers();
+    returnMotion.shake.mockReturnValueOnce(deferredMotion());
+    render(<><ScrubHarness onOpen={vi.fn()} /><HeldFace /></>);
+    liftHeldCard()();
+    expect(document.querySelector('[data-mobile-held-card-state="refused"]')).toBeInTheDocument();
+
+    act(() => useUiStore.getState().dismissPreview());
+    expect(document.querySelector("[data-mobile-held-card]")).toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    expect(useUiStore.getState().inspectedObjectId).toBe(13);
+  });
+
+  it.each(["speed zero", "reduced motion"])("keeps the 450ms static cue at %s", (mode) => {
+    vi.useFakeTimers();
+    const { animationSpeedMultiplier } = usePreferencesStore.getState();
+    returnMotion.reduced = mode === "reduced motion";
+    usePreferencesStore.setState({ animationSpeedMultiplier: mode === "speed zero" ? 0 : 1 });
+    returnMotion.glide.mockResolvedValueOnce(undefined);
+    try {
+      render(<><ScrubHarness onOpen={vi.fn()} /><HeldFace /></>);
+      liftHeldCard()();
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 1));
+      expect(document.querySelector('[data-mobile-held-card-state="refused"]')).toBeInTheDocument();
+      expect(returnMotion.shake).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(document.querySelector("[data-mobile-held-card]")).toBeNull();
+      expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    } finally {
+      usePreferencesStore.setState({ animationSpeedMultiplier });
+    }
+  });
 
   it("skips the refusal glide when the hand is disabled before the cast settles", async () => {
     vi.useFakeTimers();
@@ -795,7 +1035,7 @@ describe("useHandScrubPreview", () => {
     fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
     expect(useUiStore.getState()).toMatchObject(stickyInspection);
 
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    finishRenderedReturn();
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
     expect(useUiStore.getState()).toMatchObject(stickyInspection);
   });
@@ -817,7 +1057,7 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState()).toMatchObject(explicit);
     fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
     expect(useUiStore.getState()).toMatchObject(explicit);
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    finishRenderedReturn();
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
     expect(useUiStore.getState()).toMatchObject(explicit);
   });
@@ -865,10 +1105,10 @@ describe("useHandScrubPreview", () => {
     fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
     expect(useUiStore.getState().inspectedObjectId).toBe(13);
 
-    // The old timer must not clear a pose from a hand that came back.
+    // The old return must not clear a pose from a hand that came back.
     rerender(<ScrubHarness onOpen={onOpen} />);
     const release = liftHeldCard(120, 9);
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    act(() => vi.advanceTimersByTime(REFUSAL_RETURN_MS));
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
     release();
   });
@@ -934,18 +1174,20 @@ describe("useHandScrubPreview", () => {
 
     const release = liftHeldCard(120, 9);
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    act(() => vi.advanceTimersByTime(REFUSAL_RETURN_MS));
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
     release();
   });
 
-  it("releases the previous glide when a new scrub starts without clearing the new glide on the old timeout", () => {
+  it("releases the previous glide when a new scrub starts without clearing the new glide on late completion", () => {
     vi.useFakeTimers();
     render(<ScrubHarness onOpen={vi.fn()} />);
     liftHeldCard()();
     const [firstOwner] = useUiStore.getState().cardReturnPreviewOwners;
+    const completeFirst = useUiStore.getState().mobileHandGesture?.completeReturn;
     expect(firstOwner).toBeDefined();
+    expect(completeFirst).toBeDefined();
 
     const release = liftHeldCard(120, 9);
     expect(useUiStore.getState().inspectedObjectId).toBe(12);
@@ -955,10 +1197,10 @@ describe("useHandScrubPreview", () => {
     expect(secondOwner).toBeDefined();
     expect(secondOwner).not.toBe(firstOwner);
 
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 400));
+    act(() => completeFirst?.());
     expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set([secondOwner]));
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, refused: true });
-    act(() => vi.advanceTimersByTime(400));
+    finishRenderedReturn();
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
   });
 
@@ -972,7 +1214,7 @@ describe("useHandScrubPreview", () => {
     act(() => useUiStore.getState().suppressCardReturnPreview("another-return"));
     unmount();
     expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set(["another-return"]));
-    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    act(() => vi.advanceTimersByTime(REFUSAL_RETURN_MS));
     expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set(["another-return"]));
   });
 

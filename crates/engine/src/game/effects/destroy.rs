@@ -65,7 +65,9 @@ pub(crate) fn destroy_approved_outer(
                             source_id: source,
                         });
                     }
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return false;
                 }
             }
@@ -222,7 +224,7 @@ fn destroy_single_object_known_no_pause(
         }
         ReplacementResult::Prevented => DestroyOutcome::Completed,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             DestroyOutcome::NeedsChoice
         }
     }

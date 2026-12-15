@@ -114,9 +114,6 @@ pub struct InteractionWaitingForKind {
     pub simultaneous: Option<SimultaneousDecisionKind>,
     pub terminal: bool,
     pub code: InteractionWaitingForCode,
-    /// Preference actions are refused while this holds (a shortcut window is open).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preferences_frozen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -916,12 +913,17 @@ pub enum InteractionRelationSourceConstraint {
 #[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
 pub enum InteractionShortcutPointKind {
     Targets,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks — chosen, not
+    /// targeted (CR 115.1).
+    Defender,
     ConvokeTaps,
     Mode,
     MayChoice,
     UnlessBreak,
     ManaColor,
     Order,
+    /// CR 514.1: the cleanup discard, whose cards are chosen live.
+    CleanupDiscard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -998,6 +1000,8 @@ pub enum InteractionResponseSpec {
         min_total: u32,
         max_total: u32,
         exact_total: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decline_choice: Option<InteractionChoiceId>,
     },
     AssignDamage {
         total: u32,

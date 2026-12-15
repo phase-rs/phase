@@ -204,6 +204,7 @@ impl PreEntryRulesView {
         step: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
         events: &mut Vec<GameEvent>,
     ) -> PreEntryReplacement {
+        let journaled = self.board().resolved_rules_journal.entries().len();
         let result = step(self.board_mut(), events);
         // Rendered before the handover: the prompt reads the view's pending record.
         let choice = match result {
@@ -214,7 +215,22 @@ impl PreEntryRulesView {
         };
         state.pending_replacement = self.board_mut().pending_replacement.take();
         state.replacement_auto_choice_tail = self.board_mut().replacement_auto_choice_tail.take();
-        state.loop_decision_tally = self.board().loop_decision_tally;
+        // CR 104.4b: each decision the step tallied on the view is recorded on the game.
+        for entry in self.board().resolved_rules_journal.entries_since(journaled) {
+            if let Some(crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(
+                command,
+            )) = &entry.command
+            {
+                if let crate::types::resolved_commands::ResolvedLedgerEdit::LoopDecisionTallied {
+                    counter,
+                    ..
+                } = command.edit
+                {
+                    crate::game::ledger::record_loop_decision(state, counter)
+                        .expect("loop-decision tally precondition is read from the live tally");
+                }
+            }
+        }
         PreEntryReplacement { result, choice }
     }
 
@@ -396,6 +412,7 @@ mod tests {
         let mut state = scenario.build().state().clone();
         state.active_simultaneous_entrants = vec![roller];
         let before = state.loop_decision_tally;
+        let journaled = state.resolved_rules_journal.entries().len();
         let view = PreEntryRulesView::of_roll(&state, roller).expect("the roller is present");
         let mut events = Vec::new();
         let outcome = view.replace(
@@ -414,6 +431,26 @@ mod tests {
         assert_ne!(
             state.loop_decision_tally, before,
             "the decision answered on the view is the game's"
+        );
+        let handed: Vec<_> = state
+            .resolved_rules_journal
+            .entries_since(journaled)
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                Some(crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(
+                    command,
+                )) => Some(command.edit.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            handed,
+            vec![
+                crate::types::resolved_commands::ResolvedLedgerEdit::LoopDecisionTallied {
+                    counter: crate::types::resolved_commands::ResolvedLoopDecisionCounter::Decision,
+                    expected_old: before.decision,
+                }
+            ]
         );
     }
 }

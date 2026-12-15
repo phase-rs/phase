@@ -27,6 +27,8 @@ export const GAME_Z = {
   dialogHost: 40,
   /** The docked desktop slim bar. Resting hand cards run on behind it. */
   slimBar: 40,
+  /** A returning card: above the resting fan, behind the slim bar. */
+  handReturn: 39,
   /** A hovered or selected hand card: above the bar, below a carried one. */
   handActive: 41,
   /**
@@ -55,6 +57,7 @@ export const GAME_Z_LAYER = {
   handDrag: "z-[45]",
   modal: "z-50",
   floatingOverlay: "z-[60]",
+  mobileHeldCard: "z-[180]",
   nestedDialog: "z-[70]",
   debugPanel: "z-[9999]",
 } as const;

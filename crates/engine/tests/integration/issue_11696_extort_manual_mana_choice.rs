@@ -1612,6 +1612,74 @@ fn the_undo_affordance_goes_to_the_player_controlling_the_payer() {
     );
 }
 
+/// CR 605.3a + CR 702.101a: Birds of Paradise activated at Blind Obedience's extort offer takes
+/// the offer's prompt for its own color question, and that activation's journal slice replays
+/// the hand-off: the replayed offer frame's owner, the prompt and the resolution stack equal the
+/// live ones.
+#[test]
+fn the_offer_prompt_handed_to_a_mana_ability_replays_from_the_journal() {
+    use engine::types::resolution::OptionalEffectPromptOwner;
+    let owner = |state: &engine::types::game_state::GameState| {
+        state
+            .active_optional_effect_frame()
+            .map(|frame| frame.prompt_owner)
+    };
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let blind_obedience = scenario.add_real_card(P0, "Blind Obedience", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let birds = scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("Grizzly Bears is a legal target");
+    }
+    pass_until_extort_offer(&mut runner);
+    assert_extort_offer(&runner, blind_obedience);
+    let before = runner.state().clone();
+    assert_eq!(owner(&before), Some(OptionalEffectPromptOwner::Frame));
+
+    let activation = offered_activation(&runner, birds)
+        .expect("the engine offers the Birds' mana ability at the extort offer");
+    runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the extort offer");
+    let live = runner.state();
+    assert!(
+        matches!(live.waiting_for, WaitingFor::ChooseManaColor { .. }),
+        "the activation asks its own color question, got {:?}",
+        live.waiting_for
+    );
+    assert_eq!(owner(live), Some(OptionalEffectPromptOwner::ManaAbility));
+
+    let slice = engine::analysis::repetition_delta::slice_between(&before, live).expect("one turn");
+    let mut replay = before.clone();
+    engine::game::period_batch::apply_slice(&mut replay, &slice).expect("the slice replays");
+    assert_eq!(owner(&replay), Some(OptionalEffectPromptOwner::ManaAbility));
+    assert_eq!(replay.waiting_for, live.waiting_for);
+    assert_eq!(replay.resolution_stack, live.resolution_stack);
+}
+
 /// CR 708.5: a face-down extort source is named only in the controller's
 /// projections; the parked mana-color resume must not leak it to opponents, and
 /// answering the color choice restores the named offer for its controller.

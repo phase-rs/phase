@@ -9,14 +9,14 @@ const COMPACT_HEIGHT_THRESHOLD = 500;
  * landscape phones (e.g., 844×390). Tablet portrait/landscape and desktop
  * stay false.
  */
-export function useIsCompactHeight(): boolean {
+export function useIsCompactHeight(threshold = COMPACT_HEIGHT_THRESHOLD): boolean {
   const [compact, setCompact] = useState(
-    typeof window !== "undefined" && window.innerHeight < COMPACT_HEIGHT_THRESHOLD,
+    typeof window !== "undefined" && window.innerHeight < threshold,
   );
 
   useEffect(() => observeViewportSize(() => {
-    setCompact(window.innerHeight < COMPACT_HEIGHT_THRESHOLD);
-  }), []);
+    setCompact(window.innerHeight < threshold);
+  }), [threshold]);
 
   return compact;
 }

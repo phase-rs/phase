@@ -1118,8 +1118,8 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             };
             cmp_val(a0, b0)
         }
-        GameAction::ChooseCountersToRemove { selections: a0 } => {
-            let GameAction::ChooseCountersToRemove { selections: b0 } = b else {
+        GameAction::ChooseCountersToRemove { response: a0 } => {
+            let GameAction::ChooseCountersToRemove { response: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)
