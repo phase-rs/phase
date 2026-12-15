@@ -97,7 +97,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
-          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
+          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "start" } : {},
         } }),
       },
     }));
@@ -660,6 +660,20 @@ for (const [width, height] of [[640, 360], [667, 375]] as const) {
   });
 }
 
+async function checkDockedCorner(page: Page) {
+  await expect.poll(() => page.evaluate(() => {
+    const field = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+    const board = document.querySelector("[data-game-board-column]")!;
+    const dock = document.querySelector("[data-action-dock]")!.getBoundingClientRect();
+    const reserve = parseFloat(getComputedStyle(board).getPropertyValue("--corner-hand-reserve"));
+    return {
+      fullWidth: Math.abs(field.right - board.getBoundingClientRect().right) < 1,
+      corner: reserve > 0 && Math.abs(reserve - dock.width) < 1,
+    };
+  })).toEqual({ fullWidth: true, corner: true });
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+}
+
 test("1024x768 with the log open: the enlarged rail fits, detaches and returns to its reserved track", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await loadBoard(page, 2, "art_crop");
@@ -688,16 +702,15 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   const checkScaledDock = async () => {
     await expect.poll(() => rail.evaluate((element) => {
       const { a, e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-      const field = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
       const bar = document.querySelector("[data-player-bar-slot]")!;
       const css = getComputedStyle(bar);
       return {
         enlarged: a > 1 && a < 2,
         moved: [e, f],
-        clear: element.getBoundingClientRect().left >= field.right,
         barFits: bar.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 265,
       };
-    })).toEqual({ enlarged: true, moved: [0, 0], clear: true, barFits: true });
+    })).toEqual({ enlarged: true, moved: [0, 0], barFits: true });
+    await checkDockedCorner(page);
     await expect.poll(async () => {
       const layout = await geometry(page);
       return before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
@@ -770,7 +783,7 @@ test("1366x1024 with the log open: moving support leaves the enlarged rail in it
   // bare click (not a real drag) is enough to prove nothing else re-looks.
   const support = ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]");
   for (const side of ["left", "right", "left"]) {
-    await ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().click();
+    await ownArea.locator("[data-cell-align='support']").getByRole("button", { name: new RegExp(`align ${side}`, "i") }).click();
     await expect.poll(() => support.evaluate((card, side) => {
       const cell = card.closest("[data-flex-zone='support-col']")!.getBoundingClientRect();
       const bounds = card.getBoundingClientRect();
@@ -778,6 +791,7 @@ test("1366x1024 with the log open: moving support leaves the enlarged rail in it
       return side === "left" ? center < cell.left + cell.width / 2 : center > cell.left + cell.width / 2;
     }, side)).toBe(true);
     await expect.poll(painted, `support ${side}`).toEqual({ scale: 2, moved: [0, 0] });
+    await checkDockedCorner(page);
     await expect.poll(async () => (await geometry(page)).controlOverlaps, `support ${side}`).toEqual([]);
   }
   await page.keyboard.press("Escape");
@@ -800,16 +814,22 @@ test.describe("action rail tooltips", () => {
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
-  await loadBoard(page, 2, "art_crop", { supportLeft: true });
+  // The command cell stays at the right edge independently of the divider.
+  // Isolate the two columns whose cards move with it.
+  await loadBoard(page, 2, "art_crop", { oneRow: true, supportLeft: true });
   await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
-  await page.keyboard.press("Control+Shift+L");
   const splitter = page.locator("[data-flex-splitter='lands-support']");
   const drag = async (x: number) => {
+    await page.keyboard.press("Control+Shift+L");
+    await expect(splitter).toBeVisible();
     const box = (await splitter.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
+    // Measure the cards without the editor's alignment controls.
+    await page.keyboard.press("Escape");
+    await expect(splitter).toBeHidden();
   };
   const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
   for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {

@@ -101,7 +101,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
       for (const row of rows()) {
         resized.observe(row);
-        const cards = row.querySelectorAll(CARD_SURFACES);
+        // The editor's alignment buttons sit at the edge of a cell even when
+        // its cards are aligned away from the rail. Keep them clickable too.
+        const cards = row.querySelectorAll(`${CARD_SURFACES}, [data-cell-align]`);
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a
