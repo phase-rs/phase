@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanInfo } from "framer-motion";
 
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../../stores/uiStore.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
@@ -290,7 +291,7 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
   });
 
-  it("keeps a hold that finishes opening while another card is dragged and refused", () => {
+  it("keeps a hold that finishes opening while another card is dragged and refused", async () => {
     setHand();
     const { container } = render(<PlayerHand />);
     const held = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
@@ -306,7 +307,10 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
 
-    act(() => vi.advanceTimersByTime(2000));
+    // Once the refusal has settled nothing holds previews back, so it shows.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0);
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
 
     fireEvent.pointerUp(held, finger);
@@ -340,10 +344,10 @@ describe("slim hand drag band", () => {
       return { container, card, wing };
     }
 
-    it("keeps the held card through a mouse's short drag of a wing", () => {
+    it.each(["mouse", "pen"])("keeps the held card through a %s's short drag of a wing", (pointerType) => {
       const { container, card, wing } = holdACard();
 
-      fireEvent.pointerDown(container.querySelector(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!, mouse);
+      fireEvent.pointerDown(container.querySelector(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!, { ...mouse, pointerType });
       drag(wing.id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
       act(() => vi.advanceTimersByTime(200));
 
@@ -358,8 +362,15 @@ describe("slim hand drag band", () => {
 
     it("lets a mouse press the companion without ending the hold", () => {
       const { container } = holdACard();
+      const companion = container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
+      // The app's outside-press dismissal is part of this path.
+      const probe = document.elementFromPoint;
+      document.elementFromPoint = () => companion;
+      renderHook(() => usePreviewDismiss());
+      act(() => vi.advanceTimersByTime(1));
 
-      fireEvent.pointerDown(container.querySelector("[data-companion-fan-card]")!, mouse);
+      fireEvent.pointerDown(companion, mouse);
+      document.elementFromPoint = probe;
 
       expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
     });
