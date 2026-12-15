@@ -629,8 +629,8 @@ fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
     })
 }
 
-/// Classify the workspace's Deck (and the virtual Pool copies Clear acts on)
-/// against the card database. Physical copies resolve by their canonical
+/// Classify the workspace's Deck (its physical and virtual copies) against the
+/// card database. Physical copies resolve by their canonical
 /// draft name; the printing is provenance and never changes what a card is.
 pub fn analyze_workspace_deck(
     db: &CardDatabase,
