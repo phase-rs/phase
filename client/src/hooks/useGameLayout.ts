@@ -36,7 +36,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const [sizes, setSizes] = useState(() => ({
     width: window.innerWidth, height: window.innerHeight, scale: screenScale(),
     portrait: window.innerWidth <= window.innerHeight,
-    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0,
+    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0, referenceCardHeight: 0,
     viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
   }));
   useLayoutEffect(() => {
