@@ -115,7 +115,7 @@ describe("useRestingHover", () => {
     dwell();
     expect(a.dataset.resting).toBe("true");
     expect(b.dataset.resting).toBe("true");
-    expect(lift).toHaveBeenCalledWith(b);
+    expect(lift).toHaveBeenCalledWith(b, { x: 120, y: 80 });
     expect(release).not.toHaveBeenCalled();
 
     fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });
