@@ -688,6 +688,9 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
   await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
+  // A wider font can push the commander label past the card at half
+  // scale. The one-line fit must still use the space the cards occupy.
+  await page.addStyleTag({ content: "[data-command-dock=player] .whitespace-nowrap { letter-spacing: 0.5px; }" });
   // Only a row that runs out of space beside the enlarged rail may shrink.
   // Measure its natural contents before resizing, including the two gaps,
   // the lands inset and the command cell's trailing inset.

@@ -495,7 +495,8 @@ export function PlayerArea({
       // The ordinary cells already exclude command and both flex gaps. In a
       // split seat their min-content width changes on collapse, so budget from
       // the independent track and command instead, never the summary's width.
-      const free = contentWidth(middle) - command.offsetWidth - 2 * (parseFloat(getComputedStyle(middle).columnGap) || 0);
+      const gaps = 2 * (parseFloat(getComputedStyle(middle).columnGap) || 0);
+      const free = contentWidth(middle) - command.offsetWidth - gaps;
       const zoneCapacity = (probe: HTMLElement, share: number) => {
         const width = splitOverview ? (stacksMiddleRow ? contentWidth(middle) : free * share)
           : contentWidth(probe.parentElement!);
@@ -532,14 +533,18 @@ export function PlayerArea({
       // Prefer a single line if it fits at a readable size next to the
       // lands and commander. Otherwise allow normal wrapping and scrolling.
       const besideRail = mode === "full" && !isCompactHeight && !!middle.closest("[data-rail-padded]");
-      supportCell.style.removeProperty("min-width");
+      // The fixed-size commander label can extend farther past a smaller
+      // card. Its overhang makes scrollWidth non-monotonic. For the single
+      // line, measure the three flex tracks and their gaps in layout pixels.
+      const tracks = [lands.parentElement!, supportCell, command];
       const measureWidth = (value: number) => {
         middle.style.setProperty("--middle-row-fit", String(value));
-        return middle.scrollWidth;
+        if (!supportCell.style.minWidth) return middle.scrollWidth;
+        return tracks.reduce((width, cell) => width + parseFloat(getComputedStyle(cell).width), gaps);
       };
-      if (besideRail) {
-        supportCell.style.minWidth = "max-content";
-        if (measureWidth(MIN_WRAPPED_ROW_ZOOM) > middle.clientWidth + 1) supportCell.style.removeProperty("min-width");
+      supportCell.style.minWidth = besideRail ? "max-content" : "";
+      if (besideRail && measureWidth(MIN_WRAPPED_ROW_ZOOM) > middle.clientWidth + 1) {
+        supportCell.style.removeProperty("min-width");
       }
       const fit = measureMiddleRowFit(middle.clientWidth, measureWidth);
       middle.style.setProperty("--middle-row-fit", String(fit));
