@@ -21516,8 +21516,9 @@ mod tests {
             "ordinary Forests cannot pay Icehide Golem's {{S}}"
         );
 
-        // F2: Urza's Saga's first chapter grants {T}: Add {C} as it enters, so
-        // Mountain plus Saga pays Warping Wail's {1}{C}; two Mountains cannot.
+        // F2: after Urza's Saga's first chapter resolves, the Saga has
+        // {T}: Add {C}, so Mountain plus Saga pays Warping Wail's {1}{C}; two
+        // Mountains cannot.
         let mut scenario = live_scenario(FormatConfig::modern());
         add_real_hand(&mut scenario, "Urza's Saga");
         add_real_hand(&mut scenario, "Mountain");

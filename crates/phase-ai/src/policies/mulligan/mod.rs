@@ -389,10 +389,12 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
             applied_entry_counters.push((counter_type, amount));
         }
     }
-    // CR 714.2b: a Saga chapter that triggers as the lore counter is added
-    // resolves during entry and can grant the land a mana ability (Urza's
-    // Saga's first chapter). Apply self-granted mana abilities from entry
-    // triggers so source counting and payment see the same board.
+    // CR 714.2b + CR 603.3: a Saga's chapter ability triggers when its entry
+    // lore counter is added and resolves after it is put on the stack, which
+    // can grant the land a mana ability (Urza's Saga's first chapter). The
+    // forecast credits that mana ability after chapter I resolves, applying
+    // self-granted mana abilities from entry triggers so source counting and
+    // payment see the same board.
     let granted_abilities = state
         .objects
         .get(&id)
