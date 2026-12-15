@@ -2965,6 +2965,7 @@ mod tests {
                 source_id,
                 source_name: name.to_string(),
                 description: text.to_string(),
+                damage: None,
             };
             assert!(candidates.contains(&summary), "{name} in {candidates:?}");
         }

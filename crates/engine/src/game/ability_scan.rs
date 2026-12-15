@@ -9589,8 +9589,10 @@ fn replacement_definition_axes<'a>(
         // Event kinds, zones, scopes, fixed amounts, flags, ids and a label.
         event: _,
         choice_authority: _,
-        // Fixed recipient identity, not a dynamic quantity or history read.
+        // Fixed identities, no dynamic quantity or history read.
         triggering_spell: _,
+        chosen_damage_source: _,
+        redirect_destination: _,
         purpose: _,
         description: _,
         destination_zone: _,

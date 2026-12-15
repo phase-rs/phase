@@ -2043,12 +2043,79 @@ pub struct JoinedDamageRunIdentity {
     pub applications: Vec<(AppliedReplacementKey, ObjectId)>,
 }
 
-/// CR 616.1 + CR 101.4: a damage portion's replacement choice that a redirect handed to a player
-/// later in APNAP order than another outstanding choice of the same batch. The batch asks it once
-/// every earlier player's outstanding choice is answered. The event keeps the replacements
-/// already applied to it, so none applies twice (CR 614.5).
+/// CR 614.5 + CR 614.9: identity of one portion within a simultaneous batch.
+/// A residual keeps its id. A redirected child inherits the origin and extends
+/// the path, even when it lands on another portion's recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageOccurrence {
+    pub id: u32,
+    pub origin: TargetRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via: Vec<ReplacementId>,
+    /// CR 400.7: the current recipient's incarnation for an object hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<ObjectIncarnationRef>,
+}
+
+/// CR 616.1: one candidate anchored to a specific portion. Keep the exact
+/// definition (including remaining capacity) private to the continuation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageOperation {
+    pub occurrence: u32,
+    pub rid: ReplacementId,
+    /// A floating replacement has no object host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ObjectIncarnationRef>,
+    /// Only virtual candidates lack a stored definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<Box<ReplacementDefinition>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<TargetRef>,
+}
+
+/// CR 616.1 + CR 614.9: the pending question or its one-use resume input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum DamageDecision {
+    /// CR 616.1e: choose the next operation across eligible portions.
+    Order {
+        player: PlayerId,
+        options: Vec<DamageOperation>,
+    },
+    /// CR 614.9: choose which damage the selected redirect moves.
+    Allocate {
+        player: PlayerId,
+        chosen: DamageOperation,
+        members: Vec<u32>,
+        total: u32,
+    },
+    /// CR 616.1f: the selected operation, before application or allocation.
+    Selected(DamageOperation),
+    /// CR 614.9: shares keyed by occurrence id, ready for a single debit.
+    Assigned {
+        chosen: DamageOperation,
+        shares: Vec<(u32, u32)>,
+    },
+}
+
+/// CR 616.1f: identity and choice state retained across replacement pauses.
+/// The portions themselves remain in the batch's deferred list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageConsult {
+    pub next_id: u32,
+    /// Identity temporarily owned by an ordinary single-portion prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaited: Option<DamageOccurrence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<DamageDecision>,
+}
+
+/// CR 616.1 + CR 101.4: a gated portion awaiting a batch decision or an
+/// earlier player's choice. Its applied keys survive reordering (CR 614.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeferredDamageChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<DamageOccurrence>,
     pub chooser: PlayerId,
     pub source: ObjectId,
     pub target: TargetRef,
@@ -2141,7 +2208,10 @@ impl DamageBatchSchedule {
 /// (resumed, or abandoned with it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParkedDamageBatch {
-    /// CR 616.1 + CR 101.4: choices deferred behind an earlier player's outstanding choice.
+    /// CR 614.9: a shared redirect consult belongs to this batch alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect: Option<Box<DamageConsult>>,
+    /// CR 616.1 + CR 101.4: gated portions awaiting allocation or ordering.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<DeferredDamageChoice>,
     /// CR 614.6 + CR 615.5: substitution actions and prevention riders held until the batch's

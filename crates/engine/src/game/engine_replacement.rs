@@ -684,6 +684,20 @@ pub(super) fn handle_replacement_choice_resume(
     }
     match resume {
         ReplacementResume::Index(index) => {
+            // CR 616.1e: the batch owns this index across multiple events.
+            if matches!(
+                state.waiting_for,
+                WaitingFor::ReplacementChoice {
+                    kind: ReplacementChoiceKind::DamageBatch,
+                    ..
+                }
+            ) {
+                return effects::deal_damage::answer_damage_decision(
+                    state,
+                    effects::deal_damage::DamageAnswer::Order(index),
+                    events,
+                );
+            }
             validate_replacement_choice_index(state, index)?;
             if let Some(waiting) = refresh_legacy_damage_replacement_order(state, events)? {
                 return Ok(waiting);
@@ -792,11 +806,7 @@ fn resume_earlier_damage_choice(
     if !effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
         return Ok(None);
     }
-    state.set_waiting_for(WaitingFor::Priority {
-        player: state.active_player,
-    });
-    super::engine::resume_pending_continuation_if_priority(state, events)?;
-    Ok(Some(state.waiting_for.clone()))
+    effects::deal_damage::resume_damage_decision(state, events).map(Some)
 }
 
 /// CR 616.1: settle the parked replacement through `operation`: the chooser's
@@ -942,15 +952,21 @@ pub(crate) fn settle_replacement_after_departure(
     interrupted: Option<InterruptedReplacement>,
     events: &mut Vec<GameEvent>,
 ) -> Result<super::engine_resolution_choices::DepartureSettlement, EngineError> {
-    let Some(interrupted) = interrupted else {
-        return Ok(super::engine_resolution_choices::DepartureSettlement::NotSettled);
-    };
+    // CR 800.4a + CR 616.1: a cross-leg prompt has no single pending
+    // replacement, but its resumed events owe the same observer settlement.
     // CR 603.2 + CR 603.3b + CR 603.7: the concession's canonical tail starts
     // after its already-owned departure buffer. Keep resumed instruction events
     // separate and collect them here, as in player-scope departure settlement:
     // a paused instruction may prepend its retained events to this buffer.
     let mut resumed = Vec::new();
-    let settlement = settle_replacement_after_departure_inner(state, interrupted, &mut resumed);
+    let settlement = if effects::deal_damage::is_damage_decision(&state.waiting_for) {
+        effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
+            .map(|()| replacement_departure_settlement(state))
+    } else if let Some(interrupted) = interrupted {
+        settle_replacement_after_departure_inner(state, interrupted, &mut resumed)
+    } else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
     if !resumed.is_empty() {
         // CR 603.2 + CR 603.7: both the direct phase drain and the shared
         // continuation epilogue can resume the turn interpreter, which already

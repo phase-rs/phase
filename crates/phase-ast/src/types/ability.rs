@@ -47933,6 +47933,15 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// A permanent spell also covers the permanent it becomes on resolution.
+    /// Older shields have no recorded incarnation to recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_damage_source: Option<ObjectIncarnationRef>,
+    /// CR 614.9 + CR 400.7: the legal object destination at resolution.
+    /// A player destination is represented entirely by `redirect_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_destination: Option<ObjectIncarnationRef>,
     /// CR 614.1a: Restricts which damage target this replacement matches.
     /// Dedicated enum because TargetRef can be Player (not handled by matches_target_filter).
     /// None = any target.
@@ -48301,6 +48310,8 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            chosen_damage_source: None,
+            redirect_destination: None,
             damage_target_filter: None,
             target_recipient_incarnation: None,
             combat_scope: None,
@@ -54549,6 +54560,22 @@ mod tests {
         let json = serde_json::to_string(&replacement).unwrap();
         let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(replacement, deserialized);
+    }
+
+    #[test]
+    fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+        let legacy = serde_json::to_value(&definition).unwrap();
+        assert!(legacy.get("chosen_damage_source").is_none());
+        assert!(legacy.get("redirect_destination").is_none());
+        let restored: ReplacementDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, definition);
+
+        definition.chosen_damage_source = Some(ObjectIncarnationRef::of(ObjectId(3), 2));
+        definition.redirect_destination = Some(ObjectIncarnationRef::of(ObjectId(5), 4));
+        let json = serde_json::to_string(&definition).unwrap();
+        let restored: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, definition);
     }
 
     #[test]

@@ -1170,6 +1170,7 @@ pub(crate) fn eliminate_players(
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
         if staged_optional_sacrifice_decline.is_some()
             || state.active_mutate_merge_frame().is_some()
+            || super::effects::deal_damage::is_damage_decision(&state.waiting_for)
         {
             // CR 104.1: route terminal carrier retirement through the shared
             // finished-game boundary so any duel spell still on the stack is

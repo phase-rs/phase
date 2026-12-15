@@ -2934,3 +2934,1567 @@ fn redirect_does_not_combine_successive_hits_from_the_same_spell() {
     assert_eq!(hits, [2, 2]);
     assert_eq!(recorded, hits);
 }
+
+mod finite_allocation {
+    use super::*;
+    use engine::ai_support::{apply_ai_action_proposal, AiDecisionContract, AiProposalApplication};
+    use engine::game::engine::{apply, apply_with_rejection};
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, project_amount_assignment_controls,
+        resolve_interaction_response, submit_interaction,
+    };
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    use engine::types::ability::{
+        PreventionAmount, ShieldKind,
+        TargetRef::{Object, Player},
+    };
+    use engine::types::counter::CounterType;
+    use engine::types::game_state::{
+        DamageOption, DamageRow, DistributionScope, GameState, ReplacementChoiceKind,
+    };
+    use engine::types::interaction::{
+        AmountAssignment, InteractionActionCode, InteractionChoiceId,
+        InteractionOpportunityResponse, InteractionPresentationSurface as Surface,
+        InteractionResponse, InteractionRoleCode, InteractionSessionId, InteractionSubmission,
+    };
+
+    const P2: PlayerId = PlayerId(2);
+
+    fn board(players: u8) -> GameScenario {
+        let mut scenario = GameScenario::new_n_player(players, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (seat, color) in [(P0, ManaType::Red), (P1, ManaType::White)] {
+            scenario.with_mana_pool(
+                seat,
+                vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4],
+            );
+        }
+        scenario
+    }
+
+    fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+        s.add_real_card(
+            player,
+            name,
+            zone,
+            crate::support::shared_card_db().expect("integration card database"),
+        )
+    }
+
+    fn angels(s: &mut GameScenario) -> [ObjectId; 2] {
+        std::array::from_fn(|_| card(s, P1, "Serra Angel", Zone::Battlefield))
+    }
+
+    fn shields<const N: usize>(s: &mut GameScenario) -> [ObjectId; N] {
+        std::array::from_fn(|_| card(s, P1, "Harm's Way", Zone::Hand))
+    }
+
+    // CR 601.2c + CR 609.7a. Target on cast, name the actual stack spell or permanent
+    // on resolution. Stop before passing priority on the underlying instruction.
+    fn protect(r: &mut GameRunner, way: ObjectId, destination: TargetRef, source: ObjectId) {
+        pass_to_redirect_seat(r, P1);
+        let cast = r.cast(way);
+        let result = match destination {
+            Player(seat) => cast.target_player(seat).resolve(),
+            Object(id) => cast.target_object(id).resolve(),
+        };
+        assert!(
+            matches!(result.final_waiting_for(),
+                WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
+            ),
+            "source {source:?} missing from {:?}",
+            result.final_waiting_for()
+        );
+        *r = reload_redirect(r);
+        r.act(GameAction::ChooseDamageSource { source }).unwrap();
+        assert_eq!(r.state().objects[&way].zone, Zone::Graveyard);
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == r.state().active_player)
+        );
+    }
+
+    // Pass only on the top stack entry. The scenario resolution driver may answer
+    // distributions on its own, which would hide the very pause under test.
+    fn resolve_top(r: &mut GameRunner) -> Vec<GameEvent> {
+        let depth = r.state().stack.len();
+        assert!(depth > 0);
+        let mut events = Vec::new();
+        for _ in 0..r.state().players.len() {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+            if r.state().stack.len() < depth
+                || !matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                return events;
+            }
+        }
+        panic!("priority passed without resolving the stack entry");
+    }
+
+    fn budgets(state: &GameState) -> Vec<u32> {
+        state
+            .pending_damage_replacements
+            .iter()
+            .filter_map(|def| match def.shield_kind {
+                ShieldKind::Redirection {
+                    amount: PreventionAmount::Next(n),
+                    ..
+                } if !def.is_consumed => Some(n),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bind(r: &mut GameRunner) {
+        bind_interaction_authority(r.state_mut(), InteractionSessionId("redirect".into())).unwrap();
+    }
+
+    fn paused(r: &mut GameRunner, source: ObjectId, creatures: &[ObjectId], remaining: &[u32]) {
+        let events = resolve_top(r);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+        bind(r);
+        let prompt = r.state().waiting_for.clone();
+        *r = reload_redirect(r);
+        let state = r.state();
+        assert_eq!(state.waiting_for, prompt);
+        assert_eq!(budgets(state), remaining);
+        assert_eq!(r.life(P0), 20);
+        for id in creatures {
+            assert_eq!(state.objects[id].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(r, *id), 0);
+        }
+        assert!(!state
+            .damage_dealt_this_turn
+            .iter()
+            .any(|hit| hit.source_id == source));
+        let pending = state
+            .active_ability_continuation()
+            .expect("park the simultaneous instruction");
+        assert!(matches!(
+            pending.chain.effect,
+            Effect::ResumeDamageBatch { .. }
+        ));
+        assert!(pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_ref()
+            .unwrap()
+            .redirect
+            .is_some());
+    }
+
+    fn rows(state: &GameState, to: TargetRef) -> &[DamageRow] {
+        let WaitingFor::DistributeAmong {
+            player: P1,
+            total: 2,
+            targets,
+            scope: DistributionScope::DamageReplacement { destination, rows },
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "expected P1 to allocate the shared shield, got {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(destination, &to);
+        assert!(rows.len() >= 2);
+        assert!(targets.iter().eq(rows.iter().map(|row| &row.recipient)));
+        assert!(rows
+            .windows(2)
+            .all(|pair| pair[0].occurrence < pair[1].occurrence));
+        for row in rows {
+            assert!(row.incoming > 0);
+            assert_eq!(row.max, row.incoming.min(2));
+        }
+        rows
+    }
+
+    fn original_rows(
+        state: &GameState,
+        to: TargetRef,
+        source: ObjectId,
+        victims: &[ObjectId],
+        amount: u32,
+    ) {
+        let offered = rows(state, to);
+        assert_eq!(offered.len(), victims.len());
+        for id in victims {
+            let row = offered
+                .iter()
+                .find(|row| row.recipient == Object(*id))
+                .expect("one row per victim");
+            assert_eq!(row.source, Some(source));
+            assert_eq!(row.origin, row.recipient);
+            assert!(row.via.is_empty());
+            assert_eq!(row.incoming, amount);
+        }
+    }
+
+    fn operation(state: &GameState, select: impl Fn(&DamageOption) -> bool) -> usize {
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            candidate_count,
+            last_applied_decides: false,
+            remember_identity: None,
+        } = &state.waiting_for
+        else {
+            panic!("expected joint ordering, got {:?}", state.waiting_for);
+        };
+        assert_eq!(*candidate_count, candidates.len());
+        assert!(state.pending_replacement.is_none());
+        let mut matches = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| select(c.damage.as_deref().unwrap()));
+        let index = matches.next().expect("required operation").0;
+        assert!(matches.next().is_none(), "ambiguous operation");
+        index
+    }
+
+    fn redirect(state: &GameState, destination: TargetRef) -> usize {
+        operation(state, |op| op.destination.as_ref() == Some(&destination))
+    }
+
+    fn local(state: &GameState, victim: ObjectId) -> usize {
+        operation(state, |op| {
+            op.destination.is_none() && op.rows.len() == 1 && op.rows[0].recipient == Object(victim)
+        })
+    }
+
+    fn division(state: &GameState, to: TargetRef, share: impl Fn(&DamageRow) -> u32) -> GameAction {
+        GameAction::DistributeAmong {
+            distribution: rows(state, to)
+                .iter()
+                .map(|row| (row.recipient.clone(), share(row)))
+                .collect(),
+        }
+    }
+
+    // Deliberately use the filtered viewer and the issued IDs. A candidate position
+    // identifies a damage occurrence, but an exact choice's sort order is immaterial.
+    fn issued(state: &GameState, actor: PlayerId, expected: &GameAction) -> InteractionSubmission {
+        let filtered = filter_state_for_viewer(state, actor);
+        let view = derive_viewer_interaction(state, &filtered, actor);
+        let [slot] = view.opportunities.as_slice() else {
+            panic!("one authorized decision")
+        };
+        let response = match (expected, &slot.response) {
+            (
+                GameAction::ChooseReplacement { index },
+                InteractionOpportunityResponse::ExactChoices { choices },
+            ) => {
+                let choice = choices.iter().find(|choice| {
+                    choice.surfaces.iter().any(|s| matches!(s, Surface::Action { code: InteractionActionCode::ChooseReplacement, .. }))
+                        && choice.surfaces.iter().any(|s| matches!(s, Surface::Value { role: InteractionRoleCode::OptionIndex, value, .. } if value == &index.to_string()))
+                }).expect("exact operation by original index");
+                InteractionResponse::Choose {
+                    choice_id: choice.id.clone(),
+                }
+            }
+            (
+                GameAction::DistributeAmong { distribution },
+                InteractionOpportunityResponse::Schema { candidates, .. },
+            ) => {
+                let WaitingFor::DistributeAmong {
+                    scope: DistributionScope::DamageReplacement { rows, .. },
+                    ..
+                } = &filtered.waiting_for
+                else {
+                    panic!("actor must see the damage rows");
+                };
+                assert_eq!(candidates.len(), distribution.len());
+                assert_eq!(rows.len(), distribution.len());
+                let mut assignments = Vec::new();
+                for ((choice, row), (target, amount)) in
+                    candidates.iter().zip(rows).zip(distribution)
+                {
+                    assert_eq!(target, &row.recipient);
+                    assert!(choice.surfaces.iter().any(|s| matches!(s, Surface::Amount { min: 0, max, total: Some(2) } if *max == row.max)));
+                    if *amount != 0 {
+                        assignments.push(AmountAssignment {
+                            choice_id: choice.id.clone(),
+                            amount: *amount,
+                        });
+                    }
+                }
+                InteractionResponse::AssignAmounts { assignments }
+            }
+            _ => panic!("wrong interaction for {expected:?}"),
+        };
+        let reply = InteractionSubmission {
+            interaction_id: slot.interaction_id.clone(),
+            response,
+        };
+        assert_eq!(
+            &resolve_interaction_response(state, actor, &reply).unwrap(),
+            expected
+        );
+        reply
+    }
+
+    fn answer(r: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
+        let reply = issued(r.state(), P1, &action);
+        let applied = submit_interaction(r.state_mut(), P1, reply).unwrap();
+        assert_eq!(applied.action, action);
+        assert_eq!(applied.semantic_owner, P1);
+        applied.result.events
+    }
+
+    fn order(r: &mut GameRunner, index: usize) -> Vec<GameEvent> {
+        answer(r, GameAction::ChooseReplacement { index })
+    }
+
+    fn allocate(
+        r: &mut GameRunner,
+        to: TargetRef,
+        share: impl Fn(&DamageRow) -> u32,
+    ) -> Vec<GameEvent> {
+        let action = division(r.state(), to, share);
+        answer(r, action)
+    }
+
+    // CR 120.4b + CR 614.7a. Positive portions converge once for each recipient.
+    // CR 117.3b. No outstanding replacement or continuation may survive resolution.
+    fn settled(
+        r: &GameRunner,
+        events: &[GameEvent],
+        source: ObjectId,
+        expected: &[(TargetRef, u32)],
+    ) {
+        let mut hits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    is_combat: false,
+                    ..
+                } if *source_id == source => Some((target.clone(), *amount)),
+                _ => None,
+            })
+            .collect();
+        for hit in expected {
+            if hit.1 > 0 {
+                let pos = hits
+                    .iter()
+                    .position(|h| h == hit)
+                    .unwrap_or_else(|| panic!("missing {hit:?} in {hits:?}"));
+                hits.swap_remove(pos);
+            }
+        }
+        assert!(hits.is_empty(), "extra damage: {hits:?}");
+        let state = r.state();
+        assert!(state.stack.is_empty());
+        assert!(state.resolution_stack.is_empty());
+        assert!(state.pending_replacement.is_none());
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{:?}",
+            state.waiting_for
+        );
+    }
+
+    // CR 608.2f + CR 115.10a + CR 614.9. The target and the other Angel share
+    // one budget, exactly as the untargeted Bears do (Harm's Way ruling 5).
+    fn spell_splits(name: &str, victim: &str, amount: u32, target: Option<usize>) {
+        let mut scenario = board(2);
+        let ids = [(); 2].map(|_| card(&mut scenario, P1, victim, Zone::Battlefield));
+        let spell = card(&mut scenario, P0, name, Zone::Hand);
+        let [way] = shields(&mut scenario);
+        let mut r = scenario.build();
+        let cast = r.cast(spell);
+        match target {
+            Some(i) => cast.target_object(ids[i]).commit(),
+            None => cast.commit(),
+        };
+        protect(&mut r, way, Player(P0), spell);
+        paused(&mut r, spell, &ids, &[2]);
+        original_rows(r.state(), Player(P0), spell, &ids, amount);
+        let contract = AiDecisionContract::issue(r.state(), P1);
+        for first in 0..=2 {
+            let mut branch = reload_redirect(&r);
+            let action = division(branch.state(), Player(P0), |row| {
+                if row.recipient == Object(ids[0]) {
+                    first
+                } else {
+                    2 - first
+                }
+            });
+            assert!(contract.contains_action(r.state(), &action));
+            let events = answer(&mut branch, action);
+            let [a, b] = ids;
+            let damage = [amount - first, amount - (2 - first)];
+            settled(
+                &branch,
+                &events,
+                spell,
+                &[
+                    (Object(a), damage[0]),
+                    (Object(b), damage[1]),
+                    (Player(P0), 2),
+                ],
+            );
+            assert_eq!(branch.state().objects[&spell].zone, Zone::Graveyard);
+            // CR 120.3a + CR 120.3e + CR 704.5g. Only a zero share leaves lethal damage.
+            assert_eq!(branch.life(P0), 18);
+            assert!(budgets(branch.state()).is_empty());
+            for (id, hit) in ids.into_iter().zip(damage) {
+                let creature = &branch.state().objects[&id];
+                if hit == amount {
+                    assert_eq!(creature.zone, Zone::Graveyard);
+                } else {
+                    assert_eq!(creature.zone, Zone::Battlefield);
+                    assert_eq!(creature.damage_marked, hit);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn homing_lightning_all_three_splits_in_either_target_order() {
+        for target in 0..2 {
+            spell_splits("Homing Lightning", "Serra Angel", 4, Some(target));
+        }
+    }
+
+    #[test]
+    fn pyroclasm_all_three_splits() {
+        spell_splits("Pyroclasm", "Grizzly Bears", 2, None);
+    }
+
+    // CR 602.2b + CR 609.7a. The dealer is the permanent, not its stack entry.
+    fn activate(r: &mut GameRunner, source: ObjectId, target: ObjectId) {
+        r.act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        r.act(GameAction::SelectTargets {
+            targets: vec![Object(target)],
+        })
+        .unwrap();
+        assert!(r.state().objects[&source].tapped);
+    }
+
+    fn staticaster<const N: usize>() -> (GameRunner, ObjectId, [ObjectId; N]) {
+        let mut scenario = board(2);
+        let source = card(&mut scenario, P0, "Izzet Staticaster", Zone::Battlefield);
+        let bears =
+            std::array::from_fn(|_| card(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield));
+        let [way] = shields(&mut scenario);
+        let mut r = scenario.build();
+        activate(&mut r, source, bears[0]);
+        protect(&mut r, way, Player(P0), source);
+        (r, source, bears)
+    }
+
+    // CR 614.3 + CR 614.4 + CR 614.9. No allocation when the whole wave fits.
+    #[test]
+    fn forced_allocations_spend_only_the_positive_damage() {
+        let (mut r, source, [bear]) = staticaster();
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[(Player(P0), 1)]);
+        assert_eq!(r.life(P0), 19);
+        assert_eq!(damage_marked(&r, bear), 0);
+        assert_eq!(budgets(r.state()), [1]);
+
+        let (mut r, source, bears) = staticaster::<2>();
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[(Player(P0), 2)]);
+        assert_eq!(r.life(P0), 18);
+        assert!(budgets(r.state()).is_empty());
+        for id in bears {
+            assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(&r, id), 0);
+        }
+    }
+
+    // CR 614.3 + CR 614.4. Earlier damage stays marked. Each later activation
+    // uses only one point of the same shield, including after a save.
+    #[test]
+    fn successive_activations_only_redirect_future_damage() {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let angel = card(&mut s, P1, "Serra Angel", Zone::Battlefield);
+        let untaps = [(); 2].map(|_| card(&mut s, P0, "Act of Treason", Zone::Hand));
+        let [way] = shields(&mut s);
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+        );
+        let mut r = s.build();
+        activate(&mut r, source, angel);
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[(Object(angel), 1)]);
+        protect(&mut r, way, Player(P0), source);
+        assert_eq!(budgets(r.state()), [2]);
+        for (untap, life) in untaps.into_iter().zip([19, 18]) {
+            r = reload_redirect(&r);
+            r.cast(untap).target_object(source).resolve();
+            assert!(!r.state().objects[&source].tapped);
+            activate(&mut r, source, angel);
+            let events = resolve_top(&mut r);
+            settled(&r, &events, source, &[(Player(P0), 1)]);
+            assert_eq!(damage_marked(&r, angel), 1);
+            assert_eq!(r.life(P0), life);
+        }
+        assert!(budgets(r.state()).is_empty());
+    }
+
+    fn snapshot(state: &GameState) -> serde_json::Value {
+        serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap()
+    }
+
+    fn reject(r: &mut GameRunner, actor: PlayerId, reply: InteractionSubmission) {
+        let before = snapshot(r.state());
+        assert!(submit_interaction(r.state_mut(), actor, reply).is_err());
+        assert_eq!(snapshot(r.state()), before);
+    }
+
+    fn private_prompt(state: &GameState, other: PlayerId) {
+        let opponent = filter_state_for_viewer(state, other);
+        assert!(derive_viewer_interaction(state, &opponent, other)
+            .opportunities
+            .is_empty());
+        for view in [opponent, filter_state_for_unseated_viewer(state)] {
+            assert!(view.resolution_stack.is_empty());
+            assert!(view.pending_damage_replacements.is_empty());
+            match view.waiting_for {
+                WaitingFor::DistributeAmong {
+                    scope: DistributionScope::DamageReplacement { rows, .. },
+                    ..
+                } => assert!(rows.is_empty()),
+                WaitingFor::ReplacementChoice { candidates, .. } => {
+                    assert!(candidates.iter().all(|c| c.damage.is_none()))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // CR 614.9. Every one-point row is independently bounded, including rows
+    // with identical names. Reject malformed replay vectors and opaque IDs.
+    #[test]
+    fn three_one_point_hits_offer_any_two_and_reject_invalid_assignments_atomically() {
+        let (mut r, source, bears) = staticaster::<3>();
+        paused(&mut r, source, &bears, &[2]);
+        original_rows(r.state(), Player(P0), source, &bears, 1);
+        private_prompt(r.state(), P0);
+        let action = division(r.state(), Player(P0), |row| {
+            u32::from(row.recipient != Object(bears[2]))
+        });
+        let GameAction::DistributeAmong { distribution } = &action else {
+            unreachable!()
+        };
+        let [a, b, c] = std::array::from_fn(|i| distribution[i].0.clone());
+        for distribution in [
+            vec![],
+            vec![(a.clone(), 1), (b.clone(), 1)],
+            vec![
+                (a.clone(), 1),
+                (b.clone(), 1),
+                (c.clone(), 0),
+                (a.clone(), 0),
+            ],
+            vec![(b.clone(), 1), (a.clone(), 1), (c.clone(), 0)],
+            vec![(a.clone(), 1), (a.clone(), 1), (c.clone(), 0)],
+            vec![(a.clone(), 1), (Object(source), 1), (c.clone(), 0)],
+            vec![(a.clone(), 2), (b.clone(), 0), (c.clone(), 0)],
+            vec![(a.clone(), 0), (b.clone(), 1), (c.clone(), 0)],
+            vec![(a.clone(), 1), (b.clone(), 1), (c.clone(), 1)],
+            vec![(a, u32::MAX), (b, 2), (c, 1)],
+        ] {
+            let before = snapshot(r.state());
+            assert!(apply(
+                r.state_mut(),
+                P1,
+                GameAction::DistributeAmong { distribution }
+            )
+            .is_err());
+            assert_eq!(snapshot(r.state()), before);
+        }
+        let reply = issued(r.state(), P1, &action);
+        reject(&mut r, P0, reply.clone());
+        let InteractionResponse::AssignAmounts { assignments } = &reply.response else {
+            unreachable!()
+        };
+        let first = assignments[0].clone();
+        for assignments in [
+            vec![],
+            vec![first.clone()],
+            vec![first.clone(), first.clone()],
+            vec![AmountAssignment {
+                amount: 2,
+                ..first.clone()
+            }],
+            vec![
+                AmountAssignment {
+                    amount: u32::MAX,
+                    ..first.clone()
+                },
+                assignments[1].clone(),
+            ],
+            vec![
+                AmountAssignment {
+                    amount: 0,
+                    ..first.clone()
+                },
+                assignments[1].clone(),
+            ],
+            vec![
+                AmountAssignment {
+                    choice_id: InteractionChoiceId("unknown".into()),
+                    amount: 1,
+                },
+                assignments[1].clone(),
+            ],
+        ] {
+            reject(
+                &mut r,
+                P1,
+                InteractionSubmission {
+                    interaction_id: reply.interaction_id.clone(),
+                    response: InteractionResponse::AssignAmounts { assignments },
+                },
+            );
+        }
+
+        let ai = AiDecisionContract::issue(r.state(), P1);
+        for unprotected in bears {
+            let mut branch = reload_redirect(&r);
+            let action = division(branch.state(), Player(P0), |row| {
+                u32::from(row.recipient != Object(unprotected))
+            });
+            assert!(ai.contains_action(r.state(), &action));
+            let events = answer(&mut branch, action);
+            settled(
+                &branch,
+                &events,
+                source,
+                &[(Player(P0), 2), (Object(unprotected), 1)],
+            );
+            assert_eq!(branch.life(P0), 18);
+            for id in bears {
+                assert_eq!(branch.state().objects[&id].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&branch, id), u32::from(id == unprotected));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_confirmation_respects_row_caps_and_checked_totals() {
+        for (amounts, exact) in [
+            ([(1, 1), (1, 0)], false),
+            ([(1, 1), (1, 1)], true),
+            ([(1, 2), (1, 0)], false),
+            ([(u32::MAX, u32::MAX), (3, 3)], false),
+        ] {
+            let controls = project_amount_assignment_controls(&amounts, Some(2));
+            assert_eq!(controls.exact_confirmable, exact);
+        }
+        assert!(project_amount_assignment_controls(&[(1, 1), (1, 0)], Some(2)).confirmable);
+    }
+
+    // CR 723.5. P1's turn is controlled by P2. P1 still controls the shield.
+    #[test]
+    fn controlled_turn_submits_the_protected_seats_occurrence_choice() {
+        let mut s = board(3);
+        s.at_phase(Phase::End)
+            .with_library_top(P1, &["Grizzly Bears"]);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let bears = [(); 3].map(|_| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let [way] = shields(&mut s);
+        s.add_basic_land(P1, engine::types::mana::ManaColor::White);
+        let mut r = s.build();
+        r.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(r.state().active_player, P1);
+        pass_to_redirect_seat(&mut r, P0);
+        activate(&mut r, source, bears[0]);
+        protect(&mut r, way, Player(P0), source);
+        r.state_mut().turn_decision_controller = Some(P2);
+        // The controller now holds P1's priority. Resync the existing window
+        // before passing, as in turn_control_empty_stack_priority_advances_phase.
+        engine::game::public_state::sync_waiting_for(
+            r.state_mut(),
+            &WaitingFor::Priority { player: P1 },
+        );
+        assert_eq!(
+            engine::game::turn_control::authorized_submitter(r.state()),
+            Some(P2)
+        );
+        resolve_top(&mut r);
+        bind(&mut r);
+        let actor = engine::game::turn_control::authorized_submitter(r.state()).unwrap();
+        assert_eq!(actor, P2);
+        let action = division(r.state(), Player(P0), |row| {
+            u32::from(row.recipient != Object(bears[0]))
+        });
+        let reply = issued(r.state(), actor, &action);
+        reject(&mut r, P1, reply.clone());
+        let result = submit_interaction(r.state_mut(), actor, reply).unwrap();
+        assert_eq!(result.semantic_owner, P1);
+        assert_eq!(r.life(P0), 18);
+        assert_eq!(bears.map(|id| damage_marked(&r, id)), [1, 0, 0]);
+        assert!(r.state().stack.is_empty() && r.state().resolution_stack.is_empty());
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+    }
+
+    fn replay_step(r: &mut GameRunner, seq: u32, action: GameAction) -> Vec<GameEvent> {
+        use engine::types::replay::{RecordedAction, RecordedActionKind};
+        let recorded = RecordedAction {
+            seq,
+            actor: P1,
+            action,
+            kind: RecordedActionKind::Submitted,
+        };
+        let wire = serde_json::to_vec(&recorded).unwrap();
+        let step: RecordedAction = serde_json::from_slice(&wire).unwrap();
+        apply(r.state_mut(), step.actor, step.action)
+            .unwrap()
+            .events
+    }
+
+    // Identical materialized actions can mean different things at neighboring
+    // prompts. Only the issued ID authorizes a live submission. Replay consumes
+    // the recorded actions through the same apply path as ReplayPlayer.
+    fn repeat_at_next_prompt(
+        r: &mut GameRunner,
+        action: GameAction,
+        reload: bool,
+    ) -> Vec<GameEvent> {
+        let mut ai = reload_redirect(r);
+        let mut replay = reload_redirect(r);
+        let old = issued(r.state(), P1, &action);
+        let original = AiDecisionContract::issue(ai.state(), P1);
+        let mut events = Vec::new();
+        let mut ai_hits = Vec::new();
+        let mut replay_hits = Vec::new();
+        for step in 0..2 {
+            let reply = issued(r.state(), P1, &action);
+            if step == 1 {
+                assert_ne!(old.interaction_id, reply.interaction_id);
+                reject(r, P1, old.clone());
+                reject(
+                    r,
+                    P1,
+                    InteractionSubmission {
+                        interaction_id: reply.interaction_id.clone(),
+                        response: old.response.clone(),
+                    },
+                );
+                let before = snapshot(r.state());
+                assert!(apply_with_rejection(r.state_mut(), P1, action.clone()).is_err());
+                assert_eq!(snapshot(r.state()), before);
+                let before = snapshot(ai.state());
+                assert!(matches!(
+                    apply_ai_action_proposal(ai.state_mut(), &original, P1, action.clone()),
+                    AiProposalApplication::Stale
+                ));
+                assert_eq!(snapshot(ai.state()), before);
+            }
+            let applied = submit_interaction(r.state_mut(), P1, reply).unwrap();
+            assert_eq!(applied.action, action);
+            events.extend(applied.result.events);
+
+            let current = AiDecisionContract::issue(ai.state(), P1);
+            let AiProposalApplication::AppliedAction { result } =
+                apply_ai_action_proposal(ai.state_mut(), &current, P1, action.clone())
+            else {
+                panic!("fresh AI decision must apply: {action:?}");
+            };
+            ai_hits.extend(result.events);
+            replay_hits.extend(replay_step(&mut replay, step, applied.action));
+            if step == 0 && reload {
+                *r = reload_redirect(r);
+            }
+            for branch in [&ai, &replay] {
+                assert_eq!(branch.state().waiting_for, r.state().waiting_for);
+                assert_eq!(budgets(branch.state()), budgets(r.state()));
+            }
+        }
+        // Two order picks still owe the allocation. Finish all three branches
+        // to compare the resulting hits, while leaving the caller at the split.
+        let mut reference = reload_redirect(r);
+        let mut expected = events.clone();
+        if matches!(action, GameAction::ChooseReplacement { .. }) {
+            let split = division(reference.state(), Player(P0), |_| 1);
+            expected.extend(answer(&mut reference, split.clone()));
+            let current = AiDecisionContract::issue(ai.state(), P1);
+            let AiProposalApplication::AppliedAction { result } =
+                apply_ai_action_proposal(ai.state_mut(), &current, P1, split.clone())
+            else {
+                panic!("AI split after ordering");
+            };
+            ai_hits.extend(result.events);
+            replay_hits.extend(replay_step(&mut replay, 2, split));
+        }
+        let hits = |events: &[GameEvent]| {
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::DamageDealt {
+                        source_id,
+                        target,
+                        amount,
+                        ..
+                    } => Some((*source_id, target.clone(), *amount)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(!hits(&expected).is_empty());
+        assert_eq!(hits(&ai_hits), hits(&expected));
+        assert_eq!(hits(&replay_hits), hits(&expected));
+        events
+    }
+
+    fn two_shields(
+        mut s: GameScenario,
+        a: ObjectId,
+        destination: TargetRef,
+    ) -> (GameRunner, ObjectId) {
+        let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+        let [first, second] = shields(&mut s);
+        let mut r = s.build();
+        r.cast(lightning).target_object(a).commit();
+        protect(&mut r, first, destination, lightning);
+        protect(&mut r, second, Player(P0), lightning);
+        (r, lightning)
+    }
+
+    // CR 614.5 + CR 616.1. Choosing either shield first must spend exactly
+    // that shield, even when both assignments are the same dense [1,1].
+    #[test]
+    fn two_independent_shields_rotate_the_same_seats_allocation() {
+        let mut s = board(3);
+        let ids = angels(&mut s);
+        let [a, b] = ids;
+        let (mut r, lightning) = two_shields(s, a, Player(P2));
+        paused(&mut r, lightning, &ids, &[2, 2]);
+        private_prompt(r.state(), P0);
+        for (first, second) in [(P0, P2), (P2, P0)] {
+            let mut branch = reload_redirect(&r);
+            let index = redirect(branch.state(), Player(first));
+            order(&mut branch, index);
+            assert_eq!(budgets(branch.state()), [2, 2]);
+            let branch = reload_redirect(&branch);
+            original_rows(branch.state(), Player(first), lightning, &ids, 4);
+            let split = division(branch.state(), Player(first), |_| 1);
+            let mut intermediate = reload_redirect(&branch);
+            answer(&mut intermediate, split.clone());
+            original_rows(intermediate.state(), Player(second), lightning, &ids, 3);
+            assert_eq!(budgets(intermediate.state()), [2]);
+            assert_eq!([intermediate.life(P0), intermediate.life(P2)], [20, 20]);
+            assert_eq!(ids.map(|id| damage_marked(&intermediate, id)), [0, 0]);
+
+            for reload in [false, true] {
+                let mut live = reload_redirect(&branch);
+                let events = repeat_at_next_prompt(&mut live, split.clone(), reload);
+                settled(
+                    &live,
+                    &events,
+                    lightning,
+                    &[
+                        (Object(a), 2),
+                        (Object(b), 2),
+                        (Player(P0), 2),
+                        (Player(P2), 2),
+                    ],
+                );
+                assert_eq!(ids.map(|id| damage_marked(&live, id)), [2, 2]);
+                assert_eq!([live.life(P0), live.life(P2)], [18, 18]);
+                assert!(budgets(live.state()).is_empty());
+            }
+        }
+    }
+
+    fn conjurants() -> (GameRunner, ObjectId, [ObjectId; 2]) {
+        let mut s = board(2);
+        let ids = [(); 2].map(|_| {
+            let id = card(&mut s, P1, "Ugin's Conjurant", Zone::Battlefield);
+            s.with_counter(id, CounterType::Plus1Plus1, 6);
+            id
+        });
+        let giant = card(&mut s, P0, "Bonecrusher Giant", Zone::Hand);
+        let pyro = card(&mut s, P0, "Pyroclasm", Zone::Hand);
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        let stomp = r
+            .cast(giant)
+            .adventure_face(false)
+            .target_player(P1)
+            .resolve();
+        stomp.assert_life_delta(P1, -2);
+        assert_eq!(stomp.zone_of(giant), Zone::Exile);
+        r.cast(pyro).commit();
+        protect(&mut r, way, Player(P0), pyro);
+        paused(&mut r, pyro, &ids, &[2]);
+        (r, pyro, ids)
+    }
+
+    fn counters(r: &GameRunner, id: ObjectId) -> u32 {
+        r.state().objects[&id].counters[&CounterType::Plus1Plus1]
+    }
+
+    // CR 615.12 + CR 615.12a + CR 616.1f. A removal selected before the
+    // redirect sees two. A removal selected after the split sees only one.
+    fn finish_conjurants(
+        r: &mut GameRunner,
+        pyro: ObjectId,
+        ids: [ObjectId; 2],
+        removed: [u32; 2],
+    ) {
+        *r = reload_redirect(r);
+        original_rows(r.state(), Player(P0), pyro, &ids, 2);
+        assert_eq!(budgets(r.state()), [2]);
+        assert_eq!(ids.map(|id| counters(r, id)), [6, 6]);
+        assert_eq!(ids.map(|id| damage_marked(r, id)), [0, 0]);
+        let events = allocate(r, Player(P0), |_| 1);
+        settled(
+            r,
+            &events,
+            pyro,
+            &[(Object(ids[0]), 1), (Object(ids[1]), 1), (Player(P0), 2)],
+        );
+        assert_eq!([r.life(P0), r.life(P1)], [18, 18]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamagePrevented { .. })));
+        for (id, amount) in ids.into_iter().zip(removed) {
+            assert_eq!(damage_marked(r, id), 1);
+            assert_eq!(counters(r, id), 6 - amount);
+            let removals: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::CounterRemoved {
+                        object_id,
+                        counter_type: CounterType::Plus1Plus1,
+                        count,
+                        ..
+                    } if *object_id == id => Some(*count),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(removals, [amount]);
+        }
+    }
+
+    #[test]
+    fn unpreventable_removals_survive_joint_order_and_allocation_reload() {
+        let (r, pyro, ids) = conjurants();
+        for prior in [None, Some(ids[0]), Some(ids[1])] {
+            let mut live = reload_redirect(&r);
+            if let Some(id) = prior {
+                let index = local(live.state(), id);
+                order(&mut live, index);
+                assert_eq!(ids.map(|id| counters(&live, id)), [6, 6]);
+                live = reload_redirect(&live);
+            }
+            let index = redirect(live.state(), Player(P0));
+            order(&mut live, index);
+            finish_conjurants(
+                &mut live,
+                pyro,
+                ids,
+                ids.map(|id| if Some(id) == prior { 2 } else { 1 }),
+            );
+        }
+    }
+
+    #[test]
+    fn same_index_cannot_reuse_the_previous_removal_prompt() {
+        let (r, pyro, ids) = conjurants();
+        let (index, selected) = ids
+            .map(|id| (local(r.state(), id), id))
+            .into_iter()
+            .min()
+            .unwrap();
+        assert!(index < 2);
+        // Either the other removal or the cap can occupy the repeated index.
+        let mut probe = reload_redirect(&r);
+        order(&mut probe, index);
+        let removed = if redirect(probe.state(), Player(P0)) == index {
+            ids.map(|id| if id == selected { 2 } else { 1 })
+        } else {
+            [2, 2]
+        };
+        for reload in [false, true] {
+            let mut live = reload_redirect(&r);
+            let events =
+                repeat_at_next_prompt(&mut live, GameAction::ChooseReplacement { index }, reload);
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                GameEvent::CounterRemoved { .. } | GameEvent::DamageDealt { .. }
+            )));
+            finish_conjurants(&mut live, pyro, ids, removed);
+        }
+    }
+
+    // CR 614.5 + CR 616.2. The child of A already doubled. B's original
+    // portion has yet to see Furnace, even though both now have recipient B.
+    #[test]
+    fn original_and_redirected_damage_on_one_creature_use_distinct_opaque_ids() {
+        for doubled in [false, true] {
+            let mut s = board(2);
+            let ids = angels(&mut s);
+            let [a, b] = ids;
+            if doubled {
+                card(&mut s, P0, "Furnace of Rath", Zone::Battlefield);
+            }
+            let (mut r, lightning) = two_shields(s, a, Object(b));
+            paused(&mut r, lightning, &ids, &[2, 2]);
+            if doubled {
+                let index = local(r.state(), a);
+                order(&mut r, index);
+                r = reload_redirect(&r);
+            }
+            let index = redirect(r.state(), Object(b));
+            order(&mut r, index);
+            r = reload_redirect(&r);
+            let first = rows(r.state(), Object(b));
+            assert_eq!(first.len(), 2);
+            let initial = if doubled { 8 } else { 4 };
+            for row in first {
+                assert_eq!(
+                    row.incoming,
+                    if row.recipient == Object(a) {
+                        initial
+                    } else {
+                        4
+                    }
+                );
+            }
+            allocate(&mut r, Object(b), |row| {
+                if row.recipient == Object(a) {
+                    2
+                } else {
+                    0
+                }
+            });
+            r = reload_redirect(&r);
+            if doubled {
+                let index = redirect(r.state(), Player(P0));
+                order(&mut r, index);
+                r = reload_redirect(&r);
+            }
+            assert_eq!(budgets(r.state()), [2]);
+            assert_eq!(ids.map(|id| damage_marked(&r, id)), [0, 0]);
+            let offered = rows(r.state(), Player(P0));
+            assert_eq!(offered.len(), 3);
+            let occurrence = |recipient, origin, amount| {
+                offered
+                    .iter()
+                    .find(|row| {
+                        row.recipient == Object(recipient)
+                            && row.origin == Object(origin)
+                            && row.incoming == amount
+                            && row.source == Some(lightning)
+                    })
+                    .expect("distinct damage history")
+                    .occurrence
+            };
+            occurrence(a, a, initial - 2);
+            let original = occurrence(b, b, 4);
+            let child = occurrence(b, a, 2);
+            assert_ne!(child, original);
+            for chosen in [original, child] {
+                let mut live = reload_redirect(&r);
+                let action = division(live.state(), Player(P0), |row| {
+                    if row.occurrence == chosen {
+                        2
+                    } else {
+                        0
+                    }
+                });
+                let reply = issued(live.state(), P1, &action);
+                assert!(
+                    matches!(&reply.response, InteractionResponse::AssignAmounts { assignments } if assignments.len() == 1 && assignments[0].amount == 2)
+                );
+                let applied = submit_interaction(live.state_mut(), P1, reply).unwrap();
+                assert_eq!(applied.action, action);
+                let (on_b, on_p0) = match (doubled, chosen == child) {
+                    (false, _) => (4, 2),
+                    (true, true) => (8, 2),
+                    (true, false) => (6, 4),
+                };
+                let expected = [
+                    (Object(a), initial - 2),
+                    (Object(b), on_b),
+                    (Player(P0), on_p0),
+                ];
+                settled(&live, &applied.result.events, lightning, &expected);
+                let mut replay = reload_redirect(&r);
+                let replayed = replay_step(&mut replay, 0, applied.action);
+                settled(&replay, &replayed, lightning, &expected);
+                assert_eq!(live.life(P0), 20 - on_p0 as i32);
+                // CR 704.5g. Without Furnace A survives the residual two.
+                assert_eq!(live.state().objects[&b].zone, Zone::Graveyard);
+                if doubled {
+                    assert_eq!(live.state().objects[&a].zone, Zone::Graveyard);
+                } else {
+                    assert_eq!(live.state().objects[&a].zone, Zone::Battlefield);
+                    assert_eq!(damage_marked(&live, a), 2);
+                }
+            }
+            if !doubled {
+                let events = allocate(&mut r, Player(P0), |row| {
+                    u32::from(row.recipient == Object(b))
+                });
+                settled(
+                    &r,
+                    &events,
+                    lightning,
+                    &[(Object(a), 2), (Object(b), 4), (Player(P0), 2)],
+                );
+            }
+        }
+    }
+
+    fn passage(r: &mut GameRunner, player: PlayerId, spell: ObjectId, target: ObjectId) {
+        pass_to_redirect_seat(r, player);
+        r.cast(spell).target_object(target).commit();
+        resolve_top(r);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+    }
+
+    fn competing(passages: usize) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+        let mut s = board(2);
+        let ids = angels(&mut s);
+        let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+        let [way] = shields(&mut s);
+        let spells: Vec<_> = ids
+            .iter()
+            .take(passages)
+            .map(|id| (card(&mut s, P1, "Shielded Passage", Zone::Hand), *id))
+            .collect();
+        let mut r = s.build();
+        for (spell, id) in spells {
+            passage(&mut r, P1, spell, id);
+        }
+        r.cast(lightning).target_object(ids[0]).commit();
+        protect(&mut r, way, Player(P0), lightning);
+        paused(&mut r, lightning, &ids, &[2]);
+        (r, lightning, ids)
+    }
+
+    // CR 616.1e + CR 616.1f. Preventing A first forces both points off B.
+    // Redirecting first allows a split before preventing A's remainder.
+    #[test]
+    fn prevention_and_redirect_are_distinct_next_operations() {
+        let (r, lightning, [a, b]) = competing(1);
+        for prevent_first in [true, false] {
+            let mut live = reload_redirect(&r);
+            let (events, prevented, damage) = if prevent_first {
+                (order(&mut live, local(r.state(), a)), 4, 2)
+            } else {
+                order(&mut live, redirect(r.state(), Player(P0)));
+                live = reload_redirect(&live);
+                original_rows(live.state(), Player(P0), lightning, &[a, b], 4);
+                (allocate(&mut live, Player(P0), |_| 1), 3, 3)
+            };
+            settled(
+                &live,
+                &events,
+                lightning,
+                &[(Object(b), damage), (Player(P0), 2)],
+            );
+            assert_eq!([a, b].map(|id| damage_marked(&live, id)), [0, damage]);
+            assert_eq!(live.life(P0), 18);
+            assert!(events.iter().any(|e| matches!(e, GameEvent::DamagePrevented { target: Object(id), amount, .. } if *id == a && *amount == prevented)));
+        }
+    }
+
+    // CR 101.4c + CR 616.1. Both local operations have the same printed
+    // text. Choose the second creature's protection first, then the cap on A.
+    #[test]
+    fn second_passage_first_preserves_the_remaining_local_choice() {
+        let (mut r, lightning, [a, b]) = competing(2);
+        let index = local(r.state(), b);
+        assert_ne!(index, local(r.state(), a));
+        order(&mut r, index);
+        r = reload_redirect(&r);
+        assert_redirect_damage_choice(
+            &r,
+            P1,
+            lightning,
+            r.state().objects[&lightning].incarnation,
+            Object(a),
+            4,
+        );
+        let WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("the sole remaining contest belongs to A");
+        };
+        let index = candidates
+            .iter()
+            .position(|c| c.source_id != a)
+            .expect("floating redirect");
+        let events = order(&mut r, index);
+        settled(&r, &events, lightning, &[(Player(P0), 2)]);
+        assert_eq!(r.life(P0), 18);
+        for (id, prevented) in [(a, 2), (b, 4)] {
+            assert_eq!(damage_marked(&r, id), 0);
+            assert!(events.iter().any(|e| matches!(e, GameEvent::DamagePrevented { target: Object(host), amount, .. } if *host == id && *amount == prevented)));
+        }
+    }
+
+    // CR 101.4d + CR 616.2. P0's newly affected Bear orders its two Passages
+    // before P1 can make the outstanding Passage/redirect choice on the Angels.
+    #[test]
+    fn redirected_child_restarts_apnap_before_the_second_cap() {
+        let mut s = board(2);
+        let [a, b] = angels(&mut s);
+        let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let passes = [(); 2].map(|_| card(&mut s, P0, "Shielded Passage", Zone::Hand));
+        let third = card(&mut s, P1, "Shielded Passage", Zone::Hand);
+        let lightning = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+        let [first, second] = shields(&mut s);
+        for _ in 0..2 {
+            s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        }
+        let mut r = s.build();
+        for spell in passes {
+            passage(&mut r, P0, spell, bear);
+        }
+        passage(&mut r, P1, third, a);
+        r.cast(lightning).target_object(a).commit();
+        let pin = r.state().objects[&lightning].incarnation;
+        protect(&mut r, first, Object(bear), lightning);
+        protect(&mut r, second, Player(P0), lightning);
+        paused(&mut r, lightning, &[a, b, bear], &[2, 2]);
+        let index = redirect(r.state(), Object(bear));
+        order(&mut r, index);
+        r = reload_redirect(&r);
+        allocate(&mut r, Object(bear), |row| {
+            if row.recipient == Object(a) {
+                2
+            } else {
+                0
+            }
+        });
+        r = reload_redirect(&r);
+        assert_redirect_damage_choice(&r, P0, lightning, pin, Object(bear), 2);
+        assert_eq!(budgets(r.state()), [2]);
+        let reply = issued(r.state(), P0, &GameAction::ChooseReplacement { index: 1 });
+        submit_interaction(r.state_mut(), P0, reply).unwrap();
+        r = reload_redirect(&r);
+        assert_eq!(r.life(P0), 20);
+        let index = local(r.state(), a);
+        let events = order(&mut r, index);
+        settled(&r, &events, lightning, &[(Player(P0), 2), (Object(b), 2)]);
+        assert_eq!(r.life(P0), 18);
+        assert_eq!([a, b, bear].map(|id| damage_marked(&r, id)), [0, 2, 0]);
+        assert!(budgets(r.state()).is_empty());
+    }
+
+    // CR 400.7 + CR 614.9 + CR 702.26b. Returning with the same object ID
+    // is no more a legal destination than being phased out.
+    #[test]
+    fn absent_or_reentered_destination_leaves_both_original_hits() {
+        for (trick, color) in [
+            ("Cloudshift", ManaType::White),
+            ("Slip Out the Back", ManaType::Blue),
+        ] {
+            let mut s = board(2);
+            let [a, b] = angels(&mut s);
+            let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+            let spell = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+            let escape = card(&mut s, P0, trick, Zone::Hand);
+            let [way] = shields(&mut s);
+            let mut r = s.build();
+            r.cast(spell).target_object(a).commit();
+            protect(&mut r, way, Object(bear), spell);
+            let pin = r.state().objects[&bear].incarnation;
+            assert_eq!(budgets(r.state()), [2]);
+            assert!(r
+                .state_mut()
+                .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .is_some());
+            r.cast(escape).target_object(bear).commit();
+            resolve_top(&mut r);
+            assert_eq!(r.state().objects[&escape].zone, Zone::Graveyard);
+            let target = &r.state().objects[&bear];
+            assert_eq!(target.zone, Zone::Battlefield);
+            if trick == "Cloudshift" {
+                assert_ne!(target.incarnation, pin);
+            } else {
+                assert!(!target.is_phased_in());
+            }
+            r = reload_redirect(&r);
+            let events = resolve_top(&mut r);
+            settled(&r, &events, spell, &[(Object(a), 4), (Object(b), 4)]);
+            assert_eq!(damage_marked(&r, bear), 0);
+            assert_eq!(r.state().objects[&a].zone, Zone::Graveyard);
+            assert_eq!(r.state().objects[&b].zone, Zone::Graveyard);
+        }
+    }
+
+    // CR 609.7a + CR 400.7 + CR 514.2. The chosen permanent remains distinct
+    // from an identical dealer, a new incarnation, and a later turn's source.
+    #[test]
+    fn only_the_named_permanent_this_turn_can_use_the_budget() {
+        let mut s = board(2);
+        s.at_phase(Phase::End);
+        let [source, other] =
+            [(); 2].map(|_| card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield));
+        let [a, b] = angels(&mut s);
+        let [way] = shields(&mut s);
+        let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+        s.with_library_top(P1, &["Grizzly Bears"]);
+        let mut r = s.build();
+        protect(&mut r, way, Player(P0), source);
+        let mut original = reload_redirect(&r);
+        let mut returned = reload_redirect(&r);
+        let pin = r.state().objects[&source].incarnation;
+        add_white_mana(&mut returned);
+        returned.cast(blink).target_object(source).resolve();
+        assert_ne!(returned.state().objects[&source].incarnation, pin);
+        assert_eq!(returned.state().objects[&source].zone, Zone::Battlefield);
+        let mut later = reload_redirect(&r);
+        later.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(later.state().active_player, P1);
+        assert!(budgets(later.state()).is_empty());
+        pass_to_redirect_seat(&mut later, P0);
+
+        for (live, dealer) in [
+            (&mut r, other),
+            (&mut returned, source),
+            (&mut later, source),
+        ] {
+            activate(live, dealer, a);
+            let events = resolve_top(live);
+            assert_eq!(live.life(P0), 20);
+            assert_eq!([a, b].map(|id| damage_marked(live, id)), [1, 1]);
+            assert_eq!(events.iter().filter(|e| matches!(e, GameEvent::DamageDealt { source_id, amount: 1, .. } if *source_id == dealer)).count(), 2);
+            assert!(live.state().stack.is_empty() && live.state().resolution_stack.is_empty());
+            assert!(
+                matches!(live.state().waiting_for, WaitingFor::Priority { player } if player == live.state().active_player)
+            );
+        }
+        assert_eq!(budgets(r.state()), [2]);
+        activate(&mut original, source, a);
+        let events = resolve_top(&mut original);
+        settled(&original, &events, source, &[(Player(P0), 2)]);
+        assert_eq!(original.life(P0), 18);
+    }
+
+    // CR 609.7a. Choosing the permanent spell protects against the permanent
+    // it becomes. CR 113.7a + CR 608.2h. After activation, a blink leaves the
+    // ability dealing damage from that old incarnation, not the returned one.
+    #[test]
+    fn chosen_stack_permanent_and_its_activation_keep_the_original_dealer() {
+        let mut s = board(2);
+        let [a, b] = angels(&mut s);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Hand);
+        let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+        let [way] = shields(&mut s);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::Blue);
+        let mut r = s.build();
+        r.cast(source).commit();
+        protect(&mut r, way, Player(P0), source);
+        resolve_top(&mut r);
+        assert_eq!(r.state().objects[&source].zone, Zone::Battlefield);
+        let pin = r.state().objects[&source].incarnation;
+        activate(&mut r, source, a);
+        let mut blinked = reload_redirect(&r);
+        add_white_mana(&mut blinked);
+        blinked.cast(blink).target_object(source).commit();
+        resolve_top(&mut blinked);
+        assert_ne!(blinked.state().objects[&source].incarnation, pin);
+        for live in [&mut r, &mut blinked] {
+            let events = resolve_top(live);
+            settled(live, &events, source, &[(Player(P0), 2)]);
+            assert_eq!(live.life(P0), 18);
+            assert_eq!([a, b].map(|id| damage_marked(live, id)), [0, 0]);
+        }
+    }
+
+    // CR 104.3a + CR 800.4a + CR 614.9. A departed player cannot receive
+    // redirected damage. The unanswered allocation must retire automatically.
+    #[test]
+    fn conceding_destination_restores_original_damage_without_an_answer() {
+        let mut s = board(3);
+        let ids = angels(&mut s);
+        let [a, b] = ids;
+        let spell = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        r.cast(spell).target_object(a).commit();
+        protect(&mut r, way, Player(P2), spell);
+        paused(&mut r, spell, &ids, &[2]);
+        original_rows(r.state(), Player(P2), spell, &ids, 4);
+        let result = r.act(GameAction::Concede { player_id: P2 }).unwrap();
+        settled(&r, &result.events, spell, &[(Object(a), 4), (Object(b), 4)]);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+        for id in ids {
+            assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+        }
+    }
+
+    // CR 109.5 + CR 800.4a. P1 controls the borrowed Angel and gets its row.
+    // P2's departure removes that object. Preserve surviving occurrence IDs,
+    // or complete immediately if the last two points have only one destination.
+    #[test]
+    fn departing_owner_prunes_the_borrowed_creature_but_preserves_surviving_hits() {
+        for count in [1, 2] {
+            let mut s = board(3);
+            let owned: Vec<_> = (0..count)
+                .map(|_| card(&mut s, P1, "Serra Angel", Zone::Battlefield))
+                .collect();
+            let borrowed = card(&mut s, P2, "Serra Angel", Zone::Battlefield);
+            let spell = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+            let [way] = shields(&mut s);
+            let mut r = s.build();
+            let angel = r.state_mut().objects.get_mut(&borrowed).unwrap();
+            angel.base_controller = Some(P1);
+            angel.controller = P1;
+            r.cast(spell).target_object(owned[0]).commit();
+            protect(&mut r, way, Player(P0), spell);
+            paused(&mut r, spell, &owned, &[2]);
+            let mut all = owned.clone();
+            all.push(borrowed);
+            original_rows(r.state(), Player(P0), spell, &all, 4);
+            let survivors: Vec<_> = rows(r.state(), Player(P0))
+                .iter()
+                .filter(|row| row.recipient != Object(borrowed))
+                .cloned()
+                .collect();
+            let result = r.act(GameAction::Concede { player_id: P2 }).unwrap();
+            let (events, hit) = if count == 1 {
+                (result.events, 2)
+            } else {
+                r = reload_redirect(&r);
+                assert_eq!(rows(r.state(), Player(P0)), survivors);
+                assert_eq!(budgets(r.state()), [2]);
+                (allocate(&mut r, Player(P0), |_| 1), 3)
+            };
+            let mut expected = vec![(Player(P0), 2)];
+            for id in owned {
+                assert_eq!(damage_marked(&r, id), hit);
+                expected.push((Object(id), hit));
+            }
+            settled(&r, &events, spell, &expected);
+            assert_eq!(r.life(P0), 18);
+        }
+    }
+
+    // CR 616.1 + CR 614.9. Neither a matching ordinal nor matching displayed
+    // rows authorize applying a different definition or a different host.
+    #[test]
+    fn restored_damage_choices_require_the_exact_definition_host_and_members() {
+        use engine::types::ability::DamageDecision;
+
+        let mut s = board(3);
+        let ids = angels(&mut s);
+        let (mut r, spell) = two_shields(s, ids[0], Player(P2));
+        paused(&mut r, spell, &ids, &[2, 2]);
+        let index = redirect(r.state(), Player(P0));
+        order(&mut r, index);
+        let r = reload_redirect(&r);
+        let action = division(r.state(), Player(P0), |_| 1);
+        let reply = issued(r.state(), P1, &action);
+        let mut swapped = reload_redirect(&r);
+        swapped.state_mut().pending_damage_replacements.swap(0, 1);
+        reject(&mut swapped, P1, reply);
+        assert!(PersistedGameState::capture(swapped.state().clone())
+            .into_game_state()
+            .is_err());
+
+        let mut duplicate = r.state().clone();
+        let frame = duplicate.active_ability_continuation_frame_mut().unwrap();
+        let parked = frame
+            .pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_mut()
+            .unwrap();
+        let first = parked.deferred[0].occurrence.as_ref().unwrap().id;
+        parked.deferred[1].occurrence.as_mut().unwrap().id = first;
+        assert!(PersistedGameState::capture(duplicate)
+            .into_game_state()
+            .is_err());
+
+        let (r, _, [a, b]) = competing(2);
+        let first = local(r.state(), a);
+        let second = local(r.state(), b);
+        let mut state = r.state().clone();
+        let frame = state.active_ability_continuation_frame_mut().unwrap();
+        let parked = frame
+            .pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_mut()
+            .unwrap();
+        let Some(DamageDecision::Order { options, .. }) =
+            parked.redirect.as_mut().unwrap().decision.as_mut()
+        else {
+            panic!("expected parked operations");
+        };
+        let second_host = options[second].host.unwrap();
+        assert_ne!(options[first].host.unwrap(), second_host);
+        options[first].host = Some(second_host);
+        assert!(PersistedGameState::capture(state)
+            .into_game_state()
+            .is_err());
+    }
+
+    // CR 616.1f + CR 614.9. An ordinary parked order from before occurrence
+    // tracking has a real proposed event and no consult or incarnation fields.
+    // Only the outstanding leg remains eligible when that save resumes.
+    #[test]
+    fn legacy_local_order_without_occurrence_fields_resumes_once() {
+        let (mut r, lightning, [a, b]) = competing(2);
+        let index = local(r.state(), b);
+        order(&mut r, index);
+        assert!(r.state().pending_replacement.is_some());
+        let state = r.state_mut();
+        let frame = state.active_ability_continuation_frame_mut().unwrap();
+        let parked = frame
+            .pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_mut()
+            .unwrap();
+        parked.redirect = None;
+        for leg in &mut parked.deferred {
+            leg.occurrence = None;
+        }
+        for shield in &mut state.pending_damage_replacements {
+            shield.chosen_damage_source = None;
+            shield.redirect_destination = None;
+        }
+        let mut live = reload_redirect(&r);
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::Order,
+            candidates,
+            ..
+        } = &live.state().waiting_for
+        else {
+            panic!("restore must retain the local order");
+        };
+        let index = candidates.iter().position(|c| c.source_id != a).unwrap();
+        let events = order(&mut live, index);
+        settled(&live, &events, lightning, &[(Player(P0), 2)]);
+        assert_eq!(live.life(P0), 18);
+        assert_eq!([a, b].map(|id| damage_marked(&live, id)), [0, 0]);
+    }
+}

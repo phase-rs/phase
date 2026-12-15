@@ -9,8 +9,9 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
-    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -4516,8 +4517,98 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// CR 400.2 + CR 616.1: only the submitter needs the live operations or
+/// allocation bounds. Preserve row positions for that viewer, even if an
+/// earlier source or recipient has since moved to a hidden zone.
+fn redact_damage_decision(state: &GameState, filtered: &mut GameState, viewer: Option<PlayerId>) {
+    use crate::types::ability::TargetRef;
+
+    if !super::effects::deal_damage::is_damage_decision(&filtered.waiting_for) {
+        return;
+    }
+    // The floating registry can repeat private source and destination pins.
+    // The viewer needs only the projected rows, never the definitions.
+    filtered.pending_damage_replacements.clear();
+    let authorized = viewer.is_some_and(|id| turn_control::authorized_submitter(state) == Some(id));
+    let objects = &filtered.objects;
+    let visible = |id: &ObjectId| {
+        objects
+            .get(id)
+            .is_some_and(|object| object.display_visible_to_viewer)
+    };
+    let redact_target = |target: &mut TargetRef| {
+        if let TargetRef::Object(id) = target {
+            // CR 708.5 + CR 708.6: the face stays hidden, but a battlefield
+            // permanent must remain distinguishable by its public reference.
+            if !visible(id)
+                && !objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield && object.face_down)
+            {
+                *id = ObjectId(0);
+            }
+        }
+    };
+    let redact_rows = |rows: &mut [DamageRow]| {
+        for row in rows {
+            row.source = row.source.filter(visible);
+            row.via.retain(visible);
+            redact_target(&mut row.origin);
+            redact_target(&mut row.recipient);
+        }
+    };
+    match &mut filtered.waiting_for {
+        WaitingFor::DistributeAmong {
+            total,
+            targets,
+            scope: DistributionScope::DamageReplacement { destination, rows },
+            ..
+        } => {
+            if authorized {
+                redact_target(destination);
+                targets.iter_mut().for_each(redact_target);
+                redact_rows(rows);
+            } else {
+                *total = 0;
+                targets.clear();
+                *destination = TargetRef::Object(ObjectId(0));
+                rows.clear();
+            }
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            candidate_count,
+            remember_identity,
+            ..
+        } => {
+            *remember_identity = None;
+            if !authorized {
+                candidates.clear();
+                *candidate_count = 0;
+                return;
+            }
+            for candidate in candidates {
+                if candidate.source_id != ObjectId(0) && !visible(&candidate.source_id) {
+                    candidate.source_id = ObjectId(0);
+                    candidate.source_name = HIDDEN_CARD_NAME.to_string();
+                    candidate.description = HIDDEN_CARD_NAME.to_string();
+                }
+                if let Some(damage) = &mut candidate.damage {
+                    if let Some(destination) = &mut damage.destination {
+                        redact_target(destination);
+                    }
+                    redact_rows(&mut damage.rows);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Views reference seat metadata directly so unchanged back assignments can be

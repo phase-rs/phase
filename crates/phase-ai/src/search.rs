@@ -22,7 +22,7 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastOfferKind, CompanionDeclaration, CostResume, DistributionScope, DistributionUnit,
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
-    PendingMulliganAction, StackEntryKind, WaitingFor,
+    PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -1742,6 +1742,28 @@ pub fn fallback_action(
         return gate(issued(|action| matches!(action, GameAction::CancelCast)));
     }
 
+    // CR 614.9 + CR 616.1: only a current, issued answer can bind the
+    // affected occurrences. An enclosing cast cannot cancel the decision.
+    match &state.waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { .. },
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::DistributeAmong { .. })
+            }))
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::ChooseReplacement { .. })
+            }))
+        }
+        _ => {}
+    }
+
     // Pending-cast states can always be escaped with CancelCast (CR 601.2).
     // Check this before the exhaustive match so every pending-cast variant
     // is covered without repeating CancelCast per-arm.
@@ -1752,8 +1774,13 @@ pub fn fallback_action(
     // keeps the gap-error signal pure for genuine castability dead-ends.
     if state.waiting_for.has_pending_cast()
         || state.has_pending_cast
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some())
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state.pending_cast.is_some())
     {
         // The internal discriminant tag is niche-optimized (non-sequential), so
         // print the variant *name* (the Debug prefix before its first field) and
@@ -4795,7 +4822,7 @@ pub(crate) fn deterministic_choice(
     }
 
     // CR 601.2d + CR 608.2d + CR 704.5g: divided-damage split.
-    // `WaitingFor::DistributeAmong` is either the tail of a target-selection
+    // An offensive division is either the tail of a target-selection
     // sequence the AI has already committed to (CR 601.2d) or a choice made
     // while an effect resolves (CR 608.2d), and the engine offers a bounded
     // family of legal alternatives for it (`ai_support`'s even, lethal-first,
@@ -5717,6 +5744,12 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     else {
         return None;
     };
+    let value_for = match scope {
+        // CR 614.9: shares protect these recipients from incoming damage.
+        DistributionScope::DamageReplacement { .. } => return None,
+        DistributionScope::AnnouncedTargets => None,
+        DistributionScope::ResolutionCandidates { .. } => Some(*chooser),
+    };
     let divisions: Vec<&GameAction> = actions
         .iter()
         .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
@@ -5732,9 +5765,9 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     let source_has_deathtouch =
         engine::game::effects::deal_damage::division_source_has_deathtouch(state, scope);
     let kill_score = |target: &TargetRef| -> f64 {
-        match scope {
-            DistributionScope::AnnouncedTargets => 1.0,
-            DistributionScope::ResolutionCandidates { .. } => {
+        match value_for {
+            None => 1.0,
+            Some(player) => {
                 let TargetRef::Object(id) = target else {
                     return 0.0;
                 };
@@ -5742,7 +5775,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
                     return 0.0;
                 };
                 let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                if engine::game::players::is_opponent(state, *chooser, object.controller) {
+                if engine::game::players::is_opponent(state, player, object.controller) {
                     value
                 } else {
                     -value
@@ -18451,6 +18484,61 @@ mod tests {
             Some(tie_a),
             "an equal kill count must keep the engine's emission order"
         );
+    }
+
+    /// CR 614.9: nine one-point hits give 36 ways to redirect two. Even
+    /// when bounded, the issued choices must protect the incoming rows.
+    #[test]
+    fn redirect_fallback_uses_bounded_issued_shares_without_lethal_scoring() {
+        let mut state = GameState::new_two_player(42);
+        let source = add_creature(&mut state, P1, 0, 3);
+        let rows: Vec<_> = (0..9)
+            .map(|occurrence| {
+                let recipient = TargetRef::Object(add_creature(&mut state, P0, 2, 2));
+                engine::types::game_state::DamageRow {
+                    occurrence,
+                    source: Some(source),
+                    origin: recipient.clone(),
+                    recipient,
+                    via: vec![],
+                    incoming: 1,
+                    max: 1,
+                }
+            })
+            .collect();
+        let targets: Vec<_> = rows.iter().map(|row| row.recipient.clone()).collect();
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: targets.clone(),
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows,
+            },
+        };
+        let contract = test_contract(&state);
+        let actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .map(|c| c.action.clone())
+            .collect();
+        assert_eq!(actions.len(), 32);
+        assert!(actions.windows(2).all(|pair| pair[0] != pair[1]));
+        for action in &actions {
+            let GameAction::DistributeAmong { distribution } = action else {
+                panic!("unexpected redirection candidate {action:?}");
+            };
+            assert!(distribution.iter().map(|(target, _)| target).eq(&targets));
+            assert!(distribution.iter().all(|(_, amount)| *amount <= 1));
+            assert_eq!(
+                distribution.iter().map(|(_, amount)| *amount).sum::<u32>(),
+                2
+            );
+        }
+        assert_eq!(most_lethal_distribution(&state, &actions), None);
+        let fallback = fallback_action(&state, &AiConfig::default(), &contract).unwrap();
+        assert!(contract.permits(&state, P0, &fallback));
     }
 
     /// Park `state` at a CR 608.2d resolution-time damage division of `total`

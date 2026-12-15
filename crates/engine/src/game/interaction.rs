@@ -17,6 +17,7 @@ use crate::analysis::decision_template::{
     DecisionTemplate, IterationCount, PinnedDecision, Ranking, ReplayMode, TargetPin,
     TargetSchedule,
 };
+use crate::game::ability_utils::DistributionCoverage;
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
     DoorLockOp, EffectKind, LibraryPosition, ObjectProperty, SearchSelectionConstraint,
@@ -1443,21 +1444,20 @@ struct AssignmentCandidate {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum AmountAssignmentAction {
+enum AmountAssignmentAction<'a> {
     BlockerDamage,
-    DistributeAmong,
+    DistributeAmong(DistributionCoverage<'a>),
     MoveCounters,
     RemoveCounters { optionality: AnswerOptionality },
 }
 
 #[derive(Debug, Clone)]
-struct AmountAssignmentProjection {
+struct AmountAssignmentProjection<'a> {
     candidates: Vec<AssignmentCandidate>,
     min_total: u32,
     max_total: u32,
     exact_total: Option<u32>,
-    require_all: bool,
-    action: AmountAssignmentAction,
+    action: AmountAssignmentAction<'a>,
 }
 
 #[derive(Debug, Clone)]
@@ -2962,7 +2962,7 @@ fn attack_target_ref(target: &AttackTarget) -> TargetRef {
 
 fn amount_assignment_projection(
     waiting_for: &WaitingFor,
-) -> Result<Option<AmountAssignmentProjection>, InteractionReasonCode> {
+) -> Result<Option<AmountAssignmentProjection<'_>>, InteractionReasonCode> {
     let projection = match waiting_for {
         WaitingFor::AssignBlockerDamage {
             total_damage,
@@ -2980,7 +2980,6 @@ fn amount_assignment_projection(
             min_total: *total_damage,
             max_total: *total_damage,
             exact_total: Some(*total_damage),
-            require_all: false,
             action: AmountAssignmentAction::BlockerDamage,
         },
         WaitingFor::DistributeAmong {
@@ -2988,26 +2987,32 @@ fn amount_assignment_projection(
             targets,
             scope,
             ..
-        } => AmountAssignmentProjection {
-            candidates: targets
-                .iter()
-                .cloned()
-                .map(|target| AssignmentCandidate {
-                    kind: AssignmentCandidateKind::Target(target),
-                    available: *total,
-                })
-                .collect(),
-            min_total: *total,
-            max_total: *total,
-            exact_total: Some(*total),
-            // CR 601.2d: every announced target receives at least one; CR 608.2d:
-            // a resolution-time division is among any number of the candidates.
-            require_all: match scope {
-                crate::types::game_state::DistributionScope::AnnouncedTargets => true,
-                crate::types::game_state::DistributionScope::ResolutionCandidates { .. } => false,
-            },
-            action: AmountAssignmentAction::DistributeAmong,
-        },
+        } => {
+            let coverage = DistributionCoverage::of(scope);
+            let candidates = match coverage {
+                DistributionCoverage::Occurrences(rows) => rows
+                    .iter()
+                    .map(|row| AssignmentCandidate {
+                        kind: AssignmentCandidateKind::Target(row.recipient.clone()),
+                        available: row.max,
+                    })
+                    .collect(),
+                DistributionCoverage::EveryRecipient | DistributionCoverage::AnySubset => targets
+                    .iter()
+                    .map(|target| AssignmentCandidate {
+                        kind: AssignmentCandidateKind::Target(target.clone()),
+                        available: *total,
+                    })
+                    .collect(),
+            };
+            AmountAssignmentProjection {
+                candidates,
+                min_total: *total,
+                max_total: *total,
+                exact_total: Some(*total),
+                action: AmountAssignmentAction::DistributeAmong(coverage),
+            }
+        }
         WaitingFor::MoveCountersDistribution {
             available,
             destinations,
@@ -3042,7 +3047,6 @@ fn amount_assignment_projection(
                 min_total: 0,
                 max_total,
                 exact_total: None,
-                require_all: false,
                 action: AmountAssignmentAction::MoveCounters,
             }
         }
@@ -3071,7 +3075,6 @@ fn amount_assignment_projection(
                 min_total: 0,
                 max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
-                require_all: false,
                 action: AmountAssignmentAction::RemoveCounters {
                     optionality: *optionality,
                 },
@@ -12269,6 +12272,7 @@ fn amount_assignment_capacity(
 pub struct AmountAssignmentControls {
     pub remaining: Option<u32>,
     pub confirmable: bool,
+    pub exact_confirmable: bool,
     pub rows: Vec<AmountAssignmentRowControls>,
 }
 
@@ -12293,9 +12297,11 @@ pub fn project_amount_assignment_controls(
     .ok()
     .map(|(_, remaining)| remaining);
     let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    let remaining = max_total.and(capacity);
     AmountAssignmentControls {
-        remaining: max_total.and(capacity),
+        remaining,
         confirmable,
+        exact_confirmable: confirmable && remaining == Some(0),
         rows: rows
             .iter()
             .map(|(max, amount)| AmountAssignmentRowControls {
@@ -12308,7 +12314,7 @@ pub fn project_amount_assignment_controls(
 
 fn amount_assignment_decline_choice(
     interaction_id: &InteractionId,
-    action: AmountAssignmentAction,
+    action: AmountAssignmentAction<'_>,
 ) -> Option<InteractionChoiceId> {
     match action {
         AmountAssignmentAction::RemoveCounters {
@@ -12318,14 +12324,14 @@ fn amount_assignment_decline_choice(
             optionality: AnswerOptionality::Mandatory,
         }
         | AmountAssignmentAction::BlockerDamage
-        | AmountAssignmentAction::DistributeAmong
+        | AmountAssignmentAction::DistributeAmong(_)
         | AmountAssignmentAction::MoveCounters => None,
     }
 }
 
 fn materialize_amount_assignment_response(
     interaction_id: &InteractionId,
-    projection: &AmountAssignmentProjection,
+    projection: &AmountAssignmentProjection<'_>,
     response: &InteractionResponse,
 ) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
     if let InteractionResponse::Choose { choice_id } = response {
@@ -12350,7 +12356,11 @@ fn materialize_amount_assignment_response(
         return Err(InteractionReasonCode::MalformedResponse);
     };
     let decoded = decode_amount_assignments(interaction_id, &projection.candidates, assignments)?;
-    if projection.require_all && decoded.len() != projection.candidates.len() {
+    if matches!(
+        projection.action,
+        AmountAssignmentAction::DistributeAmong(DistributionCoverage::EveryRecipient)
+    ) && decoded.len() != projection.candidates.len()
+    {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let (total, _) = amount_assignment_capacity(
@@ -12370,7 +12380,19 @@ fn materialize_amount_assignment_response(
                 })
                 .collect::<Result<_, _>>()?,
         },
-        AmountAssignmentAction::DistributeAmong => GameAction::DistributeAmong {
+        // CR 614.9: the opaque reply names only positive shares. Restore the
+        // published positions so repeated recipients remain distinguishable.
+        AmountAssignmentAction::DistributeAmong(DistributionCoverage::Occurrences(rows)) => {
+            let mut distribution: Vec<_> =
+                rows.iter().map(|row| (row.recipient.clone(), 0)).collect();
+            for &(index, amount) in &decoded {
+                distribution[index].1 = amount;
+            }
+            GameAction::DistributeAmong { distribution }
+        }
+        AmountAssignmentAction::DistributeAmong(
+            DistributionCoverage::EveryRecipient | DistributionCoverage::AnySubset,
+        ) => GameAction::DistributeAmong {
             distribution: decoded
                 .iter()
                 .map(
@@ -13150,10 +13172,10 @@ mod tests {
             }],
         };
 
-        let resolution =
-            amount_assignment_projection(&wait(DistributionScope::ResolutionCandidates {
-                pending_effect: Box::new(pending),
-            }))
+        let resolution_wait = wait(DistributionScope::ResolutionCandidates {
+            pending_effect: Box::new(pending),
+        });
+        let resolution = amount_assignment_projection(&resolution_wait)
             .expect("projection")
             .expect("DistributeAmong projects amount assignments");
         let (action, _) =
@@ -13166,7 +13188,8 @@ mod tests {
             }
         );
 
-        let announced = amount_assignment_projection(&wait(DistributionScope::AnnouncedTargets))
+        let announced_wait = wait(DistributionScope::AnnouncedTargets);
+        let announced = amount_assignment_projection(&announced_wait)
             .expect("projection")
             .expect("DistributeAmong projects amount assignments");
         assert_eq!(

@@ -9,7 +9,9 @@ use crate::game::ability_utils::{append_to_sub_chain, build_resolved_from_def_wi
 use crate::game::effects::counters;
 use crate::game::effects::player_counter;
 use crate::game::effects::{append_to_pending_continuation, mark_pending_continuation_parent};
+use crate::game::engine::{self, EngineError};
 use crate::game::filter;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::keywords;
 use crate::game::quantity::{
     resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
@@ -20,22 +22,24 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
     CommittedDamageRecipient, DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit,
-    DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePauseObservers,
-    DamagePortionGate, DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity,
-    NamedDamageSource, ParkedDamageBatch, PendingDamageRiderChoice, PendingDamageRiderChoices,
-    PlayerFilter, PostReplacementContinuation, QuantityExpr, RawDamagePortion,
-    ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion, SplitLifelinkResults,
-    SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetRef,
+    DamageConsult, DamageContextSnapshot, DamageDecision, DamageInstructionResult,
+    DamageKindFilter, DamageOccurrence, DamageOperation, DamagePauseObservers, DamagePortionGate,
+    DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect, EffectError, EffectKind,
+    EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity, NamedDamageSource, ParkedDamageBatch,
+    PendingDamageRiderChoice, PendingDamageRiderChoices, PlayerFilter, PostReplacementContinuation,
+    QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion,
+    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
+    TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, DrainStatus,
+    CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
     EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
     PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
-    ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead, WaitingFor,
+    ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
+    WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -418,14 +422,14 @@ impl DamageContext {
         }
     }
 
-    fn from_named_source(source: NamedDamageSource) -> Self {
+    pub(crate) fn from_named_source(source: NamedDamageSource) -> Self {
         Self {
             source_name: source.name,
             ..Self::from(source.snapshot)
         }
     }
 
-    fn capped_child_source(&self) -> NamedDamageSource {
+    pub(crate) fn capped_child_source(&self) -> NamedDamageSource {
         let mut source = self.named_source();
         source.snapshot.excess_recipient = None;
         source.snapshot.lifelink_bonus = 0;
@@ -2541,6 +2545,172 @@ pub(crate) fn tally_map_from_record_entries(
     map
 }
 
+/// CR 608.2f + CR 700.1: the parked run includes whole-instance applications
+/// since the instruction began. Restore that copy for every re-entry.
+fn damage_resume_parts(ability: &ResolvedAbility) -> (ResolvedAbility, ParkedDamageBatch) {
+    let mut owner = ability.clone();
+    let parked = *owner.context.parked_damage_batch.take().unwrap_or_default();
+    if let Some(run) = &parked.joined_damage_run {
+        owner.context.joined_damage_run = Some(run.clone());
+    }
+    (owner, parked)
+}
+
+/// CR 120.4b + CR 615.12: even read-only discovery needs the instruction's
+/// rider policy. Scratch discovery and an awaited answer use fresh buffers.
+fn open_damage_replacements(
+    state: &mut GameState,
+    result: Option<DamageInstructionResult>,
+    held: Vec<HeldBatchRider>,
+    consult: Option<DamageIntercept>,
+) {
+    if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        ledger.held_riders = Some(held);
+        ledger.split_portions = Some(Vec::new());
+        ledger.damage_instruction_result = result;
+        ledger.consult = consult;
+    }
+}
+
+fn damage_recipient_pin(state: &GameState, target: &TargetRef) -> Option<ObjectIncarnationRef> {
+    match target {
+        TargetRef::Player(_) => None,
+        TargetRef::Object(id) => state.objects.get(id).map(ObjectIncarnationRef::from_object),
+    }
+}
+
+/// CR 614.5 + CR 614.9: give each admitted hit its own identity, even if
+/// several arrive at the same recipient. Only a split child gets a new id.
+fn admit_damage(
+    state: &GameState,
+    consult: &mut DamageConsult,
+    target: &TargetRef,
+) -> Result<DamageOccurrence, EffectError> {
+    let id = consult.next_id;
+    consult.next_id = id
+        .checked_add(1)
+        .ok_or_else(|| EffectError::InvalidParam("damage occurrence id overflow".into()))?;
+    Ok(DamageOccurrence {
+        id,
+        origin: target.clone(),
+        via: Vec::new(),
+        recipient: damage_recipient_pin(state, target),
+    })
+}
+
+/// CR 400.7 + CR 800.4a: a departed recipient's new incarnation cannot
+/// inherit its old proposal.
+fn live_damage_leg(state: &GameState, leg: &DeferredDamageChoice) -> bool {
+    leg.amount > 0
+        && recipient_present(state, &leg.target)
+        && leg
+            .occurrence
+            .as_ref()
+            .is_none_or(|hit| hit.recipient == damage_recipient_pin(state, &leg.target))
+}
+
+/// CR 614.9: an ordinary redirect may have moved this event before the
+/// pipeline found another question. Record its route while both proposals
+/// are still available. Capped children already carry their parent's route.
+fn follow_damage_redirect(
+    state: &GameState,
+    occurrence: &mut DamageOccurrence,
+    previous: &ProposedEvent,
+) {
+    let (
+        ProposedEvent::Damage {
+            target: from,
+            applied: prior,
+            ..
+        },
+        Some(ProposedEvent::Damage {
+            target, applied, ..
+        }),
+    ) = (
+        previous,
+        state
+            .pending_replacement
+            .as_ref()
+            .map(|pending| &pending.proposed),
+    )
+    else {
+        return;
+    };
+    if target == from {
+        return;
+    }
+    occurrence.recipient = damage_recipient_pin(state, target);
+    let mut redirects: Vec<_> = applied
+        .difference(prior)
+        .map(|key| key.as_replacement_id())
+        .filter(|rid| {
+            matches!(
+                replacement::shield_kind_for_rid(state, *rid),
+                Some(crate::types::ability::ShieldKind::Redirection { .. })
+            )
+        })
+        .collect();
+    redirects.sort_unstable_by_key(|rid| (rid.source, rid.index));
+    occurrence.via.extend(redirects);
+}
+
+fn damage_leg_index(legs: &[DeferredDamageChoice], id: u32) -> Result<usize, EffectError> {
+    legs.iter()
+        .position(|leg| leg.occurrence.as_ref().is_some_and(|hit| hit.id == id))
+        .ok_or_else(|| EffectError::InvalidParam("missing damage occurrence".into()))
+}
+
+/// CR 616.1f: a selected redirect owns the next application, even when it
+/// still needs shares. A fresh order must never replace that allocation.
+fn next_damage_decision(
+    state: &GameState,
+    legs: &[DeferredDamageChoice],
+    consult: &mut DamageConsult,
+) -> Result<Option<DamageDecision>, EffectError> {
+    match consult.decision.take() {
+        Some(DamageDecision::Selected(chosen)) if chosen.destination.is_some() => {
+            if let Some(decision) = replacement::damage_decision(state, legs, Some(&chosen))? {
+                return Ok(Some(decision));
+            }
+        }
+        Some(input @ (DamageDecision::Assigned { .. } | DamageDecision::Selected(_))) => {
+            return Ok(Some(input));
+        }
+        Some(DamageDecision::Order { .. } | DamageDecision::Allocate { .. }) => {
+            return Err(EffectError::InvalidParam(
+                "unanswered damage decision".into(),
+            ));
+        }
+        None => {}
+    }
+    replacement::damage_decision(state, legs, None)
+}
+
+/// CR 616.1: a local answer (including a remembered pick) may select the
+/// intercepted shield. Save its unspent operation and leg-local replay tail.
+fn take_damage_intercept(state: &mut GameState) -> Option<DamageIntercept> {
+    let ledger = state.damage_batch_ledger.as_mut()?;
+    ledger.consult.as_ref()?;
+    ledger.consult.replace(DamageIntercept::Collect)
+}
+
+/// CR 616.1f: scan only this prefix, in its existing order. A swap removal
+/// at the end of the prefix can move only a previously scanned leg, so new
+/// questions stay outside the scan until the next operation.
+fn begin_damage_rescan(legs: &mut [DeferredDamageChoice]) -> usize {
+    legs.reverse();
+    legs.len()
+}
+
+/// CR 616.1f: collect a new or changed proposal, ask an ordinary question,
+/// replay a local order, or apply a single operation selected across legs.
+enum DamageStep {
+    Collect,
+    Ask,
+    Local,
+    Apply(DamageOperation),
+}
+
 /// The phases of [`run_damage_batch`].
 fn run_damage_batch_phases(
     state: &mut GameState,
@@ -2552,6 +2722,7 @@ fn run_damage_batch_phases(
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
     let ParkedDamageBatch {
+        mut redirect,
         mut deferred,
         held,
         split,
@@ -2582,11 +2753,28 @@ fn run_damage_batch_phases(
     open_batch_prevention_tally(state, &prevention_tally);
     // CR 614.6 + CR 615.5 + CR 616.1: while the batch settles its original replacement choices,
     // a replacement's action or rider is held in the batch's ledger, not run between them.
-    if let Some(ledger) = state.damage_batch_ledger.as_mut() {
-        ledger.held_riders = Some(held);
-        ledger.split_portions = Some(Vec::new());
-        ledger.damage_instruction_result = ability.context.direct_damage_result;
+    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+        redirect = Some(Box::default());
     }
+    open_damage_replacements(
+        state,
+        ability.context.direct_damage_result,
+        held,
+        redirect.as_ref().map(|_| DamageIntercept::Collect),
+    );
+    // CR 616.1f: rescan a saved prefix once, never the questions just
+    // appended by that scan. A validated answer is already at this boundary.
+    deferred.retain(|leg| live_damage_leg(state, leg));
+    let mut rescan = if redirect.as_ref().is_some_and(|owner| {
+        owner.decision.is_none()
+            || deferred
+                .iter()
+                .any(|leg| leg.occurrence.is_none() || leg.context.is_none())
+    }) {
+        begin_damage_rescan(&mut deferred)
+    } else {
+        0
+    };
     let order = crate::game::players::apnap_order(state);
     let mut portions: std::collections::VecDeque<BatchPortion> =
         in_apnap_order(state, portions).into();
@@ -2603,25 +2791,108 @@ fn run_damage_batch_phases(
         // CR 614.9: a capped redirect's split-off part (`SplitDamagePortion`) is a portion too,
         // carried through its automatic replacements before any choice is asked.
         let next = portions.pop_front().or_else(|| split.pop_front());
-        #[expect(clippy::disallowed_methods, reason = "player order rank")]
-        let (portion, parked_choice) = match next {
-            Some(portion) => (portion, None),
-            None => match deferred
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, choice)| player_rank(&order, choice.chooser))
-                .map(|(index, _)| index)
-            {
-                Some(index) => {
-                    let choice = deferred.remove(index);
-                    (deferred_portion(state, ability, &choice), Some(choice))
+        let mut step = DamageStep::Collect;
+        let (portion, parked_choice) = if let Some(portion) = next {
+            (portion, None)
+        } else if rescan > 0 {
+            rescan -= 1;
+            let leg = deferred.swap_remove(rescan);
+            (deferred_portion(state, ability, &leg), Some(leg))
+        } else {
+            // CR 615.7 + CR 616.1: a previous pick can free a waiting leg.
+            // Carry it through its automatic changes before counting members.
+            if redirect.is_some() {
+                if let Some(index) = waiting.iter().position(|(_, event)| {
+                    !shield_is_still_choosable(state, event, &deferred, &portions, &split)
+                }) {
+                    let (ctx, event) = waiting.remove(index).expect("located waiting damage");
+                    portions.push_back(BatchPortion::Gated { ctx, event });
+                    continue;
                 }
-                // Every choice is made: what waited for one goes on.
-                None => match waiting.pop_front() {
-                    Some((ctx, event)) => (BatchPortion::Gated { ctx, event }, None),
-                    None => break,
-                },
-            },
+            }
+            let mut selected_index = None;
+            if let Some(consult) = redirect.as_mut() {
+                deferred.sort_by_key(|leg| leg.occurrence.as_ref().map(|hit| hit.id));
+                match next_damage_decision(state, &deferred, consult)? {
+                    Some(DamageDecision::Assigned { chosen, shares }) => {
+                        replacement::commit_redirect(
+                            state,
+                            &mut deferred,
+                            consult,
+                            &chosen,
+                            &shares,
+                        )?;
+                        schedule.split = DamageBatchSplit::Split;
+                        // CR 614.5 + CR 616.2: children are gated and retain
+                        // their own histories. No delivery until all settle.
+                        rescan = begin_damage_rescan(&mut deferred);
+                        continue;
+                    }
+                    Some(DamageDecision::Selected(chosen)) => {
+                        selected_index = Some(damage_leg_index(&deferred, chosen.occurrence)?);
+                        step = DamageStep::Apply(chosen);
+                    }
+                    Some(
+                        decision @ (DamageDecision::Order { .. } | DamageDecision::Allocate { .. }),
+                    ) => {
+                        if let Some(id) =
+                            replacement::local_damage_order(state, &deferred, &decision)
+                        {
+                            selected_index = Some(damage_leg_index(&deferred, id)?);
+                            step = DamageStep::Local;
+                        } else {
+                            let prompt =
+                                replacement::damage_decision_prompt(state, &deferred, &decision)?;
+                            consult.decision = Some(decision);
+                            state.set_waiting_for(prompt);
+                            let held = take_held_riders(state);
+                            let prevention_tally = take_batch_prevention_tally(state);
+                            return park_damage_batch(
+                                state,
+                                ability,
+                                kind,
+                                &replaced,
+                                Vec::new(),
+                                None,
+                                ParkedDamageBatch {
+                                    redirect,
+                                    deferred,
+                                    held,
+                                    split: park_waiting(portions, waiting, split),
+                                    outcomes,
+                                    prevention_tally,
+                                    schedule,
+                                    lifelink,
+                                    pending_rider_choices,
+                                    ..ParkedDamageBatch::default()
+                                },
+                                boundary,
+                                &[],
+                            );
+                        }
+                    }
+                    None => {}
+                }
+            }
+            #[expect(clippy::disallowed_methods, reason = "player order rank")]
+            let index = selected_index.or_else(|| {
+                deferred
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, choice)| player_rank(&order, choice.chooser))
+                    .map(|(index, _)| index)
+            });
+            if let Some(index) = index {
+                if selected_index.is_none() {
+                    step = DamageStep::Ask;
+                }
+                let leg = deferred.remove(index);
+                (deferred_portion(state, ability, &leg), Some(leg))
+            } else if let Some((ctx, event)) = waiting.pop_front() {
+                (BatchPortion::Gated { ctx, event }, None)
+            } else {
+                break;
+            }
         };
         // CR 800.4a: damage to a player who left the game, or to an object that is gone, is not
         // dealt; the batch goes on for the rest.
@@ -2653,21 +2924,44 @@ fn run_damage_batch_phases(
         // would spend a limited shield (Mending Hands' "the next 4 damage") on its own waits while
         // a choice could still pick that shield for another portion of the batch: a choice
         // already outstanding, or a portion still to be replaced that will ask one.
-        let asking = parked_choice.is_some();
-        if !asking && shield_is_still_choosable(state, &proposed, &deferred, &portions, &split) {
+        if parked_choice.is_none()
+            && shield_is_still_choosable(state, &proposed, &deferred, &portions, &split)
+        {
             waiting.push_back((ctx, proposed));
             continue;
         }
-        let result = match parked_choice {
-            Some(choice) => replacement::repropose_deferred_damage(
+        let mut occurrence = parked_choice
+            .as_ref()
+            .and_then(|leg| leg.occurrence.clone());
+        if let (Some(consult), ProposedEvent::Damage { target, .. }) = (&mut redirect, &proposed) {
+            if occurrence.is_none() {
+                occurrence = Some(admit_damage(state, consult, target)?);
+            }
+        }
+        let before = occurrence.as_ref().map(|_| proposed.clone());
+        let depth = parked_choice.as_ref().map(|leg| leg.depth);
+        let result = match (&step, parked_choice) {
+            (DamageStep::Local, Some(leg)) => {
+                replacement::resume_local_damage_order(state, &leg, events)
+            }
+            (DamageStep::Apply(chosen), Some(leg)) => {
+                replacement::choose_damage_operation(state, &leg, chosen, events)
+            }
+            (_, Some(choice)) => replacement::repropose_deferred_damage(
                 state,
                 proposed,
                 choice.depth,
                 choice.auto_choice_tail,
                 events,
             ),
-            None => replacement::replace_event(state, proposed, events),
+            (_, None) => replacement::replace_event(state, proposed, events),
         };
+        let intercept = take_damage_intercept(state);
+        if matches!(step, DamageStep::Apply(_)) {
+            // CR 616.2: applying a competing operation can release a
+            // sibling or change its tier. Its own result is already current.
+            rescan = begin_damage_rescan(&mut deferred);
+        }
         let children = take_split_portions(state, Some(&ctx.named_source()));
         if !children.is_empty() {
             schedule.split = DamageBatchSplit::Split;
@@ -2703,10 +2997,13 @@ fn run_damage_batch_phases(
                         Vec::new(),
                         None,
                         ParkedDamageBatch {
+                            redirect,
                             deferred,
                             held,
                             split: remaining,
-                            outcomes: None,
+                            lifelink,
+                            pending_rider_choices,
+                            outcomes,
                             prevention_tally,
                             schedule,
                             ..ParkedDamageBatch::default()
@@ -2719,15 +3016,44 @@ fn run_damage_batch_phases(
             ReplacementResult::NeedsChoice(player) => {
                 // CR 400.7: also records the incarnation that dealt the damage.
                 park_damage_context(state, &ctx);
-                // CR 616.1 + CR 101.4: a choice found while carrying portions through their
-                // automatic replacements waits until every portion's chooser is known.
-                if !asking {
-                    if let Some(choice) =
+                if let (Some(hit), Some(previous)) = (&mut occurrence, &before) {
+                    follow_damage_redirect(state, hit, previous);
+                }
+                // CR 616.1e + CR 101.4d: a changed proposal competes anew.
+                // The selected optional's actual accept/decline prompt retains
+                // its full pending record, including the other ordering peers.
+                let collect = match step {
+                    DamageStep::Collect => true,
+                    DamageStep::Ask if redirect.is_none() => false,
+                    DamageStep::Apply(_) => state
+                        .pending_replacement
+                        .as_ref()
+                        .is_some_and(|pending| !pending.is_optional),
+                    DamageStep::Local | DamageStep::Ask => {
+                        state.pending_replacement.as_ref().is_some_and(|pending| {
+                            !pending.is_optional && Some(pending.depth) != depth
+                        })
+                    }
+                };
+                if collect || matches!(intercept, Some(DamageIntercept::Picked(..))) {
+                    if let Some(mut leg) =
                         take_pending_damage_choice(state, player, Some(ctx.named_source()))
                     {
-                        deferred.push(choice);
+                        leg.occurrence = occurrence.take();
+                        if let (Some(consult), Some(DamageIntercept::Picked(rid, tail))) =
+                            (&mut redirect, intercept)
+                        {
+                            leg.auto_choice_tail = tail;
+                            consult.decision =
+                                replacement::picked_damage_operation(state, &leg, rid)
+                                    .map(DamageDecision::Selected);
+                        }
+                        deferred.push(leg);
                         continue;
                     }
+                }
+                if let Some(consult) = &mut redirect {
+                    consult.awaited = occurrence;
                 }
                 // CR 616.1e: this portion's replacements need an order. The answer hands its
                 // replaced event back to the parked batch (`return_answered_portion_to_batch`),
@@ -2748,10 +3074,12 @@ fn run_damage_batch_phases(
                     Vec::new(),
                     awaiting,
                     ParkedDamageBatch {
+                        redirect,
                         deferred,
                         held,
                         split: remaining,
-                        outcomes: None,
+                        pending_rider_choices,
+                        outcomes,
                         prevention_tally,
                         schedule,
                         awaited_context: Some(ctx.named_source()),
@@ -2771,6 +3099,7 @@ fn run_damage_batch_phases(
     }
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
         ledger.split_portions = None;
+        ledger.consult = None;
     }
     // CR 615.13 + CR 614.6: the tally stays open through delivery and the substitution actions,
     // which are the modified event itself (Jade Monolith's "that source deals that damage to you
@@ -4234,6 +4563,17 @@ fn take_pending_damage_choice(
     chooser: PlayerId,
     context: Option<NamedDamageSource>,
 ) -> Option<DeferredDamageChoice> {
+    let mut choice = pending_damage_choice(state, chooser, context)?;
+    choice.auto_choice_tail = state.replacement_auto_choice_tail.take();
+    state.pending_replacement = None;
+    Some(choice)
+}
+
+fn pending_damage_choice(
+    state: &GameState,
+    chooser: PlayerId,
+    context: Option<NamedDamageSource>,
+) -> Option<DeferredDamageChoice> {
     let pending = state.pending_replacement.as_ref()?;
     let ProposedEvent::Damage {
         source_id,
@@ -4248,7 +4588,8 @@ fn take_pending_damage_choice(
     };
     let mut applied: Vec<_> = applied.iter().copied().collect();
     applied.sort_unstable();
-    let choice = DeferredDamageChoice {
+    Some(DeferredDamageChoice {
+        occurrence: None,
         chooser,
         source: *source_id,
         target: target.clone(),
@@ -4260,10 +4601,8 @@ fn take_pending_damage_choice(
         candidates: pending.candidates.clone(),
         context,
         depth: pending.depth,
-        auto_choice_tail: state.replacement_auto_choice_tail.take(),
-    };
-    state.pending_replacement = None;
-    Some(choice)
+        auto_choice_tail: None,
+    })
 }
 
 /// CR 616.1 + CR 614.5: a deferred choice's event, back as a portion already through the gate,
@@ -4332,7 +4671,13 @@ pub(crate) fn defer_choice_behind_earlier_players(
     let Some(pending) = state.pending_replacement.as_ref() else {
         return false;
     };
-    let ProposedEvent::Damage { source_id, .. } = &pending.proposed else {
+    let ProposedEvent::Damage {
+        source_id,
+        source_incarnation,
+        is_combat: false,
+        ..
+    } = &pending.proposed
+    else {
         return false;
     };
     let Some(frame) = state.active_ability_continuation() else {
@@ -4351,6 +4696,26 @@ pub(crate) fn defer_choice_behind_earlier_players(
             .as_ref()
             .is_some_and(|portion| portion.source == *source_id)
     {
+        return false;
+    }
+    let parked = frame.chain.context.parked_damage_batch.as_deref();
+    let consult = parked.and_then(|batch| batch.redirect.as_deref());
+    let context = parked.and_then(|batch| batch.awaited_context.clone());
+    if context.as_ref().is_some_and(|ctx| {
+        ctx.snapshot.source_incarnation != *source_incarnation
+            || ctx.snapshot.source_id != *source_id
+    }) {
+        return false;
+    }
+    // CR 616.1: a selected optional still owns its real branch and cost.
+    // Intercepted ordering questions must return to the batch even when
+    // this player is already first in APNAP order.
+    if consult.is_some_and(|owner| {
+        owner.awaited.is_none()
+            || pending.is_optional
+            || pending.may_cost_paid
+            || pending.may_cost_remaining.is_some()
+    }) {
         return false;
     }
     #[expect(clippy::disallowed_methods, reason = "player order rank")]
@@ -4373,32 +4738,46 @@ pub(crate) fn defer_choice_behind_earlier_players(
         .parked_damage_batch
         .as_ref()
         .is_some_and(|parked| !parked.split.is_empty());
-    if !split_outstanding && !earliest_outstanding.is_some_and(|rank| rank < chooser_rank) {
+    if consult.is_none()
+        && !split_outstanding
+        && !earliest_outstanding.is_some_and(|rank| rank < chooser_rank)
+    {
         return false;
     }
-    let context = frame
-        .chain
-        .context
-        .parked_damage_batch
-        .as_ref()
-        .and_then(|parked| parked.awaited_context.clone());
-    let Some(choice) = take_pending_damage_choice(state, chooser, context) else {
-        return false;
+    // CR 616.1f: a picked cap has already transferred its unmarked proposal
+    // and replay tail while the Phase B ledger was installed.
+    let transferred = consult.is_some_and(|owner| matches!(&owner.decision,
+        Some(DamageDecision::Selected(op)) if owner.awaited.as_ref().is_some_and(|hit| hit.id == op.occurrence)));
+    let choice = if transferred {
+        state.pending_replacement = None;
+        None
+    } else {
+        let Some(leg) = take_pending_damage_choice(state, chooser, context) else {
+            return false;
+        };
+        Some(leg)
     };
     let Some(frame) = state.active_ability_continuation_frame_mut() else {
         return false;
     };
-    if let Effect::ResumeDamageBatch { awaiting, .. } = &mut frame.pending.chain.effect {
-        *awaiting = None;
-    }
     let parked = frame
         .pending
         .chain
         .context
         .parked_damage_batch
         .get_or_insert_with(Default::default);
+    let occurrence = parked
+        .redirect
+        .as_mut()
+        .and_then(|owner| owner.awaited.take());
+    if let Some(mut leg) = choice {
+        leg.occurrence = occurrence;
+        parked.deferred.push(leg);
+    }
     parked.awaited_context = None;
-    parked.deferred.push(choice);
+    if let Effect::ResumeDamageBatch { awaiting, .. } = &mut frame.pending.chain.effect {
+        *awaiting = None;
+    }
     true
 }
 
@@ -4494,7 +4873,15 @@ pub(crate) fn park_damage_batch(
         ability,
     );
     let mut node = node;
-    node.context.damage_delivery_owner = current_damage_delivery_owner();
+    node.context.damage_delivery_owner = current_damage_delivery_owner().or_else(|| {
+        // CR 608.2c: an ownerless legacy batch can acquire its first
+        // occurrence question only after its ordinary answer has settled.
+        parked
+            .redirect
+            .as_ref()
+            .and_then(|consult| consult.decision.as_ref())
+            .map(|_| state.allocate_damage_delivery_owner())
+    });
     // CR 113.7a + CR 608.2h: the parked members resume through the parent's latch,
     // filtered per member (`member_damage_context`), exactly as they were built.
     node.trigger_source = ability.trigger_source.clone();
@@ -4549,7 +4936,8 @@ pub(crate) fn adopt_legacy_damage_batch(state: &mut GameState) -> Option<DamageD
     });
     let (source, incarnation, owner) = identity?;
     if awaiting_batch(state, source, Some(incarnation), Some(owner)).is_some()
-        || !replacement::damage_may_have_unpreventable_rider(state, source)
+        || !(replacement::damage_may_have_unpreventable_rider(state, source)
+            || replacement::damage_may_split(state))
     {
         return None;
     }
@@ -4882,80 +5270,106 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
     let Some(batch) = awaiting_batch(state, source, incarnation, owner) else {
         return answer(state);
     };
-    let damage_instruction_result = batch.context.direct_damage_result;
-    let context = batch
-        .context
-        .parked_damage_batch
+    let (ability, parked) = damage_resume_parts(batch);
+    let mut context = parked.awaited_context;
+    let mut redirect = parked.redirect;
+    let previous = state
+        .pending_replacement
         .as_ref()
-        .and_then(|parked| parked.awaited_context.clone());
-    let parked_joined_damage_run = batch
-        .context
-        .parked_damage_batch
-        .as_ref()
-        .and_then(|parked| parked.joined_damage_run.clone());
-    // CR 608.2f + CR 700.1: the answer re-scans its portion under the guards its batch read
-    // (`replacement::continue_replacement` reads them off the parked record only when no ledger
-    // is open, so this one carries them).
-    let saved = state.damage_batch_ledger.take();
-    let ledger = match saved.clone() {
-        Some(ledger) => *ledger,
-        None => DamageBatchLedger {
-            settled_guards: state
-                .pending_replacement
-                .as_ref()
-                .map(|pending| pending.settled_damage_guards.clone())
-                .unwrap_or_default(),
-            ..DamageBatchLedger::default()
-        },
-    };
-    state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
-        held_riders: Some(Vec::new()),
-        split_portions: Some(Vec::new()),
-        unpreventable_combat_riders: None,
-        damage_instruction_result,
-        joined_damage_run: ledger.joined_damage_run.or(parked_joined_damage_run),
-        ..ledger
-    }));
-    // CR 615.13: the answered portion's prevention is part of its batch's one application, so
-    // the answer accumulates onto the tally the batch parked.
-    let parked_tally = awaiting_batch(state, source, incarnation, owner)
-        .and_then(|batch| batch.context.parked_damage_batch.as_deref())
-        .map(|parked| tally_map_from_record_entries(&parked.prevention_tally))
-        .unwrap_or_default();
-    let enclosing_tally = state.combat_prevention_tally.replace(parked_tally);
-    let result = answer(state);
-    let prevention_tally = take_batch_prevention_tally(state);
-    state.combat_prevention_tally = enclosing_tally;
-    let held = take_held_riders(state);
-    // CR 614.9: a capped redirect the answer applied splits a portion off into the batch too.
-    let split = take_split_portions(state, context.as_ref());
-    let joined_damage_run = state
-        .damage_batch_ledger
-        .as_ref()
-        .and_then(|ledger| ledger.joined_damage_run.clone());
-    state.damage_batch_ledger = saved;
-    if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
-        if batch.context.parked_damage_batch.is_some()
-            || !held.is_empty()
-            || !split.is_empty()
-            || !prevention_tally.is_empty()
-        {
-            let parked = batch
-                .context
-                .parked_damage_batch
-                .get_or_insert_with(Default::default);
-            parked.held.extend(held);
-            if !split.is_empty() {
-                parked.schedule.split = DamageBatchSplit::Split;
-            }
-            parked.split.extend(split);
-            parked.prevention_tally = prevention_tally;
-            if joined_damage_run.is_some() {
-                parked.joined_damage_run = joined_damage_run;
-            }
+        .map(|pending| pending.proposed.clone());
+    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+        // CR 614.9: an adopted legacy question predates occurrence ids.
+        if let Some(ProposedEvent::Damage { target, .. }) = &previous {
+            let mut consult = DamageConsult::default();
+            consult.awaited = Some(
+                admit_damage(state, &mut consult, target)
+                    .expect("a fresh damage batch has room for its first occurrence"),
+            );
+            redirect = Some(Box::new(consult));
         }
     }
-    result
+    if context.is_none() && redirect.is_some() {
+        // CR 400.7 + CR 608.2h: old saves can carry a pending source
+        // incarnation but no named context. Do not read a later incarnation.
+        let mut source_context =
+            damage_context_for_pinned_incarnation(state, source, ability.controller, incarnation);
+        if let Some(pending) = state.pending_replacement.as_ref() {
+            source_context.excess_recipient = pending.excess_recipient;
+            source_context.lifelink_bonus = pending.lifelink_bonus;
+            if let ProposedEvent::Damage { source_name, .. } = &pending.proposed {
+                source_context.source_name.clone_from(source_name);
+            }
+        }
+        context = Some(source_context.named_source());
+    }
+    // CR 608.2f + CR 700.1: restore the actual owner, including inside
+    // another batch. Never append a nested answer to its enclosing ledger.
+    replacement::with_damage_batch(state, &ability, |state| {
+        open_damage_replacements(
+            state,
+            ability.context.direct_damage_result,
+            Vec::new(),
+            redirect.as_ref().map(|_| DamageIntercept::Collect),
+        );
+        // CR 615.13: the answered portion's prevention is part of its batch's one application, so
+        // the answer accumulates onto the tally the batch parked.
+        let parked_tally = tally_map_from_record_entries(&parked.prevention_tally);
+        let enclosing_tally = state.combat_prevention_tally.replace(parked_tally);
+        let result = answer(state);
+        let transferred = redirect.as_mut().and_then(|consult| {
+            if let (Some(hit), Some(previous)) = (&mut consult.awaited, &previous) {
+                follow_damage_redirect(state, hit, previous);
+            }
+            let DamageIntercept::Picked(rid, tail) = take_damage_intercept(state)? else {
+                return None;
+            };
+            let pending = state.pending_replacement.as_ref()?;
+            let chooser = replacement::pending_replacement_chooser(state, pending);
+            let mut leg = pending_damage_choice(state, chooser, context.clone())?;
+            leg.occurrence.clone_from(&consult.awaited);
+            leg.auto_choice_tail = tail;
+            let chosen = replacement::picked_damage_operation(state, &leg, rid)?;
+            consult.decision = Some(DamageDecision::Selected(chosen));
+            Some(leg)
+        });
+        let prevention_tally = take_batch_prevention_tally(state);
+        state.combat_prevention_tally = enclosing_tally;
+        let held = take_held_riders(state);
+        // CR 614.9: a capped redirect the answer applied splits a portion off into the batch too.
+        let split = take_split_portions(state, context.as_ref());
+        let joined_damage_run = state
+            .damage_batch_ledger
+            .as_ref()
+            .and_then(|ledger| ledger.joined_damage_run.clone());
+        if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
+            if batch.context.parked_damage_batch.is_some()
+                || redirect.is_some()
+                || !held.is_empty()
+                || !split.is_empty()
+                || !prevention_tally.is_empty()
+            {
+                let parked = batch
+                    .context
+                    .parked_damage_batch
+                    .get_or_insert_with(Default::default);
+                if redirect.is_some() {
+                    parked.awaited_context = context;
+                }
+                parked.redirect = redirect;
+                parked.deferred.extend(transferred);
+                parked.held.extend(held);
+                if !split.is_empty() {
+                    parked.schedule.split = DamageBatchSplit::Split;
+                }
+                parked.split.extend(split);
+                parked.prevention_tally = prevention_tally;
+                if joined_damage_run.is_some() {
+                    parked.joined_damage_run = joined_damage_run;
+                }
+            }
+        }
+        result
+    })
 }
 
 /// CR 120.1 + CR 616.1: a parked batch recognizes its own pending portion.
@@ -5029,7 +5443,12 @@ pub(crate) fn return_answered_portion_to_batch(
         .context
         .parked_damage_batch
         .as_mut()
-        .and_then(|parked| parked.awaited_context.take())
+        .and_then(|parked| {
+            if let Some(consult) = &mut parked.redirect {
+                consult.awaited = None;
+            }
+            parked.awaited_context.take()
+        })
         .unwrap_or_else(|| ctx.named_source());
     replaced.push(ReplacedDamagePortion {
         context: context.snapshot,
@@ -5056,8 +5475,218 @@ pub(crate) fn return_prevented_portion_to_batch(
         }
         if let Some(parked) = &mut batch.context.parked_damage_batch {
             parked.awaited_context = None;
+            if let Some(consult) = &mut parked.redirect {
+                consult.awaited = None;
+            }
         }
     }
+}
+
+pub(crate) enum DamageAnswer<'a> {
+    Order(usize),
+    Allocate(&'a [(TargetRef, u32)]),
+}
+
+pub(crate) fn is_damage_decision(prompt: &WaitingFor) -> bool {
+    matches!(
+        prompt,
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            ..
+        } | WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { .. },
+            ..
+        }
+    )
+}
+
+/// CR 120.4b + CR 615.12 + CR 616.1: consult exactly the parked instruction.
+/// The scratch ledger may enable a rider but cannot drain the owner's held
+/// actions, mutate its prevention tally or advance its split queue.
+fn inspect_damage_decision<T>(
+    state: &mut GameState,
+    read: impl FnOnce(
+        &GameState,
+        &[DeferredDamageChoice],
+        &DamageConsult,
+        &DamageDecision,
+    ) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let frame = state
+        .active_ability_continuation()
+        .ok_or(EngineError::StaleAction)?;
+    let (ability, parked) = damage_resume_parts(&frame.chain);
+    if !matches!(
+        ability.effect,
+        Effect::ResumeDamageBatch { awaiting: None, .. }
+    ) || ability
+        .context
+        .damage_delivery_owner
+        .is_none_or(|owner| owner.0 == 0 || owner.0 >= state.next_damage_delivery_owner_id)
+        || state.pending_replacement.is_some()
+    {
+        return Err(EngineError::StaleAction);
+    }
+    let consult = parked.redirect.as_deref().ok_or(EngineError::StaleAction)?;
+    let decision = consult.decision.as_ref().ok_or(EngineError::StaleAction)?;
+    if consult.awaited.is_some() || parked.awaited_context.is_some() {
+        return Err(EngineError::StaleAction);
+    }
+    replacement::with_damage_batch(state, &ability, |state| {
+        open_damage_replacements(
+            state,
+            ability.context.direct_damage_result,
+            Vec::new(),
+            Some(DamageIntercept::Collect),
+        );
+        read(state, &parked.deferred, consult, decision)
+    })
+}
+
+/// CR 614.9 + CR 616.1: validate both the private binding (including the
+/// actual replacement definition) and every term shown to the chooser.
+fn checked_damage_decision(state: &mut GameState) -> Result<DamageDecision, EngineError> {
+    inspect_damage_decision(state, |state, legs, consult, decision| {
+        let mut ids = HashSet::new();
+        for leg in legs {
+            let hit = leg.occurrence.as_ref().ok_or(EngineError::StaleAction)?;
+            if leg.is_combat
+                || !live_damage_leg(state, leg)
+                || hit.id >= consult.next_id
+                || !ids.insert(hit.id)
+            {
+                return Err(EngineError::StaleAction);
+            }
+        }
+        let selected = match decision {
+            DamageDecision::Order { .. } => None,
+            DamageDecision::Allocate { chosen, .. } => Some(chosen),
+            DamageDecision::Selected(_) | DamageDecision::Assigned { .. } => {
+                return Err(EngineError::StaleAction);
+            }
+        };
+        let live = replacement::damage_decision(state, legs, selected)
+            .map_err(|_| EngineError::StaleAction)?
+            .ok_or(EngineError::StaleAction)?;
+        if live != *decision
+            || replacement::local_damage_order(state, legs, &live).is_some()
+            || replacement::damage_decision_prompt(state, legs, &live)
+                .map_err(|_| EngineError::StaleAction)?
+                != state.waiting_for
+        {
+            return Err(EngineError::StaleAction);
+        }
+        Ok(live)
+    })
+}
+
+pub(crate) fn validate_restored_damage_decision(state: &mut GameState) -> Result<(), EngineError> {
+    let parked = state
+        .active_ability_continuation()
+        .and_then(|frame| frame.chain.context.parked_damage_batch.as_deref())
+        .and_then(|batch| batch.redirect.as_deref())
+        .is_some_and(|consult| consult.decision.is_some());
+    if parked || is_damage_decision(&state.waiting_for) {
+        checked_damage_decision(state)?;
+    }
+    Ok(())
+}
+
+fn store_damage_input(
+    state: &mut GameState,
+    input: Option<DamageDecision>,
+) -> Result<(), EngineError> {
+    let consult = state
+        .active_ability_continuation_frame_mut()
+        .and_then(|frame| frame.pending.chain.context.parked_damage_batch.as_mut())
+        .and_then(|batch| batch.redirect.as_mut())
+        .ok_or(EngineError::StaleAction)?;
+    consult.decision = input;
+    Ok(())
+}
+
+/// CR 616.1e + CR 614.9: action authorization and dense division validation
+/// precede this reducer. Never use target equality to recover an occurrence.
+pub(crate) fn answer_damage_decision(
+    state: &mut GameState,
+    answer: DamageAnswer<'_>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let input = match (checked_damage_decision(state)?, answer) {
+        (DamageDecision::Order { options, .. }, DamageAnswer::Order(index)) => {
+            DamageDecision::Selected(
+                options
+                    .get(index)
+                    .ok_or_else(|| EngineError::InvalidAction("unknown damage operation".into()))?
+                    .clone(),
+            )
+        }
+        (
+            DamageDecision::Allocate {
+                chosen, members, ..
+            },
+            DamageAnswer::Allocate(amounts),
+        ) if members.len() == amounts.len() => {
+            let shares = members
+                .into_iter()
+                .zip(amounts.iter().map(|(_, amount)| *amount))
+                .collect();
+            DamageDecision::Assigned { chosen, shares }
+        }
+        _ => return Err(EngineError::StaleAction),
+    };
+    store_damage_input(state, Some(input))?;
+    resume_damage_decision(state, events)
+}
+
+/// CR 608.2c + CR 117.3b: the priority placeholder only enables the existing
+/// continuation drain. The owner can immediately park another question.
+pub(crate) fn resume_damage_decision(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let player = engine::living_priority_seat(state);
+    state.set_waiting_for(WaitingFor::Priority { player });
+    state.priority_player = player;
+    engine::resume_pending_continuation_if_priority(state, events)?;
+    Ok(state.waiting_for.clone())
+}
+
+/// CR 800.4a + CR 614.9: keep a valid ordered redirect if the original
+/// anchor left, but never substitute another host, budget or source.
+pub(crate) fn reconcile_damage_decision(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    if state.game_end.is_some() || checked_damage_decision(state).is_ok() {
+        return Ok(());
+    }
+    let selected = inspect_damage_decision(state, |state, legs, _, decision| {
+        let DamageDecision::Allocate {
+            chosen, members, ..
+        } = decision
+        else {
+            return Ok(None);
+        };
+        let retained = legs
+            .iter()
+            .filter(|leg| live_damage_leg(state, leg))
+            .filter(|leg| {
+                leg.occurrence
+                    .as_ref()
+                    .is_some_and(|hit| members.contains(&hit.id))
+            })
+            .filter_map(|leg| replacement::picked_damage_operation(state, leg, chosen.rid))
+            .find(|op| {
+                op.host == chosen.host
+                    && op.definition == chosen.definition
+                    && op.destination == chosen.destination
+            });
+        Ok(retained.map(DamageDecision::Selected))
+    })?;
+    store_damage_input(state, selected)?;
+    resume_damage_decision(state, events)?;
+    Ok(())
 }
 
 /// CR 120.4b + CR 120.4c: resume a parked two-phase batch (`Effect::ResumeDamageBatch`): its
@@ -5114,17 +5743,7 @@ pub(crate) fn resolve_resume_damage_batch(
         })
         .collect();
     let kind = *kind;
-    let parked = ability
-        .context
-        .parked_damage_batch
-        .as_deref()
-        .cloned()
-        .unwrap_or_default();
-    let mut resume_ability = ability.clone();
-    resume_ability.context.joined_damage_run = parked
-        .joined_damage_run
-        .clone()
-        .or_else(|| resume_ability.context.joined_damage_run.clone());
+    let (resume_ability, parked) = damage_resume_parts(ability);
     replacement::with_damage_batch(state, &resume_ability, |state| {
         run_damage_batch(
             state,
@@ -6463,7 +7082,7 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
                     .is_some_and(|ctx| ctx.has_deathtouch),
             }
         }
-        DistributionScope::AnnouncedTargets => false,
+        DistributionScope::AnnouncedTargets | DistributionScope::DamageReplacement { .. } => false,
     }
 }
 

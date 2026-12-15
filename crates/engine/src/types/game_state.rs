@@ -18252,9 +18252,30 @@ pub struct PendingTriggerSummary {
     pub description: String,
 }
 
-/// CR 616.1 / CR 614: Display payload for one replacement-effect option — either
-/// one candidate in a CR 616.1 ordering prompt, or one branch (accept/decline)
-/// of an optional "you may" replacement. Engine-derived so the filtered state
+/// CR 614.9: public provenance and bounds for one incoming damage portion.
+/// Occurrence ids distinguish hits even when their recipients coincide.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageRow {
+    pub occurrence: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ObjectId>,
+    pub origin: TargetRef,
+    pub recipient: TargetRef,
+    pub via: Vec<ObjectId>,
+    pub incoming: u32,
+    pub max: u32,
+}
+
+/// CR 616.1: the portions affected by one available batch operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DamageOption {
+    pub rows: Vec<DamageRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<TargetRef>,
+}
+
+/// CR 616.1: Display payload for one replacement-effect option, including
+/// batch operations and optional branches. Engine-derived so the filtered state
 /// snapshot (multiplayer) and the frontend `ReplacementModal` never re-derive
 /// the source object/description from `state.objects`, exactly as
 /// [`PendingTriggerSummary`] does for CR 603.3b trigger ordering. For the
@@ -18266,10 +18287,12 @@ pub struct ReplacementCandidateSummary {
     pub source_id: ObjectId,
     pub source_name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<Box<DamageOption>>,
 }
 
 /// CR 616.1: Which *kind* of decision a [`WaitingFor::ReplacementChoice`] asks
-/// for. One `WaitingFor` variant serves three structurally different prompts,
+/// for. One `WaitingFor` variant serves several structurally different prompts,
 /// and the display layer cannot tell them apart from the candidate list alone
 /// (an accept/decline pair and a two-effect ordering prompt are both "two
 /// candidates"). The engine owns the distinction; the frontend must never
@@ -18293,6 +18316,9 @@ pub enum ReplacementChoiceKind {
     /// this is an engine presentation shape: the options are mutually exclusive
     /// alternatives rather than a sequence, so it renders as plain options.
     SearchFoundDestination,
+    /// CR 616.1e + CR 616.1f: pick one operation across portions, then
+    /// reconsider the live candidates. Indices are local to this prompt.
+    DamageBatch,
 }
 
 /// CR 400.7 + CR 616.1: exact source and definition, independent of scan order.
@@ -29876,9 +29902,8 @@ pub enum WaitingFor {
     /// is cast, activated, or put on the stack ("divided as you choose among any
     /// number of targets"); or CR 608.2d: divide N among untargeted resolution
     /// candidates while the effect is applied ("divided as its controller chooses
-    /// among any number of those Wolves"). `scope` says which (see
-    /// [`DistributionScope`]); `targets` holds the announced targets or the
-    /// resolution candidates respectively.
+    /// among any number of those Wolves"). For a CR 614.9 redirection,
+    /// `targets` lists incoming recipients in occurrence order, with repeats.
     DistributeAmong {
         player: PlayerId,
         total: u32,
@@ -30442,8 +30467,7 @@ pub struct CombatDamageSplit {
     pub controller_damage: u32,
 }
 
-/// CR 601.2d / CR 608.2d: when a `WaitingFor::DistributeAmong` division is
-/// chosen and what it must cover.
+/// When a `WaitingFor::DistributeAmong` division is chosen and what it must cover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "type", content = "data")]
 pub enum DistributionScope {
@@ -30459,6 +30483,13 @@ pub enum DistributionScope {
     /// portions stamped into `ResolvedAbility::distribution`.
     ResolutionCandidates {
         pending_effect: Box<ResolvedAbility>,
+    },
+    /// CR 614.9: allocate a shared redirect among simultaneous occurrences.
+    /// The answer has one entry per row, including zero shares. The batch
+    /// continuation owns the underlying proposals and resumes the decision.
+    DamageReplacement {
+        destination: TargetRef,
+        rows: Vec<DamageRow>,
     },
 }
 
@@ -33918,10 +33949,11 @@ pub(crate) fn replacement_option_point(
     candidates: usize,
 ) -> Option<crate::analysis::decision_template::ChoicePoint> {
     match kind {
-        ReplacementChoiceKind::Order if candidates >= 2 => {
+        ReplacementChoiceKind::Order | ReplacementChoiceKind::DamageBatch if candidates >= 2 => {
             Some(crate::analysis::decision_template::ChoicePoint::ReplacementOrder)
         }
         ReplacementChoiceKind::Order
+        | ReplacementChoiceKind::DamageBatch
         | ReplacementChoiceKind::OptionalBranch
         | ReplacementChoiceKind::SearchFoundDestination => None,
     }
@@ -42325,10 +42357,22 @@ pub enum TokenSubstituteChoice {
     CopySource,
 }
 
+/// CR 614.9 + CR 616.1: hand a finite redirect back to the active batch
+/// before marking or consuming it. Only the parked decision survives a save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DamageIntercept {
+    /// CR 616.1e: gather eligible operations before choosing one.
+    Collect,
+    /// CR 616.1f: preserve the selected operation and its remaining order.
+    Picked(ReplacementId, Option<ReplacementAutoChoiceTail>),
+}
+
 /// CR 510.2 + CR 700.1 + CR 615.8 + CR 611.3a: what one simultaneous damage batch has
 /// settled so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DamageBatchLedger {
+    /// CR 614.9: armed only while the owning batch consults replacements.
+    pub(crate) consult: Option<DamageIntercept>,
     /// A consumed one-shot stays eligible only for the same source's portions of a combat
     /// batch.
     pub(crate) applications: Vec<(AppliedReplacementKey, ObjectId)>,
@@ -55393,6 +55437,7 @@ mod option_point_tests {
                     source_id: ObjectId(30 + id),
                     source_name: format!("Source {id}"),
                     description: format!("Replacement {id}"),
+                    damage: None,
                 })
                 .collect(),
             kind,
@@ -55405,6 +55450,14 @@ mod option_point_tests {
         );
         assert_eq!(
             replacement(ReplacementChoiceKind::Order, 1).option_point(),
+            None
+        );
+        assert_eq!(
+            replacement(ReplacementChoiceKind::DamageBatch, 2).option_point(),
+            Some(ChoicePoint::ReplacementOrder)
+        );
+        assert_eq!(
+            replacement(ReplacementChoiceKind::DamageBatch, 1).option_point(),
             None
         );
         assert_eq!(

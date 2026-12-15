@@ -23,9 +23,9 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, GameState,
-    MulliganDecisionPhase, PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress,
-    TargetSelectionSlot, WaitingFor,
+    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
+    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
+    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -3739,6 +3739,21 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )]
         }
+        WaitingFor::DistributeAmong {
+            player,
+            total,
+            scope: DistributionScope::DamageReplacement { rows, .. },
+            ..
+        } => redirect_distributions(*total, rows)
+            .into_iter()
+            .map(|distribution| {
+                candidate(
+                    GameAction::DistributeAmong { distribution },
+                    TacticalClass::Replacement,
+                    Some(*player),
+                )
+            })
+            .collect(),
         // CR 601.2d: Distribute — the even split as default, plus a lethal-first
         // split so a division that actually kills its targets exists in the
         // candidate set. The even split whiffs whenever the pool spreads below
@@ -3749,7 +3764,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             total,
             targets,
-            scope: scope @ crate::types::game_state::DistributionScope::ResolutionCandidates { .. },
+            scope: scope @ DistributionScope::ResolutionCandidates { .. },
             ..
         } => resolution_division_distributions(
             state,
@@ -3771,7 +3786,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             total,
             targets,
-            scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
+            scope: DistributionScope::AnnouncedTargets,
             ..
         } => {
             if targets.is_empty() {
@@ -4331,8 +4346,13 @@ fn semantic_candidate_actions_with_probe(
     }
 
     let allows_cancel_cast = state.waiting_for.allows_cancel_cast()
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some());
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state.pending_cast.is_some());
     // `allows ⟹ has` for every cast state, so a `has_pending_cast` conjunct
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
@@ -7277,6 +7297,48 @@ fn lethal_top_up(state: &GameState, target: &TargetRef) -> Option<u32> {
     );
     // Subtract the one point every target already holds under CR 601.2d.
     Some(needed.saturating_sub(1))
+}
+
+/// CR 614.9: enumerate bounded shares in occurrence order, including zeros.
+/// Each prefix leaves enough capacity for the remainder. Iterative backtracking
+/// bounds the work even with many simultaneous recipients or a large shield.
+fn redirect_distributions(total: u32, rows: &[DamageRow]) -> Vec<Vec<(TargetRef, u32)>> {
+    const LIMIT: usize = 32;
+    let mut suffix = vec![0u32; rows.len() + 1];
+    for (index, row) in rows.iter().enumerate().rev() {
+        suffix[index] = suffix[index + 1].saturating_add(row.max);
+    }
+    if total == 0 || total > suffix[0] {
+        return Vec::new();
+    }
+
+    let mut distributions = Vec::new();
+    let mut shares = Vec::with_capacity(rows.len());
+    let mut remaining = total;
+    loop {
+        // Extend the prefix with the smallest feasible value at every row.
+        for (index, row) in rows.iter().enumerate().skip(shares.len()) {
+            let share = remaining.saturating_sub(suffix[index + 1]);
+            shares.push((row.recipient.clone(), share));
+            remaining -= share;
+        }
+        distributions.push(shares.clone());
+        if distributions.len() == LIMIT {
+            return distributions;
+        }
+        // Advance the rightmost row with room for one more point.
+        loop {
+            let Some((target, share)) = shares.pop() else {
+                return distributions;
+            };
+            remaining += share;
+            if share < remaining.min(rows[shares.len()].max) {
+                shares.push((target, share + 1));
+                remaining -= share + 1;
+                break;
+            }
+        }
+    }
 }
 
 /// CR 608.2d + CR 704.5g: legal alternatives for an untargeted resolution-time

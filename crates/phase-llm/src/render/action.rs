@@ -2509,6 +2509,7 @@ mod tests {
                 source_id,
                 source_name: name.to_string(),
                 description: description.to_string(),
+                damage: None,
             }
         };
         let candidates = vec![
@@ -2541,6 +2542,7 @@ mod tests {
             source_id: ObjectId(0),
             source_name: String::new(),
             description: "Use the original found-card destination".to_string(),
+            damage: None,
         };
         assert_eq!(
             described(&board, GameAction::ChooseReplacement { index: 1 }),

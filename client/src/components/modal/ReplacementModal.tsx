@@ -2,23 +2,45 @@ import { useCallback, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { Reorder, useDragControls } from "framer-motion";
 
+import type { InteractionChoiceId, ViewerInteraction } from "../../adapter/generated/interaction";
 import type { ReplacementCandidateSummary } from "../../adapter/types.ts";
+import { dispatchInteraction } from "../../game/dispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { DamageDestination, DamageRowLabel } from "./DistributeAmongModal.tsx";
 
 const EMPTY_CANDIDATES: ReplacementCandidateSummary[] = [];
+
+// Exact choices may be sorted independently of the displayed summaries.
+// Bind each button to the issued option index and keep its original slot.
+function damageBatchChoices(viewer: ViewerInteraction | null) {
+  if (!viewer?.canSubmit || viewer.waitingForKind.code !== "choose") return null;
+  for (const { interactionId, response } of viewer.opportunities) {
+    if (response.type !== "exactChoices") continue;
+    const byIndex = new Map<string, InteractionChoiceId>();
+    for (const { id, status, surfaces } of response.data.choices) {
+      if (status.type !== "available" || !surfaces.some(
+        (s) => s.type === "action" && s.data.code === "chooseReplacement",
+      )) continue;
+      const index = surfaces.find((s) => s.type === "value" && s.data.role === "optionIndex");
+      if (index?.type === "value") byIndex.set(index.data.value, id);
+    }
+    if (byIndex.size) return { interactionId, byIndex };
+  }
+  return null;
+}
 
 /**
  * CR 616.1 / CR 614: Surfaced when the local player must apply an optional
  * replacement effect ("you may"), choose between alternative destinations, or
  * order two-or-more competing replacements. The engine owns all logic and
  * provides one {@link ReplacementCandidateSummary} per option plus a `kind`
- * discriminator; this component only permutes an index array or dispatches a
- * chosen index. No rules computation, and the prompt shape is NEVER inferred
- * from label text.
+ * discriminator. A damage batch binds the next operation to an opaque choice.
+ * Other prompts use the chosen index or the player's permutation. The prompt
+ * shape is never inferred from label text.
  *
  * CR 616.1e/f — why ordering needs its own presentation: the engine applies the
  * selected candidate, then re-prompts for whatever is still applicable, so the
@@ -31,6 +53,7 @@ const EMPTY_CANDIDATES: ReplacementCandidateSummary[] = [];
 export function ReplacementModal() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const viewer = useGameStore((s) => s.viewerInteraction);
   const dispatch = useGameStore((s) => s.dispatch);
   const hoverProps = useInspectHoverProps();
 
@@ -59,7 +82,8 @@ export function ReplacementModal() {
   // Local UI state: the chosen permutation (indices into `candidates`).
   // Identity to start; reset on every new prompt because successive CR 616.1f
   // rounds can carry the same candidate count.
-  const rememberAvailable = isReplacementChoice && waitingFor.data.remember_identity !== undefined;
+  const rememberAvailable = isReplacementChoice && kindType !== "DamageBatch"
+    && waitingFor.data.remember_identity !== undefined;
   const [remember, setRemember] = useState(false);
   const [order, setOrder] = useState<number[]>(() =>
     Array.from({ length: candidateCount }, (_, i) => i),
@@ -136,30 +160,53 @@ export function ReplacementModal() {
   };
 
   if (!isOrdering) {
+    // CR 616.1f: each batch choice applies one operation before rediscovery.
+    const isBatch = kindType === "DamageBatch";
+    const batch = isBatch ? damageBatchChoices(viewer) : null;
+    if (isBatch && !batch) return null;
     return (
       <DialogShell
+        key={batch?.interactionId}
         eyebrow={t("replacement.eyebrow")}
         title={t("replacement.title")}
-        subtitle={t("replacement.chooseSubtitle")}
+        subtitle={t(isBatch ? "damageReplacement.chooseNext" : "replacement.chooseSubtitle")}
         size="md"
       >
         <div className="px-3 py-3 lg:px-5 lg:py-5">
           <div className="flex flex-col gap-2">
             {indices.map((index) => {
               const candidate = candidates[index];
+              const choiceId = batch?.byIndex.get(String(index));
+              const damage = candidate?.damage;
               return (
                 <button
                   key={index}
-                  onClick={() => handleChoose(index)}
-                  {...(candidate ? hoverProps(candidate.source_id) : {})}
-                  className="min-h-11 rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8 hover:ring-1 hover:ring-cyan-400/40"
+                  disabled={isBatch && (!choiceId || !damage)}
+                  onClick={() => {
+                    if (!isBatch) return handleChoose(index);
+                    if (!batch || !choiceId || !damage) return;
+                    void dispatchInteraction({
+                      interactionId: batch.interactionId,
+                      response: { type: "choose", data: { choiceId } },
+                    }).catch(() => undefined);
+                  }}
+                  {...(candidate?.source_id ? hoverProps(candidate.source_id) : {})}
+                  className="min-h-11 rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8 hover:ring-1 hover:ring-cyan-400/40 disabled:opacity-50"
                 >
                   <span className="block font-semibold text-white">
                     <RichLabel text={labelFor(index)} size="sm" />
                   </span>
                   {candidate?.source_name && (
                     <span className="mt-0.5 block text-xs text-white/60">
-                      {candidate.source_name}
+                      {isBatch && candidate.source_id
+                        ? t("damageReplacement.object", { name: candidate.source_name, id: candidate.source_id })
+                        : candidate.source_name}
+                    </span>
+                  )}
+                  {damage && (
+                    <span className="mt-2 block space-y-2">
+                      {damage.destination && <DamageDestination destination={damage.destination} />}
+                      {damage.rows.map((row) => <DamageRowLabel key={row.occurrence} row={row} />)}
                     </span>
                   )}
                 </button>

@@ -14032,8 +14032,10 @@ fn replacement_matchers_read_filter_population(
         mode,
         choice_authority: _,
         valid_card,
-        // A captured recipient pin contains no filter-population operand.
+        // Captured object pins contain no filter-population operand.
         triggering_spell: _,
+        chosen_damage_source: _,
+        redirect_destination: _,
         purpose: _,
         description: _,
         condition,

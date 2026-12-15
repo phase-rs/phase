@@ -7842,6 +7842,7 @@ mod tests {
             source_id,
             source_name: source_name.to_string(),
             description: String::new(),
+            damage: None,
         };
         let prompt =
             |kind, candidates: Vec<ReplacementCandidateSummary>| WaitingFor::ReplacementChoice {

@@ -1,7 +1,7 @@
 use crate::game::ability_utils::damage_replacement_target_role_legality;
 use crate::game::effects::choose_damage_source;
 use crate::game::effects::prevent_damage::resolve_source_filter;
-use crate::game::game_object::AttachTarget;
+use crate::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use crate::game::targeting;
 use crate::types::ability::{
     damage_replacement_target_roles, DamageRedirectTarget, DamageReplacementTargetRole, Effect,
@@ -11,7 +11,7 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::zones::Zone;
 
@@ -363,6 +363,33 @@ pub fn resolve(
                 | DamageRedirectTarget::SourceObject
                 | DamageRedirectTarget::AttachedToSource => (recipient, None),
             };
+            // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source choice
+            // alongside its live qualifier. A missing choice cannot create an
+            // unrestricted finite shield.
+            if redirect_lifetime.is_one_opportunity()
+                && matches!(redirect_amount, Some(PreventionAmount::Next(1..)))
+                && matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. }))
+            {
+                let Some(source) = state
+                    .last_chosen_damage_source
+                    .as_ref()
+                    .and_then(|choice| state.objects.get(&choice.source_id))
+                else {
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::CreateDamageReplacement,
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(());
+                };
+                shield.chosen_damage_source = Some(ObjectIncarnationRef::from_object(source));
+                // CR 608.2b + CR 614.9: the declared destination passed role
+                // legality above. A later return cannot receive this damage.
+                if let Some(TargetFilter::SpecificObject { id }) = &redirect_target {
+                    shield.redirect_destination =
+                        state.objects.get(id).map(ObjectIncarnationRef::from_object);
+                }
+            }
             // CR 614.5 vs CR 611.2a: preserve the amount and lifetime while
             // storing the concrete destination for the damage-time applier.
             shield = shield.redirection_shield(
