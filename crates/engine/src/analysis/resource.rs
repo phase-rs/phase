@@ -9819,7 +9819,7 @@ fn lifetime_damage_witnesses(
     use crate::game::player_damage_history::lifetime_damage_predicates;
     use crate::game::quantity::lifetime_source_matches;
     use crate::types::ability::DamageKindFilter::{Any, CombatOnly, NoncombatOnly};
-    use crate::types::game_state::PlayerDamageFact;
+    use crate::types::game_state::{DamageKind, PlayerDamageFact};
 
     let readers = lifetime_damage_predicates(state);
     let mut witnesses = std::collections::BTreeSet::new();
@@ -9835,20 +9835,27 @@ fn lifetime_damage_witnesses(
             .filter(|hit| lifetime_source_matches(hit, reader.kind, name))
             .map(|hit| hit.recipient);
         for recipient in recipients {
-            let fact = |combat| PlayerDamageFact::named_creature(recipient, name, combat);
-            let combat = match reader.kind {
-                CombatOnly => true,
-                NoncombatOnly => false,
+            let fact = |kind| PlayerDamageFact::named_creature(recipient, name, kind);
+            let kind = match reader.kind {
+                CombatOnly => DamageKind::Combat,
+                NoncombatOnly => DamageKind::Noncombat,
                 Any => {
-                    if witnesses.contains(&fact(true)) || witnesses.contains(&fact(false)) {
+                    if witnesses.contains(&fact(DamageKind::Combat))
+                        || witnesses.contains(&fact(DamageKind::Noncombat))
+                    {
                         continue;
                     }
-                    readers
+                    if readers
                         .iter()
                         .any(|r| r.kind == NoncombatOnly && card_names_match(&r.source_name, name))
+                    {
+                        DamageKind::Combat
+                    } else {
+                        DamageKind::Noncombat
+                    }
                 }
             };
-            witnesses.insert(fact(combat));
+            witnesses.insert(fact(kind));
         }
     }
     witnesses

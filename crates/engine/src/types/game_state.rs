@@ -4425,17 +4425,17 @@ pub struct DamageRecord {
 
 /// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-enum DamageKind {
+pub(crate) enum DamageKind {
     Noncombat,
     Combat,
 }
 
-impl DamageKind {
-    fn from_combat_flag(is_combat: bool) -> Self {
-        if is_combat {
-            Self::Combat
+impl DamageRecord {
+    pub(crate) fn kind(&self) -> DamageKind {
+        if self.is_combat {
+            DamageKind::Combat
         } else {
-            Self::Noncombat
+            DamageKind::Noncombat
         }
     }
 }
@@ -4445,7 +4445,7 @@ impl DamageKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerDamageHistoryEntry {
     pub recipient: PlayerId,
-    kind: DamageKind,
+    pub(crate) kind: DamageKind,
     pub source_name: String,
     pub source_core_types: Vec<CoreType>,
     pub source_id: ObjectId,
@@ -4462,7 +4462,7 @@ impl PlayerDamageHistoryEntry {
         source_core_types.dedup();
         Some(Self {
             recipient,
-            kind: DamageKind::from_combat_flag(record.is_combat),
+            kind: record.kind(),
             source_name: record.source_name.clone(),
             source_core_types,
             source_id: record.source_id,
@@ -4495,10 +4495,10 @@ pub(crate) struct PlayerDamageFact {
 
 impl PlayerDamageFact {
     /// Representative of one positive named-creature answer in a loop frame.
-    pub(crate) fn named_creature(recipient: PlayerId, name: &str, is_combat: bool) -> Self {
+    pub(crate) fn named_creature(recipient: PlayerId, name: &str, kind: DamageKind) -> Self {
         Self {
             recipient,
-            kind: DamageKind::from_combat_flag(is_combat),
+            kind,
             source_name: name.to_lowercase(),
             source_core_types: vec![CoreType::Creature],
         }

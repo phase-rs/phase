@@ -40,7 +40,7 @@ use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CastOccurrence, DamageRecord, GameState,
+    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord, GameState,
     LinkedExileSnapshot, TargetSelectionConstraint, TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -8387,18 +8387,18 @@ pub(crate) fn damage_record_matches_kind(
     record: &crate::types::game_state::DamageRecord,
     damage_kind: crate::types::ability::DamageKindFilter,
 ) -> bool {
-    damage_kind_matches(record.is_combat, damage_kind)
+    damage_kind_matches(record.kind(), damage_kind)
 }
 
 fn damage_kind_matches(
-    is_combat: bool,
+    kind: DamageKind,
     damage_kind: crate::types::ability::DamageKindFilter,
 ) -> bool {
     use crate::types::ability::DamageKindFilter;
     match damage_kind {
         DamageKindFilter::Any => true,
-        DamageKindFilter::CombatOnly => is_combat,
-        DamageKindFilter::NoncombatOnly => !is_combat,
+        DamageKindFilter::CombatOnly => kind == DamageKind::Combat,
+        DamageKindFilter::NoncombatOnly => kind == DamageKind::Noncombat,
     }
 }
 
@@ -11239,7 +11239,7 @@ pub(crate) fn lifetime_source_matches(
     kind: crate::types::ability::DamageKindFilter,
     name: &str,
 ) -> bool {
-    damage_kind_matches(record.is_combat(), kind)
+    damage_kind_matches(record.kind, kind)
         && record.source_core_types.contains(&CoreType::Creature)
         && crate::game::filter::card_names_match(&record.source_name, name)
 }

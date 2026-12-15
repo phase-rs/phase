@@ -46,7 +46,7 @@ fn authority_matrix() -> Value {
             ],
             "excluded_clone_site_ids": [
                 "crates/engine/src/analysis/repetition_delta.rs:785:compare:destructure",
-                "crates/engine/src/analysis/resource.rs:9878:project_out_resources:assign",
+                "crates/engine/src/analysis/resource.rs:9885:project_out_resources:assign",
                 "crates/engine/src/game/visibility.rs:6328:redact_hidden_identity_side_tables:borrow",
                 "crates/engine/src/types/game_state.rs:52310:collect_reference:borrow"
             ],
