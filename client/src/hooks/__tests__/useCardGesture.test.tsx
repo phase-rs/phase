@@ -435,6 +435,35 @@ describe("useCardGesture", () => {
     expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
   });
 
+  it("consumes a delayed touch click after the mouse click without pointer ids", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, pointerType: "mouse", isPrimary: true, button: 0 }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "touch", isPrimary: true }));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2, pointerType: "mouse", isPrimary: true }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("retires a cancelled pen guard even when the mouse owns the new press", () => {
+    const { result } = setup();
+    const pen = { pointerId: 1, pointerType: "pen", isPrimary: true, button: 0 };
+    act(() => {
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "pen" }));
+      window.dispatchEvent(new PointerEvent("pointerdown", { ...pen, pointerId: 2, pointerType: "mouse" }));
+      result.current.surface.onPointerDownCapture(Object.assign(press(2), { pointerType: "mouse" }));
+      window.dispatchEvent(new PointerEvent("pointercancel", pen));
+      window.dispatchEvent(new PointerEvent("pointerdown", pen));
+      result.current.surface.onPointerDownCapture(Object.assign(press(1), { pointerType: "pen" }));
+      window.dispatchEvent(new PointerEvent("pointerup", pen));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(false);
+  });
+
   it("guards both cancelled presses when the finger lifts during a mouse pan", () => {
     const { result } = setup();
     act(() => {
