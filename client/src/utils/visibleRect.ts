@@ -1,7 +1,7 @@
 const ARROW_SCROLLPORTS =
   "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip], [data-split-seats]";
 
-/** Clip an arrow anchor to its vertical scrollports. A partly hidden card uses
+/** Clip an arrow anchor to its scrollports. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
  * Anchors with no matching scrollport ancestor keep their original rectangle;
  * the clamp applies at every scroll position, including `scrollTop = 0`. */
@@ -15,7 +15,12 @@ export function visibleRect(element: Element): DOMRect {
     const band = scroller.getBoundingClientRect();
     const top = Math.min(Math.max(rect.top, band.top), band.bottom);
     const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
-    rect = new DOMRect(rect.left, top, rect.width, bottom - top);
+    // Split seats can also scroll sideways, including behind a docked log.
+    // The other row scrollers only constrain the vertical axis.
+    const horizontal = scroller.hasAttribute("data-split-seats");
+    const left = horizontal ? Math.min(Math.max(rect.left, band.left), band.right) : rect.left;
+    const right = horizontal ? Math.max(Math.min(rect.right, band.right), band.left) : rect.right;
+    rect = new DOMRect(left, top, right - left, bottom - top);
   }
   return rect;
 }
