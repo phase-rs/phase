@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject } from "../../../adapter/types.ts";
@@ -351,6 +352,194 @@ describe("ZoneViewer", () => {
 
     expect(screen.queryByRole("button", { name: "Flame Jab" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Flame Jab")).toBeInTheDocument();
+  });
+
+  describe("graveyard organizer", () => {
+    const creature = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 11, zone: "Graveyard", name: "Grizzly Bears",
+    });
+    const land = buildGameObjectWithCoreTypes(["Land"], {
+      id: 12, zone: "Graveyard", name: "Forest",
+    });
+    const sorcery = makeObject({ id: 13, name: "Flame Jab" });
+    const ids = [creature.id, land.id, sorcery.id];
+
+    function seed(zone: "graveyard" | "exile") {
+      const base = makeState(creature);
+      const action = makeCastAction(sorcery.id);
+      const objects = [creature, land, sorcery].map((object) =>
+        zone === "exile" ? { ...object, zone: "Exile" as const } : object,
+      );
+      const gameState = {
+        ...base,
+        objects: buildObjectMap(...objects),
+        exile: zone === "exile" ? ids : [],
+        players: [
+          { ...base.players[0], graveyard: zone === "graveyard" ? ids : [] },
+          base.players[1],
+        ],
+      };
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        legalActions: [action],
+        legalActionsByObject: { [String(sorcery.id)]: [action] },
+      });
+    }
+
+    const shownNames = () =>
+      screen.queryAllByTestId("card-image").map((card) => card.getAttribute("aria-label"));
+    const openOrganizer = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Organize graveyard" }));
+    const choose = (label: RegExp, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    beforeEach(() => {
+      usePreferencesStore.setState({ graveyardSort: "none" });
+    });
+    afterEach(() => {
+      usePreferencesStore.setState({ graveyardSort: "none" });
+    });
+
+    it("sorts the shown cards without reordering the graveyard, and remembers the sort", () => {
+      seed("graveyard");
+      const { unmount } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+
+      openOrganizer();
+      choose(/Sort/, "name");
+
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(useGameStore.getState().gameState!.players[0].graveyard).toEqual(ids);
+
+      unmount();
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+    });
+
+    it.each([
+      ["creatures", ["Grizzly Bears"]],
+      ["lands", ["Forest"]],
+      ["nonland", ["Grizzly Bears", "Flame Jab"]],
+      // The engine offers an action for Flame Jab alone.
+      ["playable", ["Flame Jab"]],
+    ])("shows only the cards the %s filter keeps, and says how many", (filter, expected) => {
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, filter);
+
+      expect(shownNames()).toEqual(expected);
+      expect(
+        screen.getByRole("dialog", { name: `Graveyard (${expected.length} of 3)` }),
+      ).toBeInTheDocument();
+    });
+
+    it("can clear a filter that hides every card", () => {
+      seed("graveyard");
+      useGameStore.setState({ legalActions: [], legalActionsByObject: {} });
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, "playable");
+
+      expect(shownNames()).toEqual([]);
+      expect(screen.getByText("No cards match this filter")).toBeInTheDocument();
+
+      choose(/^Show/, "none");
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+    });
+
+    it("starts unfiltered each time the viewer opens", () => {
+      seed("graveyard");
+      const { unmount } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, "lands");
+      expect(shownNames()).toEqual(["Forest"]);
+
+      unmount();
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+    });
+
+    it("drops the scroll arrow once the cards left all fit", async () => {
+      // The test DOM has no layout: give each card 200px in a 500px strip.
+      const scrollWidth = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get")
+        .mockImplementation(function (this: HTMLElement) { return this.children.length * 200; });
+      const clientWidth = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+      try {
+        seed("graveyard");
+        render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+        expect(screen.getByRole("button", { name: "Scroll right" })).toBeInTheDocument();
+
+        openOrganizer();
+        choose(/^Show/, "lands");
+        await waitFor(() =>
+          expect(screen.queryByRole("button", { name: "Scroll right" })).not.toBeInTheDocument(),
+        );
+      } finally {
+        scrollWidth.mockRestore();
+        clientWidth.mockRestore();
+      }
+    });
+
+    it("starts unfiltered when the open viewer moves to another graveyard", () => {
+      seed("graveyard");
+      const current = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: {
+          ...current,
+          players: current.players.map((player) =>
+            player.id === 1 ? { ...player, graveyard: [creature.id] } : { ...player, graveyard: [land.id] },
+          ),
+        },
+      });
+      const { rerender } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, "lands");
+      expect(shownNames()).toEqual(["Forest"]);
+
+      rerender(<ZoneViewer zone="graveyard" playerId={1} onClose={vi.fn()} />);
+      expect(shownNames()).toEqual(["Grizzly Bears"]);
+    });
+
+    it("never organizes exile, where the order could identify a face-down card", () => {
+      usePreferencesStore.setState({ graveyardSort: "name" });
+      seed("exile");
+      render(<ZoneViewer zone="exile" playerId={0} onClose={vi.fn()} />);
+
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
+      expect(screen.queryByRole("button", { name: "Organize graveyard" })).not.toBeInTheDocument();
+    });
+
+    it("is reachable by keyboard, and Escape closes it before the viewer", async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={onClose} />);
+      const viewer = screen.getByRole("dialog", { name: /Graveyard \(/ });
+      await waitFor(() => expect(viewer).toHaveFocus());
+
+      const trigger = screen.getByRole("button", { name: "Organize graveyard" });
+      trigger.focus();
+      await user.keyboard("{Enter}");
+      await user.tab();
+      expect(screen.getByLabelText(/Sort/)).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+      expect(screen.queryByLabelText(/Sort/)).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Also while focus is back on the panel behind the open controls.
+      await user.keyboard("{Enter}");
+      trigger.focus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByLabelText(/Sort/)).not.toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.keyboard("{Escape}");
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("resolves graveyard card art via printed_ref oracle_id, not name", () => {
