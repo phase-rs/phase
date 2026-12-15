@@ -136,6 +136,12 @@ test("rapidly reopening pod status resets a horizontal drag", async ({ page }) =
     return opacity > 0 && opacity < 1;
   }), { intervals: [20] }).toBe(true);
   await opener.click();
+  // Matt's F1 (round 3): the dialog eventually recentres, but the first live
+  // frame after an interrupted-exit reopen could still paint at the exit's
+  // cut-off (dragged) position before the new tween starts. Check the very
+  // next frame's box, not just the settled one, against the drag offset.
+  const firstFrameX = (await dialog.boundingBox())!.x;
+  expect(Math.abs(firstFrameX - originalX)).toBeLessThan(5);
   const reopenedX = await settledX(page, dialog);
   expect(await dialog.evaluate((panel, oldPanel) => panel === oldPanel, departing)).toBe(true);
 

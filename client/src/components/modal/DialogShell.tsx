@@ -1,7 +1,8 @@
-import { motion, useDragControls, useIsPresent, useReducedMotion } from "framer-motion";
+import { motion, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -142,10 +143,25 @@ export function DialogShell({
   // to see (targets, the mana they're paying with). `dragListener={false}` +
   // `dragControls` mean a drag only begins from the header handle, so clicks on
   // body controls never start a drag. Constrained to the overlay so the card
-  // can't be flung off-screen. Position resets on each open (fresh mount).
+  // can't be flung off-screen. Position resets on each open, whether that's a
+  // fresh mount or a same-key reopen that interrupts the prior exit (see
+  // `dragX`/`dragY` below).
   const dragControls = useDragControls();
   const constraintsRef = useRef<HTMLDivElement>(null);
   const startHeaderDrag = (event: ReactPointerEvent) => dragControls.start(event);
+  // Explicit motion values (not Motion's internal drag x/y) so a reopen that
+  // interrupts the prior exit can snap to centre before the first paint,
+  // rather than animating from wherever the exit tween was cut off. The
+  // `animate`/`exit`/`initial` props below still tween these declaratively;
+  // this layout effect only overrides them the instant presence returns.
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
+  useLayoutEffect(() => {
+    if (isPresent) {
+      dragX.jump(0);
+      dragY.jump(0);
+    }
+  }, [isPresent, dragX, dragY]);
   // The wrapper (card + peek tab) is the focus container; the overlay is the
   // owner, so the backdrop cannot hold focus either.
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -235,15 +251,20 @@ export function DialogShell({
         // tell it from any other dialog (Preferences) on the page.
         data-trapped-dialog={trapFocus ? "" : undefined}
         aria-labelledby={titleId}
-        // x is pinned to 0 here on every entrance (including a same-key
-        // reopen before the prior exit finished) for the same reason y is:
-        // the header drag can leave a nonzero x on the shared motion value,
-        // and only a state this component animates to on every "animate"
-        // phase — not just the first mount's `initial` — resets it.
+        // x/y are pinned to 0 on every entrance (including a same-key reopen
+        // before the prior exit finished) because the header drag can leave
+        // a nonzero offset on the shared motion value. This tweens them
+        // declaratively on every "animate" phase, not just the first mount's
+        // `initial` — but a reopen that interrupts an in-flight exit can
+        // still paint one frame at the exit's current (nonzero) position
+        // before the new tween starts. The `dragX`/`dragY` layout effect
+        // above jumps the explicit motion values straight to 0 the instant
+        // `isPresent` returns, so that first frame is already centred.
         initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10 } : false}
         animate={{ scale: 1, opacity: 1, x: 0, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
         exit={{ scale: 0.95, opacity: 0, x: 0, y: 10 }}
         transition={{ duration: motionDuration, ease: "easeOut" }}
+        style={{ x: dragX, y: dragY }}
         drag
         dragListener={false}
         dragControls={dragControls}
