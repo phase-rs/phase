@@ -2767,7 +2767,7 @@ fn run_damage_batch_phases(
     }
     // CR 616.1: every original damage replacement choice is made.
     let mut held = take_held_riders(state);
-    if held.iter().any(|rider| rider.host_incarnation.is_some()) {
+    if held.iter().any(is_unpreventable_counter_removal) {
         schedule.pause_observers = DamagePauseObservers::All;
     }
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
@@ -3012,7 +3012,7 @@ fn run_damage_batch_phases(
                 return Ok(DamageTail::Caller);
             }
         }
-        let rider_paused = if rider.host_incarnation.is_some() {
+        let rider_paused = if is_unpreventable_counter_removal(&rider) {
             matches!(
                 replacement::drain_held_unpreventable_damage_rider(state, rider, events),
                 replacement::DamageRiderDrain::Paused { .. }
@@ -3659,6 +3659,11 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .unwrap_or_default()
 }
 
+/// CR 615.12: only an after-event rider uses its host pin for counter removal.
+fn is_unpreventable_counter_removal(rider: &HeldBatchRider) -> bool {
+    rider.timing == RiderTiming::AfterEvent && rider.host_incarnation.is_some()
+}
+
 /// CR 614.6: the loaded substitution owns its template and "that many"
 /// even after its host leaves. Never look up a fresh replacement.
 fn damage_rider_template(
@@ -3725,6 +3730,11 @@ fn prepare_pending_damage_rider_choices(
             held.push(rider);
             continue;
         };
+        // CR 800.4a + CR 701.21a: a chooser who left during replacement
+        // ordering no longer controls any permanents to sacrifice.
+        if !crate::game::players::is_alive(state, rider.authority) {
+            continue;
+        }
         let source = rider.drain.source.expect("a sacrifice step has a source");
         let Some(host_incarnation) = rider
             .host_incarnation

@@ -1656,6 +1656,96 @@ fn oracle_text_furnace_and_dictate_commute_without_an_order_prompt() {
     assert_eq!(runner.state().objects[&same_name].damage_marked, 4);
 }
 
+#[test]
+fn homing_lightning_keeps_dralnu_sacrifice_when_owner_concedes_between_replacements() {
+    use engine::types::game_state::ReplacementChoiceKind;
+
+    let db = shared_card_db().expect("printed card fixture");
+    for land_count in [4, 5] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [borrowed, target] = [P1, P2].map(|player| {
+            scenario.add_real_card(player, "Dralnu, Lich Lord", Zone::Battlefield, db)
+        });
+        let furnace = scenario.add_real_card(P2, "Furnace of Rath", Zone::Battlefield, db);
+        let ours: Vec<_> = (0..land_count)
+            .map(|_| scenario.add_basic_land(P0, ManaColor::Red))
+            .collect();
+        let theirs = [(); 5].map(|()| scenario.add_basic_land(P2, ManaColor::Red));
+        let act = scenario.add_real_card(P0, "Act of Treason", Zone::Hand, db);
+        let lightning = scenario.add_real_card(P0, "Homing Lightning", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(7));
+        let mut runner = scenario.build();
+
+        // CR 611.2a: P0 controls P1's Dralnu when Homing Lightning resolves.
+        runner.cast(act).target_object(borrowed).resolve();
+        assert_eq!(runner.state().objects[&borrowed].controller, P0);
+        runner.cast(lightning).target_object(target).resolve();
+
+        // CR 616.1 + CR 101.4: each controller chooses Dralnu before Furnace.
+        let dralnu_index = |waiting: &WaitingFor, chooser, dralnu| {
+            let WaitingFor::ReplacementChoice {
+                player,
+                kind: ReplacementChoiceKind::Order,
+                candidates,
+                ..
+            } = waiting
+            else {
+                panic!("expected {chooser:?}'s replacement order, got {waiting:?}");
+            };
+            assert_eq!(*player, chooser);
+            assert_eq!(candidates.len(), 2);
+            assert!(candidates.iter().any(|c| c.source_id == furnace));
+            candidates
+                .iter()
+                .position(|c| c.source_id == dralnu)
+                .expect("affected Dralnu")
+        };
+        let index = dralnu_index(&runner.state().waiting_for, P0, borrowed);
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        dralnu_index(&runner.state().waiting_for, P2, target);
+
+        // CR 104.3a + CR 800.4a: the borrowed Dralnu leaves during P2's prompt.
+        runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+        assert!(!engine::game::players::is_alive(runner.state(), P1));
+        assert_eq!(runner.state().objects[&borrowed].zone, Zone::Exile);
+        let index = dralnu_index(&runner.state().waiting_for, P2, target);
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+
+        // CR 614.6 + CR 701.21a: P0 still owes four sacrifices, automatic with four lands.
+        if land_count == 5 {
+            let options = sacrifice_options(&runner, P0, 4);
+            assert_eq!(options.len(), ours.len());
+            assert!(ours.iter().all(|id| options.contains(id)));
+            runner
+                .act(GameAction::SelectCards {
+                    cards: ours[..4].to_vec(),
+                })
+                .unwrap();
+        }
+        let options = sacrifice_options(&runner, P2, 4);
+        assert!(theirs.iter().all(|id| options.contains(id)));
+        assert!(ours
+            .iter()
+            .all(|id| runner.state().objects[id].zone == Zone::Battlefield));
+        runner
+            .act(GameAction::SelectCards {
+                cards: theirs[1..].to_vec(),
+            })
+            .expect("P2 can finish both sacrifices after the borrowed Dralnu leaves");
+
+        // CR 101.4 + CR 614.6: both sacrifices happen together in place of damage.
+        assert_sacrificed_together(&runner, &[&ours[..4], &theirs[1..]].concat());
+        let state = runner.state();
+        assert_eq!(state.sacrificed_permanents_this_turn.len(), 8);
+        assert_eq!(state.objects[&target].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&target].damage_marked, 0);
+        // CR 608.2n + CR 117.3b: the spell finishes before P0 receives priority.
+        assert_eq!(state.objects[&lightning].zone, Zone::Graveyard);
+        assert!(state.resolving_stack_entry.is_none());
+    }
+}
+
 /// CR 614.6 + CR 800.4a: P2 still owes four sacrifices after Dralnu leaves.
 /// CR 101.4b + CR 701.21a: P0's borrowed land stays in the public history only.
 #[test]

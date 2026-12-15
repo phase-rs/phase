@@ -34539,8 +34539,9 @@ pub struct HeldBatchRider {
     pub authority: crate::types::player::PlayerId,
     pub timing: RiderTiming,
     pub drain: PostReplacementDrain,
-    /// CR 400.7 + CR 615.12: a selected self-removal belongs to this
-    /// incarnation of the host named by `drain.source`.
+    /// CR 400.7: battlefield incarnation of `drain.source` when held.
+    /// WithEvent retains substitution provenance even after departure (CR 614.6).
+    /// AfterEvent pins a selected counter removal to that permanent (CR 615.12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
 }

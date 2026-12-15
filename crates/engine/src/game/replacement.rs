@@ -1147,10 +1147,17 @@ fn hold_damage_rider(
     }
     // CR 614.6: a substitution's action is the modified event; CR 615.5: any other rider is a
     // prevention's additional effect, which follows the event.
-    let timing = if damage_execute_substitutes_event_type(state, rid) {
-        RiderTiming::WithEvent
+    let (timing, host_incarnation) = if damage_execute_substitutes_event_type(state, rid) {
+        // CR 400.7 + CR 800.4a: the host can leave with its owner while
+        // another recipient is still ordering replacements.
+        let incarnation = drain
+            .source
+            .and_then(|source| state.objects.get(&source))
+            .filter(|host| host.is_phased_in_permanent())
+            .map(|host| host.incarnation);
+        (RiderTiming::WithEvent, incarnation)
     } else {
-        RiderTiming::AfterEvent
+        (RiderTiming::AfterEvent, None)
     };
     // CR 616.1: the affected player, read from the event's recipient as this replacement found
     // it (after any redirect), else the replacing ability's controller.
@@ -1170,7 +1177,7 @@ fn hold_damage_rider(
             authority,
             timing,
             drain,
-            host_incarnation: None,
+            host_incarnation,
         });
     }
     None
