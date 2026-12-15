@@ -8014,8 +8014,9 @@ pub(crate) fn damage_decision(
     if let Some(offer) = offers.iter().find(|offer| whole(offer) && forced(offer)) {
         return Ok(Some(DamageDecision::Selected(offer.operation.clone())));
     }
-    // CR 616.2 + CR 700.1: a forced static amount must wait if a sibling
-    // can still redirect into it, even when another seat orders that redirect.
+    // CR 615.10 + CR 616.2 + CR 700.1: each redirect can expose another
+    // redirect, so a sibling's next destination need not be its final one.
+    // Defer forced static amounts and recheck convergence after each hop.
     let mut waiting = HashSet::new();
     let mut has_static_amount = false;
     for offer in &offers {
@@ -8033,7 +8034,7 @@ pub(crate) fn damage_decision(
         }
         let leg = offer.members[0].leg;
         if offers.iter().any(|other| {
-            other.operation.destination.as_ref() == Some(&leg.target)
+            other.operation.destination.is_some()
                 && other.members.iter().any(|member| {
                     let peer = member.leg;
                     peer.source == leg.source

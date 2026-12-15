@@ -2429,10 +2429,20 @@ fn oracle_text_homing_lightning_settles_dralnu_without_a_choice_after_owner_conc
     }
 }
 
-// CR 614.9 + CR 700.1 + CR 615.10. Two local redirects bring one
-// source's damage to the same Dinosaur before Altisaur prevents all but one.
 #[test]
 fn staticaster_nomads_redirects_converge_before_temple_altisaur() {
+    assert_staticaster_redirects_converge(None);
+}
+
+#[test]
+fn staticaster_nomads_redirects_converge_through_zhalfirin_crusader_before_temple_altisaur() {
+    assert_staticaster_redirects_converge(Some("Zhalfirin Crusader"));
+}
+
+// CR 614.9 + CR 616.2 + CR 700.1 + CR 615.10. Both points from Staticaster
+// reach the same Dinosaur before Altisaur prevents all but one, even if the
+// second point first redirects to another creature.
+fn assert_staticaster_redirects_converge(intermediate: Option<&str>) {
     use engine::types::ability::TargetRef::Object;
 
     let db = shared_card_db().expect("printed card fixture");
@@ -2443,12 +2453,23 @@ fn staticaster_nomads_redirects_converge_before_temple_altisaur() {
         [(); 2].map(|()| scenario.add_real_card(P1, "Nomads en-Kor", Zone::Battlefield, db));
     let dinosaur = scenario.add_real_card(P1, "Colossal Dreadmaw", Zone::Battlefield, db);
     scenario.add_real_card(P1, "Temple Altisaur", Zone::Battlefield, db);
+    let crusader = intermediate.map(|name| {
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 2],
+        );
+        scenario.add_real_card(P1, name, Zone::Battlefield, db)
+    });
     let mut runner = scenario.build();
 
     // CR 117.3b + CR 117.3d. P0 passes to P1 for each activation.
-    for nomads in [first, second] {
+    let redirects = [(first, dinosaur), (second, crusader.unwrap_or(dinosaur))];
+    for (from, to) in redirects
+        .into_iter()
+        .chain(crusader.map(|id| (id, dinosaur)))
+    {
         runner.act(GameAction::PassPriority).unwrap();
-        runner.activate(nomads, 0).target_object(dinosaur).resolve();
+        runner.activate(from, 0).target_object(to).resolve();
     }
     let outcome = runner.activate(source, 0).target_object(first).resolve();
     let state = runner.state();
@@ -2458,9 +2479,9 @@ fn staticaster_nomads_redirects_converge_before_temple_altisaur() {
         prevention_events(outcome.events()),
         [(source, &Object(dinosaur), 1)]
     );
-    for nomads in [first, second] {
-        assert_eq!(state.objects[&nomads].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&nomads].damage_marked, 0);
+    for id in [first, second].into_iter().chain(crusader) {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&id].damage_marked, 0);
     }
     assert!(state.stack.is_empty());
     assert!(state.resolution_stack.is_empty());

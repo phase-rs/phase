@@ -4764,19 +4764,17 @@ fn run_blasphemous_act_redirect_batch(pause: bool, with_tail: bool) {
     ));
     assert_eq!(runner.state().objects[&act].zone, Zone::Graveyard);
     assert_eq!(runner.life(P0), life_before);
-    // strict-failure: CR 615.13 makes the Squire's shield one application to Act's simultaneous
-    // portions, (P0,26) and 27 counters. `DamageAll` resolves its recipients one at a time
-    // (`resolve_all_portions`), not through the two-phase batch, so each redirected portion
-    // publishes its own application: two (P0,13), two triggers and 28 counters.
+    // CR 615.13: Squire's shield prevents both simultaneous 13-damage portions
+    // in one application, so Squire triggers once and Hardened Scales adds one counter.
     assert_eq!(
         prevented_pairs(&log),
-        vec![(TargetRef::Player(P0), 13), (TargetRef::Player(P0), 13)],
-        "each redirected portion publishes its own application"
+        vec![(TargetRef::Player(P0), 26)],
+        "one prevention application covers both redirected portions"
     );
     assert_eq!(
         counters_on(&runner, squire),
-        28,
-        "two 13-counter triggers, each plus one from Scales"
+        27,
+        "one 26-counter trigger plus one from Scales"
     );
     assert_eq!(runner.state().objects[&squire].damage_marked, 0);
     assert_eq!(runner.state().objects[&bear].damage_marked, 0);
@@ -4795,7 +4793,7 @@ fn run_blasphemous_act_redirect_batch(pause: bool, with_tail: bool) {
 }
 
 #[test]
-fn damage_all_redirected_portions_publish_per_portion() {
+fn damage_all_redirected_portions_publish_one_prevention_application() {
     run_blasphemous_act_redirect_batch(false, false);
 }
 
