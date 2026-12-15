@@ -34,7 +34,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false, handSize = 6) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -67,7 +67,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     return {
       ...defaults.players[0], id: seat, life: 40,
       library: Array.from({ length: 10 }, () => add(forest, seat, "Library")),
-      hand: Array.from({ length: 6 }, () => add(forest, seat, "Hand")),
+      hand: Array.from({ length: handSize }, () => add(forest, seat, "Hand")),
     };
   });
   return {
@@ -82,7 +82,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, handSize = 6 } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -105,7 +105,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded, handSize)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -948,7 +948,8 @@ test("the local commander stays at its edge across a resize when the hand gap cl
 
 test("a height-capped command row keeps horizontal clearance when a lift would clip the commander", async ({ page }) => {
   await page.setViewportSize({ width: 1046, height: 768 });
-  await loadBoard(page, 2, "art_crop");
+  // One card leaves the horizontal alternative clear of the organizer.
+  await loadBoard(page, 2, "art_crop", { handSize: 1 });
   const commander = page.locator("[data-command-dock='player'] [data-object-id]").first();
   await expect(commander).toBeVisible();
   await settledGeometry(page);
@@ -957,7 +958,7 @@ test("a height-capped command row keeps horizontal clearance when a lift would c
   const row = page.locator("[data-rail-yield]:has([data-seat-rows-scroller])");
   await row.evaluate(el => {
     const area = el.parentElement!;
-    const reserved = area.clientHeight - parseFloat(getComputedStyle(area).paddingTop) - 32 - el.clientHeight;
+    const reserved = area.clientHeight - parseFloat(getComputedStyle(area).paddingTop) - 32 - el.clientHeight - 16;
     (el as HTMLElement).style.maxHeight = `calc(100% - ${reserved}px)`;
     (el as HTMLElement).style.height = "100%";
   });

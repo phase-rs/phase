@@ -118,14 +118,29 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // In the editor the grips and labels occupy the full row. Use the
       // complete reservation so a moving divider cannot move its own track.
       const fan = hand && clearance > RESTING_ROW_GAP && !area.querySelector("[data-flex-splitter]") ? hand : null;
-      let gap = RESTING_ROW_GAP;
+      const handGap = (fan: HTMLElement) => {
+        let gap = RESTING_ROW_GAP;
+        const ribbon = fan.getBoundingClientRect();
+        const organizer = fan.querySelector("[data-hand-organizer]")?.getBoundingClientRect();
+        // Only the resting fan matters. Do not follow a card on hover.
+        const top = ribbon.top + HAND_FAN_RESTING_Y;
+        for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
+          const box = visibleRect(card);
+          if (!box.width || !box.height || box.left >= ribbon.right || box.right <= ribbon.left) continue;
+          const edge = organizer?.width && box.left < organizer.right && box.right > organizer.left
+            ? Math.min(top, organizer.top - 10) : top;
+          gap = Math.max(gap, Math.min(RESTING_ROW_GAP + box.bottom - edge + 4, clearance));
+        }
+        return gap;
+      };
+      let lifted = false;
       const restoreScroll = new Map<HTMLElement, [number, number]>();
       if (fan) {
         resized.observe(fan);
         for (const view of area.querySelectorAll<HTMLElement>("[data-seat-rows-scroller]")) {
           if (view.scrollLeft || view.scrollTop) restoreScroll.set(view, [view.scrollLeft, view.scrollTop]);
         }
-        area.style.setProperty("--local-hand-gap", `${gap}px`);
+        area.style.setProperty("--local-hand-gap", `${RESTING_ROW_GAP}px`);
       } else area.style.removeProperty("--local-hand-gap");
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
@@ -182,15 +197,18 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const cell = row.querySelector<HTMLElement>("[data-command-cell]");
         cell?.style.removeProperty("right");
         const command = cell?.querySelector<HTMLElement>("[data-command-dock='player']");
-        const viewport = scroller && scrollportRect(scroller);
-        const boxes = Array.from(cards, (element) => {
-          const card = painted(element);
-          if (!viewport) return card;
-          return {
-            left: Math.max(card.left, viewport.left), right: Math.min(card.right, viewport.right),
-            top: Math.max(card.top, viewport.top), bottom: Math.min(card.bottom, viewport.bottom),
-          };
-        });
+        const measureCards = () => {
+          const viewport = scroller && scrollportRect(scroller);
+          return Array.from(cards, (element) => {
+            const card = painted(element);
+            if (!viewport) return card;
+            return {
+              left: Math.max(card.left, viewport.left), right: Math.min(card.right, viewport.right),
+              top: Math.max(card.top, viewport.top), bottom: Math.min(card.bottom, viewport.bottom),
+            };
+          });
+        };
+        const boxes = measureCards();
         const visible = (card: Footprint) => card.left < card.right && card.top < card.bottom;
         const crosses = (card: Footprint, part: Footprint) => visible(card) &&
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top;
@@ -205,22 +223,22 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           for (const card of boxes) for (const part of footprints) {
             if (crosses(card, part)) lift = Math.max(lift, card.bottom - part.top + 4);
           }
-          const needed = RESTING_ROW_GAP + Math.ceil(lift / zoom);
-          if (needed <= clearance && scroller.scrollHeight <= scroller.clientHeight + 1) {
-            // A capped row may shrink instead of moving. Check its actual
-            // paint at the proposed gap, then restore the baseline for the
-            // hand measurement. Clipping a card is not clearance.
+          const needed = Math.max(handGap(fan), RESTING_ROW_GAP + Math.ceil(lift / zoom));
+          if (needed <= clearance) {
+            // A capped row can shrink instead of moving. Measure the final
+            // layout, including the organizer gap. A clipped card must not
+            // disappear from the collision test just because the row shrank.
             area.style.setProperty("--local-hand-gap", `${needed}px`);
-            const clear = scroller.scrollHeight <= scroller.clientHeight + 1 &&
-              Array.from(cards).every(card => !underRail(painted(card)));
-            area.style.setProperty("--local-hand-gap", `${RESTING_ROW_GAP}px`);
+            const clear = measureCards().every((card, i) => !underRail(card) &&
+              card.bottom - card.top >= boxes[i].bottom - boxes[i].top - 0.5);
             if (clear) {
-              gap = needed;
+              lifted = true;
               delete row.dataset.railPadded;
               delete row.dataset.railLeft;
               delete row.dataset.railCrowded;
               continue;
             }
+            area.style.setProperty("--local-hand-gap", `${RESTING_ROW_GAP}px`);
           }
         }
         // Then make room for every part level with the row, wherever its cards move to: on whichever
@@ -267,20 +285,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           row.dataset.railCrowded = "";
         }
       }
-      if (fan) {
-        const ribbon = fan.getBoundingClientRect();
-        const organizer = fan.querySelector("[data-hand-organizer]")?.getBoundingClientRect();
-        // Only the resting fan matters. Do not follow a card on hover.
-        const top = ribbon.top + HAND_FAN_RESTING_Y;
-        for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
-          const box = visibleRect(card);
-          if (!box.width || !box.height || box.left >= ribbon.right || box.right <= ribbon.left) continue;
-          const edge = organizer?.width && box.left < organizer.right && box.right > organizer.left
-            ? Math.min(top, organizer.top - 10) : top;
-          gap = Math.max(gap, Math.min(RESTING_ROW_GAP + box.bottom - edge + 4, clearance));
-        }
-        area.style.setProperty("--local-hand-gap", `${gap}px`);
-      }
+      if (fan && !lifted) area.style.setProperty("--local-hand-gap", `${handGap(fan)}px`);
       for (const [scroller, [left, top]] of restoreScroll) {
         if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
         if (scroller.scrollTop !== top) scroller.scrollTop = top;
