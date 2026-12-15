@@ -6329,34 +6329,13 @@ fn pin_referent_quantity_scope(
     expr: &mut QuantityExpr,
     referent: crate::types::identifiers::ObjectIncarnationRef,
 ) {
-    match expr {
-        QuantityExpr::Ref { qty } => match qty {
-            QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope, .. }
-                if matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative) =>
-            {
+    expr.each_ref_mut(&mut |qty| {
+        if let QuantityRef::Power { scope, .. } | QuantityRef::Toughness { scope, .. } = qty {
+            if matches!(scope, ObjectScope::Anaphoric | ObjectScope::Demonstrative) {
                 *scope = ObjectScope::SpecificObject { object: referent };
             }
-            _ => {}
-        },
-        QuantityExpr::DivideRounded { inner, .. }
-        | QuantityExpr::Multiply { inner, .. }
-        | QuantityExpr::ClampMin { inner, .. }
-        | QuantityExpr::Offset { inner, .. }
-        | QuantityExpr::UpTo { max: inner }
-        | QuantityExpr::Power {
-            exponent: inner, ..
-        } => pin_referent_quantity_scope(inner, referent),
-        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
-            for inner in exprs {
-                pin_referent_quantity_scope(inner, referent);
-            }
         }
-        QuantityExpr::Difference { left, right } => {
-            pin_referent_quantity_scope(left, referent);
-            pin_referent_quantity_scope(right, referent);
-        }
-        QuantityExpr::Fixed { .. } => {}
-    }
+    });
 }
 
 fn try_materialize_reflexive_trigger_step(
@@ -26018,6 +25997,28 @@ pub(crate) fn is_discard_effect_kind(kind: EffectKind) -> bool {
 
 /// CR 701.9a + CR 701.9c: membership comes from the discard report, while
 /// characteristics are defined only for a public or revealed departure.
+/// CR 608.2c + CR 701.9c: A completed discard instruction that leaves exactly
+/// one settled discard with known characteristics introduces that card as the
+/// anaphoric referent later clauses read ("that card's mana value", "its
+/// power"). Reading the visibility-aware receipt keeps a revealed library
+/// redirect (Library of Leng under Courser of Kruphix) bound to the same
+/// record that qualified the discard gate, while an unrevealed hidden discard
+/// supplies no characteristics.
+fn settled_discard_referent_snapshot(state: &GameState) -> Option<CostPaidObjectSnapshot> {
+    let receipt = state
+        .settled_discards_this_way
+        .as_deref()
+        .filter(|receipt| {
+            receipt.ledger_binding == crate::types::game_state::DiscardLedgerBinding::Current
+        })?;
+    let [sole] = receipt.discards.as_slice() else {
+        return None;
+    };
+    sole.public_departure
+        .as_deref()
+        .map(CostPaidObjectSnapshot::from_departure_record)
+}
+
 pub(crate) fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
     use crate::types::game_state::SettledDiscard;
 
@@ -28912,12 +28913,20 @@ pub(crate) fn drain_pending_discard_batch(
     // settles.
     crate::game::triggers::collect_completed_paused_instruction_discards(state, events, &batch);
 
+    let mut settled_discard_choice = false;
     if matches!(
         &batch.completion,
         PendingDiscardBatchCompletion::DiscardChoice { .. }
     ) {
         let mut window = batch.preceding_events.clone();
         window.extend_from_slice(events);
+        if batch.fan_out.is_none()
+            && is_discard_effect_kind(batch.effect_kind)
+            && batch.cause == DiscardCause::Effect
+        {
+            settle_discard_result(state, batch.source_id, &window);
+            settled_discard_choice = true;
+        }
         finalize_discard_choice_completion(
             state,
             &batch.completion,
@@ -29030,7 +29039,9 @@ pub(crate) fn drain_pending_discard_batch(
     let mut window = std::mem::take(&mut batch.preceding_events);
     window.extend_from_slice(events);
     if is_discard_effect_kind(batch.effect_kind) && batch.cause == DiscardCause::Effect {
-        settle_discard_result(state, batch.source_id, &window);
+        if !settled_discard_choice {
+            settle_discard_result(state, batch.source_id, &window);
+        }
     } else {
         state.supersede_discard_zone_change_ledger();
     }
@@ -29105,7 +29116,9 @@ pub(crate) fn finalize_discard_choice_completion(
     if let Some(frame_id) = discard_frame {
         discard::hand_off_recruit_discard_result(state, frame_id);
     }
-    if let Some(snapshot) = parent_referent_context_from_events(state, events, true) {
+    if let Some(snapshot) = parent_referent_context_from_events(state, events, true)
+        .or_else(|| settled_discard_referent_snapshot(state))
+    {
         if let Some(frame) = discard_choice_continuation(state, source_id) {
             frame
                 .pending
@@ -34759,7 +34772,12 @@ fn resolve_chain_body(
     // instruction is a PayCost effect.
     let allow_taps = !matches!(ability.effect, Effect::PayCost { .. });
     let event_context_object =
-        parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref());
+        parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
+            .or_else(|| {
+                settled_discard_here
+                    .then(|| settled_discard_referent_snapshot(state))
+                    .flatten()
+            });
     // CR 608.2c + CR 614.9: the direct child reads this instruction's actual
     // delivery. Other referents and independent replacement actions stay separate.
     let damage_result = damage_records
@@ -88071,6 +88089,13 @@ mod discard_ledger_binding_tests {
         )
     }
 
+    /// Synthetic unit fixture for the internal ledger-binding invariant, not a
+    /// printed-card reach witness. Narset of the Ancient Way and Seasoned
+    /// Cryomancer are the closest printed discard-this-way gates; Mog, Moogle
+    /// Warrior (and Borderland Explorer) are the closest printed resolution-
+    /// scoped discard readers. A legal permanent (Grizzly Bears) is exiled
+    /// after the discard to supersede the zone-change ledger, since CR 304.4
+    /// does not allow an instant to enter the battlefield.
     #[test]
     fn superseded_discard_receipt_blocks_stale_zone_change_gate_while_preserving_resolution_readers(
     ) {
@@ -88079,7 +88104,7 @@ mod discard_ledger_binding_tests {
         let source = ObjectId(100);
         let discarded_nonland = add_hand_card(&mut state, p0, "Murder", CoreType::Instant);
         let land_to_exile = add_hand_card(&mut state, p0, "Forest", CoreType::Land);
-        let nonland_to_exile = add_hand_card(&mut state, p0, "Shock", CoreType::Instant);
+        let nonland_to_exile = add_hand_card(&mut state, p0, "Grizzly Bears", CoreType::Creature);
 
         // Step 1: discard a nonland card publicly.
         let discard = ResolvedAbility::new(
@@ -88182,6 +88207,13 @@ mod discard_ledger_binding_tests {
         assert_eq!(state.settled_discards_this_way, None);
     }
 
+    /// Synthetic unit fixture for the internal ledger-binding invariant, not a
+    /// printed-card reach witness. Fiery Encore is the closest printed card
+    /// with this discard-then-draw reflexive shape, and its parser is
+    /// deliberately fenced out at `zone_change_reflexive_event_source`. This
+    /// fixture only checks that an intervening Draw keeps the settled discard
+    /// receipt's binding Current, so a following discard-this-way head still
+    /// reads the discarded Murder rather than the drawn Plains.
     #[test]
     fn intervening_draw_before_this_way_head_preserves_current_discard_ledger_binding() {
         let mut state = GameState::new_two_player(1);

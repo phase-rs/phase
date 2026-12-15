@@ -1000,6 +1000,11 @@ const MURDER_ORACLE: &str = "Destroy target creature.";
 const LIBRARY_OF_LENG_ORACLE: &str = "You have no maximum hand size.\n\
 If an effect causes you to discard a card, discard it, but you may put it on top of your library instead of into your graveyard.";
 
+/// Courser of Kruphix, verbatim from Scryfall.
+const COURSER_OF_KRUPHIX_ORACLE: &str = "Play with the top card of your library revealed.\n\
+You may play lands from the top of your library.\n\
+Landfall — Whenever a land you control enters, you gain 1 life.";
+
 /// Chandra, Torch of Defiance, verbatim from Scryfall.
 const CHANDRA_TORCH_OF_DEFIANCE_ORACLE: &str = "+1: Exile the top card of your library. You may cast that card. If you don't, Chandra deals 2 damage to each opponent.\n\
 +1: Add {R}{R}.\n\
@@ -1026,6 +1031,13 @@ struct NarsetDrive {
 }
 
 fn build_narset_fixture(with_library_of_leng: bool) -> NarsetFixture {
+    build_narset_fixture_with_courser(with_library_of_leng, false)
+}
+
+fn build_narset_fixture_with_courser(
+    with_library_of_leng: bool,
+    with_courser: bool,
+) -> NarsetFixture {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -1044,6 +1056,15 @@ fn build_narset_fixture(with_library_of_leng: bool) -> NarsetFixture {
 
     if with_library_of_leng {
         scenario.add_artifact_from_oracle(P0, "Library of Leng", LIBRARY_OF_LENG_ORACLE);
+    }
+    if with_courser {
+        scenario.add_creature_from_oracle(
+            P0,
+            "Courser of Kruphix",
+            2,
+            4,
+            COURSER_OF_KRUPHIX_ORACLE,
+        );
     }
 
     // P0 holds Murder (MV 3) + Forest, with Plains on top of library so after
@@ -1322,6 +1343,50 @@ fn narset_minus_two_hidden_library_of_leng_murder_creates_no_reflexive_trigger()
     assert!(out.damage_events.is_empty());
     assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 0);
     assert_eq!(fx.runner.state().objects[&chandra].loyalty, Some(4));
+}
+
+/// CR 701.9c + CR 401.5 + CR 603.12: Library of Leng puts Murder on top of P0's
+/// library while Courser of Kruphix keeps that top card revealed, so Murder's
+/// characteristics are defined. The gate recognizes the nonland discard and the
+/// reflexive damage amount reads Murder's mana value (3) from the same settled
+/// discard record, dealing 3 damage from Narset to Rumbling Baloth.
+#[test]
+fn narset_minus_two_revealed_library_of_leng_murder_deals_mv_damage() {
+    let mut fx = build_narset_fixture_with_courser(true, true);
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(true),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(out.discard_choices, 1, "reach guard: DiscardChoice opened");
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to the library"
+    );
+    assert_eq!(
+        fx.runner.state().players[0].library.front().copied(),
+        Some(murder),
+        "reach guard: Murder is the revealed top card"
+    );
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(
+        out.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+        }),
+        "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
+        out.damage_events
+    );
+    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
 }
 
 /// Paired positive control for Library of Leng on Narset −2: declining Library

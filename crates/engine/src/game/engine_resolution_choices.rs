@@ -7989,6 +7989,15 @@ pub(super) fn handle_resolution_choice(
             }
             let events_after_move = events.len();
 
+            let is_may_cost_discard = state
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|pending| pending.may_cost_paid);
+            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
+                effects::settle_discard_result(state, source_id, &events[events_before_effect..]);
+            } else {
+                state.supersede_discard_zone_change_ledger();
+            }
             let completion =
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
@@ -8000,15 +8009,6 @@ pub(super) fn handle_resolution_choice(
                 discard_frame,
                 &events[events_before_effect..],
             );
-            let is_may_cost_discard = state
-                .pending_replacement
-                .as_ref()
-                .is_some_and(|pending| pending.may_cost_paid);
-            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
-                effects::settle_discard_result(state, source_id, &events[events_before_effect..]);
-            } else {
-                state.supersede_discard_zone_change_ledger();
-            }
             events.push(GameEvent::EffectResolved {
                 kind: effect_kind,
                 source_id,
