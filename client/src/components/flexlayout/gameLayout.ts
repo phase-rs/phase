@@ -34,6 +34,9 @@ export interface GameLayoutInputs extends Size {
    *  reservation - not a share of the already-log-narrowed game column.
    *  Absent ⇒ `height`, so fixtures that predate this are unaffected. */
   viewportHeight?: number;
+  viewportWidth?: number;
+  /** Unconstrained card height inherited by the desktop hand anchor. */
+  referenceCardHeight?: number;
 }
 
 export interface LayoutPlan {
@@ -53,6 +56,10 @@ export interface LayoutPlan {
   fanReach: number;
   fanWidth: number;
   fanInset: number;
+  fanLeft: number;
+  fanRight: number;
+  profileWidth?: number;
+  barLeft: number;
   fanTightening: number;
   pileWidth: number;
   pileScale: number;
@@ -139,7 +146,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     : Math.min(viewportHeight * 0.18, 150 * scale));
   // Match the slim bar's resting reveal. Only the origin moves; the
   // measured card cannot increase the height used to size itself.
-  const fanLift = bar ? bar + hand.cardHeight / 4 : 0;
+  const fanLift = bar ? bar + (input.referenceCardHeight || hand.cardHeight) / 4 : 0;
   // A floating rail gives up its dock. If it still covers the right end
   // of the fan, keep the cards to its left without narrowing the bar.
   const offset = input.railOffset;
@@ -147,6 +154,20 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const fanInset = !railDocked && bar && offset && offset.dy > -fanAnchor - bar && offset.dx > -width / 2
     ? Math.max(0, Math.min(railWidth - offset.dx, freeWidth - MIN_FAN_WIDTH)) : 0;
   const fanWidth = Math.max(MIN_FAN_WIDTH, freeWidth - fanInset);
+  // Preserve the desktop's three-pile composition even while some piles
+  // are empty. Its preferred size is independent of the measured safe slot.
+  const vw = input.viewportWidth ?? width;
+  const pileFace = Math.max(Math.min(70, Math.max(45, vw * 0.045)), Math.min(viewportHeight * 0.0648, vw * 0.0365));
+  const preferredLeft = (3 * pileFace + 40) * input.pileScale;
+  const preferredRight = railInline / cornerZoom + 16;
+  const profileWidth = bar ? Math.max(192, width - preferredLeft - preferredRight - FAN_GUTTER) : undefined;
+  // Move the intact fan left with a nearby detached rail before tightening
+  // spacing. The painted rail starts one gap inside its track.
+  const end = Math.max(preferredRight, dockedRailWidth + fanInset - gap + 4);
+  const fanRight = bar ? Math.min(end - dockedRailWidth, freeWidth - MIN_FAN_WIDTH) : fanInset;
+  const fanLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft - (end - preferredRight),
+    handWidth - fanRight - MIN_FAN_WIDTH - FAN_GUTTER)) : pileWidth;
+  const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft, handWidth - centreMinimum)) : pileWidth;
   const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
@@ -230,7 +251,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanLift, fanReach, fanWidth, fanInset, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift, fanReach, fanWidth, fanInset, fanLeft, fanRight, profileWidth, barLeft, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,

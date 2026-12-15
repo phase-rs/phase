@@ -1670,6 +1670,7 @@ function GamePageContent({
       ? isMobile ? "4.25rem" : "4.75rem"
       : "0.25rem",
     "--hand-fan-width-budget": `${plan.fanWidth}px`,
+    "--hand-profile-width": plan.profileWidth === undefined ? undefined : `${plan.profileWidth}px`,
     "--hand-fan-tightening": `${plan.fanTightening}px`,
     "--hand-piles-reserve": `${plan.pileWidth}px`,
     // PlayerArea's HUD margin clamp reads this against 50vw on a narrow board;
@@ -1981,6 +1982,7 @@ function GamePageContent({
           style={{ gridArea: "4 / 1 / 5 / -1", width: plan.hand.width }}
           data-flex-zone="player-row"
         >
+          <span aria-hidden data-hand-reference="" className="invisible pointer-events-none absolute bottom-0 h-[var(--hand-card-h)]" />
           <div
             className={`absolute inset-x-0 ${isMobile && !cardCarried ? "overflow-clip" : ""}`}
             style={{ bottom: plan.fanLift, height: plan.fanAnchor }}
@@ -1988,7 +1990,7 @@ function GamePageContent({
             <div
               className="flex items-end justify-center"
               data-flex-zone="playerHandRow"
-              style={{ paddingLeft: "var(--hand-piles-reserve)", paddingRight: plan.fanInset }}
+              style={{ paddingLeft: plan.fanLeft, marginRight: Math.min(0, plan.fanRight), paddingRight: Math.max(0, plan.fanRight) }}
             >
               <PlayerHand interactionDisabled={boardChoiceLayerActive} slimBar={slimBar} onDemand={layout.setHand} />
             </div>
@@ -2047,7 +2049,7 @@ function GamePageContent({
                 bottom: "var(--player-bar-bottom, 0px)",
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
-                paddingLeft: "var(--hand-piles-reserve, 0px)",
+                paddingLeft: plan.barLeft,
                 paddingRight: 8,
                 zIndex: GAME_Z.slimBar,
               }}

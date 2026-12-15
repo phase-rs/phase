@@ -45,11 +45,13 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const rail = frame.querySelector<HTMLElement>('[data-flex-zone="actionRail"]');
     const piles = frame.querySelector<HTMLElement>('[data-flex-zone="playerPiles"]');
     const bar = frame.querySelector<HTMLElement>("[data-player-bar-slot]");
+    const reference = frame.querySelector<HTMLElement>("[data-hand-reference]");
     const measure = () => {
       const next = {
         width: frame.clientWidth || window.innerWidth, height: frame.clientHeight || window.innerHeight,
         portrait: window.innerWidth <= window.innerHeight, scale: screenScale(),
         railHeight: rail?.offsetHeight ?? 0, barHeight: bar?.offsetHeight ?? 0,
+        referenceCardHeight: reference?.offsetHeight ?? 0,
         pileWidth: piles?.offsetWidth ?? 0, pileHeight: piles?.offsetHeight ?? 0,
         // The frame's own width/height already exclude the log column and any
         // top overlay (they are siblings in the grid, not an inset). The fan's
@@ -61,7 +63,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     };
     const stop = observeViewportSize(measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    for (const el of [frame, rail, piles, bar]) if (el) observer?.observe(el);
+    for (const el of [frame, rail, piles, bar, reference]) if (el) observer?.observe(el);
     return () => { stop(); observer?.disconnect(); };
   }, [mobile, compact]);
 
