@@ -1223,8 +1223,9 @@ function CardPreviewInner({
   // A desktop hover that can't fit a zoom still leaves the fan painted and
   // hit-testable, including while the cursor sits still over its source.
   // Alt's parsed-abilities panel is not held to the card's size, so it still opens.
-  // A centred touch hold is the other exception: it stays the non-blocking zoom at
-  // every breakpoint, so the finger keeps owning the gesture.
+  // A centred touch hold is the other exception: touch holds use the non-blocking
+  // zoom unless the mobile art fallback needs the modal, so the finger keeps
+  // owning the gesture.
   if (showsDetailOverlay) {
     return (
       <MobilePreviewOverlay
