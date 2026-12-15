@@ -2067,6 +2067,23 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
       return b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top;
     }).length;
   })).toBe(0);
+
+  // The same stack must release the column when its only obstacle is
+  // scrolled away, even though the permanent remains mounted.
+  const rows = page.getByTestId("player-area-0").locator("[data-seat-rows-scroller]");
+  await rows.evaluate(el => {
+    const content = el.firstElementChild as HTMLElement;
+    (el as HTMLElement).style.maxHeight = "140px";
+    (el as HTMLElement).style.position = "relative";
+    (el as HTMLElement).style.bottom = "100px";
+    content.style.paddingBottom = "240px";
+    el.scrollTop = 1;
+  });
+  await expect.poll(async () => (await board.boundingBox())!.width).toBeLessThan(1920);
+  await rows.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(rows.locator('[data-permanent-card="140"]')).toBeAttached();
+  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
+  await expect(panel).toBeVisible();
 });
 
 test("a scaled scrolling rail opens phase stops in the viewport", async ({ page }) => {
