@@ -30158,7 +30158,7 @@ pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), Pre
 pub struct PreventedDamage {
     pub amount: i32,
     pub damage_source: Option<ObjectId>,
-    /// CR 615.5 + CR 615.7: the first contested debit binds the resolved
+    /// CR 615.5 + CR 615.7: the first debit in a redirect consult binds the resolved
     /// follow-up for the whole application, including any forced remainder.
     pub runtime_execute: Option<ReplacementContinuationId>,
 }
@@ -30186,7 +30186,7 @@ impl PreventedDamage {
 ///
 /// CR 615.13 still fixes the TRIGGER COUNT at one per prevention application:
 /// `fire_batch_prevention_riders` groups these by `key` and fires each shield's
-/// CR 615.5 rider exactly once, against the group's total.
+/// CR 615.5 rider exactly once, excluding any legacy inline-paid prefix.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreventedDamageEntry {
     pub key: AppliedReplacementKey,

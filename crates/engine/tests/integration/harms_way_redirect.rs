@@ -5719,6 +5719,94 @@ mod finite_allocation {
         }
     }
 
+    // CR 510.2 + CR 614.9 + CR 615.7. Cadet spends the first point alone.
+    // Only after both redirects do two sources compete for the remaining two.
+    #[test]
+    fn combat_test_of_faith_counts_the_first_point_once_after_late_redirects() {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::End);
+        for seat in [P0, P1] {
+            s.with_library_top(seat, &["Plains"; 4]);
+        }
+        let cadet = card(&mut s, P1, "Eager Cadet", Zone::Battlefield);
+        let bears = [(); 2].map(|_| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let guard = card(&mut s, P0, "Palace Guard", Zone::Battlefield);
+        let faith = card(&mut s, P0, "Test of Faith", Zone::Hand);
+        let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
+        let ways = [(); 2].map(|_| card(&mut s, P0, "Harm's Way", Zone::Hand));
+        for _ in 0..5 {
+            s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        }
+        let bodies = [cadet, bears[0], bears[1], guard];
+        let mut r = block_one(s, [cadet, bears[0], bears[1]], cadet, guard);
+        passage(&mut r, P0, faith, guard);
+        faith_shield(&r, guard, 3);
+        pass_to_redirect_seat(&mut r, P0);
+        r.cast(hands).target_player(P0).commit();
+        resolve_top(&mut r);
+        for (way, bear) in ways.into_iter().zip(bears) {
+            combat_shield(&mut r, way, Object(guard), bear);
+        }
+
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        bind(&mut r);
+        combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        prevention_options(r.state(), Player(P0), bears, [2, 2]);
+        let batch = r.state().pending_combat_lifelink.as_ref().unwrap();
+        assert!(matches!(batch.prevention_tally.as_slice(), [entry]
+            if entry.recipient == Object(guard) && entry.amount == 1));
+
+        // CR 616.1f. Choose the other Way before preventing a redirected hit.
+        for (bear, remaining) in [(bears[0], &[2][..]), (bears[1], &[][..])] {
+            let index = operation_for(r.state(), P0, |op| {
+                op.destination == Some(Object(guard))
+                    && matches!(op.rows.as_slice(), [row]
+                        if row.source == Some(bear) && row.recipient == Player(P0)
+                            && row.incoming == 2)
+            });
+            choose_and_pause(&mut r, &mut events, &bodies, remaining, index);
+            hands_remaining(r.state(), 4);
+        }
+
+        let prevent = |state: &GameState, bear| {
+            operation_for(state, P0, |op| {
+                op.destination.is_none()
+                    && matches!(op.rows.as_slice(), [row]
+                        if row.source == Some(bear) && row.origin == Player(P0)
+                            && row.recipient == Object(guard) && (row.incoming, row.max) == (2, 1))
+            })
+        };
+        let first = prevent(r.state(), bears[0]);
+        choose_and_pause(&mut r, &mut events, &bodies, &[], first);
+        let index = prevent(r.state(), bears[1]);
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index },
+        ));
+
+        // CR 615.5 + CR 122.1a. The aggregate includes Cadet exactly once.
+        combat_hits(
+            &events,
+            &[
+                (guard, Object(cadet), 1),
+                (bears[0], Object(guard), 1),
+                (bears[1], Object(guard), 1),
+            ],
+            Some((Object(guard), 3)),
+        );
+        assert_eq!(counters(&r, guard), 3);
+        let survivor = &r.state().objects[&guard];
+        assert_eq!((survivor.power, survivor.toughness), (Some(4), Some(7)));
+        assert_eq!(r.state().objects[&cadet].zone, Zone::Graveyard);
+        assert!(budgets(r.state()).is_empty());
+        hands_remaining(r.state(), 4);
+        combat_done(&r, bears[0], guard, [20, 20], Some(2), 0);
+    }
+
     // CR 101.4d + CR 616.2. The new recipient gives active P1 an order
     // before P0 may allocate the remaining, independently bound shield.
     #[test]

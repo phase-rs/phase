@@ -50,7 +50,9 @@ use crate::types::game_state::{
     DamageBatchLedger, DamageIntercept, DamageOption, DamageRow, DistributionScope,
 };
 use crate::types::game_state_kinds::DistributionUnit;
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
+use crate::types::identifiers::{
+    ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt, ReplacementContinuationId,
+};
 use crate::types::keywords::{
     MatchedProtectionQuality, ProtectionColorlessness, ProtectionPlayerScope,
 };
@@ -3406,8 +3408,22 @@ pub(crate) fn accumulate_batch_prevention(
     true
 }
 
-/// CR 615.5 + CR 615.7: once a contested shield has deferred its rider,
-/// the same obligation owns any forced tail on this recipient.
+/// CR 510.2 + CR 615.5 + CR 615.7: a later redirect can bring a second
+/// dealer to this recipient. Even a forced opening hit belongs to the
+/// consult's drain. Use the same eligibility before stashing and debiting.
+fn consulted_prevention_rider(
+    state: &GameState,
+    event: &ProposedEvent,
+    rid: ReplacementId,
+) -> Option<ReplacementContinuationId> {
+    if !collecting_damage(state) {
+        return None;
+    }
+    let handle = stored_replacement_definition(state, rid)?.runtime_execute?;
+    combat_prevention_capacity(state, event, rid).map(|_| handle)
+}
+
+/// CR 615.5 + CR 615.7: the aggregate drain owns the amount stamp.
 fn prevention_rider_is_held(
     state: &GameState,
     key: AppliedReplacementKey,
@@ -3432,8 +3448,8 @@ fn prevention_rider_is_held(
 /// shield and contribute to the same simultaneous prevention application.
 fn debit_next_prevention(
     state: &mut GameState,
-    rid: ReplacementId,
     key: AppliedReplacementKey,
+    rider: Option<ReplacementContinuationId>,
     source: ObjectId,
     target: &TargetRef,
     capacity: u32,
@@ -3444,10 +3460,21 @@ fn debit_next_prevention(
         .expect("prevention bounded by the live shield");
     consume_prevention_shield(
         state,
-        rid,
+        key.as_replacement_id(),
         (remaining > 0).then_some(PreventionAmount::Next(remaining)),
     );
-    accumulate_batch_prevention(state, key, source, target, prevented)
+    if !accumulate_batch_prevention(state, key, source, target, prevented) {
+        return false;
+    }
+    if let Some(handle) = rider {
+        let entry = state
+            .combat_prevention_tally
+            .as_mut()
+            .and_then(|tally| tally.get_mut(&(key, target.clone())))
+            .expect("a positive batch debit contributes to its tally");
+        entry.runtime_execute.get_or_insert(handle);
+    }
+    true
 }
 
 /// CR 614.9: Read back the captured concrete recipient (an object or a player)
@@ -4124,6 +4151,7 @@ fn damage_done_applier(
     // its per-event stash + inline drain; Phase D emits the aggregate event
     // but does not re-fire the rider (see `fire_batch_prevention_riders`).
     if let Some(ShieldKind::Prevention { amount }) = shield_kind {
+        let rider = consulted_prevention_rider(state, &event, rid);
         if let ProposedEvent::Damage {
             source_id,
             target,
@@ -4292,8 +4320,8 @@ fn damage_done_applier(
                     prevented_amount = dmg.min(n);
                     accumulated_in_batch = debit_next_prevention(
                         state,
-                        rid,
                         applied_key,
+                        rider,
                         source_id,
                         &target,
                         n,
@@ -15544,8 +15572,8 @@ fn apply_single_replacement(
                 // marker; Inkshield/New Way Forward carry neither and keep batching.
                 // CR 615.8 + CR 615.5: One-shot runtime riders (Awe Strike) also
                 // use the total across the chosen source's simultaneous portions.
-                // CR 615.5: a previously divided Next shield also belongs
-                // to the aggregate drain, even when only one dealer remains.
+                // CR 615.5: a consulted Next shield belongs to the drain
+                // from the first positive debit, even with one dealer.
                 let batched_combat_shield = state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
                     && !state
@@ -15556,10 +15584,7 @@ fn apply_single_replacement(
                         ShieldKind::Prevention {
                             amount: PreventionAmount::All
                         } | ShieldKind::PreventionOneShot
-                    ) || matches!(&proposed, ProposedEvent::Damage { target, is_combat: true, .. }
-                    if prevention_rider_is_held(
-                        state, AppliedReplacementKey::for_event(&proposed, rid), target, repl_def
-                    )));
+                    ) || consulted_prevention_rider(state, &proposed, rid).is_some());
                 let post_effect = match (branch, &repl_def.mode) {
                     // CR 614.6 + CR 611.2b: SearchFound binds its exact
                     // ChangeZone-plus-permission tree into the modified event.
@@ -21768,16 +21793,8 @@ impl CombatOrders {
             .as_ref()
             .and_then(|def| def.runtime_execute);
         let accumulated =
-            debit_next_prevention(state, chosen.rid, key, leg.source, &leg.target, capacity, 1);
+            debit_next_prevention(state, key, rider, leg.source, &leg.target, capacity, 1);
         debug_assert!(accumulated);
-        if let Some(handle) = rider {
-            let entry = state
-                .combat_prevention_tally
-                .as_mut()
-                .and_then(|tally| tally.get_mut(&(key, leg.target.clone())))
-                .expect("a combat point always contributes to its tally");
-            entry.runtime_execute.get_or_insert(handle);
-        }
         if remaining == 0 {
             *progress = PendingCombatLegProgress::Settled(None);
         } else {

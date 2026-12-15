@@ -3399,7 +3399,8 @@ fn run_combat_damage_replacements(
             // opened with is parked too, so every later portion meets that one
             // reading (CR 608.2f). The tally is sorted so a parked state
             // serializes identically however the map iterated.
-            record.prevention_tally = sorted_prevention_entries(pass.tally);
+            record.prevention_tally =
+                combat_prevention_entries(pass.tally, record.prevention_tally);
             record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
                 redirect: pass.redirect,
@@ -3436,7 +3437,8 @@ fn resume_combat_damage_replacements(
         redirect: parked.redirect,
         entries: parked.entries,
         resolved: parked.resolved,
-        tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
+        // Keep the opening entries so an inline-paid prefix survives another pause.
+        tally: tally_map_from_record_entries(&record.prevention_tally),
         unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
@@ -3525,7 +3527,8 @@ fn apply_combat_damage_survivors(
     // their inner integers, exactly as `blocker_ids` is sorted above. Sorted
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
-    let prevention_tally = sorted_prevention_entries(pass.tally);
+    let prevention_tally =
+        combat_prevention_entries(pass.tally, std::mem::take(&mut record.prevention_tally));
     record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
@@ -3723,7 +3726,7 @@ fn drain_combat_lifelink(
             match crate::game::resolution_prompt::prevention_rider_choice_rank(
                 state,
                 rider,
-                group.iter().map(|entry| entry.amount).sum(),
+                application.rider_amount(group),
                 application.event_source(),
                 &rank,
             ) {
@@ -3804,16 +3807,41 @@ fn drain_combat_lifelink(
 pub(crate) fn sorted_prevention_entries(
     prevention_tally: CombatPreventionTally,
 ) -> Vec<PreventedDamageEntry> {
-    let mut entries: Vec<PreventedDamageEntry> = prevention_tally
-        .into_iter()
-        .map(|((key, recipient), prevented)| PreventedDamageEntry {
-            key,
-            recipient,
-            amount: prevented.amount,
-            damage_source: prevented.damage_source,
-            runtime_execute: prevented.runtime_execute,
-        })
-        .collect();
+    combat_prevention_entries(prevention_tally, Vec::new())
+}
+
+/// CR 615.5 + CR 615.13: the live tally counts all prevented damage for
+/// lookahead. A legacy Next debit without a handle already paid inline.
+/// If this pass bound a rider, park that prefix separately from the amount
+/// still owed, keeping both rows together for a single public event.
+fn combat_prevention_entries(
+    mut prevention_tally: CombatPreventionTally,
+    mut entries: Vec<PreventedDamageEntry>,
+) -> Vec<PreventedDamageEntry> {
+    entries.retain(|entry| {
+        if entry.runtime_execute.is_some() {
+            return false;
+        }
+        let Some(total) = prevention_tally.get_mut(&(entry.key, entry.recipient.clone())) else {
+            return false;
+        };
+        if total.runtime_execute.is_none() {
+            return false;
+        }
+        total.amount -= entry.amount;
+        true
+    });
+    entries.extend(
+        prevention_tally
+            .into_iter()
+            .map(|((key, recipient), prevented)| PreventedDamageEntry {
+                key,
+                recipient,
+                amount: prevented.amount,
+                damage_source: prevented.damage_source,
+                runtime_execute: prevented.runtime_execute,
+            }),
+    );
     entries.sort_by_key(|entry| {
         let rank = match entry.key {
             AppliedReplacementKey::Object { source, index } => (0u8, source.0, index, 0u8),
@@ -3875,6 +3903,16 @@ struct BatchPrevention<'a> {
 }
 
 impl BatchPrevention<'_> {
+    /// CR 615.5: a captured continuation owns only the rows carrying it.
+    /// Ordinary registered riders still own the entire application.
+    fn rider_amount(&self, group: &[PreventedDamageEntry]) -> i32 {
+        group
+            .iter()
+            .filter(|entry| self.registered.is_some() || entry.runtime_execute.is_some())
+            .map(|entry| entry.amount)
+            .sum()
+    }
+
     /// CR 609.7: only a chosen source can supply PostReplacementSourceController.
     fn event_source(&self) -> Option<ObjectId> {
         self.registered?
@@ -4000,10 +4038,10 @@ pub(crate) fn fire_batch_prevention_riders(
         let Some(runtime) = application.rider.cloned() else {
             continue;
         };
-        // CR 615.5 + CR 615.13: EventContextAmount reads the whole application
-        // once, even if this shield protected several recipients.
+        // CR 615.5: rank and execute against the same unpaid amount.
         let event_source = application.event_source();
-        state.last_effect_count = Some(total_prevented);
+        let rider_amount = application.rider_amount(group);
+        state.last_effect_count = Some(rider_amount);
         // Policy is `Replace`: this path has always overwritten a resident
         // continuation rather than deferring to it. The rider inherits no applied
         // set (it is the batch's own aggregate follow-up) — the fresh drain says
@@ -4021,7 +4059,7 @@ pub(crate) fn fire_batch_prevention_riders(
             .active_post_replacement_drains_mut()
             .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
         {
-            drain.event_amount = u32::try_from(total_prevented).ok();
+            drain.event_amount = u32::try_from(rider_amount).ok();
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
             }
@@ -4055,22 +4093,31 @@ fn push_prevented_events(
     origin: DamageBatchOrigin,
     events: &mut Vec<GameEvent>,
 ) {
-    for entry in group {
+    for recipient in group.chunk_by(|a, b| a.recipient == b.recipient) {
+        let entry = &recipient[0];
+        let amount: i32 = recipient.iter().map(|row| row.amount).sum();
         // CR 120.8 + CR 615.13: a prevention that prevented nothing for this
         // recipient is not a prevention event. The group total is already known
         // positive, so this guard only ever suppresses a zero recipient sharing a
         // batch with a nonzero one.
-        if entry.amount <= 0 {
+        if amount <= 0 {
             continue;
         }
         let source_id = match entry.damage_source {
+            Some(source)
+                if recipient
+                    .iter()
+                    .any(|row| row.damage_source != Some(source)) =>
+            {
+                shield_host
+            }
             Some(source) if !matches!(origin, DamageBatchOrigin::BatchInstruction) => source,
             _ => shield_host,
         };
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: entry.recipient.clone(),
-            amount: entry.amount as u32,
+            amount: amount as u32,
         });
     }
 }
@@ -9995,6 +10042,59 @@ mod tests {
                     .runtime_execute(rider_id)
                     .description(name.to_string()),
             );
+    }
+
+    /// CR 615.5 + CR 615.7 + CR 615.13: a legacy save paid the first
+    /// point inline. Each later debit parks before the aggregate drain.
+    #[test]
+    fn legacy_inline_prefix_survives_repeated_combat_prevention_resumes() {
+        let mut state = setup();
+        let host = create_creature(&mut state, P0, "Palace Guard", 1, 4);
+        install_gain_rider_shield(&mut state, host, 2, "Gain Ward");
+        let handle = state.objects[&host].replacement_definitions[0]
+            .runtime_execute
+            .unwrap();
+        let entry = |amount, runtime_execute| PreventedDamageEntry {
+            key: AppliedReplacementKey::Object {
+                source: host,
+                index: 0,
+            },
+            recipient: TargetRef::Object(host),
+            amount,
+            damage_source: None,
+            runtime_execute,
+        };
+        let mut parked = vec![entry(1, None)];
+        for owed in 1..=2 {
+            let mut resumed = parked.clone();
+            resumed.push(entry(1, Some(handle)));
+            let entries =
+                combat_prevention_entries(tally_map_from_record_entries(&resumed), parked);
+            parked = serde_json::from_slice(&serde_json::to_vec(&entries).unwrap()).unwrap();
+            assert_eq!(parked, vec![entry(1, None), entry(owed, Some(handle))]);
+        }
+        let mut events = Vec::new();
+        assert!(matches!(
+            fire_batch_prevention_riders(
+                &mut state,
+                &parked,
+                DamageBatchOrigin::BatchInstruction,
+                &mut events
+            ),
+            BatchRiderDrainOutcome::Completed
+        ));
+        assert_eq!(state.players[0].life, 22);
+        assert_eq!(
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::DamagePrevented { target, amount, .. } =>
+                        Some((target.clone(), *amount)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![(TargetRef::Object(host), 3)]
+        );
     }
 
     /// CR 615.5 + CR 615.13: a parked obligation keeps its controller and
