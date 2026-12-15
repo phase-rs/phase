@@ -244,6 +244,7 @@ it("starts a fresh native match with unreadable checkpoints but protects the sam
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   expect(startNative).toHaveBeenCalledOnce();
   expect(ready).toHaveBeenCalledOnce();
+  expect(adapter.initializeGame).not.toHaveBeenCalled();
   read.mockRestore();
   expect(await persistence.loadGameStrict(id)).toEqual(saved);
 });

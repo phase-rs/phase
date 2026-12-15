@@ -433,16 +433,38 @@ describe("game persistence", () => {
     await expect(loadGame("target")).resolves.toBeNull();
   });
 
-  it("keeps other active metadata and preserves best-effort cleanup and failed-read behavior", async () => {
+  it("keeps active metadata when best-effort cleanup cannot delete the record", async () => {
     saveActiveGame({ id: "other", mode: "ai", difficulty: "Medium" });
     await clearGameStrict("target");
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("other");
     saveActiveGame({ id: "target", mode: "ai", difficulty: "Medium" });
     vi.mocked(idbDel).mockRejectedValueOnce(new Error("IDB deletion failed"));
     await expect(clearGame("target")).resolves.toBeUndefined();
+    expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("target");
+    expect(idbDel).toHaveBeenCalledTimes(4); // No retry after admission.
+    await clearGame("target");
     expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
     vi.mocked(idbGet).mockRejectedValueOnce(new Error("IDB read failed"));
     await expect(loadGame("target")).resolves.toBeNull();
+  });
+
+  it("retains a readable game after both cleanup lock attempts are refused", async () => {
+    const locks = new FifoWebLocks();
+    const refused = new DOMException("Lock refused", "SecurityError");
+    const request = vi.spyOn(locks, "request").mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+    vi.stubGlobal("navigator", { locks });
+    try {
+      const state = fixtureState();
+      saveActiveGame({ id: "target", mode: "ai", difficulty: "Medium" });
+      vi.mocked(idbGet).mockImplementation(async (key) => key === GAME_KEY_PREFIX + "target" ? state : undefined);
+      await clearGame("target");
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(idbDel).not.toHaveBeenCalled();
+      expect(localStorage.getItem(ACTIVE_GAME_KEY)).toContain("target");
+      expect(await loadGameStrict("target")).toEqual(state);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("retains the engine-authored trusted envelope in IndexedDB", async () => {
