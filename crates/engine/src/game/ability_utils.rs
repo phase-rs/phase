@@ -14,13 +14,13 @@ use crate::types::ability::{
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
-    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, ControllerRef,
-    DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
-    PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
-    SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
+    ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
+    ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
+    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -44,10 +44,13 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 
 use super::engine::EngineError;
 use super::players;
-use super::quantity::resolve_quantity_with_targets;
+use super::quantity::{resolve_quantity_with_targets, CharacteristicView};
 use super::stack::stack_object_controller;
 use super::targeting;
 
@@ -1876,6 +1879,7 @@ pub fn modal_choice_with_target_assignment_limit(
         &target_constraints,
     );
     if modal.mode_pawprints.is_empty() {
+        #[expect(clippy::disallowed_methods, reason = "bounds a modal choice count")]
         let max_legal_choices = witnesses.map(|indices| indices.len()).max()?;
         let mut effective = modal.clone();
         effective.max_choices = effective.max_choices.min(max_legal_choices);
@@ -2242,6 +2246,18 @@ impl TargetSlotSpec {
     }
 }
 
+#[derive(Default)]
+struct SignedPoolCache {
+    power: OnceCell<Vec<SignedPoolRun>>,
+    toughness: OnceCell<Vec<SignedPoolRun>>,
+}
+
+struct SignedPoolRun {
+    end: usize,
+    instance: TargetInstanceId,
+    entries: Vec<(i32, ObjectId)>,
+}
+
 #[derive(Clone, Copy)]
 struct AbilityTargetingView<'a> {
     state: &'a GameState,
@@ -2249,9 +2265,10 @@ struct AbilityTargetingView<'a> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
 }
 
-impl AbilityTargetingView<'_> {
+impl<'a> AbilityTargetingView<'a> {
     fn validate(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
         validate_selected_slots_with_specs(
             self.state,
@@ -2263,17 +2280,200 @@ impl AbilityTargetingView<'_> {
         )
     }
 
+    fn validate_prefix(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
+        self.validate_prefix_known(selected, &[])
+    }
+
+    /// [`Self::validate_prefix`], reading slot `i`'s legal set from `known[i]`
+    /// as [`validate_selected_slots_with_specs_known`] does.
+    fn validate_prefix_known(
+        self,
+        selected: &[Option<TargetRef>],
+        known: &[Vec<TargetRef>],
+    ) -> Result<(), EngineError> {
+        let validation = validate_selected_slots_with_specs_known(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            self.constraints,
+            known,
+        );
+        if validation.is_ok()
+            || selected.len() == self.target_slots.len()
+            || self.constraints.iter().all(constraint_can_prune_prefix)
+        {
+            return validation;
+        }
+        self.validate_non_monotone_prefix(selected, known)
+    }
+
+    #[cold]
+    fn validate_non_monotone_prefix(
+        self,
+        selected: &[Option<TargetRef>],
+        known: &[Vec<TargetRef>],
+    ) -> Result<(), EngineError> {
+        let monotone_constraints = self
+            .constraints
+            .iter()
+            .filter(|constraint| constraint_can_prune_prefix(constraint))
+            .cloned()
+            .collect::<Vec<_>>();
+        validate_selected_slots_with_specs_known(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            &monotone_constraints,
+            known,
+        )?;
+        for constraint in self.constraints {
+            if let TargetSelectionConstraint::Total {
+                property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+                comparator: Comparator::LE | Comparator::LT,
+                ..
+            } = constraint
+            {
+                self.validate_signed_upper_bound(selected, constraint, *property)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 107.1b + CR 601.2c: even the most negative distinct addends
+    /// that could fit in the remaining slots must bring the total under the cap.
+    fn validate_signed_upper_bound(
+        self,
+        selected: &[Option<TargetRef>],
+        constraint: &TargetSelectionConstraint,
+        property: ObjectProperty,
+    ) -> Result<(), EngineError> {
+        if self
+            .specs
+            .get(selected.len()..self.target_slots.len())
+            .is_none()
+        {
+            return Ok(());
+        }
+        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
+        optimistic.extend(self.optimistic_negative_targets(selected, property));
+        validate_target_constraints(
+            Some(self.state),
+            &optimistic,
+            std::slice::from_ref(constraint),
+            Some(self.ability),
+        )
+    }
+
+    fn optimistic_negative_targets(
+        self,
+        selected: &[Option<TargetRef>],
+        property: ObjectProperty,
+    ) -> impl Iterator<Item = TargetRef> + 'a {
+        let counted: HashSet<_> = self
+            .specs
+            .iter()
+            .zip(selected)
+            .filter_map(|(spec, target)| match target {
+                Some(TargetRef::Object(id)) => Some((spec.instance, *id)),
+                Some(TargetRef::Player(_)) | None => None,
+            })
+            .collect();
+        let runs = self.signed_pool_runs(property);
+        let runs = &runs[runs.partition_point(|run| run.end <= selected.len())..];
+        let capacity = self.target_slots.len() - selected.len();
+        // Merge the disjoint, sorted run pools lazily up to the original
+        // capacity across all remaining slots.
+        let mut next = BinaryHeap::from(
+            runs.iter()
+                .enumerate()
+                .filter_map(|(run, pool)| {
+                    let &(value, id) = pool.entries.first()?;
+                    record_signed_pool_visits(0, 1);
+                    Some(Reverse((value, run, 0, id)))
+                })
+                .collect::<Vec<_>>(),
+        );
+        std::iter::from_fn(move || {
+            while let Some(Reverse((_, run, entry, id))) = next.pop() {
+                let pool = &runs[run];
+                if let Some(&(value, next_id)) = pool.entries.get(entry + 1) {
+                    record_signed_pool_visits(0, 1);
+                    next.push(Reverse((value, run, entry + 1, next_id)));
+                }
+                if !counted.contains(&(pool.instance, id)) {
+                    return Some(TargetRef::Object(id));
+                }
+            }
+            None
+        })
+        .take(capacity)
+    }
+
+    fn signed_pool_runs(self, property: ObjectProperty) -> &'a [SignedPoolRun] {
+        let cache = match property {
+            ObjectProperty::Power => &self.signed_pools.power,
+            ObjectProperty::Toughness => &self.signed_pools.toughness,
+            ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+                unreachable!("only signed properties have an optimistic negative pool")
+            }
+        };
+        cache.get_or_init(|| self.build_signed_pool_runs(property))
+    }
+
+    fn build_signed_pool_runs(self, property: ObjectProperty) -> Vec<SignedPoolRun> {
+        let mut runs: Vec<SignedPoolRun> = Vec::new();
+        for (index, (spec, slot)) in self.specs.iter().zip(self.target_slots).enumerate() {
+            if index > 0
+                && spec == &self.specs[index - 1]
+                && signed_pools_match(
+                    &slot.legal_targets,
+                    &self.target_slots[index - 1].legal_targets,
+                )
+            {
+                runs.last_mut().expect("previous slot belongs to a run").end = index + 1;
+                continue;
+            }
+            // These pools cover every prior binding. Their union may still
+            // overestimate which targets can be chosen together.
+            record_signed_pool_visits(slot.legal_targets.len(), 0);
+            let entries = slot
+                .legal_targets
+                .iter()
+                .filter_map(|target| {
+                    let TargetRef::Object(id) = target else {
+                        return None;
+                    };
+                    let object = self.state.objects.get(id)?;
+                    let value = CharacteristicView::Object(object).property_value(property)?;
+                    (value < 0).then_some((value, *id))
+                })
+                .collect();
+            runs.push(SignedPoolRun {
+                end: index + 1,
+                instance: spec.instance,
+                entries,
+            });
+        }
+        // A credit belongs to the last run in which it appears. Every suffix
+        // that contains an earlier copy also contains that last copy.
+        let mut seen = HashSet::new();
+        for run in runs.iter_mut().rev() {
+            record_signed_pool_visits(run.entries.len(), 0);
+            run.entries
+                .retain(|&(_, id)| seen.insert((run.instance, id)));
+            run.entries.sort_unstable_by_key(|&(value, _)| value);
+        }
+        runs
+    }
+
     fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
         if held.is_empty() {
-            return has_legal_completion_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                self.target_slots,
-                self.constraints,
-                selected.len(),
-                selected,
-            );
+            return target_completion_outcome(self, selected.len(), selected)
+                == WalkOutcome::Accepted;
         }
         TargetCompletionWalk {
             state: self.state,
@@ -2281,12 +2481,39 @@ impl AbilityTargetingView<'_> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
             visitor: &mut ExistenceVisitor,
             budget: &mut WorkBudget::unlimited(),
             held,
+            path: path_sets(
+                self.state,
+                self.ability,
+                self.specs,
+                self.target_slots,
+                selected,
+            ),
         }
         .frame(selected.len(), selected, false)
             == WalkOutcome::Accepted
+    }
+}
+
+// CR 107.1b: signed additions can repair an otherwise illegal subtotal.
+fn constraint_can_prune_prefix(constraint: &TargetSelectionConstraint) -> bool {
+    match constraint {
+        TargetSelectionConstraint::Total {
+            property,
+            comparator,
+            ..
+        } => {
+            matches!(
+                property,
+                ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_)
+            ) && matches!(comparator, Comparator::LE | Comparator::LT)
+        }
+        TargetSelectionConstraint::DifferentTargetPlayers
+        | TargetSelectionConstraint::ObjectControllers { .. }
+        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
     }
 }
 
@@ -2461,6 +2688,7 @@ pub fn choose_target_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         next_slot,
         selected_slots,
@@ -3013,6 +3241,7 @@ pub(super) fn rebuild_target_selection_progress(
             specs: walk_specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         answers.map(|capture| capture.receipt.as_ref()),
     )
@@ -3052,6 +3281,7 @@ pub(super) fn replay_announcing_receipt(
             specs: &specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         (!receipt.answers.is_empty()).then_some(receipt),
     )
@@ -3290,6 +3520,7 @@ pub(super) fn restore_active_target_repair(
             specs: &receipt.specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         Some(&receipt),
     )
@@ -7523,7 +7754,7 @@ fn target_filter_contains_quantity_scope(filter: &TargetFilter, scope: ObjectSco
 }
 
 /// EXHAUSTIVE over `FilterProp` with NO wildcard, mirroring
-/// `layers::filter_prop_reads_life` — a future quantity-carrying prop must be
+/// `layers::filter_prop_reads_player_state` — a future quantity-carrying prop must be
 /// classified here rather than silently defaulting to "carries no threshold".
 fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) -> bool {
     match prop {
@@ -7605,9 +7836,9 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10349,6 +10580,8 @@ fn legal_targets_for_selected_slot(
     prior_specs: &[TargetSlotSpec],
     selected_slots: &[Option<TargetRef>],
 ) -> Vec<TargetRef> {
+    #[cfg(test)]
+    tests::record_slot_enumeration();
     if let TargetInstanceId::Fanout {
         declaration,
         seat,
@@ -11182,6 +11415,7 @@ fn walk_target_assignments(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
     };
     let mut current = Vec::with_capacity(target_slots.len());
     visit(&view, &mut current)
@@ -11213,7 +11447,7 @@ fn visit_target_assignments(
             .find(|&other| !same_run(other))
             .unwrap_or(view.target_slots.len());
         current.resize(end, None);
-        let accepted = view.validate(current).is_ok()
+        let accepted = view.validate_prefix(current).is_ok()
             && visit_target_assignments(view, current, optional_left, classes, accepts);
         current.truncate(index);
         accepted
@@ -11253,7 +11487,7 @@ fn visit_target_assignments(
             }
         }
         current.push(Some(target));
-        let accepted = view.validate(current).is_ok()
+        let accepted = view.validate_prefix(current).is_ok()
             && visit_target_assignments(view, current, next_optional, classes, accepts);
         current.pop();
         accepted
@@ -11332,6 +11566,7 @@ pub(crate) fn build_target_selection_progress_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         current_slot,
         selected_slots,
@@ -11351,6 +11586,7 @@ fn build_target_selection_progress_with_specs(
         specs,
         target_slots,
         constraints,
+        ..
     } = view;
     if current_slot > target_slots.len() || selected_slots.len() != current_slot {
         return Err(EngineError::InvalidAction(
@@ -11374,7 +11610,7 @@ fn build_target_selection_progress_with_specs(
         current_slot += 1;
         held = rest;
     }
-    view.validate(&selected_slots)?;
+    view.validate_prefix(&selected_slots)?;
 
     if current_slot == target_slots.len() {
         return Ok(TargetSelectionProgress {
@@ -11413,7 +11649,11 @@ fn build_target_selection_progress_with_specs(
     if slot.optional && (!held.is_empty() || current_legal_targets.is_empty()) {
         let mut skipped_slots = selected_slots.clone();
         let end = if held.is_empty() {
-            current_slot + 1
+            if can_skip_empty_signed_target_suffix(view, current_slot) {
+                target_slots.len()
+            } else {
+                current_slot + 1
+            }
         } else {
             target_decline_end(specs, target_slots, current_slot)
         };
@@ -11638,6 +11878,43 @@ fn legal_targets_for_spec_slot(
     legal_targets_for_selected_slot(state, ability, spec, &specs[..current_slot], selected_slots)
 }
 
+/// CR 115.6 + CR 601.2c: With no held answers, a single optional run for
+/// one chooser can be declined together once its first slot offers no target.
+/// The uniform declaration, independent filter, and equal pools make the slots
+/// interchangeable. Moving the first choice of any later completion into the
+/// first slot preserves the ordered targets, same-instance distinctness, and
+/// fixed signed total. Such a choice would already have been offered there.
+fn can_skip_empty_signed_target_suffix(view: AbilityTargetingView<'_>, index: usize) -> bool {
+    let [TargetSelectionConstraint::Total {
+        property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+        comparator: Comparator::LE | Comparator::LT,
+        value: QuantityExpr::Fixed { .. },
+    }] = view.constraints
+    else {
+        return false;
+    };
+    let Some(first) = view.specs.get(index) else {
+        return false;
+    };
+    matches!(first.instance, TargetInstanceId::Ordinary(_))
+        && first.path.is_empty()
+        && first.shared_qualities.is_empty()
+        && relative_controller_kind(&first.filter).is_none()
+        && !target_filter_needs_ability_context(&first.filter)
+        && !target_filter_binds_prior_target(&first.filter)
+        && !crate::types::ability::filter_reads_declared_slot(&first.filter)
+        && super::filter::declared_groups(&first.filter).is_empty()
+        && view.specs.len() == view.target_slots.len()
+        && matches!(node_slot_filters(view.ability), NodeSlotFilters::UniformRun(filter) if filter == first.filter)
+        && view.target_slots[index..]
+            .iter()
+            .all(|slot| slot.optional && slot.chooser.is_none())
+        && {
+            let runs = view.signed_pool_runs(*property);
+            runs.len() - runs.partition_point(|run| run.end <= index) == 1
+        }
+}
+
 fn target_decline_end(
     specs: &[TargetSlotSpec],
     slots: &[TargetSelectionSlot],
@@ -11661,21 +11938,74 @@ fn legal_targets_for_slot_with_specs(
     selected_slots: &[Option<TargetRef>],
     held: &[HeldTargetAnswer],
 ) -> Vec<TargetRef> {
-    legal_targets_for_spec_slot(
+    #[cfg(test)]
+    tests::guard_slot_enumerations(true);
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held,
+        path: path_sets(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            selected_slots,
+        ),
+    };
+    let position = selected_slots.len();
+    walk.path.push(legal_targets_for_spec_slot(
         view.state,
         view.ability,
         view.specs,
         view.target_slots,
         current_slot,
         selected_slots,
-    )
-    .into_iter()
-    .filter(|target| {
+    ));
+    let mut legal = Vec::new();
+    for candidate in 0..walk.path[position].len() {
+        let target = walk.path[position][candidate].clone();
         let mut next_slots = selected_slots.to_vec();
         next_slots.push(Some(target.clone()));
-        view.validate(&next_slots).is_ok() && view.completes(&next_slots, held)
-    })
-    .collect()
+        if view.validate_prefix_known(&next_slots, &walk.path).is_ok()
+            && (held.is_empty()
+                && walk.signed_completion_witness(&next_slots) == WalkOutcome::Accepted
+                || walk.frame(current_slot + 1, &next_slots, false) == WalkOutcome::Accepted)
+        {
+            legal.push(target);
+        }
+    }
+    #[cfg(test)]
+    {
+        tests::guard_slot_enumerations(false);
+        let reference: Vec<TargetRef> = legal_targets_for_spec_slot(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            current_slot,
+            selected_slots,
+        )
+        .into_iter()
+        .filter(|target| {
+            let mut next_slots = selected_slots.to_vec();
+            next_slots.push(Some(target.clone()));
+            view.validate_prefix(&next_slots).is_ok() && view.completes(&next_slots, held)
+        })
+        .collect();
+        tests::record_existence_walk_differential();
+        assert_eq!(
+            legal, reference,
+            "the seeded walk's enumeration diverged from the per-candidate walk"
+        );
+    }
+    legal
 }
 
 /// The five units of work in the target-completion walk. The walk charges each
@@ -11853,11 +12183,52 @@ pub fn walk_target_completions<V: CompletionVisitor>(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
         visitor,
         budget,
         held: &[],
+        path: path_sets(state, ability, &specs, target_slots, &[]),
     }
     .frame(0, &[], false)
+}
+
+fn path_sets(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+) -> Vec<Vec<TargetRef>> {
+    (selected_slots.iter().enumerate())
+        .map(|(index, selected)| {
+            path_set(
+                state,
+                ability,
+                specs,
+                target_slots,
+                &selected_slots[..index],
+                selected.as_ref(),
+            )
+        })
+        .collect()
+}
+
+/// CR 601.2c + CR 115.3: the legal set of the slot after `prefix` over exactly
+/// that prefix, the set validation would compute; an empty slot's is empty.
+fn path_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    prefix: &[Option<TargetRef>],
+    selected: Option<&TargetRef>,
+) -> Vec<TargetRef> {
+    match selected {
+        Some(_) => {
+            legal_targets_for_spec_slot(state, ability, specs, target_slots, prefix.len(), prefix)
+        }
+        None => Vec::new(),
+    }
 }
 
 struct TargetCompletionWalk<'a, V> {
@@ -11866,9 +12237,14 @@ struct TargetCompletionWalk<'a, V> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
     visitor: &'a mut V,
     budget: &'a mut WorkBudget,
     held: &'a [HeldTargetAnswer],
+    /// CR 601.2c + CR 115.3: each selected slot's set is `legal_targets_for_spec_slot`
+    /// over exactly the prefix on this path, the set validation would compute; a
+    /// skipped slot's is empty and never read.
+    path: Vec<Vec<TargetRef>>,
 }
 
 impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
@@ -11900,7 +12276,13 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             let mut completed_slots = selected_slots.to_vec();
             completed_slots.resize(target_slots.len(), None);
             match self.leaf(&completed_slots) {
-                WalkOutcome::Rejected if self.visitor.explores_past_refused_empty_completion() => {
+                WalkOutcome::Rejected
+                    if self.visitor.explores_past_refused_empty_completion()
+                        || self
+                            .constraints
+                            .iter()
+                            .any(|c| !constraint_can_prune_prefix(c)) =>
+                {
                     empty_remainder_refused = true;
                 }
                 outcome => return outcome,
@@ -11912,15 +12294,26 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
                 return WalkOutcome::BudgetExhausted;
             }
             record_walk_work(WalkOp::PrefixValidation);
+            if !answer_player_is_live(self.state, answer.target.as_ref()) {
+                return WalkOutcome::Rejected;
+            }
             let mut next = selected_slots.to_vec();
             next.push(answer.target.clone());
-            return if answer_player_is_live(self.state, answer.target.as_ref())
-                && self.view().validate(&next).is_ok()
-            {
+            self.path.push(path_set(
+                self.state,
+                self.ability,
+                self.specs,
+                target_slots,
+                selected_slots,
+                answer.target.as_ref(),
+            ));
+            let outcome = if self.view().validate_prefix_known(&next, &self.path).is_ok() {
                 self.frame(index + 1, &next, false)
             } else {
                 WalkOutcome::Rejected
             };
+            self.path.pop();
+            return outcome;
         }
 
         if target_slots[index].optional {
@@ -11935,7 +12328,9 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
                 target_decline_end(self.specs, target_slots, index)
             };
             skipped_slots.resize(end, None);
+            self.path.resize(end, Vec::new());
             let outcome = self.frame(end, &skipped_slots, empty_remainder_refused);
+            self.path.truncate(selected_slots.len());
             if self.budget.is_exhausted() {
                 return WalkOutcome::BudgetExhausted;
             }
@@ -11959,22 +12354,27 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             index,
             selected_slots,
         );
-        for target in candidates {
+        self.path.push(candidates);
+        let outcome = self.candidates(index, selected_slots);
+        self.path.pop();
+        outcome
+    }
+
+    /// The candidate loop of [`Self::frame`] at slot `index`, over the set the
+    /// frame pushed last onto the path.
+    fn candidates(&mut self, index: usize, selected_slots: &[Option<TargetRef>]) -> WalkOutcome {
+        let position = selected_slots.len();
+        for candidate in 0..self.path[position].len() {
             if !self.budget.charge(WalkOp::PrefixValidation) {
                 return WalkOutcome::BudgetExhausted;
             }
             record_walk_work(WalkOp::PrefixValidation);
             let mut next_slots = selected_slots.to_vec();
-            next_slots.push(Some(target));
-            if validate_selected_slots_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                target_slots,
-                &next_slots,
-                self.constraints,
-            )
-            .is_err()
+            next_slots.push(Some(self.path[position][candidate].clone()));
+            if self
+                .view()
+                .validate_prefix_known(&next_slots, &self.path)
+                .is_err()
             {
                 continue;
             }
@@ -11989,6 +12389,49 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
         WalkOutcome::Rejected
     }
 
+    /// Try a single lowest-total suffix for interchangeable optional slots.
+    /// The pools are optimistic, so a failed witness leaves the full search
+    /// available for any eligibility restrictions that depend on the prefix.
+    fn signed_completion_witness(&mut self, selected: &[Option<TargetRef>]) -> WalkOutcome {
+        let [TargetSelectionConstraint::Total {
+            property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+            comparator: Comparator::LE | Comparator::LT,
+            ..
+        }] = self.constraints
+        else {
+            return WalkOutcome::Rejected;
+        };
+        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+            return WalkOutcome::Rejected;
+        };
+        let Some((first, rest)) = remaining.split_first() else {
+            return WalkOutcome::Rejected;
+        };
+        if !self.target_slots[selected.len()..]
+            .iter()
+            .all(|slot| slot.optional)
+            || rest.iter().any(|spec| spec != first)
+            || validate_target_constraints(
+                Some(self.state),
+                &selected.iter().flatten().cloned().collect::<Vec<_>>(),
+                self.constraints,
+                Some(self.ability),
+            )
+            .is_ok()
+        {
+            return WalkOutcome::Rejected;
+        }
+
+        let mut completed = selected.to_vec();
+        completed.extend(
+            self.view()
+                .optimistic_negative_targets(selected, *property)
+                .map(Some),
+        );
+        completed.resize(self.target_slots.len(), None);
+        self.leaf(&completed)
+    }
+
     fn view(&self) -> AbilityTargetingView<'a> {
         AbilityTargetingView {
             state: self.state,
@@ -11996,6 +12439,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
         }
     }
 
@@ -12004,13 +12448,14 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             return WalkOutcome::BudgetExhausted;
         }
         record_walk_work(WalkOp::LeafValidation);
-        if validate_selected_slots_with_specs(
+        if validate_selected_slots_with_specs_known(
             self.state,
             self.ability,
             self.specs,
             self.target_slots,
             completed_slots,
             self.constraints,
+            &self.path,
         )
         .is_err()
         {
@@ -12028,6 +12473,20 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
 fn record_walk_work(_op: WalkOp) {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_completion_walk_work(_op);
+}
+
+fn signed_pools_match(left: &[TargetRef], right: &[TargetRef]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            record_signed_pool_visits(2, 0);
+            left == right
+        })
+}
+
+#[inline]
+fn record_signed_pool_visits(_build: usize, _merge: usize) {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_signed_pool_visits(_build, _merge);
 }
 
 fn has_legal_completion_with_specs(
@@ -12059,28 +12518,57 @@ fn target_completion_outcome_with_specs(
     index: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> WalkOutcome {
-    let mut budget = WorkBudget::unlimited();
-    let outcome = TargetCompletionWalk {
-        state,
-        ability,
-        specs,
-        target_slots,
-        constraints,
-        visitor: &mut ExistenceVisitor,
-        budget: &mut budget,
-        held: &[],
-    }
-    .frame(index, selected_slots, false);
-    // X3: every unit-test walk is checked against the pre-visitor body, so the
-    // existence visitor provably keeps upstream's exact answers.
-    #[cfg(test)]
-    {
-        let reference = has_legal_completion_with_specs_reference(
+    target_completion_outcome(
+        AbilityTargetingView {
             state,
             ability,
             specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        index,
+        selected_slots,
+    )
+}
+
+fn target_completion_outcome(
+    view: AbilityTargetingView<'_>,
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held: &[],
+        path: path_sets(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            selected_slots,
+        ),
+    };
+    let outcome = match walk.signed_completion_witness(selected_slots) {
+        WalkOutcome::Rejected => walk.frame(index, selected_slots, false),
+        outcome => outcome,
+    };
+    // Check the existence walk against complete assignments in unit tests.
+    #[cfg(test)]
+    {
+        let reference = has_legal_completion_with_specs_reference(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            view.constraints,
             index,
             selected_slots,
         );
@@ -12088,14 +12576,14 @@ fn target_completion_outcome_with_specs(
         assert_eq!(
             outcome == WalkOutcome::Accepted,
             reference,
-            "the existence visitor diverged from the pre-visitor completion walk"
+            "the existence visitor diverged from the exhaustive completion reference"
         );
     }
     outcome
 }
 
-/// The completion walk as it stood before the visitor refactor, kept only as
-/// the differential oracle for [`has_legal_completion_with_specs`].
+/// Enumerate assignments without pruning on partial constraint totals.
+/// A later signed value can make an over-cap prefix legal.
 #[cfg(test)]
 fn has_legal_completion_with_specs_reference(
     state: &GameState,
@@ -12117,20 +12605,6 @@ fn has_legal_completion_with_specs_reference(
         )
         .is_ok();
     }
-    if target_slots[index..].iter().all(|slot| slot.optional) {
-        let mut completed_slots = selected_slots.to_vec();
-        completed_slots.resize(target_slots.len(), None);
-        return validate_selected_slots_with_specs(
-            state,
-            ability,
-            specs,
-            target_slots,
-            &completed_slots,
-            constraints,
-        )
-        .is_ok();
-    }
-
     let slot = &target_slots[index];
     if slot.optional {
         let mut skipped_slots = selected_slots.to_vec();
@@ -12153,24 +12627,15 @@ fn has_legal_completion_with_specs_reference(
         .any(|target| {
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            validate_selected_slots_with_specs(
+            has_legal_completion_with_specs_reference(
                 state,
                 ability,
                 specs,
                 target_slots,
-                &next_slots,
                 constraints,
+                index + 1,
+                &next_slots,
             )
-            .is_ok()
-                && has_legal_completion_with_specs_reference(
-                    state,
-                    ability,
-                    specs,
-                    target_slots,
-                    constraints,
-                    index + 1,
-                    &next_slots,
-                )
         })
 }
 
@@ -12277,38 +12742,60 @@ fn validate_selected_slots_with_specs(
     selected_slots: &[Option<TargetRef>],
     constraints: &[TargetSelectionConstraint],
 ) -> Result<(), EngineError> {
+    validate_selected_slots_with_specs_known(
+        state,
+        ability,
+        specs,
+        target_slots,
+        selected_slots,
+        constraints,
+        &[],
+    )
+}
+
+/// [`validate_selected_slots_with_specs`], reading slot `i`'s legal set from
+/// `known[i]` where the caller already holds it for this selection's prefix.
+fn validate_selected_slots_with_specs_known(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+    constraints: &[TargetSelectionConstraint],
+    known: &[Vec<TargetRef>],
+) -> Result<(), EngineError> {
     if selected_slots.len() > target_slots.len() {
         return Err(EngineError::InvalidAction(
             "Too many targets selected".to_string(),
         ));
     }
 
-    let mut compact_targets = Vec::new();
-    for (index, selected_slot) in selected_slots.iter().enumerate() {
-        let Some(slot) = target_slots.get(index) else {
-            return Err(EngineError::InvalidAction(
-                "Too many targets selected".to_string(),
-            ));
-        };
-
+    for (index, (selected_slot, slot)) in selected_slots.iter().zip(target_slots).enumerate() {
         match selected_slot {
             Some(target) => {
-                let legal_targets = specs
-                    .get(index)
-                    .map(|spec| {
-                        // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
-                        // lines up one-for-one with `&selected_slots[..index]`
-                        // (prior selections), so validation enforces the same
-                        // per-instance distinctness as the offered-set path.
-                        legal_targets_for_selected_slot(
-                            state,
-                            ability,
-                            spec,
-                            &specs[..index],
-                            &selected_slots[..index],
-                        )
-                    })
-                    .unwrap_or_else(|| slot.legal_targets.clone());
+                let computed;
+                let legal_targets = match known.get(index) {
+                    Some(set) => set,
+                    None => {
+                        computed = specs
+                            .get(index)
+                            .map(|spec| {
+                                // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
+                                // lines up one-for-one with `&selected_slots[..index]`
+                                // (prior selections), so validation enforces the same
+                                // per-instance distinctness as the offered-set path.
+                                legal_targets_for_selected_slot(
+                                    state,
+                                    ability,
+                                    spec,
+                                    &specs[..index],
+                                    &selected_slots[..index],
+                                )
+                            })
+                            .unwrap_or_else(|| slot.legal_targets.clone());
+                        &computed
+                    }
+                };
                 if !legal_targets.contains(target) {
                     return Err(EngineError::InvalidAction(
                         "Illegal target selected".to_string(),
@@ -12333,7 +12820,6 @@ fn validate_selected_slots_with_specs(
                         "Targets do not satisfy the declaration's shared quality".to_string(),
                     ));
                 }
-                compact_targets.push(target.clone());
             }
             None if slot.optional => {}
             None => {
@@ -12344,7 +12830,15 @@ fn validate_selected_slots_with_specs(
         }
     }
 
-    validate_target_constraints(Some(state), &compact_targets, constraints, Some(ability))
+    if constraints.is_empty() {
+        return Ok(());
+    }
+    let occurrences: Vec<_> = selected_slots
+        .iter()
+        .flatten()
+        .map(|target| (target, None))
+        .collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability))
 }
 
 /// CR 601.2c + CR 115.3: this is the generic multi-target declaration whose
@@ -12449,14 +12943,7 @@ fn matches_declared_shared_qualities<'a>(
         else {
             return false;
         };
-        match relation {
-            SharedQualityRelation::Shares => super::filter::quality_sets_have_common_value(&sets),
-            SharedQualityRelation::DoesNotShare => sets.iter().enumerate().all(|(index, set)| {
-                sets[..index]
-                    .iter()
-                    .all(|other| !super::filter::quality_sets_overlap(other, set))
-            }),
-        }
+        super::filter::chosen_quality_sets_satisfy_relation(&sets, quality, relation)
     })
 }
 
@@ -13487,7 +13974,7 @@ type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
 
 /// The characteristics of one object target occurrence that the announced
 /// group restrictions (`TargetSelectionConstraint`) compare.
-struct ConstraintMember {
+struct ConstraintMember<'a> {
     controller: PlayerId,
     owner: PlayerId,
     /// The zone the occurrence is in now; `None` once it has left. A departed
@@ -13495,7 +13982,10 @@ struct ConstraintMember {
     /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
     /// last known characteristics take part in the group comparison.
     zone: Option<Zone>,
-    mana_value: i32,
+    characteristics: Option<CharacteristicView<'a>>,
+    // Legacy mana-value comparisons have a successor fallback when no exit
+    // record exists. Other properties read only the announced incarnation.
+    legacy_mana_value: Option<i32>,
 }
 
 /// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
@@ -13511,7 +14001,7 @@ fn constraint_member(
     state: &GameState,
     id: ObjectId,
     pin: Option<ObjectIncarnationRef>,
-) -> Option<ConstraintMember> {
+) -> Option<ConstraintMember<'_>> {
     let live = state.objects.get(&id);
     if let Some(object) =
         live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
@@ -13520,7 +14010,8 @@ fn constraint_member(
             controller: object.controller,
             owner: object.owner,
             zone: Some(object.zone),
-            mana_value: object.effective_mana_value() as i32,
+            characteristics: Some(CharacteristicView::Object(object)),
+            legacy_mana_value: None,
         });
     }
     let pin = pin?;
@@ -13529,22 +14020,24 @@ fn constraint_member(
             controller: lki.controller,
             owner: lki.owner,
             zone: None,
-            mana_value: lki.mana_value as i32,
+            characteristics: Some(CharacteristicView::Lki(lki)),
+            legacy_mana_value: None,
         });
     }
     live.map(|card| ConstraintMember {
         controller: card.owner,
         owner: card.owner,
         zone: None,
-        mana_value: card.effective_mana_value() as i32,
+        characteristics: None,
+        legacy_mana_value: Some(card.effective_mana_value() as i32),
     })
 }
 
 /// The group-restriction reads of every object occurrence, in order.
-fn constraint_members(
-    state: &GameState,
+fn constraint_members<'a>(
+    state: &'a GameState,
     occurrences: &[ConstraintOccurrence<'_>],
-) -> Result<Vec<ConstraintMember>, EngineError> {
+) -> Result<Vec<ConstraintMember<'a>>, EngineError> {
     occurrences
         .iter()
         .filter_map(|(target, pin)| match target {
@@ -13663,7 +14156,11 @@ fn validate_occurrence_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::TotalManaValue { comparator, value } => {
+            TargetSelectionConstraint::Total {
+                property,
+                comparator,
+                value,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13679,21 +14176,26 @@ fn validate_occurrence_constraints(
                         crate::game::quantity::resolve_quantity_with_targets(state, value, ability)
                     }
                 };
-                // CR 202.3 + CR 202.3e: combined mana value of the chosen object
-                // targets; on-stack spells include the announced X value.
-                // CR 202.3d + CR 709.4b: object targets may be off the stack
-                // (cards in a graveyard), where a split card's mana value is
-                // its combined halves (`effective_mana_value`).
-                let sum: i32 = constraint_members(state, occurrences)?
+                // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
+                // characteristics or the departing incarnation's own snapshot.
+                let sum = constraint_members(state, occurrences)?
                     .iter()
-                    .map(|member| member.mana_value)
+                    .filter_map(|member| {
+                        match &member.characteristics {
+                            Some(view) => view.property_value(*property),
+                            None if *property == ObjectProperty::ManaValue => {
+                                member.legacy_mana_value
+                            }
+                            // CR 107.2: a characteristic without a surviving
+                            // incarnation or exit record contributes zero.
+                            None => None,
+                        }
+                    })
                     .sum();
-                // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
-                // chosen set.
                 if !comparator.evaluate(sum, cap) {
-                    return Err(EngineError::InvalidAction(
-                        "Selected targets exceed the allowed total mana value".to_string(),
-                    ));
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected targets do not satisfy the allowed total {property:?}"
+                    )));
                 }
             }
         }
@@ -14550,6 +15052,14 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
             )
         });
         let event_controller = filter_needs_trigger_source_for_retarget(&filter);
+        // CR 603.2: a predicate anchored on the trigger event (The Lord of
+        // Pain's "another target player" — not the caster; Oath of Druids'
+        // "more creatures than they do") names nobody without it, so its
+        // legality cannot be judged.
+        let event_player = crate::types::ability::filter_grammar_any(
+            &filter,
+            &crate::game::effects::filter_grammar_node_reads_trigger_event,
+        );
         let event_quantity =
             crate::types::ability::filter_contains_filter_prop(&filter, &|prop| match prop {
                 FilterProp::Counters { count, .. }
@@ -14567,7 +15077,7 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
                 }
                 _ => false,
             }) || (!cost_or_effect_snapshot_present && filter.references_cost_paid_object());
-        event_subject || event_controller || event_quantity
+        event_subject || event_controller || event_player || event_quantity
     })
 }
 
@@ -23556,7 +24066,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_rejects_over_cap_and_accepts_at_cap() {
         let (state, ability, ids) = total_mv_fixture(&[2, 3, 4]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -23583,7 +24094,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_enforces_fixed_cap_without_ability() {
         let (state, _ability, ids) = total_mv_fixture(&[2]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 1 },
         };
@@ -23604,7 +24116,8 @@ mod tests {
         let (mut state, ability, ids) = total_mv_fixture(&[3, 4]);
         // CR 706.2: the cap is the rolled die result.
         state.die_result_this_resolution = Some(7);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -23639,7 +24152,8 @@ mod tests {
         // a legal completion.
         let (state, mut ability, ids) = total_mv_fixture(&[3, 3, 3]);
         ability.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 3 }));
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -31557,6 +32071,7 @@ mod tests {
                 specs: &specs,
                 target_slots: &target_slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             0,
             &[],
@@ -33567,6 +34082,75 @@ mod tests {
         EXISTENCE_WALK_DIFFERENTIALS.with(|count| count.set(count.get() + 1));
     }
 
+    thread_local! {
+        static SLOT_ENUMERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static SLOT_ENUMERATION_GUARD: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn record_slot_enumeration() {
+        if SLOT_ENUMERATION_GUARD.with(std::cell::Cell::get) {
+            SLOT_ENUMERATIONS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    pub(super) fn guard_slot_enumerations(on: bool) {
+        SLOT_ENUMERATION_GUARD.with(|guard| guard.set(on));
+    }
+
+    /// `name`'s first printed ability, its face's Oracle text asserted verbatim.
+    fn printed_ability(name: &str, oracle_text: &str) -> ResolvedAbility {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+        assert_eq!(face.oracle_text.as_deref(), Some(oracle_text));
+        build_resolved_from_def(&face.abilities[0], ObjectId(9_999), PlayerId(0))
+    }
+
+    const KIKI_JIKI: (&str, &str) = (
+        "Kiki-Jiki, Mirror Breaker",
+        "Haste\n{T}: Create a token that's a copy of target nonlegendary creature you control, except it has haste. Sacrifice it at the beginning of the next end step.",
+    );
+    const PREY_UPON: (&str, &str) = (
+        "Prey Upon",
+        "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)",
+    );
+    const RITE_OF_RENEWAL: (&str, &str) = (
+        "Rite of Renewal",
+        "Return up to two target permanent cards from your graveyard to your hand. Target player shuffles up to four target cards from their graveyard into their library. Exile Rite of Renewal.",
+    );
+    const SYMBIOSIS: (&str, &str) = (
+        "Symbiosis",
+        "Two target creatures each get +2/+2 until end of turn.",
+    );
+
+    /// The offered set at `slot` after `chosen`, and the slot enumerations it
+    /// cost.
+    fn offered_with_enumerations(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        slot: usize,
+        chosen: &[Option<TargetRef>],
+        held: &[HeldTargetAnswer],
+    ) -> (Vec<TargetRef>, u64) {
+        let slots = build_target_slots(state, ability).unwrap();
+        let specs = target_slot_specs(state, ability);
+        let view = AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
+        };
+        let before = SLOT_ENUMERATIONS.with(std::cell::Cell::get);
+        let offered = legal_targets_for_slot_with_specs(view, slot, chosen, held);
+        (
+            offered,
+            SLOT_ENUMERATIONS.with(std::cell::Cell::get) - before,
+        )
+    }
+
     /// A board of vanilla creatures, `p0` controlled by player 0 and `p1` by
     /// player 1, in that order.
     fn completion_walk_board(p0: usize, p1: usize) -> (GameState, Vec<ObjectId>) {
@@ -33768,7 +34352,7 @@ mod tests {
 
     /// X3 reach guard: target legality really runs through the differential.
     #[test]
-    fn existence_walk_is_checked_against_the_pre_visitor_walk() {
+    fn existence_walk_is_checked_against_the_exhaustive_reference() {
         let (state, _) = completion_walk_board(2, 1);
         let ability = completion_walk_ability(2, 2);
         let slots = build_target_slots(&state, &ability).unwrap();
@@ -33785,6 +34369,199 @@ mod tests {
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    /// Reach guard: the offered set really runs through its differential.
+    #[test]
+    fn offered_set_is_checked_against_the_per_candidate_walk() {
+        let (state, _) = completion_walk_board(2, 1);
+        let ability = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+        let (offered, _) = offered_with_enumerations(&state, &ability, 0, &[], &[]);
+        assert_eq!(offered.len(), 3);
+        assert!(
+            EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
+            "the offered set must be compared with its reference"
+        );
+    }
+
+    /// CR 601.2c + CR 115.3: a slot on the walk's path is enumerated once,
+    /// so the enumerations an offered set costs do not grow with the board: at
+    /// slot 0 (Kiki-Jiki, Mirror Breaker) and at slot 1 after a choice
+    /// (Symbiosis), whose set excludes that choice. At Symbiosis's slot 0 the
+    /// walk enumerates slot 1 once per candidate's path, so that leg costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn an_offered_set_enumerates_each_slot_once_per_path() {
+        let kiki = printed_ability(KIKI_JIKI.0, KIKI_JIKI.1);
+        let symbiosis = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let counts = [20, 40].map(|n| {
+            let (state, creatures) = completion_walk_board(n, 0);
+            let every: Vec<TargetRef> = creatures.iter().map(|&id| TargetRef::Object(id)).collect();
+            let (offered, kiki_count) = offered_with_enumerations(&state, &kiki, 0, &[], &[]);
+            assert_eq!(offered, every);
+            let chosen = [Some(every[0].clone())];
+            let (offered, symbiosis_count) =
+                offered_with_enumerations(&state, &symbiosis, 1, &chosen, &[]);
+            assert_eq!(offered, every[1..]);
+            let (offered, first_count) = offered_with_enumerations(&state, &symbiosis, 0, &[], &[]);
+            assert_eq!(offered, every);
+            assert_eq!(first_count, 1 + offered.len() as u64, "n = {n}");
+            [kiki_count, symbiosis_count]
+        });
+        assert_eq!(
+            counts[1], counts[0],
+            "enumerations at n = 40 against n = 20"
+        );
+    }
+
+    /// CR 601.2c + CR 800.4a: with Prey Upon's second answer held for a
+    /// departure's repair, the walk's held branch puts that slot's set on the
+    /// path once per candidate's path, so the first slot costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn a_held_answer_enumerates_its_slot_once_per_path() {
+        let prey_upon = printed_ability(PREY_UPON.0, PREY_UPON.1);
+        for n in [20, 40] {
+            let (state, creatures) = completion_walk_board(n, 1);
+            let yours: Vec<TargetRef> = creatures[..n]
+                .iter()
+                .map(|&id| TargetRef::Object(id))
+                .collect();
+            let held = [HeldTargetAnswer {
+                position: 1,
+                target: Some(TargetRef::Object(creatures[n])),
+            }];
+            let (offered, count) = offered_with_enumerations(&state, &prey_upon, 0, &[], &held);
+            assert_eq!(offered, yours);
+            assert_eq!(count, 1 + offered.len() as u64, "n = {n}");
+        }
+    }
+
+    /// CR 115.6 + CR 601.2c: a held repair that declines Rite of Renewal's
+    /// "up to two" declaration declines both of its slots, so the path still
+    /// lines up with the held player and card answers behind them.
+    #[test]
+    fn declining_a_whole_declaration_keeps_the_held_answers_behind_it_legal() {
+        let ability = printed_ability(RITE_OF_RENEWAL.0, RITE_OF_RENEWAL.1);
+        let mut state = GameState::new_two_player(42);
+        let mut cards = Vec::new();
+        for (index, owner) in [PlayerId(0), PlayerId(0), PlayerId(1), PlayerId(1)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                crate::types::identifiers::CardId(index as u64),
+                owner,
+                format!("Card {index}"),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Creature);
+            cards.push(id);
+        }
+        let slots = build_target_slots(&state, &ability).unwrap();
+        let specs = target_slot_specs(&state, &ability);
+        let view = AbilityTargetingView {
+            state: &state,
+            ability: &ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
+        };
+        assert_eq!(target_decline_end(&specs, &slots, 0), 2);
+        let held: Vec<HeldTargetAnswer> = [
+            Some(TargetRef::Player(PlayerId(1))),
+            Some(TargetRef::Object(cards[2])),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(None, slots.len() - 4))
+        .enumerate()
+        .map(|(offset, target)| HeldTargetAnswer {
+            position: 2 + offset,
+            target,
+        })
+        .collect();
+        assert!(view.completes(&[], &held));
+        assert_eq!(
+            legal_targets_for_slot_with_specs(view, 2, &[None, None], &held[1..]),
+            vec![TargetRef::Player(PlayerId(1))]
+        );
+    }
+
+    #[test]
+    fn existence_walk_checks_signed_power_completions_against_the_reference() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::load_fixture();
+        let mut scenario = GameScenario::new();
+        let reunion = scenario.add_real_card(P0, "Reunion of the House", Zone::Hand, &db);
+        let ghalta = scenario.add_real_card(P0, "Ghalta, Primal Hunger", Zone::Graveyard, &db);
+        let first = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let second = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&reunion].abilities[0], reunion, P0);
+        let specs = target_slot_specs(state, &ability);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(slots.len(), 3);
+        let constraints = &ability.target_constraints;
+        let [TargetSelectionConstraint::Total {
+            property: ObjectProperty::Power,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 10 },
+        }] = constraints.as_slice()
+        else {
+            panic!("expected Reunion's signed power cap, got {constraints:?}");
+        };
+        let ghalta = Some(TargetRef::Object(ghalta));
+        let first = Some(TargetRef::Object(first));
+        let second = Some(TargetRef::Object(second));
+
+        // One remaining slot can contribute only one of the two eligible -1s.
+        let one_slot_left = AbilityTargetingView {
+            state,
+            ability: &ability,
+            specs: &specs[..2],
+            target_slots: &slots[..2],
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        };
+        assert!(one_slot_left
+            .validate_prefix(std::slice::from_ref(&ghalta))
+            .is_err());
+
+        for (selected, expected) in [
+            (vec![ghalta.clone()], WalkOutcome::Accepted),
+            (
+                vec![ghalta.clone(), first.clone(), second],
+                WalkOutcome::Accepted,
+            ),
+            (vec![ghalta, first, None], WalkOutcome::Rejected),
+        ] {
+            let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+            assert_eq!(
+                target_completion_outcome_with_specs(
+                    state,
+                    &ability,
+                    &specs,
+                    &slots,
+                    constraints,
+                    selected.len(),
+                    &selected,
+                ),
+                expected
+            );
+            assert!(EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before);
+        }
     }
 
     /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked
@@ -34593,6 +35370,7 @@ mod tests {
                 specs: &live.specs,
                 target_slots: &live.slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             Some(receipt),
         )
@@ -34752,6 +35530,7 @@ mod tests {
             specs: &specs,
             target_slots: &slots,
             constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
         };
 
         let matching = rebuild_checked_progress(view, Some(&receipt))

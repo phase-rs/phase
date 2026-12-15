@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "ピックの制限時間",
+    "review": "レビューの制限時間",
     "seconds": "{{count}}秒"
   },
   "pickStatus": {
@@ -477,6 +478,8 @@
     "guestPodInProgress": "参加した卓に再接続できます",
     "podLabel": "{{kind}}の卓",
     "guestPodLabel": "ドラフト卓",
+    "serverPodInProgress": "サーバーでのドラフトが進行中",
+    "serverPodLabel": "サーバー卓",
     "seatCount_one": "{{count}}席",
     "seatCount_few": "{{count}}席",
     "seatCount_many": "{{count}}席",
@@ -737,6 +740,9 @@
     "incompatible": "このドラフトはお使いのプロトコルバージョンと互換性がありません。",
     "unreadable": "この保存されたドラフトは読み込めないため、再開できません。",
     "recoverySave": "ドラフトの復帰情報を保存できませんでした",
+    "selectSetFirst": "先にセットを選択してください。",
+    "displayNameRequired": "表示名を入力してください。",
+    "roomCodeRequired": "ルームコードを入力してください。",
     "retry": "再接続を試す"
   },
   "spectator": {

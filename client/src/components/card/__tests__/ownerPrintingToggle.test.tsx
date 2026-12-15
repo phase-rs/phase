@@ -39,7 +39,9 @@ const observation = vi.hoisted(() => ({
   deaths: [] as HTMLImageElement[],
 }));
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: dispatch, dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
+  dispatchAction: dispatch,
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
   processRemoteUpdate: vi.fn(), restoreGameState: vi.fn(), currentSnapshot: observation.snapshot,
 }));
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({ useGameDispatch: () => dispatch, currentSnapshot: observation.snapshot }));
@@ -607,7 +609,7 @@ describe("owner printing carrier surfaces (group 1)", () => {
     const companion: CompanionInfo = { card: { card: { name: "Alpha", scryfall_oracle_id: ORACLE }, count: 1 },
       used: false, printing: printingA };
     const props = { canActivate: false, theme: ZONE_THEME.companion, rotation: 0, arcOffset: 0,
-      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1 };
+      restingY: 0, hoverY: 0, marginLeft: 0, zIndex: 1, slimBar: false, expanded: false };
     const surface = render(<CompanionFanCard companion={companion} {...props} />);
     await toggleCycle(env, surface.container);
     // Owner admission needs the printing AND the face's Oracle id; the hook never

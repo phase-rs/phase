@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Rozdziel powtórzenia pomiędzy cele:",
+    "allocationTitleDefender": "Rozdziel deklaracje ataku skrótu pomiędzy obrońców:",
     "allocationAria": "Powtórzenia dla {{subject}}",
     "allocationDecreaseAria": "Zmniejsz powtórzenia dla {{subject}}",
     "allocationIncreaseAria": "Zwiększ powtórzenia dla {{subject}}",
@@ -239,6 +240,8 @@
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "pass": "Przekaż turę",
     "stopPassing": "Zatrzymaj przekazywanie",
+    "passHint": "Oddaj priorytet",
+    "spaceKey": "Spacja",
     "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
     "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
     "resolvingStack": "Rozpatrywanie stosu..."
@@ -617,10 +620,6 @@
     "pendingCheaper": "Następny czar kosztuje {{amount}} mniej",
     "companion": "Towarzysz",
     "unboundedTooltip": "Nieograniczone: {{resource}} (∞)",
-    "unboundedConditionalTooltip": "Nieograniczone: {{resource}} (∞) — zwinięcie oczekuje; może pozostać nieograniczone",
-    "unboundedConditionalYouTooltip": "Nieograniczone: {{resource}} (∞) — zwinięcie oczekuje; może pozostać nieograniczone, a jeśli nie — podasz liczbę",
-    "unboundedMixedTooltip": "Nieograniczone: {{resource}} (∞) — część tej grupy ma oczekujące zwinięcie; część pozostaje nieograniczona",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} z wykrytej pętli, maksymalnie {{bound}} powtórzeń",
     "unboundedManaPoolMarker": "Nieograniczona mana (∞)",
@@ -686,6 +685,11 @@
     "signatureSpell": "Zaklęcie sygnaturowe",
     "signatureSpellTitle": "Zaklęcie sygnaturowe: {{name}}",
     "signatureSpellTitleTax": "Zaklęcie sygnaturowe: {{name}} (Podatek: +{{tax}})",
+    "releaseToCast": "Puść, aby rzucić",
+    "cannotCastNow": "Teraz nie można rzucić",
+    "dragUpToCast": "Przeciągnij w górę, aby rzucić",
+    "withCommanderTax": "z podatkiem dowódcy",
+    "withCommandTax": "z podatkiem dowodzenia",
     "castSignatureSpell": "Rzuć {{name}} — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "castSignatureSpellTax": "Rzuć {{name}} (Podatek: +{{tax}}) — kliknij dwukrotnie lub przeciągnij, aby zagrać",
     "tax": "Podatek: +{{tax}}",
@@ -753,15 +757,6 @@
     "resourceMana": "many",
     "resourceCounters": "znaczników",
     "resourceSpeed": "prędkości",
-    "loopCollapseTitleTokens": "Wybierz, ile żetonów stworzyć",
-    "loopCollapseTitleCounters": "Wybierz, ile razy dodać liczniki",
-    "loopCollapseTitleLife": "Wybierz, ile razy zyskać życie",
-    "loopCollapseTitleMixed": "Wybierz, ile razy powtórzyć pętlę",
-    "loopCollapseAmountTokens_one": "Stwórz {{count}} żeton",
-    "loopCollapseAmountTokens_other": "Stwórz {{count}} żetonów",
-    "loopCollapseAmountCounters": "Dodaj liczniki {{value}}×",
-    "loopCollapseAmountLife": "Zyskaj życie {{value}}×",
-    "loopCollapseAmountMixed": "Powtórz pętlę {{value}}×",
     "manualMana": "Ręcznie",
     "manualManaTooltip": "Ręczna mana — tylko ta gra. Stuknij własne ziemie i manę, aby zapłacić.",
     "spendHint": "Kliknij swoją manę, aby wydać ją na ten koszt",
@@ -770,6 +765,7 @@
     "fillHint": "(shift+klik dodaje wszystkie z jednego źródła)"
   },
   "hand": {
+    "reorderCard": "Przeciągnij {{card}}, aby zmienić kolejność",
     "viewFullHand_one": "Zobacz całą rękę ({{count}} karta)",
     "viewFullHand_other": "Zobacz całą rękę ({{count}} kart)",
     "handLabel": "Ręka {{count}}",
@@ -1556,6 +1552,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Przeciągnij, aby zmienić kolejność · karta na wierzchu jest dobierana pierwsza",
+    "moveCardEarlier": "Przesuń {{card}} wcześniej",
+    "moveCardLater": "Przesuń {{card}} później",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Spójrz na {{count}} kartę z wierzchu swojej biblioteki",
@@ -2510,6 +2508,7 @@
     "searchPlaceholder": "Szukaj po nazwie...",
     "noCardsFound": "Nie znaleziono kart",
     "buttonSubtitle": "Wybierz jedną opcję",
+    "delegatedSubtitle": "Wybierz za gracza {{player}}.",
     "numberSubtitle": "Wpisz liczbę całkowitą nie mniejszą niż {{min}}",
     "filterPlaceholder": "Filtruj opcje...",
     "noOptionsMatch": "Brak pasujących opcji"
@@ -2823,9 +2822,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Usuń znaczniki",
+    "remaining": "Pozostało: {{remaining}}",
+    "decline": "Odrzuć",
+    "removeLabel": "Usuń"
   },
   "coinFlip": {
     "keep": {
@@ -2925,6 +2925,7 @@
     "close": "Zamknij nakładkę decyzji SI"
   },
   "status": {
+    "chooseAttackers": "Wybierz atakujących",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3196,8 +3197,8 @@
     "description": {
       "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
       "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
-      "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
-      "AutoPass": "Przekazuje priorytet w każdym oknie, także w odpowiedzi na czary i zdolności przeciwników. Zatrzymuje się tylko przy decyzjach, których gra wymaga od ciebie, albo do wyłączenia trybu."
+      "SkipLowUseWindows": "Pomija puste kroki utrzymania, dobierania i końcowy, nawet gdy możesz działać. Twoje zatrzymania nadal działają.",
+      "AutoPass": "Przekazuje priorytet do początku twojej następnej tury, potem wraca poprzedni tryb."
     }
   },
   "playerBar": {

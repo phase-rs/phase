@@ -170,14 +170,16 @@ describe("the empty-stack pass buttons say what the pass does", () => {
   it.each([
     ["a spectator", { isSpectator: true }],
     ["a seat that does not hold priority", { activePlayerId: 1 }],
-  ])("keeps both pass buttons disabled and silent for %s", (_name, viewer) => {
+  ])("shows disabled Pass turn and Waiting without an actionable destination for %s", (_name, viewer) => {
     emptyStackWindow({ ...buildPassOffer({ type: "Step", data: "BeginCombat" }) });
     useMultiplayerStore.setState(viewer);
     render(<ActionButton />);
 
-    // Idle mode drops the primary button (its narration lives in TurnStatusLine); the secondary stays, disabled.
+    // Only TurnStatusLine narrates who the table is waiting on.
     const buttons = screen.getAllByRole("button");
-    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Pass turn"]);
+    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Waiting", "Pass turn"]);
+    expect(screen.queryByRole("button", { name: /^Begin Combat$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     for (const button of buttons) {
       expect(button).toBeDisabled();
       fireEvent.click(button);

@@ -112,6 +112,7 @@ const mockGuestUpdateWorkspace = vi.fn(async () => {});
 const mockGuestLeave = vi.fn(async () => {});
 const mockGuestDispose = vi.fn();
 let mockGuestRecoveryRevoked = false;
+let mockGuestHasNoLeaveSession = false;
 
 vi.mock("../p2p-draft-guest", () => ({
   P2PDraftGuest: vi.fn().mockImplementation(function () {
@@ -125,6 +126,7 @@ vi.mock("../p2p-draft-guest", () => ({
       leave: mockGuestLeave,
       dispose: mockGuestDispose,
       get isRecoveryRevoked() { return mockGuestRecoveryRevoked; },
+      get hasNoLeaveSession() { return mockGuestHasNoLeaveSession; },
       view: null,
       seat: null,
       token: null,
@@ -1369,6 +1371,7 @@ describe("DraftPodGuestAdapter", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     mockGuestRecoveryRevoked = false;
+    mockGuestHasNoLeaveSession = false;
     const { joinRoom } = await import("../../network/connection");
     (joinRoom as ReturnType<typeof vi.fn>).mockResolvedValue(mockJoinResult());
 
@@ -1493,14 +1496,23 @@ describe("DraftPodGuestAdapter", () => {
 
   it("preserves recovery credentials for lifecycle disposal but clears them on explicit leave", async () => {
     await adapter.initialize({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
-    await adapter.dispose();
+    await expect(adapter.dispose()).resolves.toBe("disposed");
     expect(mockGuestDispose).toHaveBeenCalled();
     expect(mockGuestLeave).not.toHaveBeenCalled();
 
     adapter = new DraftPodGuestAdapter();
     await adapter.initialize({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
-    await adapter.dispose({ preserveRecovery: false });
+    await expect(adapter.dispose({ preserveRecovery: false })).resolves.toBe("acknowledged");
     expect(mockGuestLeave).toHaveBeenCalled();
+  });
+
+  it("locally disposes an ordinary explicit leave without a session", async () => {
+    await adapter.initialize({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+    mockGuestHasNoLeaveSession = true;
+
+    await expect(adapter.dispose({ preserveRecovery: false })).resolves.toBe("disposed");
+    expect(mockGuestDispose).toHaveBeenCalledOnce();
+    expect(mockGuestLeave).not.toHaveBeenCalled();
   });
 
   it("retains guest event ownership when an explicit leave is not acknowledged", async () => {
@@ -1525,7 +1537,7 @@ describe("DraftPodGuestAdapter", () => {
     mockGuestRecoveryRevoked = true;
     guestEventHandler({ type: "hostLeft", reason: "Host left" });
 
-    await expect(adapter.dispose({ preserveRecovery: false })).resolves.toBeUndefined();
+    await expect(adapter.dispose({ preserveRecovery: false })).resolves.toBe("terminal");
     expect(mockGuestDispose).toHaveBeenCalled();
     expect(mockGuestLeave).not.toHaveBeenCalled();
   });

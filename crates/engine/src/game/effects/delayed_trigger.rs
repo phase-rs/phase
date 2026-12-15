@@ -1101,7 +1101,12 @@ pub fn resolve(
                 .flatten()
                 .any(|filter| {
                     crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
-                        matches!(prop, crate::types::ability::FilterProp::IsChosenColor)
+                        matches!(
+                            prop,
+                            crate::types::ability::FilterProp::IsChosenColor {
+                                chosen_by: crate::types::ability::ChosenColorBy::Source
+                            }
+                        )
                     })
                 });
             if reads_chosen_color {
@@ -2145,7 +2150,7 @@ fn snapshot_quantity_expr(
     });
 }
 
-fn snapshot_quantity_leaves(
+pub(super) fn snapshot_quantity_leaves(
     expr: &mut QuantityExpr,
     snapshot: &dyn Fn(&QuantityRef) -> Option<i32>,
 ) {

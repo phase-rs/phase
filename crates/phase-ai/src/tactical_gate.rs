@@ -4292,6 +4292,7 @@ mod tests {
                     }),
                     without_paying_mana_cost: false,
                     land_enter_tapped: engine::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         }
 
@@ -6297,7 +6298,8 @@ mod tests {
             let mut definition = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
             match case {
                 MetadataCase::TargetCap => definition.target_constraints.push(
-                    engine::types::game_state::TargetSelectionConstraint::TotalManaValue {
+                    engine::types::game_state::TargetSelectionConstraint::Total {
+                        property: engine::types::ability::ObjectProperty::ManaValue,
                         comparator: Comparator::LE,
                         value: count,
                     },

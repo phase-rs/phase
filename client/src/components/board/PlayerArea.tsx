@@ -32,6 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
+import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -180,7 +181,29 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       const cap = Math.max(1, height * heightFraction - 2);
       // Probe outside the zoomed row: used-height rounding must not feed back
       // into the denominator. Fit the whole swept group, including fixed peeks.
-      const reservedHeight = parseFloat(getComputedStyle(probe).height);
+      // Decorations (badges, peeks, exile ghosts) grow with the screen only into
+      // room the row has to spare. A row that already needs fitting keeps them at
+      // their base size, so its faces fit exactly as they would without the growth.
+      const readReserved = (decoScale: number) => {
+        // The row paints with it; its probe, outside the zoomed row, measures with it.
+        fittedRow.style.setProperty("--deco-scale", String(decoScale));
+        probe.parentElement?.style.setProperty("--deco-scale", String(decoScale));
+        return parseFloat(getComputedStyle(probe).height);
+      };
+      const screenScale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1;
+      const baseReserved = readReserved(1);
+      let decoScale = 1;
+      // One px of slack under the cap: grown decorations that land exactly on it would round the faces below main's fit.
+      const room = cap - 1;
+      if (screenScale > 1 && baseReserved > 0 && baseReserved < room) {
+        const grownReserved = readReserved(screenScale);
+        if (grownReserved > baseReserved) {
+          decoScale = Math.min(screenScale, 1 + ((room - baseReserved) * (screenScale - 1)) / (grownReserved - baseReserved));
+        } else {
+          decoScale = screenScale;
+        }
+      }
+      const reservedHeight = decoScale === 1 ? baseReserved : readReserved(decoScale);
       let zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
       const probeZoom = zoom ?? 1;
       const apply = (value: number | null) => {
@@ -206,6 +229,13 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
         const bottom = bottoms.length > 0 ? Math.max(...bottoms) : fittedRow.getBoundingClientRect().bottom;
         return bottom - middleRow.getBoundingClientRect().top;
       };
+      // Grown decorations that push a wrapped row past the band cost its faces room main gives them: go back to base size.
+      if (fitActual && decoScale > 1 && extent() > cap + 0.5) {
+        decoScale = 1;
+        readReserved(1);
+        zoom = baseReserved > 0 ? Math.min(1, cap / baseReserved) : null;
+        apply(zoom);
+      }
       if (fitActual && extent() > cap + 0.5) {
         let high = zoom ?? 1;
         let low = Math.min(high, MIN_WRAPPED_ROW_ZOOM);
@@ -260,6 +290,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       cancelAnimationFrame(frame);
       window.clearTimeout(settled);
       fittedRow.style.zoom = "";
+      fittedRow.style.removeProperty("--deco-scale");
+      probe.parentElement?.style.removeProperty("--deco-scale");
     };
   }, [style, heightFraction, fitActual]);
   const variables = Object.fromEntries(Object.entries(style).filter(([key]) => key.startsWith("--"))) as CSSProperties;
@@ -421,8 +453,15 @@ export function PlayerArea({
       const { card_types, attached_to } = gameState.objects[id];
       return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
     }).join(",") ?? "";
+  // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
+  // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
+  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
+  // the next turn retries.
+  const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
-  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
+  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
+  // The action rail docks over the viewer's board: its rows lay out beside it.
+  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
 
   if (!gameState) return null;
 
@@ -462,7 +501,7 @@ export function PlayerArea({
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
       if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `${PERMANENT_BADGE_OUTSET_PX}px`;
+        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`;
         starts.push(badge);
         ends.push(badge);
         inlines.push(badge);
@@ -483,7 +522,7 @@ export function PlayerArea({
     // BattlefieldRow's one-line footprint includes 8px of layout slack. Fit a
     // whole swept attachment group, not the combined height of all rows: other
     // rows and wrapped lines must still overflow and remain scrollable.
-    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock + 8}px + ${blockStart} + ${blockEnd})`;
+    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock}px * var(--deco-scale, var(--screen-scale)) + 8px + ${blockStart} + ${blockEnd})`;
     return {
       paddingBlockStart: blockStart,
       paddingBlockEnd: blockEnd,
@@ -597,7 +636,7 @@ export function PlayerArea({
     // Command zone (CR 408) — `shrink-0` so it claims only its content width.
     // CommandDock renders null when empty, collapsing the cell to nothing.
     command: {
-      className: "z-10 flex shrink-0 items-center self-center pr-2",
+      className: "z-10 flex shrink-0 items-center self-center pr-2 has-[[data-command-card-carried]]:z-40",
       debugLabel: "Command",
       labelKey: "zone.commandZone",
       editClass: "ring-2 ring-amber-400/70 bg-amber-400/10",
@@ -714,7 +753,7 @@ export function PlayerArea({
       // it stops short of half, so the phase row stays inside the left edge.
       // Opponent HUDs keep the board centre.
       style={mode === "full"
-        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))))" }
+        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))", marginTop: "var(--rail-drop, 0px)" }
         : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
@@ -748,6 +787,7 @@ export function PlayerArea({
               : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      data-play-surface={playerId}
       // The viewer's board box reaches over the top of the hand: its empty
       // layout boxes let taps through to the cards.
       data-tap-through={mode === "full" ? "" : undefined}
@@ -803,18 +843,22 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>
-            <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+            {(partitioned?.other.length ?? 0) > 0 && (
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined}>
+                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+              </div>
+            )}
           </>
         )}
       </div>

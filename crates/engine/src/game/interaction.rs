@@ -29,12 +29,13 @@ use crate::types::actions::{
     UnlessCostBranch,
 };
 use crate::types::card_type::CoreType;
-use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::counter::CounterType;
 use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, CastingVariant, CombatDamageAssignmentMode,
-    ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemoveChoice, GameState, ManaChoice,
-    ManaChoiceContext, ManaChoicePrompt, MayTriggerAutoChoiceScope, OutsideGameChoiceSource,
-    PayCostKind, PileSide, PtDirection, ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
+    ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
+    CounterRemovalResponse, GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
+    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PileSide, PtDirection,
+    ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{
@@ -79,6 +80,7 @@ use super::engine::{
 };
 use super::game_object::{AttachTarget, RoomDoor};
 use super::merge::MergeSide;
+use super::play_trace::AnswerOptionality;
 use super::{mana_sources, turn_control, visibility};
 
 pub const MAX_INTERACTION_STRING_LEN: usize = 256;
@@ -671,7 +673,6 @@ fn waiting_for_kind(waiting_for: &WaitingFor) -> InteractionWaitingForKind {
         simultaneous: classification.simultaneous,
         terminal: classification.slot_kind.is_none(),
         code: classification.code,
-        preferences_frozen: super::engine::shortcut_window_open(waiting_for),
     }
 }
 
@@ -715,6 +716,10 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
         // special action when their team has priority. The priority window is
         // parked on the team's representative, but every living member needs
         // their own interaction slot so each teammate can submit.
+        // CR 805.10b: the combined attack declaration is likewise
+        // team-owned — derive its slots from the shared decision-owner
+        // authority so the ally is not published `can_submit: false`
+        // while the reducer accepts their submission.
         _ => {
             if let WaitingFor::Priority { player } = &state.waiting_for {
                 if super::topology::side_takes_shared_turn(state, *player) {
@@ -723,6 +728,12 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
                         .map(|member| (member, slot_kind))
                         .collect();
                 }
+            }
+            if matches!(&state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                return turn_control::decision_owners(state)
+                    .into_iter()
+                    .map(|owner| (owner, slot_kind))
+                    .collect();
             }
             state
                 .waiting_for
@@ -824,7 +835,7 @@ pub(crate) fn scry_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
-fn increment_decimal(value: &str) -> Option<String> {
+pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
     }
@@ -1420,6 +1431,7 @@ enum AssignmentCandidateKind {
         counter_type: CounterType,
     },
     CounterRemove {
+        object_id: ObjectId,
         counter_type: CounterType,
     },
 }
@@ -1435,7 +1447,7 @@ enum AmountAssignmentAction {
     BlockerDamage,
     DistributeAmong,
     MoveCounters,
-    RemoveCounters,
+    RemoveCounters { optionality: AnswerOptionality },
 }
 
 #[derive(Debug, Clone)]
@@ -1614,7 +1626,7 @@ struct DeclaredSequence {
     segments: Vec<Vec<u32>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum LoopShortcutCandidateValue {
     Target(TargetRef),
     ConvokeObject(ObjectId),
@@ -1646,8 +1658,9 @@ struct LoopShortcutProjection {
     per_cycle: Option<crate::analysis::resource::PeriodSignature>,
     points: Vec<LoopShortcutPointProjection>,
     candidates: Vec<LoopShortcutCandidateValue>,
-    /// The offer's `ShortcutDecisionSchema::suggested_declaration`, which every published count
-    /// and an empty-pin completion are stated from when present.
+    /// The offer's `ShortcutDecisionSchema::suggestion` — the declaration a `template: None`
+    /// declare resolves to — which every published count and an empty-pin completion are stated
+    /// from when present.
     suggestion: Option<crate::analysis::decision_template::DecisionTemplate>,
     /// The offer's `ShortcutDecisionSchema::leading_aims`.
     leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
@@ -2269,6 +2282,7 @@ fn mode_sequence_projection(
             modal.max_choices.min(indices.len())
         }
     } else if modal.allow_repeat_modes {
+        #[expect(clippy::disallowed_methods, reason = "printed pawprint weights")]
         let minimum_weight = indices
             .iter()
             .map(|index| modal.mode_pawprints[*index] as usize)
@@ -2718,6 +2732,7 @@ fn pool_pin_actions<'a>(
 fn direct_choice_projection(
     waiting_for: &WaitingFor,
     state: &GameState,
+    authoritative_state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<DirectChoiceProjection>, InteractionReasonCode> {
     let actions = match waiting_for {
@@ -2792,6 +2807,7 @@ fn direct_choice_projection(
             ]
         }
         WaitingFor::RespondToPrecastCopyShortcut {
+            player,
             epoch,
             breakpoint_ids,
             ..
@@ -2801,18 +2817,26 @@ fn direct_choice_projection(
             {
                 return Err(InteractionReasonCode::PayloadTooLarge);
             }
+            // CR 732.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
+            // the authoritative state: the private route and the responder's real hand are not on
+            // a viewer-filtered copy). Only the responder's own opportunity is built from this, so
+            // the answer reaches no other seat.
+            let admitted = super::precast_copy_shortcut::admitted_shorten_breakpoints(
+                authoritative_state,
+                *player,
+                *epoch,
+                breakpoint_ids,
+            );
             std::iter::once(GameAction::PrecastCopyShortcut {
                 epoch: *epoch,
                 response: PrecastCopyShortcutResponse::Accept,
             })
             .chain(
-                breakpoint_ids
-                    .iter()
+                admitted
+                    .into_iter()
                     .map(|breakpoint_id| GameAction::PrecastCopyShortcut {
                         epoch: *epoch,
-                        response: PrecastCopyShortcutResponse::Shorten {
-                            breakpoint_id: *breakpoint_id,
-                        },
+                        response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                     }),
             )
             .collect()
@@ -3024,32 +3048,33 @@ fn amount_assignment_projection(
         }
         WaitingFor::RemoveCountersChoice {
             available,
-            max_total: cap,
+            max_total,
+            optionality,
             ..
         } => {
             let available_total = available
                 .iter()
-                .try_fold(0u32, |total, (_, count)| total.checked_add(*count))
-                .ok_or(InteractionReasonCode::PayloadTooLarge)?;
-            // CR 608.2d: a capped "remove up to N counters" prompt publishes its
-            // engine-computed total bound; "any number" is bounded only by the
-            // counters available (CR 107.1c).
-            let max_total = cap.unwrap_or(available_total);
+                .flat_map(|budget| &budget.counters)
+                .fold(0u32, |total, (_, count)| total.saturating_add(*count));
             AmountAssignmentProjection {
                 candidates: available
                     .iter()
-                    .map(|(counter_type, count)| AssignmentCandidate {
+                    .flat_map(CounterRemovalBudget::rows)
+                    .map(|row| AssignmentCandidate {
                         kind: AssignmentCandidateKind::CounterRemove {
-                            counter_type: counter_type.clone(),
+                            object_id: row.object_id,
+                            counter_type: row.counter_type.clone(),
                         },
-                        available: *count,
+                        available: row.count,
                     })
                     .collect(),
                 min_total: 0,
-                max_total,
+                max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
                 require_all: false,
-                action: AmountAssignmentAction::RemoveCounters,
+                action: AmountAssignmentAction::RemoveCounters {
+                    optionality: *optionality,
+                },
             }
         }
         _ => return Ok(None),
@@ -3388,22 +3413,20 @@ fn shortcut_preview_counts(count: &InteractionShortcutCountSpec) -> Vec<u32> {
 /// CR 732.2a + CR 601.2c: the allocation the offer's SUGGESTION states at `count` — its prefix
 /// over repetitions `1..=count`, segment by segment: segment `k` of the suggestion's `Piecewise`
 /// pin on the domain point's slot takes `min(count, start_{k+1}) - start_k` of them (none below),
-/// on the choice id of its seat, and a zero segment is dropped. `None` — the caller falls back to
-/// [`canonical_allocation`] — with no suggestion, no such pin, or a segment whose seat has no
-/// choice id on the point.
+/// on the choice id of its subject among the point's `candidates`, and a zero segment is dropped.
+/// `None` — the caller falls back to [`canonical_allocation`] — with no suggestion, no such pin,
+/// or a segment whose subject has no choice id on the point.
 ///
 /// Every count's prefix is admitted at that count: the departures that precede a landing inside
 /// the prefix are produced by the repetitions before it, which the prefix and the whole schedule
 /// share, so a prefix violating the aim conjunct would make the whole suggestion violate it.
 fn suggested_allocation(
     domain: &ShortcutAllocationDomain<'_>,
+    candidates: &[LoopShortcutCandidateValue],
     suggestion: Option<&crate::analysis::decision_template::DecisionTemplate>,
     count: u32,
 ) -> Option<Vec<AmountAssignment>> {
-    use crate::analysis::decision_template::{
-        AnnouncementSubject, PinnedDecision, TargetPin, TargetSchedule,
-    };
-    let seats = domain.seats.as_ref()?;
+    use crate::analysis::decision_template::{PinnedDecision, TargetPin, TargetSchedule};
     let pins = suggestion?
         .decisions
         .iter()
@@ -3428,11 +3451,9 @@ fn suggested_allocation(
         if amount == 0 {
             continue;
         }
-        let seat = match ranking.head() {
-            AnnouncementSubject::Seat(seat) => seat,
-            AnnouncementSubject::Object(_) => return None,
-        };
-        let index = seats.iter().position(|candidate| candidate == seat)?;
+        let value = subject_candidate(ranking.head())?;
+        let index = (domain.point.candidate_indices.iter())
+            .position(|&at| candidates.get(at) == Some(&value))?;
         allocation.push(AmountAssignment {
             choice_id: domain.ids.get(index)?.clone(),
             amount,
@@ -3596,8 +3617,31 @@ impl VictimSplit {
     }
 }
 
-/// CR 601.2c: the announced-target point the allocation is stated over — the FIRST one in
-/// published order.
+/// The wire kind of a point whose answer is a list of targets, by the choice its slot names.
+fn targets_point_kind(
+    slot: &crate::analysis::decision_template::DecisionSlot,
+) -> InteractionShortcutPointKind {
+    use crate::analysis::decision_template::ChoicePoint;
+    match slot.point {
+        // CR 508.1b + CR 115.1: a defender is chosen, not targeted.
+        ChoicePoint::AttackTarget => InteractionShortcutPointKind::Defender,
+        ChoicePoint::AnnouncedTarget
+        | ChoicePoint::MayGate
+        | ChoicePoint::TriggerOrder
+        | ChoicePoint::TapCost
+        | ChoicePoint::ProliferateSet
+        | ChoicePoint::ResolutionSet
+        | ChoicePoint::ManaColor
+        | ChoicePoint::ConvokeTaps
+        | ChoicePoint::Mode
+        | ChoicePoint::UnlessBreak
+        | ChoicePoint::ReplacementOrder
+        | ChoicePoint::CleanupDiscard => InteractionShortcutPointKind::Targets,
+    }
+}
+
+/// CR 601.2c + CR 508.1b: the announced-target or defender point the allocation is stated over —
+/// the FIRST one in published order.
 ///
 /// "First" rather than "the": nothing forbids an offer publishing two `Targets` points, and
 /// a per-point allocation carrier is a separate design. A candidate-less first point is NOT
@@ -3611,10 +3655,12 @@ impl VictimSplit {
 fn allocation_point<'a>(
     points: impl IntoIterator<Item = &'a LoopShortcutPointProjection>,
 ) -> Option<(u32, &'a LoopShortcutPointProjection)> {
-    let (index, point) = points
-        .into_iter()
-        .enumerate()
-        .find(|(_, point)| point.kind == InteractionShortcutPointKind::Targets)?;
+    let (index, point) = points.into_iter().enumerate().find(|(_, point)| {
+        matches!(
+            point.kind,
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+        )
+    })?;
     Some((u32::try_from(index).ok()?, point))
 }
 
@@ -3795,7 +3841,12 @@ fn loop_shortcut_preview(
         .map(|count| {
             let allocation = shortcut_allocation_domain(interaction_id, projection)
                 .and_then(|domain| {
-                    suggested_allocation(&domain, projection.suggestion.as_ref(), count)
+                    suggested_allocation(
+                        &domain,
+                        &projection.candidates,
+                        projection.suggestion.as_ref(),
+                        count,
+                    )
                 })
                 .unwrap_or_else(|| canonical_allocation(&basis.ids, count));
             shortcut_preview_element(Some(&basis), count, allocation)
@@ -3882,8 +3933,13 @@ fn completed_shortcut_declaration(
     if !pin.choice_ids.is_empty() || !pin.amounts.is_empty() {
         return None;
     }
-    let allocation = suggested_allocation(&domain, projection.suggestion.as_ref(), count)
-        .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
+    let allocation = suggested_allocation(
+        &domain,
+        &projection.candidates,
+        projection.suggestion.as_ref(),
+        count,
+    )
+    .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
     if allocation.is_empty() {
         return None;
     }
@@ -4072,17 +4128,26 @@ fn declared_targets_statement(
     };
     let values = subjects
         .iter()
-        .map(|subject| match subject {
-            // CR 115.10a vs CR 601.2c: the two seat classes are two legality questions, and this
-            // publishes neither. A seat surface states who was NAMED, never whether they are
-            // still a legal target.
-            AnnouncementSubject::Seat(seat) => {
-                Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
-            }
-            AnnouncementSubject::Object(source) => declared_object_candidate(source),
-        })
+        .map(subject_candidate)
         .collect::<Option<Vec<_>>>()?;
     Some((values, declared_segments(&starts, declared_count)?))
+}
+
+/// The candidate value an announcement subject names; `None` for a card identity naming no live
+/// object.
+fn subject_candidate(
+    subject: &crate::analysis::decision_template::AnnouncementSubject,
+) -> Option<LoopShortcutCandidateValue> {
+    use crate::analysis::decision_template::AnnouncementSubject;
+    match subject {
+        // CR 601.2c vs CR 508.1b + CR 115.1: a seat is a target or a chosen defender by the point
+        // its slot answers, and this publishes neither legality question. A seat surface states who
+        // was NAMED, never whether they are still a legal target or defender.
+        AnnouncementSubject::Seat(seat) => {
+            Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
+        }
+        AnnouncementSubject::Object(source) => declared_object_candidate(source),
+    }
 }
 
 /// CR 616.1: the replacement effects one order names, in the order the affected player applies
@@ -4177,7 +4242,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
                 published.push((
                     LoopShortcutPointProjection {
                         slot: slot.clone(),
-                        kind: InteractionShortcutPointKind::Targets,
+                        kind: targets_point_kind(slot),
                         min: 0,
                         max: 0,
                         unique: true,
@@ -4236,7 +4301,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             PinnedDecision::ManaColor { .. } => {}
             // Its own doc records that the concrete creatures are re-bound LIVE each iteration
             // and no per-iteration creature is latched, so the pin states no answer to publish.
-            PinnedDecision::ConvokeTaps { .. } => {}
+            PinnedDecision::ConvokeTaps { .. } | PinnedDecision::CleanupDiscard { .. } => {}
             // CR 616.1 + CR 732.2b: the order a declaration names for a replacement prompt is
             // stated to every responder, chooser or not, once, at place 0.
             PinnedDecision::Order { slot, pos: 0 }
@@ -4404,6 +4469,7 @@ fn loop_shortcut_projection(
         schema,
         certificate,
         period,
+        declaration,
         ..
     } = waiting_for
     else {
@@ -4522,7 +4588,7 @@ fn loop_shortcut_projection(
                         .map(LoopShortcutCandidateValue::Target),
                 );
                 (
-                    InteractionShortcutPointKind::Targets,
+                    targets_point_kind(&point.slot),
                     *min_targets,
                     *max_targets,
                     false,
@@ -4640,6 +4706,16 @@ fn loop_shortcut_projection(
                 }
                 (InteractionShortcutPointKind::Order, 0, 0, true, true, true)
             }
+            // CR 514.1 + CR 401.2: stated read-only, with no candidate, since its cards are
+            // chosen live.
+            DecisionPointKind::CleanupDiscard => (
+                InteractionShortcutPointKind::CleanupDiscard,
+                0,
+                0,
+                true,
+                false,
+                true,
+            ),
         };
         if candidates.len() > MAX_INTERACTION_LIST_LEN {
             return Err(InteractionReasonCode::PayloadTooLarge);
@@ -4661,7 +4737,7 @@ fn loop_shortcut_projection(
         per_cycle,
         points,
         candidates,
-        suggestion: schema.suggested_declaration.clone(),
+        suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
     })
@@ -4777,7 +4853,8 @@ fn chosen_set_selection_constraint(
             }
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-        | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
+        | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5765,52 +5842,23 @@ fn counter_distribution_projection(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
 
-    let mut candidates = Vec::new();
-    for object_id in choices {
-        let Some(object) = state.objects.get(object_id) else {
-            continue;
-        };
-        let remaining = MAX_INTERACTION_LIST_LEN - candidates.len();
-        let available_counter_kinds = match counter_type {
-            CounterMatch::Any => object
-                .counters
-                .values()
-                .filter(|available| **available > 0)
-                .take(remaining + 1)
-                .count(),
-            CounterMatch::OfType(expected) => usize::from(
-                object
-                    .counters
-                    .get(expected)
-                    .is_some_and(|available| *available > 0),
-            ),
-        };
-        if available_counter_kinds > remaining {
-            return Err(InteractionReasonCode::PayloadTooLarge);
-        }
-        let mut counters: Vec<_> = match counter_type {
-            CounterMatch::Any => object
-                .counters
-                .iter()
-                .filter(|(_, available)| **available > 0)
-                .map(|(counter_type, available)| (counter_type.clone(), *available))
-                .collect(),
-            CounterMatch::OfType(expected) => object
-                .counters
-                .get(expected)
-                .copied()
-                .filter(|available| *available > 0)
-                .map(|available| vec![(expected.clone(), available)])
-                .unwrap_or_default(),
-        };
-        counters.sort_by(|a, b| a.0.cmp(&b.0));
-        candidates.extend(counters.into_iter().map(|(counter_type, available)| {
-            CounterAssignmentCandidate {
-                object_id: *object_id,
-                counter_type,
-                available,
-            }
-        }));
+    let budgets = super::effects::counters::counter_removal_budgets(
+        state,
+        choices.iter().copied(),
+        counter_type,
+    );
+    let candidates: Vec<_> = budgets
+        .iter()
+        .flat_map(CounterRemovalBudget::rows)
+        .take(MAX_INTERACTION_LIST_LEN + 1)
+        .map(|row| CounterAssignmentCandidate {
+            object_id: row.object_id,
+            counter_type: row.counter_type,
+            available: row.count,
+        })
+        .collect();
+    if candidates.len() > MAX_INTERACTION_LIST_LEN {
+        return Err(InteractionReasonCode::PayloadTooLarge);
     }
     Ok(Some(CounterDistributionProjection {
         candidates,
@@ -5981,16 +6029,19 @@ fn object_surface(
     object_id: ObjectId,
     role: impl Into<SurfaceRole>,
 ) -> Option<InteractionPresentationSurface> {
-    if !visibility::interaction_object_identity_is_visible(state, object_id) {
+    let object = state.objects.get(&object_id)?;
+    let identity_visible = visibility::interaction_object_identity_is_visible(state, object_id);
+    // CR 708.5 + CR 708.6: preserve the public battlefield reference so the
+    // chooser can distinguish face-down permanents while their faces stay hidden.
+    if !(identity_visible || (object.zone == Zone::Battlefield && object.face_down)) {
         return None;
     }
-    let object = state.objects.get(&object_id)?;
     let role = role.into();
     Some(InteractionPresentationSurface::Object {
         role: role.code,
         index: role.index,
         reference: object_id.0.to_string(),
-        name: Some(object.name.clone()),
+        name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
         power: object.power,
@@ -6883,7 +6934,11 @@ fn project_action_payload(
                 )
             }
         }
-        GameAction::TurnFaceUp { x, .. } => push_value_surface(surfaces, InteractionRoleCode::X, x),
+        GameAction::TurnFaceUp { x, .. } => {
+            if let Some(x) = x {
+                push_value_surface(surfaces, InteractionRoleCode::X, x);
+            }
+        }
         GameAction::SubmitSideboard { main, sideboard } => {
             for card in main {
                 push_value_surface(
@@ -7250,8 +7305,22 @@ fn project_action_payload(
                 );
             }
         }
-        GameAction::ChooseCountersToRemove { selections } => {
+        GameAction::ChooseCountersToRemove { response } => {
+            let selections = match response {
+                CounterRemovalResponse::Decline => {
+                    push_value_surface(surfaces, InteractionRoleCode::Option, "decline");
+                    return;
+                }
+
+                CounterRemovalResponse::Remove(rows) => rows,
+            };
             for (index, selection) in selections.iter().enumerate() {
+                push_object_surface(
+                    surfaces,
+                    state,
+                    selection.object_id,
+                    SurfaceRole::indexed(InteractionRoleCode::Source, index),
+                );
                 push_value_surface(
                     surfaces,
                     SurfaceRole::indexed(InteractionRoleCode::CounterType, index),
@@ -8073,7 +8142,16 @@ fn amount_assignment_choices(
                         available: candidate.available,
                     });
                 }
-                AssignmentCandidateKind::CounterRemove { counter_type } => {
+                AssignmentCandidateKind::CounterRemove {
+                    object_id,
+                    counter_type,
+                } => {
+                    push_object_surface(
+                        &mut surfaces,
+                        filtered_state,
+                        *object_id,
+                        InteractionRoleCode::Source,
+                    );
                     surfaces.push(InteractionPresentationSurface::Counter {
                         counter_type: counter_type.as_str().into_owned(),
                         available: candidate.available,
@@ -8312,6 +8390,22 @@ fn combat_relation_constraints(
         .collect()
 }
 
+fn cancel_choice(interaction_id: &InteractionId) -> InteractionChoice {
+    InteractionChoice {
+        id: interaction_choice_id(interaction_id, 'e', 0),
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            },
+            InteractionPresentationSurface::Action {
+                code: InteractionActionCode::CancelCast,
+                action_id: Some(interaction_action_id(&GameAction::CancelCast)),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
+}
+
 fn mana_group_choices(
     interaction_id: &InteractionId,
     projection: &ManaGroupProjection,
@@ -8358,19 +8452,7 @@ fn mana_group_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -8410,19 +8492,7 @@ fn mode_sequence_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -9423,6 +9493,7 @@ fn opportunity_for_slot(
             let projection = match direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             ) {
                 Ok(Some(projection)) => projection,
@@ -9542,7 +9613,12 @@ fn opportunity_for_slot(
                             max: projection.max,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: Vec::new(),
+                        candidates: filtered_state
+                            .waiting_for
+                            .is_turn_face_up_announcement()
+                            .then(|| cancel_choice(&slot.interaction_id))
+                            .into_iter()
+                            .collect(),
                     },
                     surfaces: vec![
                         InteractionPresentationSurface::Summary {
@@ -9655,6 +9731,7 @@ fn opportunity_for_slot(
                             min_total: projection.total,
                             max_total: projection.total,
                             exact_total: Some(projection.total),
+                            decline_choice: None,
                         },
                         candidates: counter_assignment_choices(
                             &slot.interaction_id,
@@ -9689,12 +9766,10 @@ fn opportunity_for_slot(
                 | WaitingFor::MoveCountersDistribution {
                     source_id: blocker_id,
                     ..
-                }
-                | WaitingFor::RemoveCountersChoice {
-                    source_id: blocker_id,
-                    ..
                 } => object_surface(filtered_state, *blocker_id, InteractionRoleCode::Source),
-                WaitingFor::DistributeAmong { .. } => None,
+                WaitingFor::DistributeAmong { .. } | WaitingFor::RemoveCountersChoice { .. } => {
+                    None
+                }
                 _ => unreachable!("amount model matched the wrong waiting state"),
             };
             (
@@ -9705,6 +9780,10 @@ fn opportunity_for_slot(
                             min_total: projection.min_total,
                             max_total: projection.max_total,
                             exact_total: projection.exact_total,
+                            decline_choice: amount_assignment_decline_choice(
+                                &slot.interaction_id,
+                                projection.action,
+                            ),
                         },
                         candidates: amount_assignment_choices(
                             &slot.interaction_id,
@@ -9940,7 +10019,16 @@ pub fn derive_viewer_interaction(
     if !can_submit {
         return finalize_viewer_interaction(
             ViewerInteraction {
-                waiting_for_kind: kind,
+                // CR 708.5: a turn-up announcement is private, so its kind is too.
+                // Derived from the authoritative wait: a caller may pass it as the filtered one.
+                waiting_for_kind: match &authoritative_state.waiting_for {
+                    wait @ WaitingFor::PayAmountChoice { player, .. }
+                        if wait.is_turn_face_up_announcement() =>
+                    {
+                        waiting_for_kind(&WaitingFor::Priority { player: *player })
+                    }
+                    _ => kind,
+                },
                 authorized_submitters: authorized_submitters
                     .into_iter()
                     .map(|player| player.0)
@@ -10718,8 +10806,12 @@ fn bound_outbound_spec(
                 budget.list(element.allocation.len())?;
             }
         }
+        InteractionResponseSpec::AssignAmounts { decline_choice, .. } => {
+            if let Some(choice) = decline_choice {
+                budget.string(choice.as_str())?;
+            }
+        }
         InteractionResponseSpec::Select { .. }
-        | InteractionResponseSpec::AssignAmounts { .. }
         | InteractionResponseSpec::Text { .. }
         | InteractionResponseSpec::DeckPartition { .. }
         | InteractionResponseSpec::Number { .. } => {}
@@ -11774,6 +11866,11 @@ fn materialize_loop_shortcut_response(
                         slot: point.slot.clone(),
                     });
                 }
+                InteractionShortcutPointKind::CleanupDiscard => {
+                    decisions.push(PinnedDecision::CleanupDiscard {
+                        slot: point.slot.clone(),
+                    });
+                }
                 InteractionShortcutPointKind::ManaColor => {
                     let [candidate_index] = point.candidate_indices.as_slice() else {
                         return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11809,6 +11906,7 @@ fn materialize_loop_shortcut_response(
                     decisions.push(answer.clone());
                 }
                 InteractionShortcutPointKind::Targets
+                | InteractionShortcutPointKind::Defender
                 | InteractionShortcutPointKind::Mode
                 | InteractionShortcutPointKind::UnlessBreak => {
                     return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11830,11 +11928,10 @@ fn materialize_loop_shortcut_response(
         // can only be a `Fixed` partition" in the type instead of in a comment.
         let sequenced_partition: Option<u32> = if sequenced {
             match (&count, &point.kind) {
-                (IterationCount::Fixed(declared), InteractionShortcutPointKind::Targets)
-                    if point.max == 1 =>
-                {
-                    Some(*declared)
-                }
+                (
+                    IterationCount::Fixed(declared),
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender,
+                ) if point.max == 1 => Some(*declared),
                 _ => return Err(InteractionReasonCode::ConstraintUnsatisfied),
             }
         } else {
@@ -11867,7 +11964,7 @@ fn materialize_loop_shortcut_response(
             })
             .collect::<Result<Vec<_>, _>>()?;
         match point.kind {
-            InteractionShortcutPointKind::Targets => {
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender => {
                 let subjects = candidate_indices
                     .iter()
                     .map(|index| {
@@ -11941,7 +12038,8 @@ fn materialize_loop_shortcut_response(
             InteractionShortcutPointKind::ConvokeTaps
             | InteractionShortcutPointKind::ManaColor
             | InteractionShortcutPointKind::MayChoice
-            | InteractionShortcutPointKind::Order => {
+            | InteractionShortcutPointKind::Order
+            | InteractionShortcutPointKind::CleanupDiscard => {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
         }
@@ -12034,16 +12132,18 @@ fn materialize_loop_shortcut_response(
     ))
 }
 
-/// CR 601.2c: the announcement subject one `Targets`-point candidate names.
+/// CR 601.2c + CR 508.1b: the announcement subject one `Targets`- or `Defender`-point candidate
+/// names.
 ///
 /// THE ONE PLACE THIS MODULE NAMES AN ANNOUNCEMENT SUBJECT. The per-position pin and the
 /// sequenced pin both speak through it, so one announcement cannot acquire two spellings
-/// depending on which shape carried it. A candidate on a `Targets` point is an announced
-/// TARGET, so a seat takes the TARGET class — judged by `targeting::player_is_legal_target`
-/// (CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection) — and never the
-/// CR 115.10a CHOICE class `TargetPin::Player`, whose authority is existence alone. Emitting
-/// that spelling here would select the authority by WHO SUBMITTED the answer rather than by
-/// WHAT IT IS.
+/// depending on which shape carried it. A seat always takes the `AnnouncementSubject::Seat`
+/// spelling, and the slot's point selects its authority: on a `Targets` point it is an announced
+/// TARGET, judged by `targeting::player_is_legal_target` (CR 702.11c hexproof / CR 702.18a shroud
+/// / CR 702.16b protection); on a `Defender` point it is a defender the attacking player chose
+/// (CR 115.1), judged by existence alone. It is never the choice-class `TargetPin::Player`:
+/// emitting that spelling here would select the authority by WHO SUBMITTED the answer rather than
+/// by WHAT IT IS.
 fn shortcut_announcement_subject(
     candidate: &LoopShortcutCandidateValue,
     state: &GameState,
@@ -12165,11 +12265,101 @@ fn decoded_total(decoded: &[(usize, u32)]) -> Result<u32, InteractionReasonCode>
         .ok_or(InteractionReasonCode::PayloadTooLarge)
 }
 
+fn amount_assignment_capacity(
+    amounts: impl IntoIterator<Item = u32>,
+    max_total: u32,
+) -> Result<(u32, u32), InteractionReasonCode> {
+    let total = crate::game::ability_utils::checked_division_total(amounts)
+        .ok_or(InteractionReasonCode::PayloadTooLarge)?;
+    let remaining = max_total
+        .checked_sub(total)
+        .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
+    Ok((total, remaining))
+}
+
+/// Control state for an amount editor with a zero minimum and optional shared cap.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentControls {
+    pub remaining: Option<u32>,
+    pub confirmable: bool,
+    pub rows: Vec<AmountAssignmentRowControls>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentRowControls {
+    pub can_increment: bool,
+    pub can_decrement: bool,
+}
+
+/// Project the controls against the published row limits and shared cap.
+/// Both the opaque amount interaction and the raw removal prompt carry these
+/// bounds. This stateless projection never submits or mutates a game action.
+pub fn project_amount_assignment_controls(
+    rows: &[(u32, u32)],
+    max_total: Option<u32>,
+) -> AmountAssignmentControls {
+    let capacity = amount_assignment_capacity(
+        rows.iter().map(|(_, amount)| *amount),
+        max_total.unwrap_or(u32::MAX),
+    )
+    .ok()
+    .map(|(_, remaining)| remaining);
+    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    AmountAssignmentControls {
+        remaining: max_total.and(capacity),
+        confirmable,
+        rows: rows
+            .iter()
+            .map(|(max, amount)| AmountAssignmentRowControls {
+                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_decrement: *amount > 0,
+            })
+            .collect(),
+    }
+}
+
+fn amount_assignment_decline_choice(
+    interaction_id: &InteractionId,
+    action: AmountAssignmentAction,
+) -> Option<InteractionChoiceId> {
+    match action {
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Optional,
+        } => Some(interaction_choice_id(interaction_id, 'd', 0)),
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Mandatory,
+        }
+        | AmountAssignmentAction::BlockerDamage
+        | AmountAssignmentAction::DistributeAmong
+        | AmountAssignmentAction::MoveCounters => None,
+    }
+}
+
 fn materialize_amount_assignment_response(
     interaction_id: &InteractionId,
     projection: &AmountAssignmentProjection,
     response: &InteractionResponse,
 ) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
+    if let InteractionResponse::Choose { choice_id } = response {
+        if amount_assignment_decline_choice(interaction_id, projection.action).as_ref()
+            == Some(choice_id)
+        {
+            return Ok((
+                GameAction::ChooseCountersToRemove {
+                    response: CounterRemovalResponse::Decline,
+                },
+                InteractionProgress {
+                    selected: 0,
+                    minimum: 0,
+                    maximum: Some(projection.max_total),
+                    aggregate: Some(0),
+                    confirmable: true,
+                },
+            ));
+        }
+    }
     let InteractionResponse::AssignAmounts { assignments } = response else {
         return Err(InteractionReasonCode::MalformedResponse);
     };
@@ -12177,11 +12367,11 @@ fn materialize_amount_assignment_response(
     if projection.require_all && decoded.len() != projection.candidates.len() {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let total = decoded_total(&decoded)?;
-    if total < projection.min_total
-        || total > projection.max_total
-        || projection.exact_total.is_some_and(|exact| total != exact)
-    {
+    let (total, _) = amount_assignment_capacity(
+        decoded.iter().map(|(_, amount)| *amount),
+        projection.max_total,
+    )?;
+    if total < projection.min_total || projection.exact_total.is_some_and(|exact| total != exact) {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let action = match projection.action {
@@ -12223,21 +12413,29 @@ fn materialize_amount_assignment_response(
                 )
                 .collect::<Result<_, _>>()?,
         },
-        AmountAssignmentAction::RemoveCounters => GameAction::ChooseCountersToRemove {
-            selections: decoded
-                .iter()
-                .map(
-                    |(index, amount)| match &projection.candidates[*index].kind {
-                        AssignmentCandidateKind::CounterRemove { counter_type } => {
-                            Ok(CounterRemoveChoice {
+        AmountAssignmentAction::RemoveCounters { .. } => GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(
+                decoded
+                    .iter()
+                    .map(
+                        |(index, amount)| match &projection.candidates[*index].kind {
+                            AssignmentCandidateKind::CounterRemove {
+                                object_id,
+                                counter_type,
+                            } => Ok(CounterCostChoice {
+                                object_id: *object_id,
                                 counter_type: counter_type.clone(),
                                 count: *amount,
-                            })
-                        }
-                        _ => Err(InteractionReasonCode::MalformedResponse),
-                    },
-                )
-                .collect::<Result<_, _>>()?,
+                            }),
+                            AssignmentCandidateKind::Object(_)
+                            | AssignmentCandidateKind::Target(_)
+                            | AssignmentCandidateKind::CounterMove { .. } => {
+                                Err(InteractionReasonCode::MalformedResponse)
+                            }
+                        },
+                    )
+                    .collect::<Result<_, _>>()?,
+            ),
         },
     };
     Ok((
@@ -12458,6 +12656,7 @@ fn materialize_response(
             let projection = direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             )?
             .ok_or(InteractionReasonCode::UnsupportedResponse)?;
@@ -12473,6 +12672,12 @@ fn materialize_response(
             let projection = number_projection(&filtered_state.waiting_for)
                 .filter(|projection| projection.action == expected_action)
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            if filtered_state.waiting_for.is_turn_face_up_announcement()
+                && matches!(response, InteractionResponse::Choose { choice_id }
+                    if *choice_id == interaction_choice_id(interaction_id, 'e', 0))
+            {
+                return Ok((GameAction::CancelCast, InteractionProgress::default()));
+            }
             return materialize_number_response(projection, response);
         }
         HumanResponseModel::LoopShortcut => {
@@ -13545,6 +13750,82 @@ mod tests {
     ///
     /// REVERT-PROBE: key ⓒ's arm on `is_bounded()` instead of on the variant ⇒ ⓒ publishes a
     /// finite ceiling and FAILS.
+    /// CR 805.10b: on a shared attack declaration parked on the
+    /// representative, every living teammate gets a typed interaction slot
+    /// with the attack opportunity — while opponents get neither
+    /// `can_submit` nor an opportunity. Pre-fix the slots fell back to the
+    /// holder alone, so the ally was published `can_submit: false` even
+    /// though the reducer accepts their submission.
+    #[test]
+    fn shared_attack_declaration_slots_cover_the_whole_team() {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{GameState, WaitingFor};
+        use crate::types::identifiers::CardId;
+        use crate::types::phase::Phase;
+        use crate::types::player::PlayerId;
+        use crate::types::zones::Zone;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let foe = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::DeclareAttackers;
+        state.active_player = rep;
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            rep,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&bear).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.power = Some(2);
+        obj.toughness = Some(2);
+        obj.summoning_sick = false;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![bear],
+            valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        bind_interaction_authority(&mut state, InteractionSessionId("team-attack".into()))
+            .expect("a valid interaction authority binding");
+
+        for (name, viewer) in [("representative", rep), ("ally", ally)] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+            let view = derive_viewer_interaction(&state, &filtered, viewer);
+            assert!(
+                view.can_submit,
+                "teammate {name} must be able to submit the shared declaration"
+            );
+            assert!(
+                view.opportunities.iter().any(|opportunity| matches!(
+                    opportunity.response,
+                    InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::Relations { .. },
+                        ..
+                    }
+                )),
+                "teammate {name} must receive the attack opportunity"
+            );
+        }
+
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, foe);
+        let view = derive_viewer_interaction(&state, &filtered, foe);
+        assert!(
+            !view.can_submit,
+            "an opponent must not submit the team's declaration"
+        );
+        assert!(
+            view.opportunities.is_empty(),
+            "an opponent must receive no attack opportunity"
+        );
+    }
+
     #[test]
     fn the_picker_publishes_the_deliverable_capacity_and_never_the_measured_threshold() {
         use crate::analysis::decision_template::{RepetitionBound, ShortcutDecisionSchema};
@@ -13945,6 +14226,7 @@ mod continuity_tests {
             GameAction::SetPhaseStops { stops: Vec::new() },
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
             GameAction::SetPriorityYield {
                 op: PriorityYieldOp::ClearAll,
@@ -14159,6 +14441,127 @@ mod continuity_tests {
         assert_eq!(
             action_interaction_continuity(&priority, &GameAction::ReorderHand { order: vec![] }),
             InteractionContinuity::SameWindow
+        );
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_projection_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{Effect, ResolvedAbility};
+    use crate::types::identifiers::CardId;
+    use crate::types::zones::Zone;
+
+    #[test]
+    fn counter_removal_same_kind_on_two_objects_round_trips() {
+        let mut state = GameState::new_two_player(1);
+        let rows = [(40, "First creature"), (41, "Second creature")].map(|(card, name)| {
+            let object_id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(0),
+                name.into(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&object_id)
+                .unwrap()
+                .counters
+                .insert(CounterType::Plus1Plus1, 2);
+            CounterCostChoice {
+                object_id,
+                counter_type: CounterType::Plus1Plus1,
+                count: 2,
+            }
+        });
+        state.waiting_for = WaitingFor::RemoveCountersChoice {
+            player: PlayerId(0),
+            available: rows
+                .iter()
+                .map(|row| CounterRemovalBudget {
+                    object_id: row.object_id,
+                    counters: vec![(row.counter_type.clone(), row.count)],
+                })
+                .collect(),
+            max_total: Some(3),
+            optionality: Default::default(),
+            result_producer: None,
+            pending_effect: Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                Vec::new(),
+                ObjectId(1),
+                PlayerId(0),
+            )),
+        };
+        let viewer = PlayerId(0);
+        bind_interaction_authority(&mut state, InteractionSessionId("counter-removal".into()))
+            .unwrap();
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+        let view = derive_viewer_interaction(&state, &filtered, viewer);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one counter removal opportunity");
+        };
+        let InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::AssignAmounts { .. },
+            candidates: choices,
+        } = &opportunity.response
+        else {
+            panic!("expected the amount assignment schema");
+        };
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0].id, choices[1].id);
+        for (choice, name) in choices.iter().zip(["First creature", "Second creature"]) {
+            assert!(choice.surfaces.iter().any(|surface| matches!(
+                surface,
+                InteractionPresentationSurface::Object {
+                    role: InteractionRoleCode::Source,
+                    name: Some(source),
+                    ..
+                } if source == name
+            )));
+        }
+        let response = InteractionResponse::AssignAmounts {
+            assignments: vec![
+                AmountAssignment {
+                    choice_id: choices[0].id.clone(),
+                    amount: 1,
+                },
+                AmountAssignment {
+                    choice_id: choices[1].id.clone(),
+                    amount: 2,
+                },
+            ],
+        };
+        let applied = submit_interaction(
+            &mut state,
+            viewer,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response,
+            },
+        )
+        .unwrap();
+        let [mut left, right] = rows;
+        left.count = 1;
+        assert_eq!(
+            applied.action,
+            GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(vec![left.clone(), right.clone()]),
+            }
+        );
+        assert_eq!(
+            state.objects[&left.object_id]
+                .counters
+                .get(&left.counter_type),
+            Some(&1)
+        );
+        assert_eq!(
+            state.objects[&right.object_id]
+                .counters
+                .get(&right.counter_type),
+            None
         );
     }
 }

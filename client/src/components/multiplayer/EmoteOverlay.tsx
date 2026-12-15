@@ -43,7 +43,7 @@ export function EmoteOverlay({ onSendEmote, receivedEmote }: EmoteOverlayProps) 
     <>
       {/* Received emote display — near top-center (opponent area) */}
       <div
-        className="fixed left-1/2 z-40 -translate-x-1/2"
+        className="game-board-center-x fixed z-40 -translate-x-1/2"
         style={{
           top: "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 6rem)",
         }}

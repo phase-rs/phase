@@ -50,6 +50,22 @@ created card definitions.
   (`_LEGACY_TAP_COUNT_X_2026Q4`). The checkpoint decoder checks the phase
   and continuation before accepting a parked variable tap selection.
 
+### `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`
+
+- **Covers:** the activated-ability cost of Daniels, Temporal Agent ("{2},
+  Put this card from your graveyard on the bottom of your library: You gain 2
+  life.") as the v0.139.0–v0.143.0 card exports wrote it:
+  `EffectCost{PutAtLibraryPosition{SelfRef, Fixed 1, Bottom}}` with no origin,
+  the shape of Timestream Navigator's battlefield cost. `AbilityDefinition`'s
+  decoder rewrites that exact description-and-cost pair to the current
+  strict-failure leg. So a `card-data.json` kept on a data volume, a restored
+  save, or a copy's serialized abilities cannot pay it from the battlefield
+  (CR 113.6m).
+- **Added in:** 0.144.0.
+- **Removal trigger:** the compile-time check fails after 0.158.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs:41116`
+  (`_LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`).
+
 ### `LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`
 
 - **Covers:** the `ManaProduction` tags merged into `AnyProduceableBy`

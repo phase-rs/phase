@@ -25,6 +25,8 @@
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "pass": "让过本回合",
     "stopPassing": "停止自动让过",
+    "passHint": "让过优先权",
+    "spaceKey": "空格",
     "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
@@ -306,16 +308,12 @@
     "unboundedCards": "牌",
     "unboundedCasts": "施放",
     "unboundedCombats": "战斗",
-    "unboundedConditionalGlyph": "∞→?",
-    "unboundedConditionalTooltip": "无限{{resource}}（∞）—— 坍缩待定；可能保持无限",
-    "unboundedConditionalYouTooltip": "无限{{resource}}（∞）—— 坍缩待定；可能保持无限，若未保持则由你指定数量",
     "unboundedCounters": "指示物",
     "unboundedDamage": "伤害",
     "unboundedLife": "生命",
     "unboundedMana": "法术力",
     "unboundedManaPoolMarker": "无限法术力（∞）",
     "unboundedMill": "磨牌",
-    "unboundedMixedTooltip": "无限{{resource}}（∞）—— 此群组中有一部分坍缩待定；另一部分保持无限",
     "unboundedTokens": "衍生物",
     "unboundedTooltip": "无限{{resource}}（∞）",
     "unboundedTriggers": "触发",
@@ -846,6 +844,8 @@
       "title": "移除指示物"
     },
     "reorderHint": "拖动以重新排序 · 最上面的牌最先被抓取",
+    "moveCardEarlier": "将{{card}}前移",
+    "moveCardLater": "将{{card}}后移",
     "repeatProcess": {
       "subtitle": "要再次重复此流程吗？",
       "title": "重复此流程"
@@ -1237,6 +1237,7 @@
     "allocationIncreaseAria": "增加{{subject}}的重复次数",
     "allocationSum": "已分配 {{total}} 次重复中的 {{allocated}} 次。",
     "allocationTitle": "将重复次数分配到各目标：",
+    "allocationTitleDefender": "将捷径的攻击宣告分配到各防御者：",
     "confirm": "使用捷径",
     "convokeInfo_one": "每次循环自动横置至多 1 个生物以召集。",
     "convokeInfo_other": "每次循环自动横置至多 {{count}} 个生物以召集。",
@@ -1309,9 +1310,10 @@
     "title": "移动{{counter}}指示物"
   },
   "counterRemoval": {
-    "removeLabel": "移除",
-    "subtitle": "{{source}}有{{count}}个可用。剩余：{{remaining}}",
-    "title": "移除{{counter}}指示物"
+    "decline": "拒绝",
+    "remaining": "剩余：{{remaining}}",
+    "removeLabel": "移去",
+    "title": "移去指示物"
   },
   "counterTooltip": {
     "descriptions": {
@@ -1863,6 +1865,7 @@
     "title": "选择赠礼接收者"
   },
   "hand": {
+    "reorderCard": "拖动{{card}}来调整顺序",
     "cardBack": "牌背",
     "handLabel": "手牌{{count}}",
     "handTitle": "手牌（{{count}}）",
@@ -2058,15 +2061,6 @@
     "increaseX": "增大 X 的值",
     "lifeAmount": "2点生命",
     "lifeCostSummary": "（{{count}}点生命）",
-    "loopCollapseAmountCounters": "放置指示物{{value}}×",
-    "loopCollapseAmountLife": "获得生命{{value}}×",
-    "loopCollapseAmountMixed": "重复循环{{value}}×",
-    "loopCollapseAmountTokens_one": "派出{{count}}个衍生物",
-    "loopCollapseAmountTokens_other": "派出{{count}}个衍生物",
-    "loopCollapseTitleCounters": "选择要放置几次指示物",
-    "loopCollapseTitleLife": "选择要获得几次生命",
-    "loopCollapseTitleMixed": "选择要重复此循环几次",
-    "loopCollapseTitleTokens": "选择要派出多少衍生物",
     "manualMana": "手动",
     "manualManaTooltip": "手动法术力 —— 仅限本局游戏。横置你自己的地和法术力以支付。",
     "maxOnly": "最大{{max}}",
@@ -2179,6 +2173,7 @@
   },
   "namedChoice": {
     "buttonSubtitle": "选择一项",
+    "delegatedSubtitle": "请替{{player}}做出选择。",
     "filterPlaceholder": "筛选选项…",
     "noCardsFound": "未找到牌",
     "noOptionsMatch": "没有匹配的选项",
@@ -2788,6 +2783,7 @@
     },
     "waitingFor": "等待<player>{{player}}</player>",
     "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
+    "chooseAttackers": "选择攻击者",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"
   },
@@ -2956,6 +2952,11 @@
     "signatureSpell": "招牌咒语",
     "signatureSpellTitle": "招牌咒语：{{name}}",
     "signatureSpellTitleTax": "招牌咒语：{{name}}（税：+{{tax}}）",
+    "releaseToCast": "松开以施放",
+    "cannotCastNow": "现在无法施放",
+    "dragUpToCast": "向上拖动以施放",
+    "withCommanderTax": "含指挥官税",
+    "withCommandTax": "含指挥税",
     "tax": "税：+{{tax}}",
     "topOfLibrary": "牌库顶",
     "turnFaceUp": "将{{name}}翻回正面",
@@ -3196,8 +3197,8 @@
     "description": {
       "FullControl": "每次获得优先权时都停下。",
       "Standard": "当你可以行动时或在指定的停顿点停下。",
-      "SkipLowUseWindows": "堆叠为空时，每个回合都会在维持、抓牌和结束步骤让过，即使你有可用的瞬间或异能。你的停顿点仍然有效。",
-      "AutoPass": "在每个获得优先权的时机都让过，包括对对手的咒语和异能的应对。仅在游戏要求你作出决定时停下，直到你关闭此模式。"
+      "SkipLowUseWindows": "让过空的维持、抓牌和结束步骤，即使你可以行动。你的停顿点仍然有效。",
+      "AutoPass": "一直让过，直到你的下一个回合开始，之后恢复你先前的模式。"
     }
   },
   "playerBar": {

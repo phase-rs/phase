@@ -655,7 +655,13 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return false;
     }
 
-    if super::oracle_static::is_control_players_during_own_library_search(lower) {
+    if super::oracle_static::is_control_players_during_own_library_search(lower)
+        || super::oracle_static::is_activation_spend_static(lower)
+    {
+        return true;
+    }
+
+    if super::oracle_static::parse_damage_prevention_disabled_static(lower.trim()).is_ok() {
         return true;
     }
 

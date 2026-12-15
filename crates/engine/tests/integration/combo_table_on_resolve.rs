@@ -160,6 +160,7 @@ fn replay_resolves_with_the_table_it_is_given() {
     // empty database keeps this test focused on forwarding the supplied table.
     let db = Arc::new(engine::database::CardDatabase::default());
     let header = ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::commander(),
         match_config: MatchConfig::default(),
         player_count: 2,

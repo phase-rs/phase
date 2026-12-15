@@ -1165,6 +1165,7 @@ fn phase2_v6_action_replay_seeks_across_cycle_placements() {
     let mut main_deck = vec!["Street Wraith".to_owned(); 4];
     main_deck.extend(vec!["Island".to_owned(); 5]);
     let header = ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::freeform(),
         match_config: Default::default(),
         player_count: 2,
@@ -1311,6 +1312,13 @@ fn apply_cycle_journal_command(state: &mut GameState, command: &ResolvedRulesCom
         }
         ResolvedRulesCommand::FrameTransition(command) => {
             state.apply_resolved_frame_transition(command).unwrap();
+        }
+        ResolvedRulesCommand::ObjectProvenance(command) => {
+            zones::apply_resolved_object_provenance(state, command).unwrap();
+        }
+        ResolvedRulesCommand::PromptTransition(command) => {
+            engine::game::effects::apply_resolution_prompt_transition(state, &command.transition)
+                .unwrap();
         }
         other => panic!("unexpected command in Street Wraith journal: {other:?}"),
     }
