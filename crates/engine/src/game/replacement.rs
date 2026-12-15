@@ -8008,8 +8008,7 @@ pub(crate) fn damage_decision(
         }
         let leg = offer.members[0].leg;
         if offers.iter().any(|other| {
-            whole(other)
-                && other.operation.destination.as_ref() == Some(&leg.target)
+            other.operation.destination.as_ref() == Some(&leg.target)
                 && other.members.iter().any(|member| {
                     let peer = member.leg;
                     peer.source == leg.source

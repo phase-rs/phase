@@ -3655,6 +3655,43 @@ mod finite_allocation {
         }
     }
 
+    // CR 614.9 + CR 616.1f + CR 616.2. Only P1 can redirect, but P2's
+    // original point and both redirected points form one Staticaster hit
+    // for Torbran (CR 700.1 + CR 614.5).
+    #[test]
+    fn torbran_adds_once_when_harms_way_redirects_to_another_opponents_dreadmaw() {
+        let mut s = board(3);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let torbran = card(&mut s, P0, "Torbran, Thane of Red Fell", Zone::Battlefield);
+        let ids =
+            [P1, P1, P2].map(|seat| card(&mut s, seat, "Colossal Dreadmaw", Zone::Battlefield));
+        let [a, b, destination] = ids;
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        activate(&mut r, source, a);
+        protect(&mut r, way, Object(destination), source);
+
+        let mut events = paused(&mut r, source, &ids, &[2]);
+        for id in [a, b] {
+            static_operation(r.state(), P1, torbran, id);
+        }
+        let index = redirect(r.state(), Object(destination));
+        portions(
+            operation_rows(r.state(), index),
+            source,
+            &[(a, a, 1, 1), (b, b, 1, 1)],
+        );
+        events.extend(order(&mut r, index));
+
+        settled(&r, &events, source, &[(Object(destination), 5)]);
+        prevention_done(&r, &events, source, &[]);
+        assert_eq!([P0, P1, P2].map(|seat| r.life(seat)), [20; 3]);
+        for id in ids {
+            assert_eq!(r.state().objects[&id].zone, Zone::Battlefield);
+        }
+        assert_eq!(ids.map(|id| damage_marked(&r, id)), [0, 0, 5]);
+    }
+
     // CR 614.3 + CR 614.4 + CR 614.9. No allocation when the whole wave fits.
     #[test]
     fn forced_allocations_spend_only_the_positive_damage() {
