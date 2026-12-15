@@ -60,12 +60,12 @@ export function UnActionsMenu() {
   };
 
   return (
-    // Square Restore uses the view row. Give the launcher the first 44px
+    // When the log stacks below the board, give the launcher the first 44px
     // of the log header, 9px below the top border, clear of the land piles.
     <div data-un-launcher="" className={[
       "pointer-events-none fixed left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto",
-      "[--un-bottom:7rem] [body:has([data-log-open]):has([data-peek-tab=square])_&]:[--un-bottom:calc(min(50dvh,28rem)_-_53px)]",
-      "[body:has([data-log-open]):has([data-peek-tab=square])_&]:[--spacing:4px]",
+      "[--un-bottom:7rem] max-lg:[body:has([data-log-open])_&]:[--un-bottom:calc(min(50dvh,28rem)_-_53px)]",
+      "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
       "bottom-[var(--un-bottom)] max-h-[calc(100dvh_-_var(--un-bottom)_-_env(safe-area-inset-top,0px))]",
     ].join(" ")}>
       <AnimatePresence>
@@ -153,8 +153,8 @@ export function UnActionsMenu() {
           "relative shrink-0 text-xl",
           "[body:has([data-peek-tab]:not([data-peek-tab=square]))_&]:[@media(max-height:499px)]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
           "[body:has([data-peek-tab=square]):not(:has([data-log-open]))_&]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
-          "[body:has([data-peek-tab=square]):has([data-log-open])_&]:left-[env(safe-area-inset-left,0px)]",
-          "[body:has([data-peek-tab=square]):has([data-log-open])_&]:size-11 [body:has([data-peek-tab=square]):has([data-log-open])_&]:p-0 [body:has([data-peek-tab=square]):has([data-log-open])_&]:text-[20px]",
+          "max-lg:[body:has([data-log-open])_&]:left-[env(safe-area-inset-left,0px)]!",
+          "max-lg:[body:has([data-log-open])_&]:size-11 max-lg:[body:has([data-log-open])_&]:p-0 max-lg:[body:has([data-log-open])_&]:text-[20px]",
         ].join(" ") })}
       >
         {"\u{1F3AD}"}

@@ -255,7 +255,7 @@ export function GameLogPanel() {
           style={cardCarried ? ({ "--log-carry-z": GAME_Z.handReturn - 1 } as CSSProperties) : undefined}
           className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${PEEK_LOG_PANEL}${cardCarried ? " lg:z-[var(--log-carry-z)]" : ""}`}
         >
-          <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] [body:has([data-peek-tab=square]):has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))]">
+          <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))]">
             <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => void handleCopy()} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
@@ -331,8 +331,9 @@ export function GameLogPanel() {
                 </div>
               ))}
             </div>
+            {/* Keep the unread action in the scrollable area so it cannot squeeze results to zero. */}
+            {unreadCount > 0 && <button type="button" onClick={jumpToLatest} className="m-2 min-h-11 shrink-0 rounded bg-cyan-700 px-3 text-xs font-medium text-white shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200">{t("log.jumpToLatest", { count: unreadCount })}</button>}
           </div>
-          {unreadCount > 0 && <button type="button" onClick={jumpToLatest} className="m-2 min-h-11 rounded bg-cyan-700 px-3 text-xs font-medium text-white shadow focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200">{t("log.jumpToLatest", { count: unreadCount })}</button>}
           <p className="sr-only" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
         </aside>
   );
