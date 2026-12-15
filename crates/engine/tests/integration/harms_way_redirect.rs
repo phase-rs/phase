@@ -3638,13 +3638,41 @@ mod finite_allocation {
         activate(&mut r, source, target);
         protect(&mut r, way, Object(protected), source);
 
-        let events = resolve_top(&mut r);
-        settled(&r, &events, source, &[]);
+        resolve_and_assert_scaled_faith(&mut r, source, protected);
         assert_eq!(budgets(r.state()), [1]);
-        for bear in [protected, target] {
-            assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
-            assert_eq!(damage_marked(&r, bear), 0);
-        }
+        assert_eq!(r.state().objects[&target].zone, Zone::Battlefield);
+        assert_eq!(damage_marked(&r, target), 0);
+    }
+
+    // CR 615.5 + CR 614.16. Shock supplies both points in one hit, isolating
+    // Test of Faith's counter placement from redirection and damage batching.
+    #[test]
+    fn test_of_faith_places_counters_once_for_a_single_shock() {
+        let mut s = board(2);
+        s.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::White, ManaType::Red]
+                .into_iter()
+                .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let shock = card(&mut s, P0, "Shock", Zone::Hand);
+        let protected = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let faith = card(&mut s, P0, "Test of Faith", Zone::Hand);
+        card(&mut s, P0, "Hardened Scales", Zone::Battlefield);
+        let mut r = s.build();
+        passage(&mut r, P0, faith, protected);
+        r.cast(shock).target_object(protected).commit();
+
+        resolve_and_assert_scaled_faith(&mut r, shock, protected);
+        assert_eq!(r.state().objects[&shock].zone, Zone::Graveyard);
+    }
+
+    fn resolve_and_assert_scaled_faith(r: &mut GameRunner, source: ObjectId, protected: ObjectId) {
+        let events = resolve_top(r);
+        settled(r, &events, source, &[]);
+        assert_eq!(r.state().objects[&protected].zone, Zone::Battlefield);
+        assert_eq!(damage_marked(r, protected), 0);
         let mut prevented = Vec::new();
         let mut placements = Vec::new();
         for event in events {
@@ -3665,7 +3693,7 @@ mod finite_allocation {
             }
         }
         assert_eq!(prevented, [(source, Object(protected), 2)]);
-        assert_eq!(counters(&r, protected), 3);
+        assert_eq!(counters(r, protected), 3);
         assert_eq!(placements, [(protected, CounterType::Plus1Plus1, 3, P0)]);
     }
 

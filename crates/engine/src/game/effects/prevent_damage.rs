@@ -283,6 +283,58 @@ fn typed_recipient_valid_card_filter(target: &TargetFilter) -> Option<TargetFilt
     }
 }
 
+/// CR 615.5 + CR 614.16 + CR 700.1: simultaneous counters of one kind on
+/// one bound permanent form one placement for “one or more” replacements.
+/// Keep the amount dynamic so each prevention application supplies its own count.
+fn combine_simultaneous_counter_placement(rider: &mut ResolvedAbility) {
+    use crate::types::ability::{QuantityExpr, QuantityRef, RepeatForTiming};
+
+    if rider.repeat_timing != RepeatForTiming::SimultaneousInstances
+        || rider.child_links().next().is_some()
+        || rider.condition.is_some()
+        || rider.optional
+        || rider.optional_targeting
+        || rider.optional_for.is_some()
+        || rider.optional_player.is_some()
+        || rider.unless_pay.is_some()
+        || rider.modal.is_some()
+        || rider.repeat_until.is_some()
+        || rider.player_scope.is_some()
+        || rider.multi_target.is_some()
+        || rider.distribute.is_some()
+        || rider.distribution.is_some()
+    {
+        return;
+    }
+    let ([TargetRef::Object(id)], [pin]) = (
+        rider.targets.as_slice(),
+        rider.target_incarnations.as_slice(),
+    ) else {
+        return;
+    };
+    let Effect::PutCounter {
+        target: TargetFilter::ParentTarget,
+        count,
+        ..
+    } = &mut rider.effect
+    else {
+        return;
+    };
+    if pin.object_id != *id || !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+        return;
+    }
+    if let Some(amount) = rider.repeat_for.take_if(|expr| {
+        matches!(
+            expr,
+            QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount
+            }
+        )
+    }) {
+        *count = amount;
+    }
+}
+
 /// CR 615 + CR 611.2a: Prevent damage — creates a prevention shield.
 ///
 /// The shield is a `ReplacementDefinition` with `ShieldKind::Prevention` (or
@@ -674,9 +726,7 @@ pub fn resolve(
     // payload in `GameState::replacement_continuations`. The
     // applier resolves `EventContextAmount` in the rider against
     // `last_effect_count` (stamped with the prevented amount at apply time), so
-    // no parse-time template reconstruction is needed; the whole sub-ability is
-    // cloned verbatim, preserving every field the canonical
-    // `build_resolved_from_def` converter round-trips.
+    // no parse-time template reconstruction is needed.
     if let Some(sub_ability) = &ability.sub_ability {
         if sub_ability.sub_link == SubAbilityLink::ContinuationStep {
             let mut rider = sub_ability.as_ref().clone();
@@ -688,6 +738,7 @@ pub fn resolve(
             // to a concrete object when the shield is created so the shield does not depend on
             // a live SOURCE — the same independence, applied here to the parent's referent).
             crate::game::effects::bind_detached_continuation_to_parent(state, ability, &mut rider);
+            combine_simultaneous_counter_placement(&mut rider);
             // CR 615.5: install once, before any hosting branch, so every hosted clone of the
             // shield names the same continuation; a path that hosts nothing leaves the entry
             // unnamed.
