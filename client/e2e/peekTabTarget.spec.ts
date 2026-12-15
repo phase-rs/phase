@@ -1756,7 +1756,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
-  for (const [width, height, inset] of [[568, 320, 0], [568, 254, 21], [568, 160, 34], [568, 120, 21], [320, 254, 21], [320, 254, 22], [320, 375, 21]] as const) test(`Jump to latest reveals an arriving play hidden by expanded Filters at ${width}x${height}, bottom inset ${inset}`, async ({ page }) => {
+  for (const [width, height, inset] of [[568, 320, 0], [568, 254, 21], [568, 160, 34], [568, 120, 21], [320, 160, 22], [320, 254, 21], [320, 254, 22], [320, 375, 21]] as const) test(`Jump to latest reveals an arriving play hidden by expanded Filters at ${width}x${height}, bottom inset ${inset}`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const state = JSON.parse(abradeModes.save);
     // Seed a populated Timeline in the inset case. The next play arrives
@@ -1822,6 +1822,20 @@ test.describe("log filter space", () => {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 44, right: 44, bottom: inset } });
       await page.setViewportSize({ width, height });
       await expect(jump).toBeInViewport({ ratio: 1 });
+      if (height === 160) {
+        const close = log.getByRole("button", { name: "Close game log", exact: true });
+        const a = (await close.boundingBox())!;
+        const b = (await jump.boundingBox())!;
+        expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+        await page.touchscreen.tap(a.x + a.width - 3, a.y + a.height / 2);
+        await expect(log).toHaveCount(0);
+        await openLog(page);
+        await expect(jump).toBeInViewport({ ratio: 1 });
+        await jump.tap();
+        await expect(jump).toHaveCount(0);
+        await expect(play.last()).toBeInViewport();
+        return;
+      }
       const views = log.getByRole("button", { name: "Diagnostics", exact: true });
       await views.scrollIntoViewIfNeeded();
       const tab = await probe(page, RESTORE);
