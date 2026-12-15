@@ -3931,6 +3931,7 @@ fn static_mode_projected_count(mode: &crate::types::statics::StaticMode) -> Opti
         | StaticMode::CastWithKeyword { .. }
         | StaticMode::MustAttackDefender { .. }
         | StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::DamageAsThoughSourceHad { .. }
@@ -6273,6 +6274,7 @@ fn floating_replacement_can_name_object(
         destination_zone: _,
         active_zones: _,
         damage_target_filter: _,
+        prevention_application_scope: _,
         target_recipient_incarnation: _,
         combat_scope: _,
         draw_scope: _,
@@ -8215,6 +8217,7 @@ fn stack_entry_reads_grown(
 /// model. Each surface is fail-closed on anything it cannot classify.
 fn cost_surface_references_growing_class(state: &GameState) -> bool {
     use crate::game::ability_scan as scan;
+    use crate::types::statics::StaticMode;
     for obj in state.objects.values() {
         // CR 601.2f / CR 602.5a / CR 113.6: a cost surface is only a live loop
         // affordability factor where it can actually be PAID. A card in the LIBRARY
@@ -8252,7 +8255,10 @@ fn cost_surface_references_growing_class(state: &GameState) -> bool {
             {
                 return true;
             }
-            if static_mode_references_growing_class(&def.mode) {
+            if static_mode_references_growing_class(&def.mode)
+                || (matches!(def.mode, StaticMode::DamagePreventionDisabled { .. })
+                    && def.affected.is_some())
+            {
                 return true;
             }
         }
@@ -8357,6 +8363,7 @@ fn static_mode_references_growing_class(mode: &crate::types::statics::StaticMode
         // cast-permission `frequency`/`play_mode`/`cost`(mode-only) fields are not
         // board reads.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::DamageAsThoughSourceHad { .. }

@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use strum::EnumCount;
 
 use super::ability::{
-    AbilityCost, AbilityTag, CardPlayMode, CastTimingPermission, ControllerRef, CostCategory,
-    ManaSpendPermission, PlayerFilter, QuantityExpr, QuantityRef, TargetFilter,
+    AbilityCost, AbilityTag, CardPlayMode, CastTimingPermission, CombatDamageScope, ControllerRef,
+    CostCategory, ManaSpendPermission, PlayerFilter, QuantityExpr, QuantityRef, TargetFilter,
 };
 use super::event_kinds::ActivatedAbilityKind;
 use super::identifiers::ObjectIncarnationRef;
@@ -1208,6 +1208,13 @@ pub enum StaticMode {
     /// Adamantoise, Patient Zero, Uthgardt Fury, …), so their marked damage
     /// persists across turns.
     DamageNotRemovedDuringCleanup,
+    /// CR 615.12: Damage within the specified scope can't be prevented.
+    /// An absent combat scope covers both kinds of damage. The definition’s
+    /// affected filter selects damage sources, or every source when absent.
+    DamagePreventionDisabled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        combat_scope: Option<CombatDamageScope>,
+    },
     /// CR 120.6 + CR 704.5g + CR 613.11: "Lethal damage dealt to [filter] is determined by
     /// their power rather than their toughness" (Zilortha, Strength Incarnate). A rule
     /// modification read at query time: for creatures matched by the definition's `affected`
@@ -2717,6 +2724,7 @@ pub enum StaticMode {
 pub enum StaticModeKind {
     Continuous,
     DamageNotRemovedDuringCleanup,
+    DamagePreventionDisabled,
     LethalDamageDeterminedByPower,
     DamageAsThoughSourceHad,
     CantAttack,
@@ -2877,6 +2885,9 @@ impl StaticMode {
     pub fn kind(&self) -> StaticModeKind {
         match self {
             StaticMode::Continuous => StaticModeKind::Continuous,
+            StaticMode::DamagePreventionDisabled { combat_scope: _ } => {
+                StaticModeKind::DamagePreventionDisabled
+            }
             StaticMode::DamageNotRemovedDuringCleanup => {
                 StaticModeKind::DamageNotRemovedDuringCleanup
             }
@@ -3180,6 +3191,7 @@ impl StaticMode {
             | StaticMode::CountersCantBeRemoved { .. }
             | StaticMode::CountsAsNamed { .. }
             | StaticMode::LinkedCollectionCounterPlayPermission
+            | StaticMode::DamagePreventionDisabled { combat_scope: _ }
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
             | StaticMode::DamageAsThoughSourceHad { .. }
@@ -3231,6 +3243,7 @@ impl Hash for StaticMode {
         std::mem::discriminant(self).hash(state);
         match self {
             StaticMode::DamageAsThoughSourceHad { keyword } => keyword.hash(state),
+            StaticMode::DamagePreventionDisabled { combat_scope } => combat_scope.hash(state),
             StaticMode::ReduceAbilityCost {
                 mode,
                 keyword,
@@ -3573,6 +3586,7 @@ impl StaticMode {
             | StaticMode::CountersCantBeRemoved { .. }
             | StaticMode::CountsAsNamed { .. }
             | StaticMode::LinkedCollectionCounterPlayPermission
+            | StaticMode::DamagePreventionDisabled { combat_scope: _ }
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
             | StaticMode::DamageAsThoughSourceHad { .. }
@@ -3586,6 +3600,9 @@ impl fmt::Display for StaticMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StaticMode::Continuous => write!(f, "Continuous"),
+            StaticMode::DamagePreventionDisabled { combat_scope: _ } => {
+                write!(f, "DamagePreventionDisabled")
+            }
             StaticMode::DamageNotRemovedDuringCleanup => {
                 write!(f, "DamageNotRemovedDuringCleanup")
             }

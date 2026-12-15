@@ -12247,19 +12247,27 @@ fn baneslayer_angel_keywords_only() {
 
 #[test]
 fn questing_beast_mixed() {
+    use crate::types::ability::CombatDamageScope;
+
     let r = parse(
-            "Vigilance, deathtouch, haste\nQuesting Beast can't be blocked by creatures with power 2 or less.\nCombat damage that would be dealt by creatures you control can't be prevented.\nWhenever Questing Beast deals combat damage to a planeswalker, it deals that much damage to target planeswalker that player controls.",
+            "Vigilance, deathtouch, haste\nQuesting Beast can't be blocked by creatures with power 2 or less.\nCombat damage that would be dealt by creatures you control can't be prevented.\nWhenever Questing Beast deals combat damage to an opponent, it deals that much damage to target planeswalker that player controls.",
             "Questing Beast",
             &[Keyword::Vigilance, Keyword::Deathtouch, Keyword::Haste],
             &["Creature"],
             &["Beast"],
         );
-    // "can't be prevented" now parses as an ability (Effect::AddRestriction) rather than replacement
-    assert_eq!(r.abilities.len(), 1);
-    assert!(matches!(
-        *r.abilities[0].effect,
-        Effect::AddRestriction { .. }
-    ));
+    assert!(r.abilities.is_empty());
+    assert!(r.statics.iter().any(|definition| matches!(
+        (&definition.mode, &definition.affected),
+        (
+            StaticMode::DamagePreventionDisabled {
+                combat_scope: Some(CombatDamageScope::CombatOnly),
+            },
+            Some(TargetFilter::Typed(filter)),
+        ) if filter.type_filters == [TypeFilter::Creature]
+            && filter.controller == Some(ControllerRef::You)
+            && filter.properties.is_empty()
+    )));
     // Should have static and trigger
     assert!(!r.statics.is_empty());
     assert!(!r.triggers.is_empty());
@@ -28039,8 +28047,8 @@ fn leading_conditional_instead_composes_self_replacement() {
     // CR 614.15: "<ability word> — If <condition>, instead <effect>" — the
     // leading-conditional word order (condition FIRST, then "instead").
     // Arrow Storm: raid-gated self-replacement. The base 4-damage ability
-    // becomes the fallback; the alternative 5-damage chain is gated by a
-    // `ConditionInstead { AttackedThisTurn >= 1 }`.
+    // becomes the fallback. The unsupported compound alternative stays gated
+    // by `ConditionInstead { AttackedThisTurn >= 1 }`.
     let r = parse_oracle_text(
             "Arrow Storm deals 4 damage to any target.\nRaid \u{2014} If you attacked this turn, instead Arrow Storm deals 5 damage to that permanent or player and the damage can't be prevented.",
             "Arrow Storm",
@@ -28048,8 +28056,7 @@ fn leading_conditional_instead_composes_self_replacement() {
             &["Sorcery".to_string()],
             &[],
         );
-    // The leading-conditional "instead" line must NOT leave a swallowed-clause
-    // warning — the condition and the alternative effect are both captured.
+    // The selector still lowers, and the alternative is visible as a gap.
     assert!(
         r.parse_warnings.iter().all(|w| {
             let kind = w.to_string();
@@ -28096,14 +28103,16 @@ fn leading_conditional_instead_composes_self_replacement() {
         "expected AttackedThisTurn >= 1 inside ConditionInstead, got: {inner:?}"
     );
     assert!(
-        !matches!(
+        matches!(
             sub.effect.as_ref(),
-            Effect::DealDamage {
-                target: TargetFilter::EventTarget,
-                ..
-            }
+            Effect::Unimplemented { name, .. } if name == "instead_override"
         ),
-        "self-replacement damage must not bind trigger EventTarget"
+        "compound override should be an explicit gap, got {:?}",
+        sub.effect
+    );
+    assert!(
+        sub.sub_ability.is_none(),
+        "no prevention rider should remain"
     );
 }
 
@@ -28117,7 +28126,7 @@ fn leading_conditional_instead_threshold_graveyard_count() {
             "Lightning Surge deals 4 damage to any target.\nThreshold \u{2014} If there are seven or more cards in your graveyard, instead Lightning Surge deals 6 damage to that permanent or player and the damage can't be prevented.",
             "Lightning Surge",
             &[],
-            &["Instant".to_string()],
+            &["Sorcery".to_string()],
             &[],
         );
     assert!(
@@ -28151,14 +28160,16 @@ fn leading_conditional_instead_threshold_graveyard_count() {
         "expected GraveyardSize >= 7 inside ConditionInstead, got: {inner:?}"
     );
     assert!(
-        !matches!(
+        matches!(
             sub.effect.as_ref(),
-            Effect::DealDamage {
-                target: TargetFilter::EventTarget,
-                ..
-            }
+            Effect::Unimplemented { name, .. } if name == "instead_override"
         ),
-        "self-replacement damage must not bind trigger EventTarget"
+        "compound override should be an explicit gap, got {:?}",
+        sub.effect
+    );
+    assert!(
+        sub.sub_ability.is_none(),
+        "no prevention rider should remain"
     );
 }
 
@@ -43903,6 +43914,154 @@ fn player_scoped_combat_caps_preserve_printed_controls() {
     assert!(sivitri.abilities.iter().any(|ability| matches!(
         ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
     )), "{:?}", sivitri.abilities);
+}
+
+#[test]
+fn printed_self_source_damage_prevention_disabled_has_exact_scope() {
+    for (name, text) in [
+        ("Excruciator", "Damage that would be dealt by this creature can't be prevented."),
+        ("Malignus", "Malignus's power and toughness are each equal to half the highest life total among your opponents, rounded up.\nDamage that would be dealt by this creature can't be prevented."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Creature".into()], &[]);
+        assert!(parsed.abilities.is_empty(), "{name}");
+        assert!(parsed.statics.iter().any(|definition| matches!(
+            (&definition.mode, &definition.affected),
+            (
+                StaticMode::DamagePreventionDisabled { combat_scope: None },
+                Some(TargetFilter::SelfRef),
+            )
+        )), "{name}");
+    }
+}
+
+#[test]
+fn printed_static_damage_prevention_disabled_has_exact_scope() {
+    use crate::types::ability::{CombatDamageScope, GameRestriction};
+    use crate::types::statics::StaticMode;
+
+    for (name, card_type, text, expected_scope) in [
+        (
+            "Leyline of Punishment",
+            "Enchantment",
+            "If this card is in your opening hand, you may begin the game with it on the battlefield.\nPlayers can't gain life.\nDamage can't be prevented.",
+            None,
+        ),
+        (
+            "Sunspine Lynx",
+            "Creature",
+            "Players can't gain life.\nDamage can't be prevented.\nWhen this creature enters, it deals damage to each player equal to the number of nonbasic lands that player controls.",
+            None,
+        ),
+        (
+            "Everlasting Torment",
+            "Enchantment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            None,
+        ),
+        (
+            "Spider-Punk",
+            "Creature",
+            "Riot (This creature enters with your choice of a +1/+1 counter or haste.)\nOther Spiders you control have riot.\nSpells and abilities can't be countered.\nDamage can't be prevented.",
+            None,
+        ),
+        (
+            "Kevin, Questing Dragon",
+            "Creature",
+            "Kevin can't be countered, devour 2\nFlying, mountainwalk, rampage 2, bushido 2, trample over planeswalkers\nDamage can't be prevented.\nPlayers can't gain life.\nWhenever Kevin deals combat damage to a player, gain control of target land that player controls. Untap it.",
+            None,
+        ),
+        (
+            "Frenzied Baloth",
+            "Creature",
+            "This spell can't be countered.\nTrample, haste\nCreature spells you control can't be countered.\nCombat damage can't be prevented.",
+            Some(CombatDamageScope::CombatOnly),
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.into()], &[]);
+        let suppression: Vec<_> = parsed
+            .statics
+            .iter()
+            .filter(|definition| matches!(definition.mode, StaticMode::DamagePreventionDisabled { .. }))
+            .collect();
+        let [definition] = suppression.as_slice() else {
+            panic!("{name} should have one suppression static, got {suppression:?}");
+        };
+        assert_eq!(
+            definition.mode,
+            StaticMode::DamagePreventionDisabled { combat_scope: expected_scope },
+            "{name}",
+        );
+        assert!(definition.affected.is_none(), "{name}");
+        assert!(definition.condition.is_none(), "{name}");
+        assert!(!parsed.abilities.iter().any(|ability| {
+            matches!(ability.effect.as_ref(), Effect::AddRestriction {
+                restriction: GameRestriction::DamagePreventionDisabled { .. }
+            })
+        }), "{name} emitted a floating restriction");
+    }
+}
+
+#[test]
+fn printed_damage_prevention_suppression_inside_resolving_abilities_stays_floating() {
+    use crate::types::ability::{GameRestriction, RestrictionScope};
+    use crate::types::statics::StaticMode;
+
+    let hellion = parse_oracle_text(
+        "This creature has echo {X}, where X is your life total. (At the beginning of your upkeep, if this came under your control since the beginning of your last upkeep, sacrifice it unless you pay its echo cost.)\nWhen this creature enters, it deals an amount of damage of your choice to you and target creature. The damage can't be prevented.",
+        "Volcano Hellion",
+        &["Echo".into()],
+        &["Creature".into()],
+        &["Hellion".into()],
+    );
+    let gambit = parse_oracle_text(
+        "Cleave {4}{U}{U}{R} (You may cast this spell for its cleave cost. If you do, remove the words in square brackets.)\nTake an extra turn after this one. During that turn, damage can't be prevented. [At the beginning of that turn's end step, you lose the game.]\nExile Alchemist's Gambit.",
+        "Alchemist's Gambit",
+        &["Cleave".into()],
+        &["Sorcery".into()],
+        &[],
+    );
+    for parsed in [&hellion, &gambit] {
+        assert!(!parsed.statics.iter().any(|definition| {
+            matches!(definition.mode, StaticMode::DamagePreventionDisabled { .. })
+        }));
+    }
+    assert!(
+        hellion.triggers.iter().any(|trigger| {
+            std::iter::successors(trigger.execute.as_deref(), |ability| {
+                ability.sub_ability.as_deref()
+            })
+            .any(|ability| {
+                matches!(
+                    ability.effect.as_ref(),
+                    Effect::AddRestriction {
+                        restriction: GameRestriction::DamagePreventionDisabled {
+                            scope: Some(RestrictionScope::SpecificSource(_)),
+                            ..
+                        }
+                    }
+                )
+            })
+        }),
+        "Volcano Hellion retains its source-scoped triggered rider"
+    );
+    assert!(
+        gambit.abilities.iter().any(|root| {
+            std::iter::successors(Some(root), |ability| ability.sub_ability.as_deref()).any(
+                |ability| {
+                    matches!(
+                        ability.effect.as_ref(),
+                        Effect::AddRestriction {
+                            restriction: GameRestriction::DamagePreventionDisabled {
+                                scope: None,
+                                ..
+                            }
+                        }
+                    )
+                },
+            )
+        }),
+        "Alchemist's Gambit retains its floating restriction"
+    );
 }
 
 #[test]

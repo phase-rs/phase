@@ -216,6 +216,7 @@ import {
 import { formatMetadata, isSetupFormat } from "../data/formatRegistry.ts";
 import { withChallengeDeck } from "../data/challengeDeckRegistry.ts";
 import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
+import { assertNever } from "../utils/assertNever.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
@@ -902,6 +903,16 @@ export function GamePage() {
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
   const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
+  // A native seat's draft match whose socket closed shows the connection-loss
+  // screen, unless the game is already over; its exit is the native route's
+  // recovery. The store owns the loss, scoped to the seat's installed match.
+  const nativeMatchLost = useMultiplayerDraftStore((s) => mode === "draft-match"
+    && s.nativeMatchSeat !== null
+    && s.nativeMatchSeat.gameId === gameId
+    && s.nativeMatchSeat.connection === "lost");
+  const gameOver = useGameStore((s) => s.waitingFor?.type === "GameOver");
+  const showsNativeMatchLoss = nativeMatchLost && !gameOver;
+
   if (!gameId) return null;
 
   return (
@@ -944,7 +955,8 @@ export function GamePage() {
         hostGameCode={hostGameCode}
         waitingForOpponent={waitingForOpponent}
         opponentDisconnected={opponentDisconnected}
-        reconnectState={reconnectState}
+        reconnectState={showsNativeMatchLoss ? NATIVE_MATCH_LOST : reconnectState}
+        connectionLostExit={nativeMatchLost ? "draftSeat" : "menu"}
         showCardDataMissing={showCardDataMissing}
         onDismissCardDataMissing={() => setShowCardDataMissing(false)}
         resumeResetReason={resumeResetReason}
@@ -972,6 +984,26 @@ export function GamePage() {
   );
 }
 
+/** The connection-loss screen a native seat's lost draft match shows. */
+const NATIVE_MATCH_LOST: { status: "failed" } = { status: "failed" };
+
+/** Where the connection-loss banner leads: the menu, or the native route's recovery of the draft seat. */
+type ConnectionLostExit = "menu" | "draftSeat";
+
+function connectionLostExitLink(exit: ConnectionLostExit): {
+  to: string;
+  label: "gamePage.actions.returnToMenu" | "gamePage.gameOver.backToDraft";
+} {
+  switch (exit) {
+    case "menu":
+      return { to: "/", label: "gamePage.actions.returnToMenu" };
+    case "draftSeat":
+      return { to: "/draft-pod?entry=native", label: "gamePage.gameOver.backToDraft" };
+    default:
+      return assertNever(exit);
+  }
+}
+
 interface GamePageContentProps {
   gameId: string;
   mode: string | null;
@@ -987,6 +1019,8 @@ interface GamePageContentProps {
     | { status: "idle" }
     | { status: "reconnecting"; attempt: number; maxAttempts: number }
     | { status: "failed" };
+  /** Where the connection-loss banner leads: the menu, or a native seat's recovery. */
+  connectionLostExit: ConnectionLostExit;
   showCardDataMissing: boolean;
   onDismissCardDataMissing: () => void;
   resumeResetReason: string | null;
@@ -1066,6 +1100,7 @@ function GamePageContent({
   waitingForOpponent: _waitingForOpponent,
   opponentDisconnected,
   reconnectState,
+  connectionLostExit,
   showCardDataMissing,
   onDismissCardDataMissing,
   resumeResetReason,
@@ -1760,6 +1795,7 @@ function GamePageContent({
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
+  const connectionLostLink = connectionLostExitLink(connectionLostExit);
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
     "--game-top-overlay-offset": `${topOverlayOffsetPx}px`,
@@ -1959,10 +1995,10 @@ function GamePageContent({
         <div className="fixed left-0 right-0 top-0 z-40 flex items-center justify-center gap-4 bg-red-700 px-4 py-2 text-sm font-semibold text-white">
           <span>{t("gamePage.reconnect.connectionLost")}</span>
           <button
-            onClick={() => navigate("/")}
+            onClick={() => navigate(connectionLostLink.to)}
             className="rounded bg-white/20 px-3 py-1 text-xs font-semibold hover:bg-white/30"
           >
-            {t("gamePage.actions.returnToMenu")}
+            {t(connectionLostLink.label)}
           </button>
         </div>
       )}
@@ -2150,6 +2186,7 @@ function GamePageContent({
                 onView={(launcher) =>
                   handleViewZone("library", perspectivePlayerId, launcher)
                 }
+                phoneHitArea
               />
             </div>
           </DraggableWidget>
@@ -2225,9 +2262,10 @@ function GamePageContent({
           <div
             data-mobile-action-left
             data-tap-through
-            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
+            // On a phone the hand chip's tap area reaches below it: the summaries keep clear.
+            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0 touch-phone:gap-3"
           >
-            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
+            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
@@ -2235,7 +2273,8 @@ function GamePageContent({
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            <div data-tap-through className="flex items-center gap-1.5">
+            {/* With nothing to summarize the row takes no gap on a phone either. */}
+            <div data-tap-through className="flex items-center gap-1.5 touch-phone:empty:hidden">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>
@@ -2302,6 +2341,7 @@ function GamePageContent({
         multiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? resolvedMultiplayerBoardLayout : undefined
         }
+        splitBoardActive={splitBoardActive}
         onToggleMultiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? handleToggleMultiplayerBoardLayout : undefined
         }
@@ -2990,7 +3030,7 @@ function OpeningTurnPosition() {
       : null;
   if (!label) return null;
   return (
-    <div className="mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
+    <div className="mulligan-turn-position mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
       {label}
     </div>
   );
@@ -3054,7 +3094,7 @@ function MulliganPanel({
               and don't zoom nested chrome such as the art fallback twice. */}
           <div className={`relative [zoom:var(--mulligan-panel-scale)] ${scale === "screen" ? "[--screen-scale:1]" : ""}`}>
             <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
-              <div className="modal-header-compact border-b border-white/10">
+              <div className="modal-header-compact mulligan-header border-b border-white/10">
                 <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
                   {eyebrow}
                 </div>
@@ -3229,7 +3269,7 @@ function MulliganDecisionPrompt({
             >
               <button
                 onClick={() => onChoose("mulligan")}
-                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {nextMulliganFree
                   ? t("gamePage.mulligan.freeMulligan")
@@ -3238,7 +3278,7 @@ function MulliganDecisionPrompt({
               {freeRevealOffered && (
                 <button
                   onClick={() => onChoose("freeReveal")}
-                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.freeRevealDescription")}
                 >
                   {t("gamePage.mulligan.freeReveal")}
@@ -3250,7 +3290,7 @@ function MulliganDecisionPrompt({
                 <button
                   key={oid}
                   onClick={() => onChoose(`powder:${oid}`)}
-                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.powderTooltip")}
                 >
                   {t("gamePage.mulligan.usePowder", {
@@ -3260,7 +3300,7 @@ function MulliganDecisionPrompt({
               ))}
               <button
                 onClick={() => onChoose("keep")}
-                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {t("gamePage.mulligan.keepHand")}
               </button>
@@ -3307,7 +3347,7 @@ function MulliganDecisionPrompt({
                   ownerPrinting={obj.printing}
                   ownerPrintedRef={obj.printed_ref}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3400,7 +3440,7 @@ function CompanionRevealPrompt({
                 <CardImage
                   cardName={choice.name}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3508,7 +3548,7 @@ function MulliganBottomCardsPrompt({
       }
       footer={
         <motion.div
-          className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          className="mulligan-bottom-footer flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.12, duration: 0.22 }}
@@ -3575,7 +3615,7 @@ function MulliganBottomCardsPrompt({
                     ownerPrinting={obj.printing}
                     ownerPrintedRef={obj.printed_ref}
                     size="normal"
-                    className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                    className="mulligan-card mulligan-card-bottom h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                   />
                 </motion.button>
               );
@@ -3866,7 +3906,7 @@ export function GameOverScreen({
       {isVictory && <VictoryParticles />}
 
       <motion.h2
-        className="relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
+        className="game-over-title relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
         style={{ color: titleColor, textShadow }}
         initial={{ scale: 0.5, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -3884,7 +3924,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
+            className="game-over-summary relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4 }}
@@ -3926,7 +3966,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
+            className="game-over-actions relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}

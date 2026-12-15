@@ -21398,6 +21398,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount => true,
         // ---- Reads that bind IDENTICALLY on both legs ----
         //
@@ -27332,6 +27333,10 @@ pub(crate) fn stamp_trigger_source(
     resolved.context.additional_cost_paid = !context.kickers_paid.is_empty()
         || context.additional_cost_payment_count > 0
         || !context.additional_cost_payments.is_empty();
+    // CR 702.174b + CR 113.7a: a permanent's gift trigger gives the gift to the
+    // opponent chosen at cast even if the permanent has left by the time it
+    // resolves, so carry the latched recipient onto the ability.
+    resolved.context.gift_recipient = context.gift_recipient;
     resolved.set_trigger_source_recursive(context.clone());
     // CR 400.7 + CR 509.1c: Source-referential force-block instructions
     // latch their source incarnation as soon as the triggered ability is
