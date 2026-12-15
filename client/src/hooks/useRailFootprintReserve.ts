@@ -9,6 +9,7 @@ const RAIL_PARTS =
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
+const RESTING_ROW_GAP = 32;
 /** Long enough for a card that is sliding into place to arrive. */
 const SETTLE_MS = 450;
 
@@ -116,14 +117,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const clearance = parseFloat(getComputedStyle(area).getPropertyValue("--local-hand-clearance")) || 0;
       // In the editor the grips and labels occupy the full row. Use the
       // complete reservation so a moving divider cannot move its own track.
-      const fan = hand && clearance > 32 && !area.querySelector("[data-flex-splitter]") ? hand : null;
+      const fan = hand && clearance > RESTING_ROW_GAP && !area.querySelector("[data-flex-splitter]") ? hand : null;
+      let gap = RESTING_ROW_GAP;
       const restoreScroll = new Map<HTMLElement, [number, number]>();
       if (fan) {
         resized.observe(fan);
         for (const view of area.querySelectorAll<HTMLElement>("[data-seat-rows-scroller]")) {
           if (view.scrollLeft || view.scrollTop) restoreScroll.set(view, [view.scrollLeft, view.scrollTop]);
         }
-        area.style.setProperty("--local-hand-gap", "32px");
+        area.style.setProperty("--local-hand-gap", `${gap}px`);
       } else area.style.removeProperty("--local-hand-gap");
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
@@ -190,9 +192,29 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           };
         });
         const visible = (card: Footprint) => card.left < card.right && card.top < card.bottom;
-        const underRail = (card: Footprint) => visible(card) && footprints.some((part) =>
-          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top);
+        const crosses = (card: Footprint, part: Footprint) => visible(card) &&
+          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top;
+        const underRail = (card: Footprint) => footprints.some(part => crosses(card, part));
         const under = boxes.some(underRail);
+        // A narrower rail can wrap the status onto a line just above the
+        // panel. Use the hand's existing vertical allowance when it clears
+        // that line, instead of pushing the whole command row sideways too.
+        // A deliberately moved rail still gets space at its chosen position.
+        if (under && fan && command && dock?.hasAttribute("data-rail-docked") && zoom > 0) {
+          let lift = 0;
+          for (const card of boxes) for (const part of footprints) {
+            if (crosses(card, part)) lift = Math.max(lift, card.bottom - part.top + 4);
+          }
+          const needed = RESTING_ROW_GAP + Math.ceil(lift / zoom);
+          if (needed <= clearance && boxes.every(card =>
+            !underRail({ ...card, top: card.top - lift, bottom: card.bottom - lift }))) {
+            gap = needed;
+            delete row.dataset.railPadded;
+            delete row.dataset.railLeft;
+            delete row.dataset.railCrowded;
+            continue;
+          }
+        }
         // Then make room for every part level with the row, wherever its cards move to: on whichever
         // side of the row that takes less of it (the right, unless the player dragged the rail left).
         const top = Math.min(box.top, ...boxes.map((card) => card.top));
@@ -242,13 +264,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const organizer = fan.querySelector("[data-hand-organizer]")?.getBoundingClientRect();
         // Only the resting fan matters. Do not follow a card on hover.
         const top = ribbon.top + HAND_FAN_RESTING_Y;
-        let gap = 32;
         for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
           const box = visibleRect(card);
           if (!box.width || !box.height || box.left >= ribbon.right || box.right <= ribbon.left) continue;
           const edge = organizer?.width && box.left < organizer.right && box.right > organizer.left
             ? Math.min(top, organizer.top - 10) : top;
-          gap = Math.max(gap, Math.min(32 + box.bottom - edge + 4, clearance));
+          gap = Math.max(gap, Math.min(RESTING_ROW_GAP + box.bottom - edge + 4, clearance));
         }
         area.style.setProperty("--local-hand-gap", `${gap}px`);
       }

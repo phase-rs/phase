@@ -2085,6 +2085,7 @@ function GamePageContent({
 
         <div
           data-action-dock=""
+          data-rail-docked={plan.railDocked ? "" : undefined}
           inert={isReconnecting}
           className={`pointer-events-none absolute z-[34] flex items-center ${plan.railScroll ? "flex-col-reverse overflow-y-auto overscroll-contain thin-scrollbar" : "flex-col justify-end"}`}
           style={{
