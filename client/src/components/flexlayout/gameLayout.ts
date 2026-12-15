@@ -87,7 +87,10 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const spare = width - requestedPileWidth - (bar ? 265 * scale : 160) - 2 * gap - 8;
   // Preserve a usable ribbon and the piles at their minimum preference
   // before granting the rail any space. Portrait has a separate rail row.
-  const railRoom = width - MIN_FAN_WIDTH - FAN_GUTTER - Math.ceil(piles.width / 2) - 2 * gap;
+  // The bar shares the fan's slot, with 8px of trailing padding. Reserve
+  // the larger minimum before spending space on either scaled corner.
+  const centreMinimum = Math.max(MIN_FAN_WIDTH + FAN_GUTTER, bar ? Math.ceil(265 * scale) + 8 : 0);
+  const railRoom = width - centreMinimum - Math.ceil(piles.width / 2) - 2 * gap;
   const railScale = Math.min(input.railScale, portrait ? 1
     : Math.min(Math.max(1, spare / railInline), Math.max(0.5, railRoom / railInline)));
   const railWidth = portrait ? width : Math.ceil(railInline * railScale) + 2 * gap;
@@ -98,7 +101,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const railDocked = input.railDocked ?? true;
   const dockedRailWidth = railDocked ? railWidth : 0;
   const handWidth = width - (portrait ? 0 : dockedRailWidth);
-  const pileWidth = Math.min(requestedPileWidth, Math.max(0, handWidth - FAN_GUTTER - MIN_FAN_WIDTH));
+  const pileWidth = Math.min(requestedPileWidth, Math.max(0, handWidth - centreMinimum));
   const pileScale = pileWidth < requestedPileWidth ? pileWidth / piles.width : input.pileScale;
   const pileHeight = Math.ceil(piles.height * pileScale);
   // This is a budget, not a card size: the hand's own CSS (handFanPresentation.ts,

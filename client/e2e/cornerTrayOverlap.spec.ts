@@ -673,11 +673,24 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
   await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
-  // Before the rail enlarges, so checkScaledDock can prove the reserved track
-  // never shrinks a card to make room (the upstream scale-cap test's own
-  // "notSmaller" check, carried over now that the cap itself is gone - Astra F4,
-  // 2026-12-14).
+  // Only a row that runs out of space beside the enlarged rail may shrink.
+  // Measure its natural contents before resizing, including the two gaps,
+  // the lands inset and the command cell's trailing inset.
   const before = await geometry(page);
+  const middle = page.locator("[data-rail-yield] [data-debug-label='Middle Row']");
+  const natural = await middle.evaluate((row) => {
+    const cells = Array.from(row.children);
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    const insets = cells.reduce((sum, cell) => {
+      const css = getComputedStyle(cell);
+      return sum + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight);
+    }, 0);
+    const content = Array.from(row.querySelectorAll("[data-battlefield-row], [data-command-dock]"),
+      (el) => el.getBoundingClientRect().width);
+    const ids = Array.from(row.querySelectorAll("[data-object-id]"), (el) => el.getAttribute("data-object-id"));
+    return { ids, fixed: insets + (cells.length - 1) * gap, width: content.reduce((a, b) => a + b, 0) };
+  });
+  expect(natural.width).toBeGreaterThan(0);
   await page.keyboard.press("Control+Shift+L");
 
   const rail = page.locator("[data-flex-zone='actionRail']");
@@ -707,8 +720,13 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
     await checkDockedCorner(page);
     await expect.poll(async () => {
       const layout = await geometry(page);
-      return before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
-        card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5));
+      const width = await middle.evaluate((row) => row.clientWidth);
+      const fit = Math.min(1, (width - natural.fixed) / natural.width);
+      return before.cards.every((prior) => {
+        const scale = prior.name && natural.ids.includes(prior.name) ? fit : 1;
+        return layout.cards.some((card) => card.name === prior.name &&
+          card.width >= prior.width * scale - 0.5 && card.height >= prior.height * scale - 0.5);
+      });
     }).toBe(true);
     await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
     await checkDrawers(page);
@@ -939,14 +957,18 @@ test("an open creature pile beside the rail keeps a finger's room for each card"
 });
 
 test("a melded creature's extra width is counted in the one-line size beside the rail", async ({ browser }) => {
-  const context = await browser.newContext({ hasTouch: true, viewport: { width: 568, height: 320 } });
+  // Five 44px pitches plus a 32px face fit in this lane. The extra
+  // 40% width of the melded face is what pushes it onto a second line.
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 556, height: 320 } });
   const page = await context.newPage();
   await loadBoard(page, 2, "art_crop", { creatures: 5, melded: true });
   const cards = page.locator("[data-rail-padded] [data-battlefield-row='creatures'] [data-permanent-card]");
   await expect(cards).toHaveCount(6, { timeout: 30_000 });
   // At this size the row takes the floor: its lines scroll inside their own band.
   const row = page.locator("[data-rail-padded] [data-battlefield-row='creatures']");
-  expect(await row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
+  await expect.poll(() => row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
+  const widths = await cards.evaluateAll((elements) => elements.map((card) => card.getBoundingClientRect().width));
+  expect(Math.max(...widths) / Math.min(...widths)).toBeCloseTo(1.4, 1);
   await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
 });
