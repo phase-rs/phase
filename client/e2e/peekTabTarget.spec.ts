@@ -1522,13 +1522,14 @@ for (const viewport of [{ width: 1180, height: 820 }, { width: 744, height: 1133
 // target must not land on the tab beside it. Every row in the scrolling body counts, wherever it
 // sits now, since any of them can scroll level with the tab. On the two short screens the tab is
 // level with Distribute's footer buttons too.
-for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 },
-  { width: 568, height: 320 }, { width: 812, height: 375 }]) {
-  test.describe(`coarse ${viewport.width}x${viewport.height} attack picker rows`, () => {
+for (const { root = 16, ...viewport } of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 },
+  { width: 568, height: 320 }, { width: 812, height: 375 }, { width: 568, height: 320, root: 10 }, { width: 812, height: 375, root: 10 }]) {
+  test.describe(`coarse ${viewport.width}x${viewport.height} attack picker rows at ${root}px`, () => {
     test.use({ viewport, hasTouch: true });
     for (const mode of ["Attack All", "Distribute"] as const) {
       test(`${mode} rows keep a gap from the open tab's reach`, async ({ page }) => {
         const panics = await load(page, attack);
+        if (root !== 16) await page.addStyleTag({ content: `html { font-size: ${root}px }` });
         const dialog = page.getByRole("dialog", { name: "Choose Attack Target", exact: true });
         if (mode === "Distribute") {
           await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
@@ -1560,6 +1561,14 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
         await page.touchscreen.tap(restore.drawn.left + restore.drawn.w / 2, restore.drawn.top + restore.drawn.h / 2);
         await expect(page.getByLabel(RESTORE), "a touch on the restore tab brings the picker back").toHaveCount(0);
         await expect(dialog).toBeVisible();
+        if (root === 10 && mode === "Attack All") {
+          const target = dialog.locator(".flex-1.overflow-y-auto button").first();
+          await target.scrollIntoViewIfNeeded();
+          const box = (await target.boundingBox())!;
+          await page.touchscreen.tap(box.x + box.width - 2, box.y + box.height / 2);
+          await expect(dialog).toHaveCount(0);
+          await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+        }
         expect(panics, "the engine accepts the scene's state").toEqual([]);
       });
     }
