@@ -2727,6 +2727,8 @@ test("a docked first-run hint yields to opponent rows and returns across orienta
       const dismiss = page.locator("[data-action-dock] [data-rail-nudge] button").first();
       await dismiss.click({ trial: true });
       await expect(dismiss).toBeInViewport();
+      const creature = page.getByTestId("player-area-0").locator('[data-permanent-card="101"]');
+      await expect.poll(() => cardTakesTapAtCentre(creature)).toBe(true);
     }
   }
   for (const name of ["Close Game Log", "Open Game Log"]) {

@@ -658,7 +658,7 @@ for (const [width, height] of [[640, 360], [667, 375]] as const) {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
     await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")?.style.getPropertyValue("--rail-shift"))).toBeTruthy();
-    await page.addStyleTag({ content: "[data-player-hand] { transform: translate(-120px, -30px); }" });
+    await page.addStyleTag({ content: "[data-player-hand] { transform: translate(-120px, -40px); }" });
     // A resize places it again, against the hand where it now is.
     await page.setViewportSize({ width: width - 1, height });
     await page.setViewportSize({ width, height });
@@ -691,7 +691,7 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   // Only a row that runs out of space beside the enlarged rail may shrink.
   // Measure its natural contents before resizing, including the two gaps,
   // the lands inset and the command cell's trailing inset.
-  const before = await geometry(page);
+  const before = await settledGeometry(page);
   const middle = page.locator("[data-rail-yield] [data-debug-label='Middle Row']");
   const natural = await middle.evaluate((row) => {
     const cells = Array.from(row.children);
@@ -733,6 +733,7 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
       };
     })).toEqual({ enlarged: true, moved: [0, 0], barFits: true });
     await checkDockedCorner(page);
+    await expect.poll(async () => (await geometry(page)).cardOverlaps).toEqual([]);
     await expect.poll(async () => {
       const layout = await geometry(page);
       const width = await middle.evaluate((row) => row.clientWidth);
@@ -1147,6 +1148,9 @@ async function dragActionRail(page: Page, dx: number, dy: number) {
   const rail = page.locator("[data-flex-zone='actionRail']");
   await page.keyboard.press("Control+Shift+L");
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  // The toolbar can change the grid size and the grip's position after
+  // its first paint. Start only after the outline is stable and hittable.
+  await rail.hover({ trial: true });
   // The horizontal hand splitter can cross the rail's upper edge after
   // detachment. Press an exposed point on the outline, then verify travel.
   const { x, y } = await rail.evaluate((el) => {
