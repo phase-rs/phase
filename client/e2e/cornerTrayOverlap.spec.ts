@@ -197,9 +197,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       name: element.getAttribute("data-object-id") ?? element.getAttribute("data-probe-action") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       group: element.getAttribute("data-grouped-ids"),
       surface: surfaceOf(element),
-      // Structural identity for the allowlist below: which middle-row cell
-      // and which seat, not the card's name (data-object-id is a numeric,
-      // per-board-build id, never a card name - Astra R3-F4, 2026-12-14).
+      // Include the seat and zone so a failure identifies both sides of the collision.
       flexZone: element.closest<HTMLElement>("[data-flex-zone]")?.dataset.flexZone ?? null,
       seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
       overview: overviewOf(element),
@@ -973,71 +971,6 @@ test("a melded creature's extra width is counted in the one-line size beside the
   await context.close();
 });
 
-// Permanent guard for Howard's placement rule (2026-12-14, narrowed
-// 2026-12-14 per the lead's ruling after Astra round 4): no card ever covers
-// another (except the one LAYOUT-REWORK-REQUIREMENTS.md F2a exception
-// below, scoped to the baseline load and a maximum area), the rail never
-// covers a battlefield card, and the rail never fully covers a hand card.
-// The ≤25%-readable rule for a user-chosen floating position, and the
-// portrait hand-width-regain check (wrong there: gameLayout.ts keeps the
-// hand at full width in portrait whether the rail is docked or detached, so
-// a width-gain assertion would fail by design, not by bug), are both out of
-// this matrix - see LAYOUT-REWORK-REQUIREMENTS.md.
-interface OverlapIdentity { flexZone: string | null; seat: string | null }
-// F2a: the lands/support middle-row split is a fixed 50/50 flexGrow ratio
-// while each column's cards are sized by count alone, so a column that
-// narrows below its cards' count-based size overflows onto its neighbor.
-// Reproduces on main 124ede3f57 under an equivalent drag or crowding, not
-// introduced by this PR (LAYOUT-REWORK-REQUIREMENTS.md row for #12147 has
-// both trees' numbers). Matched structurally (which middle-row cell, which
-// seat), not by card name - data-object-id is a numeric per-board-build id,
-// never a name (Astra R3-F4). Scoped to the first, undragged load only (not
-// after a detach/redock - a regression surfacing there is still real
-// signal) and capped by area, so a much bigger, different overlap can't
-// hide behind this entry (Astra R4, 2026-12-14): the largest measured
-// baseline overflow on either tree is one land's ~15px into its neighbor
-// column (LAYOUT-REWORK-REQUIREMENTS.md), safely under one full card's area
-// at the smallest size this matrix covers.
-const F2A_MAX_AREA = 2000;
-// Item 3 differential (2026-12-14): a six-seat crowded split grid, log open,
-// at 1366x1024 and 1024x768 - verified via a dumped layout diff that every
-// container-level input is BYTE IDENTICAL between a fresh load and the
-// detach-redock-open-log sequence (the detach/redock is a no-op here), and
-// confirmed to reproduce on main 124ede3f57 with zero drag at all. The
-// overlapping pair is the Middle Row (lands/support/command), not the
-// creature lane: one seat's Command-zone control bleeding into the next
-// seat's Lands cell, because the opponent's "Middle Row" container
-// (PlayerArea.tsx) has no overflow containment at all - its own column
-// grows to fit its content instead of the content fitting the column.
-// At 1366x1024/6 seats `crowdedSplit` is false (plenty of column room), and
-// this reproduces identically on main at the same magnitude (380.81/379.95
-// px², confirmed via main-visual-12147 MAINPROBE3, 2026-12-14) - pre-
-// existing, not introduced or worsened by this PR, allowlisted at main's own
-// measured value (LAYOUT-REWORK-REQUIREMENTS.md row for #12147).
-// At 1024x768/6 seats this PR's own `crowdedSplit` column-floor makes the
-// SAME bleed worse than main's (measured 875.46px² vs main's 783.01px²).
-// A fix was tried (`overflow-clip` on the Middle Row when crowded) and did
-// remove the overlap (0px², card size unchanged) - but it does so by
-// visually cropping the Command-zone control, which the clip-area check
-// showed losing up to 100% of its own area (fully hidden) at every crowded
-// seat, not just empty overflow/shadow. That fails the no-clipping rule as
-// badly as the overlap it replaces, so it was reverted (not committed) and
-// is NOT allowlisted: this test is expected to be RED at 1024x768 until a
-// real fix lands (wrap the Middle Row, scroll it with a visible affordance,
-// or shrink only the Command control by the amount needed) - reported to
-// the lead 2026-12-14 for a design call before guessing further.
-const CROWDED_LOG_MAX_AREA = 380.81;
-const CROWDED_LOG_SIZES = new Set(["1366x1024"]);
-const seatIndex = (seat: string | null) => { const match = seat?.match(/player-area-(\d+)/); return match ? Number(match[1]) : null; };
-interface AllowlistContext { baseline: boolean; width: number; height: number; seats: number }
-const KNOWN_CARD_OVERLAP_ALLOWLIST: { match: (a: OverlapIdentity, b: OverlapIdentity, area: number, ctx: AllowlistContext) => boolean }[] = [
-  { match: (a, b, area, ctx) => ctx.baseline && area <= F2A_MAX_AREA && a.seat !== null && a.seat === b.seat &&
-      [a.flexZone, b.flexZone].sort().join() === ["lands-col", "support-col"].sort().join() },
-  { match: (a, b, area, ctx) => ctx.seats === 6 && CROWDED_LOG_SIZES.has(`${ctx.width}x${ctx.height}`) && area <= CROWDED_LOG_MAX_AREA &&
-      a.flexZone === "battlefield" && b.flexZone === "battlefield" &&
-      seatIndex(a.seat) !== null && seatIndex(b.seat) !== null && Math.abs(seatIndex(a.seat)! - seatIndex(b.seat)!) === 1 },
-];
-
 // Asserts the gesture actually moved the rail by exactly (dx, dy) - a
 // gesture that silently failed (wrong grab point, a future UI change moving
 // the handle) must not let the detached branch below pass by vacuously
@@ -1109,8 +1042,7 @@ const settledGeometry = async (page: Page) => {
   return prev!;
 };
 
-// Tablet and desktop only (1024-3840) - phone is its own, separate matrix
-// below, ledgered rather than gated into this PR (LAYOUT-REWORK-REQUIREMENTS.md).
+// Tablet and desktop rail placement. Compact touch cases run separately above.
 for (const [width, height] of [
   [1366, 1024], [1024, 1366], [1024, 768], [1440, 900], [1920, 1080], [3840, 2160],
 ] as const) {
@@ -1120,12 +1052,9 @@ for (const [width, height] of [
       test(`${seats} seats: no card overlap, rail never covers the battlefield or the whole hand`, async ({ page }) => {
         await loadBoard(page, seats, "art_crop");
         await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-        const check = async (label: string, baseline: boolean) => {
+        const check = async (label: string) => {
           const layout = await settledGeometry(page);
-          const ctx: AllowlistContext = { baseline, width, height, seats };
-          const unexpected = layout.cardOverlaps.filter((pair) =>
-            !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b, pair.area, ctx)));
-          expect(unexpected, `${label}: card-on-card overlap`).toEqual([]);
+          expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
           for (const hit of layout.railHandCoverage) {
             expect(hit.full, `${label}: rail fully covering ${hit.card} (${hit.fraction})`).toBe(false);
@@ -1133,9 +1062,9 @@ for (const [width, height] of [
         };
         for (const log of ["closed", "open"] as const) {
           if (log === "open") await openLog(page);
-          await check(`${log}, docked`, log === "closed");
+          await check(`${log}, docked`);
           const [detachedE, detachedF] = await detachActionRail(page);
-          await check(`${log}, detached`, false);
+          await check(`${log}, detached`);
           await dragActionRail(page, -detachedE, -detachedF);
         }
       });
@@ -1143,50 +1072,8 @@ for (const [width, height] of [
   });
 }
 
-// Crowded-split log-open overlap (item 3, 2026-12-14): a fresh load directly
-// into the state the guard above only reached by accident (after an
-// incidental detach/redock cycle). Proven via a layout diff that the drag
-// itself is a no-op - this reproduces identically with zero drag, and on
-// main - so this exercises the CROWDED_LOG allowlist entry on purpose
-// instead of leaving it to be exercised only by coincidence inside the
-// matrix above. Not gated (pre-existing on main, ledgered in
-// LAYOUT-REWORK-REQUIREMENTS.md): a red-then-green proof that this exact
-// known pattern stays allowlisted, not a claim nothing else could regress
-// here (the matrix above still covers every other case at these sizes).
-// 1024x768 is its own case below, not this loop: the Middle Row containment
-// fix removed the overlap there entirely (0px², card size unchanged), so
-// there is no longer a "known pattern" to keep alive - the assertion instead
-// guards against it ever coming back.
-// Whether the pattern itself appears on a given run is flaky even on main
-// (confirmed via main-visual-12147: the first run after a fresh build
-// measured it at 380.81/379.95px², three immediate re-runs measured 0px²,
-// 2026-12-14) - a pre-existing settle-timing race, not something this PR
-// introduced or could fix within item 3's scope. The assertion below only
-// caps it at main's own measured value when it does appear; it does not
-// require it to appear.
-for (const [width, height] of [[1366, 1024]] as const) {
-  test.describe(`crowded split log-open overlap ${width}x${height}`, () => {
-    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
-    test(`stays allowlisted and no worse than main: ${width}x${height} 6 seats, fresh load`, async ({ page }) => {
-      await loadBoard(page, 6, "art_crop");
-      await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-      await openLog(page);
-      const layout = await settledGeometry(page);
-      const ctx: AllowlistContext = { baseline: false, width, height, seats: 6 };
-      const unexpected = layout.cardOverlaps.filter((pair) =>
-        !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b, pair.area, ctx)));
-      expect(unexpected, "card-on-card overlap outside the known crowded-split-log pattern, or worse than main's measured value").toEqual([]);
-    });
-  });
-}
-
-// 1024x768/6 seats: the Middle Row containment fix (item 3 option 3,
-// 2026-12-14, middleRowFit in PlayerArea.tsx/CommandDock.tsx) removed this
-// pattern entirely (0px², card size unchanged) - the matrix above already
-// covers it with no allowlist entry needed. This guards against it coming
-// back: red on 2106b3d326 (875.46px², worse than main's 783.01px² because of
-// this PR's own crowdedSplit column floor), green on the fix.
-for (const [width, height] of [[1024, 768]] as const) {
+// Exercise a fresh load too, without a preceding detach and redock.
+for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
   test.describe(`crowded split log-open overlap ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
     test(`stays fixed: ${width}x${height} 6 seats, fresh load, log open`, async ({ page }) => {
@@ -1199,13 +1086,7 @@ for (const [width, height] of [[1024, 768]] as const) {
   });
 }
 
-// Structural companion to the overlap checks above: the Middle Row's own box
-// must never grow past its seat column. A card-overlap check can pass by
-// coincidence of this file's own pre-existing settle-timing flake (see the
-// comment above CROWDED_LOG_MAX_AREA); scrollWidth vs clientWidth is a
-// direct, non-flaky measurement of the same underlying containment bug. Red
-// on 2106b3d326 (no fit mechanism at all - the row grows to its content
-// instead of the content fitting the row), green on the fix.
+// Check containment directly, even if adjacent cards happen to miss each other.
 test.describe("middle row fit: scrollWidth never exceeds its own column", () => {
   test.use({ viewport: { width: 1024, height: 768 } });
   test("1024x768, 6 seats, log open: every Middle Row fits its own column", async ({ page }) => {
