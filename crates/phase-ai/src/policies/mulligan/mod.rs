@@ -20,12 +20,16 @@
 //! `TacticalPolicy` — `RUST_LOG=phase_ai::decision_trace=debug` emits the
 //! per-policy trace.
 
-use engine::types::ability::{AbilityDefinition, ContinuousModification, Effect, TargetFilter};
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::types::ability::{
+    AbilityCost, AbilityDefinition, ContinuousModification, Effect, ReplacementMode, TargetFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, MulliganDecisionEntry, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use engine::types::{card::LayoutKind, card_type::CoreType};
@@ -231,6 +235,26 @@ impl HandProjection {
         player: PlayerId,
         cards: impl IntoIterator<Item = (ObjectId, bool)>,
     ) -> Self {
+        Self::for_cards_with_faces_inner(state, player, cards, false)
+    }
+
+    /// Ordered projection that resolves each card's entry-sacrifice
+    /// replacement against the lands already projected, declining to the
+    /// graveyard when the cost cannot be paid (CR 614.12a).
+    pub(super) fn for_cards_with_faces_applying_entries(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+    ) -> Self {
+        Self::for_cards_with_faces_inner(state, player, cards, true)
+    }
+
+    fn for_cards_with_faces_inner(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = (ObjectId, bool)>,
+        resolve_entry_replacements: bool,
+    ) -> Self {
         let mut projected = state.clone();
         projected.pending_cast = None;
         projected.pending_cost_move_resume = None;
@@ -248,7 +272,7 @@ impl HandProjection {
                     }
                 }
             }
-            project_hand_card(&mut projected, id, player);
+            project_hand_card(&mut projected, id, player, resolve_entry_replacements);
         }
         engine::game::layers::flush_layers(&mut projected);
         Self {
@@ -288,7 +312,7 @@ impl HandProjection {
     ) -> Self {
         let mut projected = self.state.clone();
         for id in cards {
-            project_hand_card(&mut projected, id, self.player);
+            project_hand_card(&mut projected, id, self.player, false);
         }
         engine::game::layers::flush_layers(&mut projected);
         Self {
@@ -335,13 +359,24 @@ impl HandProjection {
     }
 }
 
-fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
+fn project_hand_card(
+    state: &mut GameState,
+    id: ObjectId,
+    player: PlayerId,
+    resolve_entry_replacements: bool,
+) {
     let Some(zone) = state.objects.get(&id).map(|object| object.zone) else {
         return;
     };
     if !matches!(zone, Zone::Hand | Zone::Library) {
         return;
     }
+    let entry_sacrifice = resolve_entry_replacements.then(|| {
+        state
+            .objects
+            .get(&id)
+            .and_then(entry_sacrifice_lands_replacement_for_object)
+    });
     match zone {
         Zone::Hand => state.players[player.0 as usize]
             .hand
@@ -350,6 +385,41 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
             .library
             .retain(|candidate| *candidate != id),
         _ => {}
+    }
+    if let Some(Some((filter, count))) = entry_sacrifice {
+        let ctx = FilterContext::from_source_with_controller(id, player);
+        let candidates: Vec<ObjectId> = state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                state.objects.get(candidate).is_some_and(|object| {
+                    object.controller == player
+                        && !object.tapped
+                        && matches_target_filter(state, *candidate, &filter, &ctx)
+                })
+            })
+            .collect();
+        if candidates.len() < count as usize {
+            // CR 614.12a: the entry cost must be paid before the permanent
+            // enters; if the projected board cannot pay it, it goes to the
+            // graveyard instead of the battlefield.
+            if let Some(object) = state.objects.get_mut(&id) {
+                object.controller = player;
+                object.base_controller = Some(player);
+                object.zone = Zone::Graveyard;
+            }
+            return;
+        }
+        for sacrificed in candidates.into_iter().take(count as usize) {
+            if let Some(object) = state.objects.get_mut(&sacrificed) {
+                object.zone = Zone::Graveyard;
+                object.tapped = true;
+            }
+            state
+                .battlefield
+                .retain(|candidate| *candidate != sacrificed);
+        }
     }
     state.battlefield.push_back(id);
     let turn = state.turn_number;
@@ -426,6 +496,65 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
             }
         }
     }
+}
+
+pub(super) fn entry_sacrifice_lands_replacement_for_object(
+    object: &engine::game::game_object::GameObject,
+) -> Option<(TargetFilter, u32)> {
+    object
+        .replacement_definitions
+        .iter_all()
+        .find_map(entry_sacrifice_lands_replacement)
+}
+
+pub(super) fn entry_sacrifice_lands_replacement_for_face(
+    object: &engine::game::game_object::GameObject,
+    use_back: bool,
+) -> Option<(TargetFilter, u32)> {
+    if use_back {
+        modal_back_face(object)?
+            .replacement_definitions
+            .iter_all()
+            .find_map(entry_sacrifice_lands_replacement)
+    } else {
+        object
+            .replacement_definitions
+            .iter_all()
+            .find_map(entry_sacrifice_lands_replacement)
+    }
+}
+
+fn entry_sacrifice_lands_replacement(
+    replacement: &engine::types::ability::ReplacementDefinition,
+) -> Option<(TargetFilter, u32)> {
+    if replacement.event != ReplacementEvent::Moved
+        || replacement.destination_zone != Some(Zone::Battlefield)
+    {
+        return None;
+    }
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &replacement.mode
+    else {
+        return None;
+    };
+    let AbilityCost::Sacrifice(sacrifice) = cost else {
+        return None;
+    };
+    let count = sacrifice
+        .requirement
+        .fixed_count()
+        .filter(|count| *count > 0)?;
+    let declines_to_graveyard = matches!(
+        &*decline.effect,
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    );
+    declines_to_graveyard.then(|| (sacrifice.target.clone(), count))
 }
 
 fn trigger_fires_on_entry(

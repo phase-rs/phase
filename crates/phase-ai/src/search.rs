@@ -21571,6 +21571,66 @@ mod tests {
         );
     }
 
+    /// Round 8: an entry-sacrifice land still supports a legal turn-three
+    /// line, while a fetched entry-sacrifice land cannot bypass its own entry
+    /// cost or the land-drop limit.
+    #[test]
+    fn live_chooser_keeps_lotus_vale_and_rejects_fetched_entry_cost() {
+        // F1: two Mountains, then Lotus Vale sacrificing both, leaves Vale's
+        // {W}{W}{W} to pay Spectral Procession's three {2/W} symbols.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let vale_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&vale_state),
+            "Lotus Vale sacrifices two Mountains and pays Spectral Procession"
+        );
+
+        // F2: by turn three Urza's Cave can be joined by at most two Islands,
+        // which cannot pay its {3} activation; fetching Lotus Vale cannot
+        // supply black for Baleful Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Baleful Strix");
+        }
+        add_real_library(&mut scenario, "Lotus Vale");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Island");
+        }
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "Urza's Cave cannot fetch Lotus Vale without paying its entry cost"
+        );
+
+        // Control: Evolving Wilds into Island still supplies blue for Ponder.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let wilds_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&wilds_state),
+            "Evolving Wilds into Island still keeps Ponder"
+        );
+    }
+
     /// F8: a Keep followed by the public London SelectCards prompt retains both
     /// mana sources the lenient keep relied on.
     #[test]

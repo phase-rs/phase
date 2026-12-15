@@ -196,7 +196,7 @@ impl SpellFaceRole {
 /// and a fetch with no legal library target supplies nothing (CR 701.23a).
 struct LandAssignment {
     lands: HandProjection,
-    early: HandProjection,
+    early: Vec<HandProjection>,
     /// Hand cards responsible for this assignment's viable mana-producing
     /// lands: a producing land itself, or a fetch land whose legal search
     /// result supplies the producing basic.
@@ -257,10 +257,6 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 .trigger_definitions
                 .iter_all()
                 .any(|entry| trigger_destructively_changes_board(&entry.definition))
-            && !object
-                .replacement_definitions
-                .iter_all()
-                .any(land_entry_replacement_reduces_board)
         {
             face_options.push(false);
         }
@@ -272,10 +268,6 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 .trigger_definitions
                 .iter_all()
                 .any(trigger_destructively_changes_board)
-                && !face
-                    .replacement_definitions
-                    .iter_all()
-                    .any(land_entry_replacement_reduces_board)
             {
                 face_options.push(true);
             }
@@ -354,10 +346,14 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 fetched: None,
             });
             for fetched in matched {
-                land_options.push(LandOption {
-                    use_back,
-                    fetched: Some(fetched),
-                });
+                if filter.is_some_and(|filter| {
+                    fetch_candidate_viable(state, player, id, use_back, filter, fetched, &land_ids)
+                }) {
+                    land_options.push(LandOption {
+                        use_back,
+                        fetched: Some(fetched),
+                    });
+                }
             }
         }
         choices.push((id, land_options));
@@ -437,7 +433,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
         .map(|plan| {
             let lands =
                 HandProjection::for_cards_with_faces(state, player, plan.cards.iter().copied());
-            let early = lands.clone().with_progression_mana();
+            let early = early_projections_for_plan(state, player, &plan, &lands, &land_ids);
             let producing_ids: Vec<ObjectId> =
                 engine::game::mana_sources::activatable_mana_source_selections(
                     lands.state(),
@@ -470,34 +466,90 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
     LandForecast { assignments }
 }
 
-fn land_entry_replacement_reduces_board(
-    replacement: &engine::types::ability::ReplacementDefinition,
-) -> bool {
-    if replacement.event != engine::types::replacements::ReplacementEvent::Moved
-        || replacement
-            .destination_zone
-            .is_some_and(|zone| zone != engine::types::zones::Zone::Battlefield)
-    {
-        return false;
-    }
-    let sacrifices_land = match &replacement.mode {
-        engine::types::ability::ReplacementMode::MayCost { cost, .. } => {
-            ability_cost_sacrifices_or_removes(cost)
-        }
-        _ => false,
-    };
-    sacrifices_land
-        || replacement.execute.as_deref().is_some_and(|ability| {
-            ability_chain_reduces_board(ability) && !ability_chain_searches_library(ability)
+const MAX_EARLY_BOARDS: usize = 32;
+
+/// Turn-three development boards for assignments involving an entry-sacrifice
+/// land. Playing at most one land per turn allows at most three hand lands to
+/// enter (CR 305.2); each selected line resolves its entry replacements
+/// against the lands already on the battlefield (CR 614.12a).
+fn early_projections_for_plan(
+    state: &GameState,
+    player: PlayerId,
+    plan: &AssignmentPlan,
+    lands: &HandProjection,
+    hand_land_ids: &[ObjectId],
+) -> Vec<HandProjection> {
+    let mut hand_cards: Vec<(ObjectId, bool)> = plan
+        .cards
+        .iter()
+        .copied()
+        .filter(|(id, _)| hand_land_ids.contains(id))
+        .collect();
+    let has_entry_sacrifice = |id: ObjectId, use_back: bool| {
+        state.objects.get(&id).is_some_and(|object| {
+            super::entry_sacrifice_lands_replacement_for_face(object, use_back).is_some()
         })
+    };
+    if !hand_cards
+        .iter()
+        .any(|(id, use_back)| has_entry_sacrifice(*id, *use_back))
+    {
+        return vec![lands.clone().with_progression_mana()];
+    }
+    // Play the ordinary lands first, then entry-sacrifice lands, so the
+    // resulting line actually pays the sacrifice cost when it can.
+    hand_cards.sort_by_key(|(id, use_back)| has_entry_sacrifice(*id, *use_back));
+    let fetched_for = |owner: ObjectId| {
+        plan.fetched_owners
+            .iter()
+            .filter_map(|(fetched, fetch_owner)| (*fetch_owner == owner).then_some(*fetched))
+            .collect::<Vec<_>>()
+    };
+    let mut boards = Vec::new();
+    for size in (1..=hand_cards.len().min(3)).rev() {
+        let mut indices: Vec<usize> = (0..size).collect();
+        loop {
+            if boards.len() >= MAX_EARLY_BOARDS {
+                break;
+            }
+            let mut cards = Vec::new();
+            for index in &indices {
+                let (id, use_back) = hand_cards[*index];
+                cards.push((id, use_back));
+                for fetched in fetched_for(id) {
+                    cards.push((fetched, false));
+                }
+            }
+            boards.push(
+                HandProjection::for_cards_with_faces_applying_entries(state, player, cards)
+                    .with_progression_mana(),
+            );
+            if !next_combination(&mut indices, hand_cards.len()) {
+                break;
+            }
+        }
+        if boards.len() >= MAX_EARLY_BOARDS {
+            break;
+        }
+    }
+    if boards.is_empty() {
+        boards.push(lands.clone().with_progression_mana());
+    }
+    boards
 }
 
-fn ability_cost_sacrifices_or_removes(cost: &AbilityCost) -> bool {
-    match cost {
-        AbilityCost::Sacrifice(_) => true,
-        AbilityCost::Composite { costs } => costs.iter().any(ability_cost_sacrifices_or_removes),
-        _ => false,
+fn next_combination(indices: &mut [usize], len: usize) -> bool {
+    let count = indices.len();
+    for position in (0..count).rev() {
+        if indices[position] != position + len - count {
+            indices[position] += 1;
+            for next in position + 1..count {
+                indices[next] = indices[next - 1] + 1;
+            }
+            return true;
+        }
     }
+    false
 }
 
 fn trigger_destructively_changes_board(trigger: &TriggerDefinition) -> bool {
@@ -523,6 +575,199 @@ fn effect_reduces_board(effect: &Effect) -> bool {
         effect,
         Effect::Sacrifice { .. } | Effect::Destroy { .. } | Effect::ChangeZone { .. }
     )
+}
+
+/// CR 305.2 + CR 614.12a: verify a fetch result on a legal turn-three board
+/// (at most three lands from hand), paying the fetch ability and then the
+/// fetched land's entry sacrifice cost on that same board.
+fn fetch_candidate_viable(
+    state: &GameState,
+    player: PlayerId,
+    fetch_id: ObjectId,
+    fetch_use_back: bool,
+    filter: &TargetFilter,
+    fetched_id: ObjectId,
+    hand_land_ids: &[ObjectId],
+) -> bool {
+    let Some(fetch_object) = state.objects.get(&fetch_id) else {
+        return false;
+    };
+    let (activated_abilities, triggered_search) = if fetch_use_back {
+        let Some(face) = modal_back_face(fetch_object) else {
+            return false;
+        };
+        (
+            activated_search_indices(&face.abilities, filter),
+            face.trigger_definitions.iter_all().any(|entry| {
+                entry
+                    .execute
+                    .as_deref()
+                    .and_then(ability_chain_search_filter)
+                    .is_some_and(|found| std::ptr::eq(found, filter))
+            }),
+        )
+    } else {
+        (
+            activated_search_indices(&fetch_object.abilities, filter),
+            fetch_object.trigger_definitions.iter_all().any(|entry| {
+                entry
+                    .definition
+                    .execute
+                    .as_deref()
+                    .and_then(ability_chain_search_filter)
+                    .is_some_and(|found| std::ptr::eq(found, filter))
+            }),
+        )
+    };
+    if activated_abilities.is_empty() && !triggered_search {
+        return false;
+    }
+    let fetched_entry_cost = state
+        .objects
+        .get(&fetched_id)
+        .and_then(super::entry_sacrifice_lands_replacement_for_object);
+    let other_lands: Vec<ObjectId> = hand_land_ids
+        .iter()
+        .copied()
+        .filter(|candidate| *candidate != fetch_id)
+        .collect();
+    for size in 0..=other_lands.len().min(2) {
+        let mut indices: Vec<usize> = (0..size).collect();
+        loop {
+            let mut selected: Vec<(ObjectId, bool)> = indices
+                .iter()
+                .map(|index| {
+                    let id = other_lands[*index];
+                    let use_back = state.objects.get(&id).is_some_and(|object| {
+                        !object.card_types.core_types.contains(&CoreType::Land)
+                            && modal_back_face(object).is_some_and(|face| {
+                                face.card_types.core_types.contains(&CoreType::Land)
+                            })
+                    });
+                    (id, use_back)
+                })
+                .collect();
+            selected.push((fetch_id, fetch_use_back));
+            selected.sort_by_key(|(id, use_back)| {
+                state.objects.get(id).is_some_and(|object| {
+                    super::entry_sacrifice_lands_replacement_for_face(object, *use_back).is_some()
+                })
+            });
+            let mut board =
+                HandProjection::for_cards_with_faces_applying_entries(state, player, selected);
+            {
+                let projected = board.state_mut();
+                projected.active_player = player;
+                projected.priority_player = player;
+                projected.phase = engine::types::phase::Phase::PreCombatMain;
+                projected.stack.clear();
+                projected.waiting_for = WaitingFor::Priority { player };
+            }
+            if board
+                .state()
+                .objects
+                .get(&fetch_id)
+                .is_some_and(|object| object.zone == engine::types::zones::Zone::Battlefield)
+                && fetch_candidate_board_viable(
+                    &board,
+                    player,
+                    fetch_id,
+                    fetched_id,
+                    fetched_entry_cost.as_ref(),
+                    &activated_abilities,
+                    triggered_search,
+                )
+            {
+                return true;
+            }
+            if !next_combination(&mut indices, other_lands.len()) {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn activated_search_indices(abilities: &[AbilityDefinition], filter: &TargetFilter) -> Vec<usize> {
+    abilities
+        .iter()
+        .enumerate()
+        .filter_map(|(index, ability)| {
+            (ability.kind == AbilityKind::Activated
+                && !engine::game::mana_abilities::is_mana_ability(ability)
+                && ability_chain_search_filter(ability)
+                    .is_some_and(|found| std::ptr::eq(found, filter)))
+            .then_some(index)
+        })
+        .collect()
+}
+
+fn fetch_candidate_board_viable(
+    board: &HandProjection,
+    player: PlayerId,
+    fetch_id: ObjectId,
+    fetched_id: ObjectId,
+    fetched_entry_cost: Option<&(TargetFilter, u32)>,
+    activated_abilities: &[usize],
+    triggered_search: bool,
+) -> bool {
+    let activation_legal = |projected: &HandProjection| {
+        activated_abilities.iter().any(|ability_index| {
+            engine::game::casting::can_activate_ability_now(
+                projected.state(),
+                player,
+                fetch_id,
+                *ability_index,
+            )
+        })
+    };
+    if let Some((entry_filter, count)) = fetched_entry_cost {
+        let ctx = FilterContext::from_source_with_controller(fetched_id, player);
+        let reserve_candidates: Vec<ObjectId> = board
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                *candidate != fetch_id
+                    && board.state().objects.get(candidate).is_some_and(|object| {
+                        object.controller == player
+                            && !object.tapped
+                            && matches_target_filter(board.state(), *candidate, entry_filter, &ctx)
+                    })
+            })
+            .collect();
+        if reserve_candidates.len() < *count as usize {
+            return false;
+        }
+        if activated_abilities.is_empty() {
+            return triggered_search;
+        }
+        let mut indices: Vec<usize> = (0..*count as usize).collect();
+        loop {
+            let mut reserved_board = board.clone();
+            for index in &indices {
+                if let Some(object) = reserved_board
+                    .state_mut()
+                    .objects
+                    .get_mut(&reserve_candidates[*index])
+                {
+                    object.tapped = true;
+                }
+            }
+            if activation_legal(&reserved_board) {
+                return true;
+            }
+            if !next_combination(&mut indices, reserve_candidates.len()) {
+                break;
+            }
+        }
+        false
+    } else if activated_abilities.is_empty() {
+        triggered_search
+    } else {
+        activation_legal(board)
+    }
 }
 
 fn land_has_activated_search(object: &GameObject) -> bool {
@@ -703,7 +948,7 @@ fn evaluate_assignment(
 ) -> MulliganScore {
     let hand_size = hand.len();
     let lands = std::slice::from_ref(&assignment.lands);
-    let early_lands = std::slice::from_ref(&assignment.early);
+    let early_lands = assignment.early.as_slice();
 
     let land_count: i64 = assignment.viable_hand_sources.len() as i64;
     let mut land_only_count: i64 = 0;
