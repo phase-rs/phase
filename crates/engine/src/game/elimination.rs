@@ -2031,6 +2031,7 @@ pub(crate) fn eliminate_players(
     state
         .resolution_stack
         .retire_orphaned_component_delivery_parent();
+    refresh_combat_prompt_after_departure(state);
     // CR 603.10a: the observers latched before the departure go to the caller
     // that collects (`ScannedByCaller`, `PlacedByPass`); `CollectedByDeparture`
     // consumed them above. A finished game triggers nothing (CR 104.1).
@@ -2045,6 +2046,20 @@ pub(crate) fn eliminate_players(
     DepartureOutcome {
         resume,
         looked_back,
+    }
+}
+
+/// CR 800.4a + CR 613.1: a departure ends effects an open combat declaration was
+/// computed from, so the prompt is rebuilt from the board it left behind.
+pub(super) fn refresh_combat_prompt_after_departure(state: &mut GameState) {
+    if matches!(
+        state.waiting_for,
+        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. }
+    ) {
+        // The final exile sweep or a subsequent state-based action can dirty
+        // layers after control reverted. Rebuild even if the actor survived.
+        super::layers::flush_layers(state);
+        super::combat::refresh_combat_declaration_waiting_for(state);
     }
 }
 
@@ -7721,7 +7736,8 @@ mod tests {
             "Found card".into(),
             Zone::Library,
         );
-        state.pending_search_found_batch = Some(pending_search_found_batch(PlayerId(0), found));
+        state.pending_search_found_batch =
+            Some(Box::new(pending_search_found_batch(PlayerId(0), found)));
         state.pending_replacement = Some(PendingReplacement {
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
@@ -7820,8 +7836,10 @@ mod tests {
             remember_identity: None,
         };
         let parked_found = ObjectId(77);
-        state.pending_search_found_batch =
-            Some(pending_search_found_batch(PlayerId(0), parked_found));
+        state.pending_search_found_batch = Some(Box::new(pending_search_found_batch(
+            PlayerId(0),
+            parked_found,
+        )));
         state.push_batch_delivery(pending_search_found_zone_delivery(parked_found));
 
         let mut events = Vec::new();
