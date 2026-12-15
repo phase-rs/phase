@@ -9,8 +9,9 @@
  * the decline that sacrifices Toy Boat (events + `is_saying: false`), then a
  * mana preview that must come back as the engine's source list.
  *
- * CI runs it in the real-WASM integration job (`draft-match-wasm-proof`),
- * after `./scripts/build-wasm.sh wasm-dev`. Locally, after the same build:
+ * No CI job runs it: the real-WASM integration job (`draft-match-wasm-proof`)
+ * runs an explicit file list that does not include this file. Run it locally
+ * after `./scripts/build-wasm.sh wasm-dev`:
  * `cd client && pnpm exec vitest run --config vitest.integration.config.ts \
  *   --pool=forks --isolate --coverage.enabled=false \
  *   src/adapter/__tests__/browserSayingRoutes.integration.test.ts`
