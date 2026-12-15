@@ -321,8 +321,21 @@ test("Sealed Deck Stats and status agree on the engine's land and spell counts",
     await copy.locator("button").first().click({ position: { x: 12, y: 6 } });
     await expect(deck.locator(`[data-instance-id="${copyId}"]`)).toBeVisible();
   };
+  // Six boosters, each one Evolving Wilds and three of the four commons: the
+  // land is always there, and so is at least one creature, but which creatures
+  // depends on the seed. Take the first one this pool holds.
+  await expect(pool.locator("[data-instance-id]")).toHaveCount(6 * CARDS_PER_BOOSTER);
+  let spell: string | undefined;
+  for (const name of SPELLS) {
+    if (await pool.getByRole("img", { name, exact: true }).count() > 0) {
+      spell = name;
+      break;
+    }
+  }
+  if (spell === undefined) throw new Error("A Sealed pool of six boosters holds at least one creature");
+  const spellCard = CARDS[spell];
   await move(NONBASIC);
-  await move(SPELLS[0]);
+  await move(spell);
   await addForests(page, 2);
   await expect(deck.locator("[data-instance-id]")).toHaveCount(4);
   await expect(page.locator("[data-deck-status]")).toContainText("1 spell + 3 lands");
@@ -332,9 +345,15 @@ test("Sealed Deck Stats and status agree on the engine's land and spell counts",
   await expect(row("Land")).toContainText("3");
   await expect(row("Basic Land")).toContainText("2");
   await expect(row("Creature")).toContainText("1");
-  // Walking Corpse costs {1}{B}: mana value 2 (CR 202.3).
-  await expect(stats.getByRole("meter", { name: "Mana value 2" })).toHaveAttribute("aria-valuenow", "1");
+  // The creature's Oracle cost sets its bucket (CR 202.3: mana value 2 or 3
+  // here) and its one colored symbol; the lands add neither.
+  await expect(stats.getByRole("meter", { name: `Mana value ${manaValue(spellCard)}` })).toHaveAttribute("aria-valuenow", "1");
   await expect(stats.getByRole("meter", { name: "Mana value 0" })).toHaveAttribute("aria-valuenow", "0");
+  const colorRows = stats.locator("table").first().locator("tbody tr");
+  await expect(colorRows).toHaveCount(5);
+  for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
+    await expect(colorRows.nth(index).locator("td")).toHaveText(spellCard.colors.includes(color) ? "1" : "0");
+  }
 });
 
 // R3 through the real draft WASM, for the additions the analysis must classify

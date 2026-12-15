@@ -1393,11 +1393,7 @@ function WorkspaceDeckBuilder({
       {() => (
         <div data-deck-stats-overlay className="grid max-h-[min(76vh,720px)] gap-5 overflow-y-auto p-4">
           <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} />
-          <DeckStatistics
-            total={deckNames.length}
-            statistics={deckStatistics}
-            unavailableLabel={statisticsLabel}
-          />
+          <DeckStatistics analysis={displayedAnalysis} unavailableLabel={statisticsLabel} />
         </div>
       )}
     </PopoverMenu>

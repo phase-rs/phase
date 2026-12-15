@@ -4616,6 +4616,46 @@ describe("review round: Deck analysis from the engine", () => {
     expect(stats.getByText(mean)).toBeInTheDocument();
   });
 
+  // Review 4 F1: while the next answer is pending, Deck Stats keeps showing the
+  // previous snapshot -- its counts, percentages AND total together, never the
+  // previous counts over the live card count ("2 lands, 200%, total 1").
+  it("keeps every Deck Stats count, percentage and total on one snapshot while the next is pending", async () => {
+    const view = { ...TEST_VIEW, pool: [], addable_cards: ["Forest"] };
+    let initial = addVirtualBasic(createDraftWorkspaceState(), [], { name: "Forest", instanceId: "forest-1" });
+    initial = addVirtualBasic(initial, [], { name: "Forest", instanceId: "forest-2" });
+    // The store's next install drops one Forest.
+    const suggestDeck = vi.fn(async (store: ReviewInstall) => {
+      store.install(removeVirtualBasic(store.workspace, "forest-2"));
+    });
+    const { container } = render(<ReviewBuilder view={view} initial={initial} suggestDeck={suggestDeck} />);
+    await settleWorkspaceAnalysis();
+    expect(container.querySelector("[data-deck-status]")).toHaveTextContent("0 spells + 2 lands");
+
+    analysisControl.mode = "hold";
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Suggest Deck" }));
+    });
+    await settleWorkspaceAnalysis();
+    expect(suggestDeck).toHaveBeenCalledOnce();
+    expect(container.querySelector("[data-deck-status]")).toHaveTextContent("1 / 40 cards");
+    fireEvent.click(screen.getByRole("button", { name: "Deck Stats" }));
+    const stats = within(screen.getByRole("dialog", { name: "Deck Stats" }));
+    const cells = (label: string) => [...statRow(stats, label).querySelectorAll("td")].map((cell) => cell.textContent);
+    // The retained (two-Forest) reading, whole.
+    expect(cells("Land")).toEqual(["2", "100%"]);
+    expect(cells("Basic Land")).toEqual(["2", "100%"]);
+    expect(cells("Total")).toEqual(["2", "100%"]);
+    expect(stats.queryByText("200%")).toBeNull();
+
+    await act(async () => {
+      for (const release of analysisControl.held.splice(0)) release();
+    });
+    await settleWorkspaceAnalysis();
+    expect(cells("Land")).toEqual(["1", "100%"]);
+    expect(cells("Basic Land")).toEqual(["1", "100%"]);
+    expect(cells("Total")).toEqual(["1", "100%"]);
+  });
+
   it.each([
     { label: "an empty Deck", initial: () => createDraftWorkspaceState() },
     { label: "an all-land Deck", initial: () => addVirtualBasic(createDraftWorkspaceState(), [], { name: "Island", instanceId: "island" }) },

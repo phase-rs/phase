@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 
-import type { DraftWorkspaceDeckStatistics } from "../../adapter/draft-adapter";
+import type { DraftWorkspaceDeckAnalysis } from "../../adapter/draft-adapter";
 import { ManaSymbol } from "../mana/ManaSymbol";
 
 const MANA_COLORS = ["W", "U", "B", "R", "G"] as const;
@@ -34,19 +34,22 @@ export function AverageManaCost({ mean }: { mean: number | null }) {
 
 /**
  * The engine's statistics for the projected Deck: mana symbols per color and
- * card counts per type, basic lands included. `statistics` is `null` while the
- * engine has not classified every Deck card; the rows are then withheld.
+ * card counts per type, basic lands included. Every count, percentage and the
+ * total come from the one `analysis` snapshot (which may trail the live Deck
+ * while the next answer is pending), so the table never mixes two readings.
+ * The rows are withheld while there is no snapshot or the engine has not
+ * classified every Deck card in it.
  */
 export function DeckStatistics({
-  total,
-  statistics,
+  analysis,
   unavailableLabel,
 }: {
-  total: number;
-  statistics: DraftWorkspaceDeckStatistics | null;
+  analysis: Pick<DraftWorkspaceDeckAnalysis, "total" | "statistics"> | null;
   unavailableLabel: string;
 }) {
   const { t } = useTranslation("draft");
+  const statistics = analysis?.statistics ?? null;
+  const total = analysis?.total ?? 0;
   const percent = (count: number) => total === 0 ? "0%" : `${Math.round((count / total) * 100)}%`;
 
   return (
