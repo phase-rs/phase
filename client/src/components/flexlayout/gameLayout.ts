@@ -167,6 +167,9 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // without losing another column, even when the field is narrower than 320.
   const stackBelow = stackWidth > 0 && !stackSharesRail
     && (width - rightDock < 320 + stackMinimum || (!stackOnRight && height - handFloor < STACK_MIN_DOCK_PX + 60));
+  // If even the fallback row cannot fit the header beside the rail,
+  // give it its own level above both the hand and the action panel.
+  const stackAboveRail = stackBelow && width - rightDock < stackMinimum;
   // Keep the compact row before spending spare portrait height on the pile.
   // Beyond that, reserve a creature, support and HUD with gaps in each seat,
   // plus the focused opponent's top band. Only the hard floor forces scroll.
@@ -199,7 +202,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Neither saved bands nor intrinsic chrome may eat the field. When the log
   // or toolbar leaves less than the functional minima, scroll the independent
   // outer viewport, not a zero-height field or a header-only stack.
-  const bottomMin = Math.max(handFloor, sideDock || portrait ? 0 : railHeight);
+  const bottomMin = Math.max(handFloor, (sideDock && !stackAboveRail) || portrait ? 0 : railHeight);
   const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
   const available = frameHeight - railBelow - stackRow;
@@ -216,10 +219,10 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const battlefield = { x: left, y: top, width: width - left - right, height: boardHeight };
   const rail = { x: width - railWidth, y: frameHeight - railHeight, width: railWidth, height: railHeight };
   const stack = stackBelow
-    ? { x: 0, y: top + boardHeight, width: width - rightDock, height: stackRow }
+    ? { x: 0, y: top + boardHeight, width: stackAboveRail ? width : width - rightDock, height: stackRow }
     : { x: stackOnRight ? width - stackInline : 0, y: 0, width: stackInline,
         height: Math.min(top + boardHeight, stackSharesRail ? rail.y : frameHeight) };
-  const railRunway = sideDock && (!stackSharesRail || !stackWidth) ? rail.y
+  const railRunway = sideDock && !stackAboveRail && (!stackSharesRail || !stackWidth) ? rail.y
     : portrait ? 0 : Math.max(0, rail.y - (frameHeight - bottom));
   return {
     battlefield, stack, rail, sideDock, railDocked, portrait, railScale, railInline, railRunway, frameHeight,

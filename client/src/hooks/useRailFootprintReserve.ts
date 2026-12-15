@@ -134,6 +134,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const key = footprints.flatMap(Object.values).map(Math.round).join();
         if (area.dataset.fitRail !== key) area.dataset.fitRail = key;
       }
+      const restoreScroll = new Map<HTMLElement, [number, number]>();
       for (const row of rows()) {
         resized.observe(row);
         // The editor's alignment buttons sit at the edge of a cell even when
@@ -153,13 +154,27 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
         if (row.dataset.railPadded === question) continue;
+        // Temporarily widening a wrapped row can collapse its scroll range.
+        // Restore the reader's position after the final wrapping pass.
+        if (scroller && (scroller.scrollTop || scroller.scrollLeft)) {
+          restoreScroll.set(scroller, [scroller.scrollLeft, scroller.scrollTop]);
+        }
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         const cell = row.querySelector<HTMLElement>("[data-command-cell]");
         cell?.style.removeProperty("right");
         const command = cell?.querySelector<HTMLElement>("[data-command-dock='player']");
-        const boxes = Array.from(cards, painted);
-        const underRail = (card: Footprint) => footprints.some((part) =>
+        const viewport = scroller && scrollportRect(scroller);
+        const boxes = Array.from(cards, (element) => {
+          const card = painted(element);
+          if (!viewport) return card;
+          return {
+            left: Math.max(card.left, viewport.left), right: Math.min(card.right, viewport.right),
+            top: Math.max(card.top, viewport.top), bottom: Math.min(card.bottom, viewport.bottom),
+          };
+        });
+        const visible = (card: Footprint) => card.left < card.right && card.top < card.bottom;
+        const underRail = (card: Footprint) => visible(card) && footprints.some((part) =>
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top);
         const under = boxes.some(underRail);
         // Then make room for every part level with the row, wherever its cards move to: on whichever
@@ -180,7 +195,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           const left = dock.left - shift * zoom;
           const right = dock.right - shift * zoom;
           if (left >= box.left && boxes.every((card, i) =>
-            command.contains(cards[i]) || (!underRail(card) &&
+            !visible(card) || command.contains(cards[i]) || (!underRail(card) &&
               (card.right + RAIL_GAP_PX <= left || card.left >= right + RAIL_GAP_PX)))) {
             // The compact launcher has its own chrome zoom. Move the cell
             // in the row's coordinate space, keeping its label attached.
@@ -205,6 +220,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (middle && row.dataset.railPadded !== undefined && middle.scrollWidth > middle.clientWidth + 1) {
           row.dataset.railCrowded = "";
         }
+      }
+      for (const [scroller, [left, top]] of restoreScroll) {
+        if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
+        if (scroller.scrollTop !== top) scroller.scrollTop = top;
       }
       shiftPlate();
     };
