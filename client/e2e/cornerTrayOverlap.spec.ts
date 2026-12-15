@@ -1262,6 +1262,9 @@ for (const { input, sizes } of [
         const check = async (label: string, detached: boolean) => {
           const layout = await settledGeometry(page);
           expect((await railTransform(rail)).some((offset) => offset !== 0), label).toBe(detached);
+          const docked = await page.locator("[data-action-dock]").evaluate((el) => el.hasAttribute("data-rail-docked"));
+          expect(docked, label).toBe(!detached);
+          expect(layout.hand, label).toHaveLength(6);
           await checkBoardInventory(page, layout, seats);
           expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
