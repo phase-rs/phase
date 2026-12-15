@@ -7,12 +7,15 @@
 //! recipients (CR 122.1), the count of an enters-with-counters `PutCounter`
 //! (CR 614.1c), and the charge counters one Station activation places
 //! (CR 702.184a + CR 702.184c). A single damage event can carry more than
-//! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280), so its readers
-//! saturate too, except the combat-damage-to-a-player aggregate, which this PR
-//! does not change: "N or more damage" thresholds and "that much"/"that many"
-//! of a damage or prevention event read i32::MAX, and marked damage from a
-//! spell or ability and damage-dealt-this-turn totals stop at u32::MAX. Every
-//! test reaches its numbers with printed cards. Most double P0's life total
+//! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280). "That
+//! much"/"that many" of a triggering event's damage, prevented damage or
+//! counters (CR 603.2c, CR 615.5) is read whole when it is one of those
+//! amounts, so Night Dealings, Selfless Squire, Tamanoa and Simic Ascendancy
+//! receive 2,684,354,560; an i32 reader of it reads i32::MAX. The other readers
+//! of a damage event saturate, except the combat-damage-to-a-player threshold,
+//! which this PR does not change: "N or more damage" thresholds read i32::MAX,
+//! and marked damage from a spell or ability and damage-dealt-this-turn totals
+//! stop at u32::MAX. Every test reaches its numbers with printed cards. Most double P0's life total
 //! with Beacon of Immortality ("Double target player's life total. …"), 20
 //! doubled 26 times being 1,342,177,280, and read it through Serra Avatar
 //! ("Serra Avatar's power and toughness are each equal to your life total.
@@ -1027,6 +1030,79 @@ fn towering_titan_enters_with_the_exact_total_toughness() {
     assert_pt(&runner, titan, i32::MAX);
 }
 
+/// Simic Ascendancy: "…Whenever one or more +1/+1 counters are put on a
+/// creature you control, put that many growth counters on this enchantment.…"
+/// Towering Titan enters with 2,684,354,560 +1/+1 counters (ruling: entering
+/// with counters triggers it).
+#[test]
+fn simic_ascendancy_reads_the_entering_counters_whole_as_that_many() {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let ascendancy = scenario.add_real_card(P0, "Simic Ascendancy", Zone::Battlefield, db());
+    let titan = scenario
+        .add_creature_to_hand_from_oracle(P0, "Towering Titan", 0, 0, TOWERING_TITAN)
+        .with_subtypes(vec!["Giant"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+            generic: 4,
+        })
+        .id();
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Green, 6);
+
+    let events = runner
+        .cast(titan)
+        .try_resolve()
+        .expect("Towering Titan resolves")
+        .events()
+        .to_vec();
+    drain(&mut runner);
+    assert_eq!(
+        zone(&runner, titan),
+        Zone::Battlefield,
+        "reach guard: Towering Titan resolves onto the battlefield"
+    );
+    assert_eq!(
+        counter_count(&runner, titan, &CounterType::Plus1Plus1),
+        2_684_354_560,
+        "reach guard: Towering Titan enters with the exact total toughness"
+    );
+    let titan_counter_events = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CounterAdded {
+                    object_id,
+                    counter_type: CounterType::Plus1Plus1,
+                    count: 2_684_354_560,
+                    ..
+                } if *object_id == titan
+            )
+        })
+        .count();
+    assert_eq!(
+        titan_counter_events, 1,
+        "reach guard: one CounterAdded event carries the whole entering count"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c + CR 122.1: "that many" is the whole entering count.
+    assert_eq!(
+        counter_count(
+            &runner,
+            ascendancy,
+            &CounterType::Generic("growth".to_string())
+        ),
+        2_684_354_560
+    );
+}
+
 /// One Fling at a Serra Avatar's power of 1,342,177,280, doubled by Furnace
 /// of Rath.
 const DOUBLED_HIT: u32 = 2_684_354_560;
@@ -1191,15 +1267,53 @@ fn night_dealings_reads_a_doubled_hit_past_i32_as_that_many() {
         DOUBLED_HIT,
         "reach guard: P1 is dealt the doubled hit"
     );
-    // CR 603.2 + CR 122.1: "that many" of a 2,684,354,560 damage event reads
-    // i32::MAX.
+    // CR 603.2c + CR 122.1: "that many" is the whole 2,684,354,560; the counter writer takes u32.
     assert_eq!(
         counter_count(
             &runner,
             dealings,
             &CounterType::Generic("theft".to_string())
         ),
-        2_147_483_647
+        2_684_354_560
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// Tamanoa: "Whenever a noncreature source you control deals damage, you gain
+/// that much life." Fling is a noncreature source; Furnace of Rath doubles
+/// its hit on P1 to 2,684,354,560.
+#[test]
+fn tamanoa_gains_the_whole_doubled_hit_as_that_much() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    scenario.add_real_card(P0, "Tamanoa", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+    let gained_before = runner.state().players[0].life_gained_this_turn;
+    let lost_before = life_lost(&runner, P1);
+
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P1));
+    assert_eq!(
+        life_lost(&runner, P1) - lost_before,
+        DOUBLED_HIT,
+        "reach guard: P1 is dealt the doubled hit"
+    );
+    // CR 119.3: the gain resolved; the life total stops at i32::MAX.
+    assert_eq!(runner.life(P0), i32::MAX);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    // CR 603.2c + CR 119.3: "that much" is the whole 2,684,354,560.
+    assert_eq!(
+        runner.state().players[0].life_gained_this_turn - gained_before,
+        DOUBLED_HIT
     );
 }
 
@@ -1393,10 +1507,14 @@ fn selfless_squire_reads_a_doubled_prevention_past_i32() {
         "reach guard: the shield prevents the doubled hit"
     );
     assert_eq!(runner.life(P0), HUGE_LIFE, "reach guard: P0 loses no life");
-    // CR 615.13 + CR 615.5: "that many" of a 2,684,354,560 prevention reads
-    // i32::MAX.
+    // CR 615.13 + CR 615.5: "that many" is the whole 2,684,354,560 prevented.
     assert_eq!(
         counter_count(&runner, squire, &CounterType::Plus1Plus1),
-        2_147_483_647
+        2_684_354_560
     );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

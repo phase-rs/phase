@@ -4029,7 +4029,7 @@ pub fn detection_trigger_event() -> Option<crate::types::events::GameEvent> {
 // construction (`build_target_slots`) and subject-count freezing
 // (`freeze_reflexive_event_count`) in one shot, regardless of which of the
 // ~7 `resolve_quantity*` entry points either path happens to use, because the
-// gate lives in the `EventContextAmount` cascade (`event_context_amount`) — the
+// gate lives in the `EventContextAmount` cascade (`event_context_amount_exact`) — the
 // single shared consumption point all of them funnel into. A zone-change
 // reflexive also owns its trigger event's count, which its "that many" names.
 //
@@ -4150,34 +4150,36 @@ pub(crate) fn resume_replacement_action(
 /// Suppressed inside `with_reflexive_resolution_scope` and
 /// `with_replacement_action_scope` so a reflexive trigger or a replacement's
 /// action cannot inherit its enclosing trigger's batched-event count.
-fn enclosing_trigger_match_count(state: &GameState) -> Option<i32> {
+/// A batched damage or counter count is a magnitude
+/// (`trigger_matchers.rs::count_trigger_subjects_in_batch`), read whole.
+fn enclosing_trigger_match_count(state: &GameState) -> Option<i64> {
     if enclosing_trigger_event_amount_suppressed() {
         return None;
     }
-    state.current_trigger_match_count.map(u32_to_i32_saturating)
+    state.current_trigger_match_count.map(i64::from)
 }
 
 /// CR 603.12 + CR 603.2c/603.4: The enclosing trigger's scalar event amount.
 /// Suppressed inside `with_reflexive_resolution_scope` so a reflexive trigger
 /// falls through to the action that created it, and inside
 /// `with_replacement_action_scope` (CR 614.6).
-fn enclosing_trigger_event_amount(state: &GameState) -> Option<i32> {
+fn enclosing_trigger_event_amount(state: &GameState) -> Option<i64> {
     if enclosing_trigger_event_amount_suppressed() {
         return None;
     }
     state
         .current_trigger_damage_total
-        .map(u32_to_i32_saturating)
+        .map(i64::from)
         .or_else(|| {
             state
                 .current_trigger_event
                 .as_ref()
-                .and_then(crate::game::targeting::extract_amount_from_event)
+                .and_then(crate::game::targeting::extract_amount_from_event_exact)
         })
         .or_else(|| {
             detection_trigger_event()
                 .as_ref()
-                .and_then(crate::game::targeting::extract_amount_from_event)
+                .and_then(crate::game::targeting::extract_amount_from_event_exact)
         })
 }
 
@@ -4564,7 +4566,8 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
 }
 
 /// CR 107.1 + CR 107.1b: an ability's quantity as an amount. `Sum` terms and
-/// the property Sum aggregates add exactly; every other operator is its i32
+/// the property Sum aggregates add exactly, and "that much"/"that many"
+/// (`EventContextAmount`) is read exactly; every other operator is its i32
 /// reading (`exact_quantity`). The result saturates at u32::MAX, and a
 /// negative total is 0.
 pub(crate) fn resolve_amount_with_targets(
@@ -5752,7 +5755,8 @@ fn resolve_ref(
 }
 
 /// CR 107.1: a quantity reference's exact value. The power/toughness Sum
-/// aggregates are exact; every other arm is its i32 value, widened.
+/// aggregates and the event-context amount are exact; every other arm is its
+/// i32 value, widened.
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref_exact(
     state: &GameState,
@@ -7072,10 +7076,10 @@ fn resolve_ref_exact(
         QuantityRef::ExiledFromHandThisResolution => {
             u32_to_i32_saturating(state.exiled_from_hand_this_resolution)
         }
-        // CR 603.2c: Numeric value carried by the triggering event (see
-        // `event_context_amount`); an undetermined amount reads as 0.
+        // CR 603.2c + CR 107.1: Numeric value carried by the triggering event (see
+        // `event_context_amount_exact`), read whole; an undetermined amount reads as 0.
         QuantityRef::EventContextAmount => {
-            event_context_amount(state, &ctx, chosen_x, ability).unwrap_or(0)
+            return event_context_amount_exact(state, &ctx, chosen_x, ability).unwrap_or(0);
         }
         // CR 608.2c: If an earlier effect in this same resolution captured an
         // explicit object context, use that object before the original trigger
@@ -9162,6 +9166,8 @@ fn battlefield_departure_counter_context(
 /// tier determined one. `resolve_ref` reads `None` as 0; callers that must tell an
 /// undetermined amount from a determined zero (a delayed trigger freezing its
 /// creation-time amount, CR 603.7a) use `determined_event_context_amount`.
+/// Every tier is read at its source's width (CR 107.1); `event_context_amount`
+/// is its i32 reading.
 /// Resolution-precedence ordered, after the proposed event's own amount
 /// (`ctx.event_amount`):
 ///
@@ -9174,7 +9180,7 @@ fn battlefield_departure_counter_context(
 ///      batched trigger ("one or more <FILTER> <verb>"), set by
 ///      `stack::resolve_top` for the resolution. This is the canonical
 ///      "that many" for Ur-Dragon-style batched triggers; without it
-///      the `extract_amount_from_event` cascade below falls through to
+///      the `extract_amount_from_event_exact` cascade below falls through to
 ///      0 on `AttackersDeclared` and similar batched events.
 ///   2. CR 706.4: `die_result_this_resolution` — die results recorded
 ///      earlier in THIS resolution (no results table) outrank the
@@ -9190,12 +9196,12 @@ fn battlefield_departure_counter_context(
 ///      continuation fallbacks (e.g. "discard up to N, then draw that
 ///      many"; "dealt excess damage this way, add that much {R}").
 ///   6. `None` — undetermined.
-fn event_context_amount(
+fn event_context_amount_exact(
     state: &GameState,
     ctx: &QuantityContext,
     chosen_x: Option<u32>,
     ability: Option<&ResolvedAbility>,
-) -> Option<i32> {
+) -> Option<i64> {
     ctx
         // CR 121.2a + CR 614.1a: a replacement condition evaluated against a
         // proposed event reads that event's own amount ("would draw two or
@@ -9203,6 +9209,7 @@ fn event_context_amount(
         // replacement-condition context, so every other caller falls through
         // to the cascade below unchanged.
         .event_amount
+        .map(i64::from)
         // CR 614.6 + CR 615.5: a replacement's own action reads the amount of the
         // event it replaced or prevented, ahead of the die result and the trigger
         // tiers of the resolution around it. Farideh's Fireball's "deals 2 damage to
@@ -9210,13 +9217,13 @@ fn event_context_amount(
         // d20 face. CR 603.12: a zone-change reflexive's "that many" reads the
         // count of its own trigger event the same way. `None` outside both
         // scopes, so every other reader is unchanged.
-        .or_else(nested_scope_owned_amount)
+        .or_else(|| nested_scope_owned_amount().map(i64::from))
         .or_else(|| enclosing_trigger_match_count(state))
         // CR 706.4: Die results recorded earlier in THIS resolution
         // outrank the triggering event's own amount, so "roll one or more
         // dice. <effect> equal to the result(s)" consumes the roll total,
         // not the combat damage / life change that triggered it.
-        .or(state.die_result_this_resolution)
+        .or(state.die_result_this_resolution.map(i64::from))
         // CR 608.2c + CR 109.5: A scoped continuation's per-player
         // accounting binds "that many" to its current recipient before a
         // scalar enclosing trigger/event can shadow the recipient's own
@@ -9225,11 +9232,13 @@ fn event_context_amount(
         .or_else(|| {
             ctx.scoped_player.and_then(|player| {
                 (!state.last_effect_counts_by_player.is_empty()).then(|| {
-                    state
-                        .last_effect_counts_by_player
-                        .get(&player)
-                        .copied()
-                        .unwrap_or(0)
+                    i64::from(
+                        state
+                            .last_effect_counts_by_player
+                            .get(&player)
+                            .copied()
+                            .unwrap_or(0),
+                    )
                 })
             })
         })
@@ -9242,13 +9251,13 @@ fn event_context_amount(
         // ability's nor a replacement action's "that many" reads the event of
         // the trigger resolving around it.
         .or_else(|| enclosing_trigger_event_amount(state))
-        .or(state.last_effect_count)
-        .or(state.last_effect_amount)
+        .or(state.last_effect_count.map(i64::from))
+        .or(state.last_effect_amount.map(i64::from))
         // CR 107.3a + CR 601.2b + CR 602.2b: If "that many" has no live
         // trigger/effect context, it may refer to the variable count chosen
         // for the spell or activated ability's cost (for example, "Remove
         // any number of counters: Create that many tokens.").
-        .or_else(|| chosen_x.map(u32_to_i32_saturating))
+        .or_else(|| chosen_x.map(i64::from))
         // CR 603.10 + CR 608.2h + CR 122.2: A "leaves the battlefield / dies,
         // if it had one or more <X> counters on it, put that many <X> counters
         // on …" look-back (Reyhan, Last of the Abzan) resolves "that many" to
@@ -9261,7 +9270,18 @@ fn event_context_amount(
         // effect (Whirlpool Drake: "shuffle the cards from your hand into your
         // library, then draw that many cards") is a non-counter effect, so it
         // resolves via `last_effect_count`/`last_effect_amount` above.
-        .or_else(|| event_context_counter_count_from_lki(state, ability))
+        .or_else(|| event_context_counter_count_from_lki(state, ability).map(i64::from))
+}
+
+/// The i32 reading of the `EventContextAmount` cascade: its exact value
+/// (`event_context_amount_exact`), saturated (CR 107.1).
+fn event_context_amount(
+    state: &GameState,
+    ctx: &QuantityContext,
+    chosen_x: Option<u32>,
+    ability: Option<&ResolvedAbility>,
+) -> Option<i32> {
+    event_context_amount_exact(state, ctx, chosen_x, ability).map(i64_to_i32_saturating)
 }
 
 /// CR 603.10 + CR 608.2h + CR 122.2: For a battlefield-departure look-back
@@ -26732,6 +26752,115 @@ mod tests {
                 "resolve_quantity_with_targets for last_effect_count {last_effect_count:?}"
             );
         }
+    }
+
+    /// CR 603.2c + CR 107.1: the cascade reads a u32 tier whole as an amount and
+    /// as i32::MAX in its i32 reading, with the same tier precedence and scope
+    /// suppression in both readings.
+    #[test]
+    fn event_context_amount_reads_wide_tiers_whole_as_an_amount() {
+        const W: u32 = 3_000_000_000;
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        };
+        let ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        let damage_dealt = |amount: u32| crate::types::events::GameEvent::DamageDealt {
+            source_id: ObjectId(1),
+            target: TargetRef::Player(PlayerId(1)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        };
+
+        // Wide rows: each tier alone carries W.
+        let mut match_count = GameState::new_two_player(42);
+        match_count.current_trigger_match_count = Some(W);
+        let mut damage_total = GameState::new_two_player(42);
+        damage_total.current_trigger_damage_total = Some(W);
+        let mut trigger_event = GameState::new_two_player(42);
+        trigger_event.current_trigger_event = Some(damage_dealt(W));
+        let empty = GameState::new_two_player(42);
+        let mut chosen_x_ability = ability.clone();
+        chosen_x_ability.chosen_x = Some(W);
+        for (row, state, ability) in [
+            ("(a) match count", &match_count, &ability),
+            ("(b) damage total", &damage_total, &ability),
+            ("(c) trigger event", &trigger_event, &ability),
+            ("(d) chosen X", &empty, &chosen_x_ability),
+        ] {
+            assert_eq!(
+                resolve_amount_with_targets(state, &expr, ability),
+                3_000_000_000,
+                "{row}: amount"
+            );
+            assert_eq!(
+                resolve_quantity_with_targets(state, &expr, ability),
+                i32::MAX,
+                "{row}: i32 reading"
+            );
+            assert_eq!(
+                determined_event_context_amount(state, ability),
+                Some(i32::MAX),
+                "{row}: determined i32 reading"
+            );
+        }
+
+        // (e) Precedence: the batched match count outranks the event in both readings.
+        let mut precedence = GameState::new_two_player(42);
+        precedence.current_trigger_match_count = Some(5);
+        precedence.current_trigger_event = Some(damage_dealt(W));
+        assert_eq!(resolve_amount_with_targets(&precedence, &expr, &ability), 5);
+        assert_eq!(
+            resolve_quantity_with_targets(&precedence, &expr, &ability),
+            5
+        );
+
+        // (f) CR 603.12: inside a reflexive scope the enclosing event is suppressed
+        // and `last_effect_count` is read in both readings; outside it the event wins.
+        let mut reflexive = GameState::new_two_player(42);
+        reflexive.current_trigger_event = Some(damage_dealt(W));
+        reflexive.last_effect_count = Some(2);
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || {
+                resolve_amount_with_targets(&reflexive, &expr, &ability)
+            }),
+            2
+        );
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || {
+                resolve_quantity_with_targets(&reflexive, &expr, &ability)
+            }),
+            2
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&reflexive, &expr, &ability),
+            3_000_000_000
+        );
+
+        // (g) CR 614.6 + CR 615.5: a replacement's action reads the amount it owns.
+        let mut replacement = GameState::new_two_player(42);
+        replacement.current_trigger_event = Some(damage_dealt(W));
+        assert_eq!(
+            with_replacement_action_scope(Some(2), || {
+                resolve_amount_with_targets(&replacement, &expr, &ability)
+            }),
+            2
+        );
+
+        // (h) In range, both readings agree.
+        let mut in_range = GameState::new_two_player(42);
+        in_range.current_trigger_event = Some(damage_dealt(7));
+        assert_eq!(resolve_amount_with_targets(&in_range, &expr, &ability), 7);
+        assert_eq!(resolve_quantity_with_targets(&in_range, &expr, &ability), 7);
     }
 
     /// CR 603.2c: When the batched-trigger subject count is set,
