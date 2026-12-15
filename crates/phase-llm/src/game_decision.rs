@@ -3308,7 +3308,13 @@ mod tests {
                     .unwrap();
                 r.act(GameAction::ChooseReplacement { index }).unwrap();
                 if destination == Some(Object(b)) {
-                    let (action,_) = options(&r).into_iter().find(|(action,_)| matches!(action,GameAction::DistributeAmong{distribution} if distribution.contains(&(Object(a),2)))).unwrap();
+                    let (action, _) = options(&r)
+                        .into_iter()
+                        .find(|(action, _)| {
+                            matches!(action, GameAction::DistributeAmong { distribution }
+                            if distribution.contains(&(Object(a), 2)))
+                        })
+                        .unwrap();
                     r.act(action).unwrap();
                 }
             }
@@ -3320,22 +3326,43 @@ mod tests {
                 panic!("expected second allocation")
             };
             assert_eq!(*destination, Player(P0));
-            for (origin, life, marked) in [(b, 16, 6), (a, 18, 8)] {
-                let row = rows
-                    .iter()
-                    .find(|hit| hit.origin == Object(origin) && hit.recipient == Object(b))
-                    .unwrap();
+            // Select by the visible path alone, without using the engine's
+            // occurrence number to tell the two same-named Angels apart.
+            let angel = "Serra Angel (controlled by You)";
+            for (origin, incoming, life, marked) in [(b, 4, 16, 6), (a, 2, 18, 8)] {
+                let recipient = format!("to {angel} #2, {incoming} incoming, max 2");
+                let provenance = format!("originally to {angel} #1");
                 let (action, label) = options(&r)
                     .into_iter()
-                    .find(|(_, label)| label.contains(&format!("2 from hit #{} ", row.occurrence)))
+                    .find(|(_, label)| {
+                        let Some((_, selected)) = label.split_once("2 from hit #") else {
+                            return false;
+                        };
+                        let hit = selected.split(", 0 from hit #").next().unwrap();
+                        hit.contains("from Homing Lightning")
+                            && hit.contains(&recipient)
+                            && hit.contains(&provenance) == (origin == a)
+                    })
                     .expect("selected hit identified");
-                assert!(
-                    label.contains("redirect to Player 0") && label.contains("originally to"),
-                    "{label}"
-                );
+                assert!(label.contains("redirect to Player 0"), "{label}");
+                let GameAction::DistributeAmong { distribution } = &action else {
+                    panic!("expected distribution")
+                };
+                let selected = rows
+                    .iter()
+                    .zip(distribution)
+                    .find(|(_, (_, n))| *n == 2)
+                    .unwrap()
+                    .0;
+                assert_eq!(selected.origin, Object(origin));
+                assert_eq!(selected.recipient, Object(b));
+                assert_eq!(selected.source, Some(bolt));
                 let mut branch = reload(&r);
                 let result = branch.act(action).unwrap();
-                assert!(result.events.iter().any(|e|matches!(e,GameEvent::DamageDealt{target:Object(id),amount,..} if *id==b && *amount==marked)));
+                assert!(result.events.iter().any(|e| matches!(e,
+                    GameEvent::DamageDealt { target: Object(id), amount, .. }
+                        if *id == b && *amount == marked
+                )));
                 assert_eq!(branch.life(P0), life);
                 assert!(branch.state().stack.is_empty());
             }

@@ -32,7 +32,7 @@
 //! A few fields are the engine's bookkeeping and say nothing a reader can use;
 //! the walk leaves them out ([`INTERNAL_FIELDS`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use engine::analysis::decision_template::AnnouncementSubject;
 use engine::game::combat::{AttackTarget, BlockRequirement, CombatRequirement};
@@ -647,6 +647,49 @@ impl ActionIds<'_> {
         reference_label(self.state, self.viewer, reference)
     }
 
+    /// Number otherwise identical objects once across the whole prompt,
+    /// so an origin, recipient or destination keeps its name in every option.
+    fn damage_names(&self) -> DeclarationNames<'_> {
+        let mut objects = BTreeSet::new();
+        let mut include = |rows: &[DamageRow], destination: Option<&TargetRef>| {
+            if let Some(TargetRef::Object(id)) = destination {
+                objects.insert(*id);
+            }
+            for row in rows {
+                objects.extend(row.source);
+                objects.extend(row.via.iter().copied());
+                for target in [&row.origin, &row.recipient]
+                    .into_iter()
+                    .chain(&row.additional_origins)
+                {
+                    if let TargetRef::Object(id) = target {
+                        objects.insert(*id);
+                    }
+                }
+            }
+        };
+        match &self.state.waiting_for {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                for option in candidates
+                    .iter()
+                    .filter_map(|candidate| candidate.damage.as_deref())
+                {
+                    include(&option.rows, option.destination.as_ref());
+                }
+            }
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, destination },
+                ..
+            } => include(rows, Some(destination)),
+            _ => {}
+        }
+        DeclarationNames::new(
+            self.state,
+            self.viewer,
+            &objects.into_iter().collect::<Vec<_>>(),
+        )
+    }
+
     /// CR 615.7 + CR 616.1: one shield can offer several operations.
     /// Keep the incoming sources and routes attached to the issued index.
     fn damage_option(
@@ -655,7 +698,8 @@ impl ActionIds<'_> {
         destination: Option<&TargetRef>,
         shares: Option<&[(TargetRef, u32)]>,
     ) -> String {
-        let object = |id| self.named(TargetRef::Object(id));
+        let names = self.damage_names();
+        let object = |id| names.name(TargetRef::Object(id));
         let mut parts = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let source = row
@@ -665,14 +709,14 @@ impl ActionIds<'_> {
             let mut hit = format!(
                 "hit #{} from {source} to {}, {} incoming, max {}",
                 row.occurrence,
-                self.named(row.recipient.clone()),
+                names.name(row.recipient.clone()),
                 row.incoming,
                 row.max,
             );
             if row.origin != row.recipient || !row.additional_origins.is_empty() {
                 let origins = std::iter::once(&row.origin)
                     .chain(&row.additional_origins)
-                    .map(|target| self.named(target.clone()))
+                    .map(|target| names.name(target.clone()))
                     .collect::<Vec<_>>();
                 hit.push_str(&format!(", originally to {}", origins.join(" and ")));
             }
@@ -686,7 +730,7 @@ impl ActionIds<'_> {
             });
         }
         if let Some(target) = destination {
-            parts.push(format!("redirect to {}", self.named(target.clone())));
+            parts.push(format!("redirect to {}", names.name(target.clone())));
         }
         parts.join(", ")
     }
