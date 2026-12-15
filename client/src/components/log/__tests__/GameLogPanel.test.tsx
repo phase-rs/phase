@@ -117,9 +117,11 @@ describe("GameLogPanel", () => {
 
     expect(log.scrollTop).toBe(24);
     const jump = screen.getByRole("button", { name: "Jump to latest (1)" });
-    // A sibling of the scrollport can take all its height on a short phone.
-    expect(log.parentElement).toHaveClass("overflow-y-auto");
-    expect(log.parentElement).toContainElement(jump);
+    // The shortcut must stay reachable without scrolling past unread entries.
+    expect(screen.getByRole("group", { name: "Log view" })).toContainElement(jump);
+    fireEvent.click(jump);
+    expect(log.scrollTop).toBe(280);
+    expect(jump).not.toBeInTheDocument();
     expect(requestFrame).toHaveBeenCalledOnce();
   });
 

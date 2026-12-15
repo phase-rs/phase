@@ -595,9 +595,10 @@ for (const { width, height, rootFont, log } of [
   { width: 640, height: 224, rootFont: 16, log: false },
   { width: 812, height: 300, rootFont: 20, log: true },
   { width: 932, height: 430, rootFont: 16, log: true },
+  { width: 932, height: 430, rootFont: 40, log: true },
   { width: 568, height: 320, rootFont: 16, log: false },
 ]) {
-  test.describe(`coarse ${width}x${height} Un-actions button beside a moved-aside dialog`, () => {
+  test.describe(`coarse ${width}x${height} Un-actions button beside a moved-aside dialog, ${rootFont}px`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
     test("a touch on the button opens its menu, and the dialog stays moved aside", async ({ page }) => {
@@ -903,6 +904,24 @@ for (const [width, font] of [[812, 16], [812, 24], [640, 24]] as const) test.des
     await expect(mode, "the touch chose the mode").toHaveCount(0);
     await expect(page.getByLabel(RESTORE), "and did not move the dialog").toHaveCount(0);
     expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
+test.describe("coarse 640x300 mode footer", () => {
+  test.use({ viewport: { width: 640, height: 300 }, hasTouch: true });
+  test("Cancel keeps its right edge at a 24px default font", async ({ page, context }) => {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Page.enable");
+    await load(page, abradeModes);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+    const cancel = page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true });
+    await cancel.scrollIntoViewIfNeeded();
+    const r = (await cancel.boundingBox())!;
+    const tab = await probe(page, PEEK);
+    expect(r.x + r.width).toBeLessThanOrEqual(tab.area.left);
+    await page.touchscreen.tap(r.x + r.width - 2, r.y + r.height / 2);
+    await expect(cancel).toHaveCount(0);
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
   });
 });
 
