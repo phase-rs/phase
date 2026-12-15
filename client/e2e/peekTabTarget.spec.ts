@@ -1287,9 +1287,12 @@ for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820
 }
 
 async function openLog(page: Page) {
-  await page.getByRole("button", { name: "Game menu", exact: true }).tap();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
   const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  // A scene that casts at desktop width arrives with the log already open.
+  if (!await log.isVisible()) {
+    await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+  }
   await expect(log).toBeVisible();
   await page.waitForTimeout(700);
   return log;
