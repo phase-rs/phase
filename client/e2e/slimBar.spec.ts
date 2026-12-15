@@ -929,11 +929,11 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     }
     return covered;
   }).toEqual([]);
-  for (const control of [...controls, undo]) await control.click({ trial: true });
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
   const atRest = await row.boundingBox();
   await page.waitForTimeout(500);
   expect(await row.boundingBox()).toEqual(atRest);
-  for (const control of [...controls, undo]) await control.click({ trial: true });
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
 });
 
 // One bar, one width. Mana in the pool, a poison badge, whose turn it is and

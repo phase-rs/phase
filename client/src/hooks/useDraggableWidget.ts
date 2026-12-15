@@ -56,10 +56,20 @@ export interface DraggableWidgetProps {
  * share the safe game column (not the log). An overflowing grid is scrollable:
  * fit to its full extent rather than pinning a widget to the current scroll. */
 const PLACEMENT_AREA = '[data-flex-zone="battlefield"], [data-widget-viewport]';
+const SIDE_CONTROLS = "[data-player-hud-side-controls][data-placement='side']";
 
 function placementBounds(el: HTMLElement): WidgetOffsetBounds {
   const area = el.closest(PLACEMENT_AREA)?.getBoundingClientRect();
-  const box = el.getBoundingClientRect();
+  const widget = el.getBoundingClientRect();
+  // Undo is absolutely positioned beyond the HUD's own border. Include
+  // its column in the drag bounds only while it lives beside the plate.
+  const side = el.querySelector(SIDE_CONTROLS)?.getBoundingClientRect();
+  const box = side?.width && side.height ? DOMRect.fromRect({
+    x: Math.min(widget.left, side.left),
+    y: Math.min(widget.top, side.top),
+    width: Math.max(widget.right, side.right) - Math.min(widget.left, side.left),
+    height: Math.max(widget.bottom, side.bottom) - Math.min(widget.top, side.top),
+  }) : widget;
   const transform = getComputedStyle(el).transform;
   const matrix = transform === "none" ? null : new DOMMatrixReadOnly(transform);
   // The painted box already includes scale and transform-origin. Strip only
@@ -170,6 +180,8 @@ export function useDraggableWidget(
     if (!el || offsetBounds || (!dragging && !offset?.dx && !offset?.dy)) return;
     const observer = new ResizeObserver(refit);
     observer.observe(el);
+    const side = el.querySelector(SIDE_CONTROLS);
+    if (side) observer.observe(side);
     const area = el.closest(PLACEMENT_AREA);
     if (area) observer.observe(area);
     if (el.parentElement) observer.observe(el.parentElement);
