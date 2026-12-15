@@ -40,6 +40,8 @@ export function useRestingHover(
 ) {
   const [resting, setResting] = useState(false);
   const restingRef = useRef(false);
+  // A touch or a second pen can cross the same card while its owner stays still.
+  const owner = useRef<number | null>(null);
   const pointing = useRef(false);
   const visited = useRef(false);
   const last = useRef<Sample | null>(null);
@@ -61,7 +63,8 @@ export function useRestingHover(
   };
 
   const track = (event: ReactPointerEvent) => {
-    if (event.pointerType === "touch") return;
+    if (event.pointerType === "touch" || (owner.current !== null && event.pointerId !== owner.current)) return;
+    owner.current = event.pointerId;
     element.current = event.currentTarget;
     const returned = unhold.current !== null;
     unhold.current?.();
@@ -84,9 +87,12 @@ export function useRestingHover(
   };
 
   // A press is a grab or a click, not a rest: drop the pending one.
-  const press = () => window.clearTimeout(timer.current);
+  const press = (event: ReactPointerEvent) => {
+    if (event.pointerId === owner.current) window.clearTimeout(timer.current);
+  };
 
   const reset = () => {
+    owner.current = null;
     pointing.current = false;
     last.current = null;
     restingRef.current = false;
@@ -98,6 +104,7 @@ export function useRestingHover(
     const end = () => {
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerout", gone, true);
+      window.removeEventListener("pointercancel", cancel, true);
       if (cornerHolder === card) cornerHolder = null;
       holding.current = false;
       unhold.current = null;
@@ -108,24 +115,30 @@ export function useRestingHover(
       corner?.release();
     };
     const move = (event: PointerEvent) => {
+      if (event.pointerId !== owner.current) return;
       const onCard = event.target instanceof Node && card.contains(event.target);
       if (!onCard && !inFootCorner(card, event.clientX, event.clientY)) drop();
     };
     // Out of the window, or a pen lifted out of range: no move will follow.
-    const gone = (event: PointerEvent) => { if (event.relatedTarget === null) drop(); };
+    const gone = (event: PointerEvent) => {
+      if (event.pointerId === owner.current && event.relatedTarget === null) drop();
+    };
+    const cancel = (event: PointerEvent) => { if (event.pointerId === owner.current) drop(); };
     // Capture, so this card lets go before the card now under the pointer asks to rest.
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerout", gone, true);
+    window.addEventListener("pointercancel", cancel, true);
     cornerHolder = card;
     holding.current = true;
     unhold.current = end;
   };
 
-  const leave = (event?: ReactPointerEvent) => {
+  const leave = (event: ReactPointerEvent) => {
+    if (event.pointerId !== owner.current) return;
     window.clearTimeout(timer.current);
     const card = element.current;
     // A pointer that goes nowhere (a pen lifted away) sends no later move: nothing to hold.
-    if (event && event.pointerType !== "touch" && event.nativeEvent.relatedTarget !== null
+    if (event.nativeEvent.relatedTarget !== null
       && corner && restingRef.current && card
       && inFootCorner(card, event.clientX, event.clientY)) {
       hold(card);

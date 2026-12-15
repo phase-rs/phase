@@ -1248,7 +1248,7 @@ const HandCard = memo(function HandCard({
         onPointerEnter: hover.handlers.onPointerEnter,
         onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerDown(event);
-          hover.handlers.onPointerDown();
+          hover.handlers.onPointerDown(event);
         },
         onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerMove(event);
@@ -1497,7 +1497,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onPointerEnter={hover.handlers.onPointerEnter}
       onPointerDown={(event) => {
         longPressHandlers.onPointerDown(event);
-        hover.handlers.onPointerDown();
+        hover.handlers.onPointerDown(event);
       }}
       onPointerMove={(event) => {
         longPressHandlers.onPointerMove(event);

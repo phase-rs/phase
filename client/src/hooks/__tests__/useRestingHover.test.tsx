@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRestingHover } from "../useRestingHover.ts";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   cleanup();
 });
@@ -48,25 +49,41 @@ describe("useRestingHover", () => {
     expect(onRest).not.toHaveBeenCalled();
   });
 
-  it("drops its window listener when a touch leaves a card the mouse is holding", () => {
+  it.each(["mouse", "pen"])("keeps the corner for its %s owner until that pointer exits", (pointerType) => {
     vi.useFakeTimers();
-    const added = vi.spyOn(window, "addEventListener");
-    const removed = vi.spyOn(window, "removeEventListener");
-    const moves = (spy: typeof added) => spy.mock.calls.filter(([type]) => type === "pointermove").length;
-    const corner_ = { release: vi.fn(), back: vi.fn() };
-    const Held = () => <div data-testid="held" {...useRestingHover(() => {}, corner_).handlers} />;
+    const owner = { pointerType, pointerId: 7, buttons: 0 };
+    const touch = { pointerType: "touch", pointerId: 12 };
+    const other = { pointerType: "pen", pointerId: 15, buttons: 0 };
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(() => {}, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
     const held = render(<Held />).getByTestId("held");
     held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
-    const corner = { clientX: 4, clientY: 136 };
-    fireEvent.pointerEnter(held, { pointerType: "mouse", buttons: 0 });
+    fireEvent.pointerEnter(held, owner);
     act(() => vi.advanceTimersByTime(200));
-    fireEvent.pointerLeave(held, { pointerType: "mouse", relatedTarget: document.body, ...corner });
-    expect(moves(added)).toBe(1);
-    fireEvent.pointerLeave(held, { pointerType: "touch", ...corner });
-    fireEvent.pointerMove(window, { pointerType: "mouse", clientX: 400, clientY: 400 });
-    expect(moves(removed)).toBe(moves(added));
-    added.mockRestore();
-    removed.mockRestore();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    fireEvent.pointerLeave(held, { ...owner, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    fireEvent.pointerMove(document.body, { ...touch, clientX: 400, clientY: 400 });
+    fireEvent.pointerOut(document.body, { ...touch, relatedTarget: null });
+    fireEvent.pointerEnter(held, other);
+    fireEvent.pointerLeave(held, { ...other, relatedTarget: null });
+    fireEvent.pointerCancel(document.body, touch);
+    expect(held.dataset.resting).toBe("true");
+    expect(hand.release).not.toHaveBeenCalled();
+    expect(hand.back).not.toHaveBeenCalled();
+    expect(listeners).toHaveLength(3);
+    for (const args of listeners) expect(removed).not.toHaveBeenCalledWith(...args);
+
+    if (pointerType === "mouse") fireEvent.pointerOut(document.body, { ...owner, relatedTarget: null });
+    else fireEvent.pointerCancel(document.body, owner);
+    expect(held.dataset.resting).toBe("false");
+    expect(hand.release).toHaveBeenCalledTimes(1);
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
   });
 
   it("measures once, and lets go of a pen lifted out of range over the bare corner", () => {
