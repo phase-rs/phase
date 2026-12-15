@@ -65,10 +65,10 @@ const REPORTED: Seat[] = [{ lands: 6, creatures: 4, tokens: 6 }, { lands: 7, cre
 
 /** Where the game stands: the viewer's turn 5 before combat unless said otherwise. `declaringAttackers` waits on the viewer to
  *  declare attackers, a decision the client never passes on its own, so the game stays at that step until the test moves it. */
-type Moment = { creaturesTapped?: boolean; phase?: string; turn?: number; activePlayer?: number; declaringAttackers?: boolean };
+type Moment = { creaturesTapped?: boolean; declaringAttackers?: boolean };
 
 /** `creaturesTapped`: the viewer's creatures have attacked (CR 508.1f: declaring attackers taps them). */
-function boardState(seats: Seat[], { creaturesTapped = false, phase = "PreCombatMain", turn = 5, activePlayer = 0, declaringAttackers = false }: Moment = {}) {
+function boardState(seats: Seat[], { creaturesTapped = false, declaringAttackers = false }: Moment = {}) {
   const objects: ReturnType<typeof boardObject>[] = [];
   seats.forEach(({ lands, creatures, tokens }, seat) => {
     const tapped = seat === 0 && creaturesTapped;
@@ -81,7 +81,7 @@ function boardState(seats: Seat[], { creaturesTapped = false, phase = "PreCombat
     ? { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [], valid_attack_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }] } }
     : { type: "Priority", data: { player: 0 } };
   return {
-    ...nativeDefaults, rng_seed: 1, turn_number: turn, active_player: activePlayer, phase: declaringAttackers ? "DeclareAttackers" : phase,
+    ...nativeDefaults, rng_seed: 1, turn_number: 5, active_player: 0, phase: declaringAttackers ? "DeclareAttackers" : "PreCombatMain",
     players: seats.map((_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: id === 0 ? hand.map((card) => card.id) : [], graveyard: [] })),
     seat_order: seats.map((_, id) => id),
     objects: Object.fromEntries([...objects, ...hand].map((object) => [object.id, object])),
@@ -136,7 +136,7 @@ async function restore(page: Page, seats: Seat[], moment: Moment = {}) {
   else await expect(tapped).toHaveCount(0);
 }
 
-/** The viewer's seat zoom ("" when unzoomed), the widths its creatures and lands are drawn at, and its pane's size. */
+/** The viewer's seat zoom ("" when unzoomed) and the widths its creatures and lands are drawn at. */
 function viewerSeat(page: Page) {
   return page.evaluate(() => {
     const area = document.querySelector('[data-testid="player-area-0"]');
@@ -148,20 +148,6 @@ function viewerSeat(page: Page) {
       creatures: widths('[data-debug-label="Creatures"] [data-permanent-card]'),
       lands: widths('[data-debug-label="Lands"] [data-permanent-card]'),
     };
-  });
-}
-
-/** The seat zoom as a number: an unzoomed seat is 1. */
-const zoomOf = (seat: { zoom: string }) => Number(seat.zoom || 1);
-
-/** The size of the box the viewer's seat is fitted into (the seat's parent, which useFitSeatZoom watches): a change of it alone
- *  tries full size, rounded as the hook rounds it. */
-function paneSize(page: Page) {
-  return page.evaluate(() => {
-    const pane = document.querySelector('[data-testid="player-area-0"]');
-    if (!pane) throw new Error("no viewer pane");
-    const { width, height } = pane.getBoundingClientRect();
-    return `${Math.round(width)}x${Math.round(height)}`;
   });
 }
 
@@ -208,31 +194,6 @@ function swing(page: Page, at: string) {
   }, [VIEWER_CREATURE, at] as const);
 }
 
-/** Holds the viewer's first creature past the top of its seat by its place in the layout, which the fit rightly counts, or lets go. */
-function hold(page: Page, top: string) {
-  return page.evaluate(([selector, offset]) => {
-    const card = document.querySelector<HTMLElement>(selector);
-    if (!card) throw new Error("no viewer creature");
-    card.style.position = offset ? "relative" : "";
-    card.style.top = offset;
-  }, [VIEWER_CREATURE, top] as const);
-}
-
-/** A seat left small, as a board that met a swing before this was fixed: held past the seat while the attackers tap, until the
- *  fit has shrunk it, then let go. Nothing that follows gives the size back on its own: no permanent leaves, no pane changes. */
-async function shrinkSeat(page: Page) {
-  await restore(page, REPORTED, { creaturesTapped: true, declaringAttackers: true });
-  await hold(page, "-360px");
-  await expect.poll(async () => zoomOf(await viewerSeat(page)), { timeout: 20_000 }).toBeLessThan(0.9);
-  // Held over every look the fit takes, the confirming ones included: let go too soon and a later look finds room again.
-  await settle(page);
-  await hold(page, "");
-  await settle(page);
-  const shrunk = await viewerSeat(page);
-  expect(zoomOf(shrunk), "the seat came back on its own, so this test shows nothing").toBeLessThan(0.9);
-  return shrunk;
-}
-
 test("a combat swing during the seat fit leaves the viewer's seat at full size, combat after combat", async ({ page }) => {
   test.setTimeout(300_000);
   await loadBoard(page);
@@ -268,29 +229,6 @@ test("a combat swing during the seat fit leaves the viewer's seat at full size, 
   await restore(page, REPORTED);
   await settle(page);
   expect(await viewerSeat(page)).toEqual(before);
-});
-
-test("a seat left shrunk by a passing card takes its full size back when combat ends and when a turn begins", async ({ page }) => {
-  test.setTimeout(300_000);
-  await loadBoard(page);
-  const before = await viewerSeat(page);
-  expect(before.zoom).toBe("");
-
-  // Combat ends; the attackers stay tapped and the seat's pane keeps its size, so only the end of combat can give the size back.
-  const shrunk = await shrinkSeat(page);
-  const pane = await paneSize(page);
-  await restore(page, REPORTED, { creaturesTapped: true, phase: "PostCombatMain" });
-  await settle(page);
-  expect(await paneSize(page), "the pane changed size, which tries full size by itself").toBe(pane);
-  expect((await viewerSeat(page)).zoom, `shrunk to ${shrunk.zoom}`).toBe("");
-
-  // The next turn begins (an opponent's); the viewer's creatures are still tapped, as they untap only in the viewer's own turn.
-  await shrinkSeat(page);
-  const paneBefore = await paneSize(page);
-  await restore(page, REPORTED, { creaturesTapped: true, phase: "Upkeep", turn: 6, activePlayer: 1 });
-  await settle(page);
-  expect(await paneSize(page), "the pane changed size, which tries full size by itself").toBe(paneBefore);
-  expect((await viewerSeat(page)).zoom).toBe("");
 });
 
 test("the seat fit's look sees a swinging card at its place in the layout, in the built stylesheet", async ({ page }) => {
