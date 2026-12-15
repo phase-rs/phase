@@ -184,13 +184,18 @@ export function useConcedeHandler({
           if (useGameStore.getState().waitingFor?.type !== "GameOver") clearPromptOverlayState();
           releaseCommanderPodState();
         }
-        // A reload can cancel a queued lock request without running its catch.
-        if (mode === "ai" || mode === "local") markConceded(gameId);
-        try {
-          await clearGameStrict(gameId);
-        } catch (error) {
-          discardFailed(error);
-          return;
+        if (mode === "ai" || mode === "local") {
+          // A reload can cancel a queued lock request without running its catch.
+          markConceded(gameId);
+          try {
+            await clearGameStrict(gameId);
+          } catch (error) {
+            discardFailed(error);
+            return;
+          }
+        } else {
+          // A remote seat can leave even if its local metadata is inaccessible.
+          await clearGame(gameId);
         }
         if (current && !current.signal.aborted) navigate("/");
       })
