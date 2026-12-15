@@ -9,7 +9,10 @@ import type {
 } from "../../adapter/types";
 import { persistedGameStateView } from "../../adapter/types";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
-import { buildGameState, buildPriorityWaitingFor } from "../../test/factories/gameStateFactory";
+import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
+import { buildGameState, buildPriorityWaitingFor, gameStateFactory } from "../../test/factories/gameStateFactory";
+import type * as GamePersistence from "../gamePersistence";
 
 vi.mock("idb-keyval", () => ({
   createStore: vi.fn(() => ({})),
@@ -137,6 +140,7 @@ describe("game persistence", () => {
     const key = GAME_KEY_PREFIX + gameId;
     const envelope = { state: fixtureState(), precast_shortcut_runtime: { private: true } };
     const json = JSON.stringify(envelope);
+    let persistence: typeof GamePersistence;
     let save: typeof saveOwnedLocalGame;
     const worker = {
       onmessage: null as ((event: MessageEvent) => void) | null,
@@ -154,7 +158,8 @@ describe("game persistence", () => {
       worker.onmessage = null;
       worker.onerror = null;
       vi.stubGlobal("Worker", function () { return worker; });
-      ({ saveOwnedLocalGame: save } = await import("../gamePersistence"));
+      persistence = await import("../gamePersistence");
+      save = persistence.saveOwnedLocalGame;
     });
 
     afterEach(() => vi.unstubAllGlobals());
@@ -180,6 +185,84 @@ describe("game persistence", () => {
       expect(await Promise.all(writes)).toEqual([true, true, true]);
       expect(idbSet).not.toHaveBeenCalled();
       expect(idbSetMany).not.toHaveBeenCalled();
+    });
+
+    async function holdDrawSave() {
+      await warmUp();
+      const card = gameObjectFactory.withId(10).ownedBy(0).inLibrary().build();
+      const scry = gameStateFactory.withPlayers({ id: 0, library: [card.id] }, 1).withObjects(card)
+        .waitingFor({ type: "ScryChoice", data: { player: 0, cards: [card.id] } }).build();
+      const drawn = {
+        state: gameStateFactory.withPlayers({ id: 0, hand: [card.id] }, 1)
+          .withObjects({ ...card, zone: "Hand" }).build(),
+      };
+      const records = new Map<string, unknown>([[key, { state: scry }]]);
+      vi.mocked(idbGet).mockImplementation(async (id) => records.get(String(id)));
+      vi.mocked(idbSet).mockImplementation(async (id, value) => { records.set(String(id), value); });
+      const writing = save(gameId, JSON.stringify(drawn), () => true);
+      await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce());
+      const [request] = worker.postMessage.mock.calls[0];
+      return {
+        drawn,
+        records,
+        commit() {
+          records.set(request.key, JSON.parse(request.json));
+          worker.reply({ type: "result", id: request.id, saved: true });
+          return writing;
+        },
+      };
+    }
+
+    it("waits for admitted writes before reading the same game's save and ring", async () => {
+      const { drawn, records, commit } = await holdDrawSave();
+      records.set(GAME_CHECKPOINTS_PREFIX + gameId, [envelope]);
+      const game = persistence.loadGame(gameId);
+      const strict = persistence.loadGameStrict(gameId);
+      const ring = persistence.loadCheckpoints(gameId);
+
+      await expect(persistence.loadGame("other")).resolves.toBeNull();
+      expect(idbGet).not.toHaveBeenCalledWith(key, expect.anything());
+      expect(idbGet).not.toHaveBeenCalledWith(GAME_CHECKPOINTS_PREFIX + gameId, expect.anything());
+      await expect(commit()).resolves.toBe(true);
+      await expect(game).resolves.toEqual(drawn);
+      await expect(strict).resolves.toEqual(drawn);
+      await expect(ring).resolves.toEqual([envelope]);
+    });
+
+    it("resumes and re-saves the completed draw instead of reopening Scry", async () => {
+      // Use the same fresh persistence queue for the provider read and the store's re-save.
+      const { loadGame, useGameStore } = await import("../../stores/gameStore");
+      const { drawn, commit } = await holdDrawSave();
+      const engine = buildEngineAdapterMock();
+      const adapter: EngineAdapter = {
+        ...engine,
+        mutateLocal: vi.fn(),
+        async resumeLocalGame(saved) {
+          if (!saved) throw new Error("Missing resume seed");
+          engine.getState.mockResolvedValue(persistedGameStateView(saved));
+          return {
+            kind: "installed",
+            result: {
+              snapshot: await engine.getSnapshot(),
+              presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+              eligible: [], persistence: { kind: "captured", captured: saved },
+            },
+          };
+        },
+      };
+      try {
+        const resuming = loadGame(gameId).then((saved) => {
+          if (!saved) throw new Error("Missing saved game");
+          return useGameStore.getState().resumeGame(gameId, adapter, saved, {});
+        });
+        await expect(commit()).resolves.toBe(true);
+        await expect(resuming).resolves.toBe("installed");
+        expect(useGameStore.getState().gameState).toEqual(drawn.state);
+        expect(idbSet).toHaveBeenCalledExactlyOnceWith(key, drawn, expect.anything());
+        expect(await loadGame(gameId)).toEqual(drawn);
+      } finally {
+        useGameStore.getState().reset();
+      }
     });
 
     it("refuses a lost owner or a cleanup tombstone before posting", async () => {
