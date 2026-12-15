@@ -7938,7 +7938,8 @@ impl DamageOffer<'_> {
         // CR 615.7: advertise the exact step the selected operation takes.
         let capacity = self
             .capacity()
-            .or_else(|| self.contested_prevention(offers).map(|_| 1));
+            .or_else(|| self.contested_prevention(offers).map(|_| 1))
+            .or(self.prevention_capacity);
         self.members
             .iter()
             .map(|member| {

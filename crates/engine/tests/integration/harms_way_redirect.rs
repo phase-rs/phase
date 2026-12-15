@@ -6033,6 +6033,64 @@ mod finite_allocation {
         }
     }
 
+    // CR 615.7. Before redirection, only Baloth can spend Faith's three points.
+    #[test]
+    fn combat_uncontested_faith_caps_the_joint_order_at_remaining_capacity() {
+        for hawk_slot in [0, 1] {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::End);
+            for seat in [P0, P1] {
+                s.with_library_top(seat, &["Plains"; 4]);
+            }
+            let attackers = std::array::from_fn::<_, 2, _>(|slot| {
+                let name = if slot == hawk_slot {
+                    "Vampire Nighthawk"
+                } else {
+                    "Rumbling Baloth"
+                };
+                card(&mut s, P1, name, Zone::Battlefield)
+            });
+            let hawk = attackers[hawk_slot];
+            let baloth = attackers[1 - hawk_slot];
+            let guard = card(&mut s, P0, "Palace Guard", Zone::Battlefield);
+            let faith = card(&mut s, P0, "Test of Faith", Zone::Hand);
+            let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
+            for _ in 0..3 {
+                s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+            }
+            let mut r = block_one(s, attackers, baloth, guard);
+            passage(&mut r, P0, faith, guard);
+            let handle = faith_shield(&r, guard, 3);
+            combat_shield(&mut r, way, Object(guard), hawk);
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                events.extend(r.act(GameAction::PassPriority).unwrap().events);
+            }
+            bind(&mut r);
+            combat_pause(&mut r, &events, &[baloth, hawk, guard], &[2]);
+            faith_tally(&r, guard, handle, 0);
+            guard_orders(r.state(), 2);
+            original_operation(r.state(), hawk, Player(P0), Some(Object(guard)), 2, 2);
+            let index = original_operation(r.state(), baloth, Object(guard), None, 4, 3);
+            events.extend(answer_as(
+                &mut r,
+                P0,
+                GameAction::ChooseReplacement { index },
+            ));
+            combat_hits(
+                &events,
+                &[
+                    (baloth, Object(guard), 1),
+                    (hawk, Object(guard), 2),
+                    (guard, Object(baloth), 1),
+                ],
+                Some((Object(guard), 3)),
+            );
+            // CR 702.2b + CR 120.3f. Redirected Nighthawk damage has deathtouch and lifelink.
+            combat_done(&r, baloth, guard, [20, 22], None, 1);
+        }
+    }
+
     #[test]
     fn combat_redirect_away_from_guard_keeps_the_local_order_independent() {
         nighthawk_duel::<3>(2, NighthawkRoute::PlayerWithHands);
