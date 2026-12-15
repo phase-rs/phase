@@ -2563,6 +2563,35 @@ async function partiallyClipTarget(rows: Locator, targetId: number, edge: "top" 
   }, { targetId, edge });
 }
 
+test("split seat: the stack arc follows the visible face across horizontal scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, { seats: 8, scene: "stack-creature", layout: "split", display: "art_crop", logPanelLastChoice: "open" });
+  const band = page.locator("[data-split-seats]");
+  const target = band.locator('[data-permanent-card="108"]');
+  const arrow = page.locator('path[marker-end*="stack-arrow-"]');
+  await expect(arrow).toHaveCount(1);
+  await expect(target).toBeAttached();
+  for (const fraction of [0, 0.5, 1]) {
+    await target.evaluate((card, fraction) => {
+      const seats = card.closest<HTMLElement>("[data-split-seats]")!;
+      const box = card.getBoundingClientRect();
+      seats.scrollLeft += box.left + fraction * box.width - seats.getBoundingClientRect().right;
+    }, fraction);
+    await expect.poll(async () => {
+      const box = (await target.boundingBox())!;
+      const port = (await band.boundingBox())!;
+      const edge = port.x + port.width;
+      const x = await arrow.evaluate((path) => {
+        if (!(path instanceof SVGPathElement)) throw new Error("Missing stack arrow");
+        return path.getPointAtLength(path.getTotalLength()).x;
+      });
+      const visible = Math.min(box.width, Math.max(0, edge - box.x));
+      const centre = Math.min(edge, box.x) + visible / 2;
+      return Math.max(Math.abs(x - centre), Math.abs(visible - fraction * box.width));
+    }).toBeLessThan(1);
+  }
+});
+
 test("compact opponent: Invasion's stack arc tracks the visible Needle or the bottom scroll edge", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   await loadBoard(page, {
