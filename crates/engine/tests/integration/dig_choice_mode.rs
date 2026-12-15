@@ -245,12 +245,13 @@ fn thassas_oracle_one_card_look_still_selects() {
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("declining the optional top card resolves");
     runner.advance_until_stack_empty();
+    let state = runner.state();
     assert_eq!(
-        runner.state().players[0]
-            .library
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
+        state.players[0].library.iter().copied().collect::<Vec<_>>(),
         vec![below, looked]
     );
+    // CR 608.2c: declining the keep leaves no further choice open, so the
+    // trigger finishes and the controller has priority again.
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
