@@ -3061,7 +3061,12 @@ mod finite_allocation {
         bind_interaction_authority(r.state_mut(), InteractionSessionId("redirect".into())).unwrap();
     }
 
-    fn paused(r: &mut GameRunner, source: ObjectId, creatures: &[ObjectId], remaining: &[u32]) {
+    fn paused(
+        r: &mut GameRunner,
+        source: ObjectId,
+        creatures: &[ObjectId],
+        remaining: &[u32],
+    ) -> Vec<GameEvent> {
         let events = resolve_top(r);
         assert!(!events
             .iter()
@@ -3096,6 +3101,7 @@ mod finite_allocation {
             .unwrap()
             .redirect
             .is_some());
+        events
     }
 
     fn rows(state: &GameState, to: TargetRef) -> &[DamageRow] {
@@ -3160,6 +3166,14 @@ mod finite_allocation {
         actor: PlayerId,
         select: impl Fn(&DamageOption) -> bool,
     ) -> usize {
+        operation_by_source(state, actor, |_, op| select(op))
+    }
+
+    fn operation_by_source(
+        state: &GameState,
+        actor: PlayerId,
+        select: impl Fn(ObjectId, &DamageOption) -> bool,
+    ) -> usize {
         let WaitingFor::ReplacementChoice {
             player,
             kind: ReplacementChoiceKind::DamageBatch,
@@ -3177,7 +3191,7 @@ mod finite_allocation {
         let mut matches = candidates
             .iter()
             .enumerate()
-            .filter(|(_, c)| select(c.damage.as_deref().unwrap()));
+            .filter(|(_, c)| select(c.source_id, c.damage.as_deref().unwrap()));
         let index = matches.next().expect("required operation").0;
         assert!(matches.next().is_none(), "ambiguous operation");
         index
@@ -3487,6 +3501,120 @@ mod finite_allocation {
             assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
             assert_eq!(damage_marked(&r, bear), 0);
         }
+    }
+
+    fn operation_rows(state: &GameState, index: usize) -> &[DamageRow] {
+        let WaitingFor::ReplacementChoice { candidates, .. } = &state.waiting_for else {
+            panic!("expected damage operations")
+        };
+        &candidates[index].damage.as_ref().unwrap().rows
+    }
+
+    fn static_operation(
+        state: &GameState,
+        actor: PlayerId,
+        host: ObjectId,
+        victim: ObjectId,
+    ) -> usize {
+        operation_by_source(state, actor, |id, op| {
+            id == host
+                && op.destination.is_none()
+                && op.rows.iter().any(|row| row.recipient == Object(victim))
+        })
+    }
+
+    // CR 614.9 + CR 616.1f. Compare origin, current recipient, incoming damage
+    // and the offered share independently of the order of the public rows.
+    fn portions(rows: &[DamageRow], source: ObjectId, expected: &[(ObjectId, ObjectId, u32, u32)]) {
+        let mut actual = Vec::new();
+        let mut ids = std::collections::HashSet::new();
+        for row in rows {
+            assert!(ids.insert(row.occurrence));
+            assert_eq!(row.source, Some(source));
+            assert!(row.additional_origins.is_empty());
+            let (Object(origin), Object(recipient)) = (&row.origin, &row.recipient) else {
+                panic!("expected creature damage: {row:?}")
+            };
+            actual.push((*origin, *recipient, row.incoming, row.max));
+        }
+        actual.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
+    fn undelivered(r: &GameRunner, events: &[GameEvent], ids: [ObjectId; 2], remaining: &[u32]) {
+        assert_eq!(budgets(r.state()), remaining);
+        assert_eq!([r.life(P0), r.life(P1)], [20, 20]);
+        assert_eq!(ids.map(|id| damage_marked(r, id)), [0, 0]);
+        assert!(!events.iter().any(|e| matches!(
+            e,
+            GameEvent::DamageDealt { .. }
+                | GameEvent::DamagePrevented { .. }
+                | GameEvent::StackResolved { .. }
+        )));
+    }
+
+    // CR 120.4b + CR 615.13 + CR 117.3b. Count only actual prevention and
+    // require a single completed stack entry across every pause.
+    fn prevention_done(
+        r: &GameRunner,
+        events: &[GameEvent],
+        source: ObjectId,
+        expected: &[(TargetRef, u32)],
+    ) {
+        use engine::types::events::StackResolutionOutcome;
+        let mut prevented = Vec::new();
+        let mut resolutions = Vec::new();
+        for event in events {
+            match event {
+                GameEvent::DamagePrevented {
+                    source_id,
+                    target,
+                    amount,
+                } => {
+                    assert_eq!(*source_id, source);
+                    prevented.push((target.clone(), *amount));
+                }
+                GameEvent::StackResolved { outcome, .. } => resolutions.push(*outcome),
+                _ => {}
+            }
+        }
+        prevented.sort_unstable();
+        let mut expected = expected.to_vec();
+        expected.sort_unstable();
+        assert_eq!(prevented, expected);
+        assert_eq!(resolutions, [StackResolutionOutcome::Resolved]);
+        assert!(budgets(r.state()).is_empty());
+    }
+
+    // CR 614.5 + CR 614.9 + CR 615.10. The doubled residual keeps its
+    // history, but both redirected points share Gisela's prevention at P0.
+    #[test]
+    fn gisela_rounds_once_after_doubling_one_staticaster_hit() {
+        let mut s = board(2);
+        let gisela = card(&mut s, P0, "Gisela, Blade of Goldnight", Zone::Battlefield);
+        let (mut r, source, bears @ [a, b]) = staticaster_on::<2>(s);
+        let mut events = paused(&mut r, source, &bears, &[2]);
+        let double = static_operation(r.state(), P1, gisela, a);
+        portions(operation_rows(r.state(), double), source, &[(a, a, 1, 1)]);
+        events.extend(order(&mut r, double));
+        r = reload_redirect(&r);
+        let way = redirect(r.state(), Player(P0));
+        let incoming = [(a, a, 2, 2), (b, b, 1, 1)];
+        portions(operation_rows(r.state(), way), source, &incoming);
+        events.extend(order(&mut r, way));
+        r = reload_redirect(&r);
+        portions(rows(r.state(), Player(P0)), source, &incoming);
+        undelivered(&r, &events, bears, &[2]);
+        events.extend(allocate(&mut r, Player(P0), |_| 1));
+        assert_eq!(r.life(P0), 19);
+        assert_eq!(bears.map(|id| damage_marked(&r, id)), [1, 0]);
+        assert!(bears
+            .iter()
+            .all(|id| r.state().objects[id].zone == Zone::Battlefield));
+        settled(&r, &events, source, &[(Object(a), 1), (Player(P0), 1)]);
+        prevention_done(&r, &events, source, &[(Player(P0), 1)]);
     }
 
     // CR 614.3 + CR 614.4 + CR 614.9. No allocation when the whole wave fits.
@@ -4418,6 +4546,240 @@ mod finite_allocation {
         protect(&mut r, way, Player(P0), lightning);
         paused(&mut r, lightning, &ids, &[2]);
         (r, lightning, ids)
+    }
+
+    fn dinosaurs<const N: usize>() -> (GameScenario, [ObjectId; N], [ObjectId; 2]) {
+        let mut s = board(2);
+        let hosts = std::array::from_fn(|_| card(&mut s, P1, "Temple Altisaur", Zone::Battlefield));
+        let pair = [(); 2].map(|_| card(&mut s, P1, "Colossal Dreadmaw", Zone::Battlefield));
+        (s, hosts, pair)
+    }
+
+    #[derive(Clone, Copy)]
+    enum ResumeMode {
+        Live,
+        Reload,
+    }
+
+    impl ResumeMode {
+        fn resume(self, r: &mut GameRunner) {
+            if let Self::Reload = self {
+                *r = reload_redirect(r);
+            }
+        }
+    }
+
+    // CR 614.9. Check the same occurrences before ordering and at allocation.
+    fn move_two(
+        r: &mut GameRunner,
+        events: &mut Vec<GameEvent>,
+        source: ObjectId,
+        [a, b]: [ObjectId; 2],
+        to: TargetRef,
+        incoming: &[(ObjectId, ObjectId, u32, u32)],
+        mode: ResumeMode,
+    ) {
+        let index = redirect(r.state(), to.clone());
+        let offered = operation_rows(r.state(), index).to_vec();
+        portions(&offered, source, incoming);
+        let remaining = budgets(r.state());
+        events.extend(order(r, index));
+        mode.resume(r);
+        undelivered(r, events, [a, b], &remaining);
+        assert_eq!(rows(r.state(), to.clone()), offered);
+        events.extend(allocate(r, to, |row| {
+            if row.recipient == Object(a) {
+                2
+            } else {
+                0
+            }
+        }));
+    }
+
+    // CR 608.2f + CR 700.1 + CR 614.9 + CR 615.10. One source deals
+    // two to A and six to B. Prevention removes one and five respectively.
+    #[test]
+    fn altisaur_prevents_original_and_redirected_lightning_together() {
+        for target in 0..2 {
+            let (mut s, [host], ids) = dinosaurs::<1>();
+            let [a, b] = [ids[target], ids[1 - target]];
+            let spell = card(&mut s, P0, "Homing Lightning", Zone::Hand);
+            let [way] = shields(&mut s);
+            let mut r = s.build();
+            r.cast(spell).target_object(a).commit();
+            protect(&mut r, way, Object(b), spell);
+            let mut events = paused(&mut r, spell, &ids, &[2]);
+            for id in ids {
+                let index = static_operation(r.state(), P1, host, id);
+                portions(operation_rows(r.state(), index), spell, &[(id, id, 4, 3)]);
+            }
+            move_two(
+                &mut r,
+                &mut events,
+                spell,
+                [a, b],
+                Object(b),
+                &[(a, a, 4, 2), (b, b, 4, 2)],
+                ResumeMode::Reload,
+            );
+            assert_eq!(ids.map(|id| damage_marked(&r, id)), [1, 1]);
+            assert!(ids
+                .iter()
+                .all(|id| r.state().objects[id].zone == Zone::Battlefield));
+            assert_eq!([r.life(P0), r.life(P1)], [20, 20]);
+            settled(&r, &events, spell, &[(Object(a), 1), (Object(b), 1)]);
+            prevention_done(&r, &events, spell, &[(Object(a), 1), (Object(b), 5)]);
+        }
+    }
+
+    fn second_way_done(
+        r: &GameRunner,
+        events: &[GameEvent],
+        spell: ObjectId,
+        [a, b]: [ObjectId; 2],
+        marked: u32,
+        prevented: u32,
+    ) {
+        assert_eq!([r.life(P0), r.life(P1)], [18, 20]);
+        assert_eq!([a, b].map(|id| damage_marked(r, id)), [0, marked]);
+        assert!([a, b]
+            .iter()
+            .all(|id| r.state().objects[id].zone == Zone::Battlefield));
+        settled(r, events, spell, &[(Object(b), marked), (Player(P0), 2)]);
+        prevention_done(r, events, spell, &[(Object(b), prevented)]);
+    }
+
+    // CR 615.6 + CR 615.10 + CR 616.1f. B's original survivor has
+    // already seen this host when the two new points arrive from A.
+    #[test]
+    fn altisaur_applied_before_redirect_only_sees_new_damage_on_rescan() {
+        for mode in [ResumeMode::Live, ResumeMode::Reload] {
+            let (s, [host], ids @ [a, b]) = dinosaurs::<1>();
+            let (mut r, spell) = two_shields(s, a, Object(b));
+            let mut events = paused(&mut r, spell, &ids, &[2, 2]);
+            let first = static_operation(r.state(), P1, host, b);
+            portions(operation_rows(r.state(), first), spell, &[(b, b, 4, 3)]);
+            events.extend(order(&mut r, first));
+            mode.resume(&mut r);
+            undelivered(&r, &events, ids, &[2, 2]);
+            move_two(
+                &mut r,
+                &mut events,
+                spell,
+                ids,
+                Object(b),
+                &[(a, a, 4, 2), (b, b, 1, 1)],
+                mode,
+            );
+            mode.resume(&mut r);
+            undelivered(&r, &events, ids, &[2]);
+            let next = static_operation(r.state(), P1, host, b);
+            let offered = operation_rows(r.state(), next);
+            portions(offered, spell, &[(a, b, 2, 1)]);
+            if let ResumeMode::Reload = mode {
+                let reply = issued(
+                    r.state(),
+                    P1,
+                    &GameAction::ChooseReplacement { index: next },
+                );
+                let mut stale = reload_redirect(&r);
+                let frame = stale
+                    .state_mut()
+                    .active_ability_continuation_frame_mut()
+                    .unwrap();
+                let batch = frame
+                    .pending
+                    .chain
+                    .context
+                    .parked_damage_batch
+                    .as_mut()
+                    .unwrap();
+                let child = batch
+                    .deferred
+                    .iter_mut()
+                    .find(|leg| leg.occurrence.as_ref().unwrap().id == offered[0].occurrence)
+                    .unwrap();
+                child.amount = 3;
+                reject(&mut stale, P1, reply);
+                assert!(PersistedGameState::capture(stale.state().clone())
+                    .into_game_state()
+                    .is_err());
+            }
+            events.extend(order(&mut r, next));
+            mode.resume(&mut r);
+            undelivered(&r, &events, ids, &[2]);
+            move_two(
+                &mut r,
+                &mut events,
+                spell,
+                ids,
+                Player(P0),
+                &[(a, a, 2, 2), (b, b, 1, 1), (a, b, 1, 1)],
+                mode,
+            );
+            second_way_done(&r, &events, spell, ids, 2, 4);
+        }
+    }
+
+    // CR 615.10 + CR 616.1f. Either host must act on both B occurrences
+    // together. The other host cannot take a turn between the two shares.
+    #[test]
+    fn two_altisaurs_offer_one_operation_per_host_for_converged_damage() {
+        let (s, hosts, ids @ [a, b]) = dinosaurs::<2>();
+        let (mut r, spell) = two_shields(s, a, Object(b));
+        let mut events = paused(&mut r, spell, &ids, &[2, 2]);
+        move_two(
+            &mut r,
+            &mut events,
+            spell,
+            ids,
+            Object(b),
+            &[(a, a, 4, 2), (b, b, 4, 2)],
+            ResumeMode::Reload,
+        );
+        r = reload_redirect(&r);
+        undelivered(&r, &events, ids, &[2]);
+        let way = redirect(r.state(), Player(P0));
+        let all = operation_rows(r.state(), way);
+        portions(all, spell, &[(a, a, 2, 2), (b, b, 4, 2), (a, b, 2, 2)]);
+        for host in hosts {
+            let index = static_operation(r.state(), P1, host, b);
+            let group = operation_rows(r.state(), index);
+            portions(group, spell, &[(b, b, 4, 4), (a, b, 2, 1)]);
+            for row in group {
+                assert!(all.iter().any(|other| other.occurrence == row.occurrence
+                    && other.origin == row.origin
+                    && other.recipient == row.recipient));
+            }
+            let mut branch = reload_redirect(&r);
+            let mut delivered = events.clone();
+            delivered.extend(order(&mut branch, index));
+            branch = reload_redirect(&branch);
+            undelivered(&branch, &delivered, ids, &[2]);
+            let WaitingFor::ReplacementChoice { candidates, .. } = &branch.state().waiting_for
+            else {
+                panic!("the second Way still competes with prevention on A")
+            };
+            for candidate in candidates {
+                let op = candidate.damage.as_ref().unwrap();
+                if op.destination.is_none() && op.rows.iter().any(|row| row.recipient == Object(b))
+                {
+                    assert_ne!(candidate.source_id, host);
+                    assert!(hosts.contains(&candidate.source_id));
+                    portions(&op.rows, spell, &[(a, b, 1, 0)]);
+                }
+            }
+            move_two(
+                &mut branch,
+                &mut delivered,
+                spell,
+                ids,
+                Player(P0),
+                &[(a, a, 2, 2), (a, b, 1, 1)],
+                ResumeMode::Reload,
+            );
+            second_way_done(&branch, &delivered, spell, ids, 1, 5);
+        }
     }
 
     // CR 615.10 + CR 616.1f. Prevent on each Dinosaur before redirecting.
@@ -5406,6 +5768,78 @@ mod finite_allocation {
             trample_rows(&op.rows, attacker, blocker, incoming);
             true
         })
+    }
+
+    // CR 702.19b + CR 510.2 + CR 614.9 + CR 615.10. Assign lethal before
+    // prevention. The redirected excess joins the original four at Whiptail.
+    #[test]
+    fn combat_altisaur_prevents_original_and_redirected_trample_together() {
+        let (mut s, attacker, blocker, way) = trample_board(2, "Grazing Whiptail");
+        let host = card(&mut s, P0, "Temple Altisaur", Zone::Battlefield);
+        let mut r = block(s, attacker, blocker);
+        combat_shield(&mut r, way, Object(blocker), attacker);
+        let mut events = assign(&mut r, attacker, blocker, 4, 2);
+        bind(&mut r);
+        let bodies = [attacker, blocker];
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        let prevent = static_operation(r.state(), P0, host, blocker);
+        portions(
+            operation_rows(r.state(), prevent),
+            attacker,
+            &[(blocker, blocker, 4, 3)],
+        );
+        let index = trample_operation(r.state(), attacker, blocker, [4, 2], Object(blocker));
+        choose_and_pause(&mut r, &mut events, &bodies, &[2], index);
+        let split = trample_split(&r, attacker, blocker, [4, 2], Object(blocker), 0);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Object(blocker), 1),
+                (blocker, Object(attacker), 3),
+            ],
+            [(Object(blocker), 5)],
+        );
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, blocker, [20, 20], Some(1), 3);
+    }
+
+    // CR 510.2 + CR 614.5 + CR 614.9 + CR 615.10. Only the excess can
+    // still double after the split. Both redirected points reach P1 together.
+    #[test]
+    fn combat_gisela_rounds_once_after_doubling_blocker_damage() {
+        let (mut s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        let gisela = card(&mut s, P1, "Gisela, Blade of Goldnight", Zone::Battlefield);
+        let mut r = block(s, attacker, bear);
+        combat_shield(&mut r, way, Player(P1), attacker);
+        let mut events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        let bodies = [attacker, bear];
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        let double = static_operation(r.state(), P0, gisela, bear);
+        portions(
+            operation_rows(r.state(), double),
+            attacker,
+            &[(bear, bear, 2, 2)],
+        );
+        trample_operation(r.state(), attacker, bear, [2, 4], Player(P1));
+        choose_and_pause(&mut r, &mut events, &bodies, &[2], double);
+        let index = trample_operation(r.state(), attacker, bear, [4, 4], Player(P1));
+        choose_and_pause(&mut r, &mut events, &bodies, &[2], index);
+        let split = trample_split(&r, attacker, bear, [4, 4], Player(P1), 1);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Object(bear), 3),
+                (attacker, Player(P0), 6),
+                (attacker, Player(P1), 1),
+                (bear, Object(attacker), 1),
+            ],
+            [(Player(P1), 1), (Object(attacker), 1)],
+        );
+        assert!(budgets(r.state()).is_empty());
+        combat_done(&r, attacker, bear, [14, 19], None, 1);
     }
 
     // CR 510.2 + CR 614.9 + CR 615.10. Gisela rounds the redirected damage

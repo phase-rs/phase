@@ -2837,6 +2837,20 @@ fn run_damage_batch_phases(
                         continue;
                     }
                     Some(DamageDecision::Selected(chosen)) => {
+                        if !replacement::commit_group_prevention(
+                            state,
+                            &mut deferred,
+                            &chosen,
+                            events,
+                        )?
+                        .is_empty()
+                        {
+                            // CR 120.8 + CR 616.1f: retire prevented damage
+                            // before rediscovering any surviving member.
+                            deferred.retain(|leg| leg.amount > 0);
+                            rescan = begin_damage_rescan(&mut deferred);
+                            continue;
+                        }
                         selected_index = Some(damage_leg_index(&deferred, chosen.occurrence)?);
                         step = DamageStep::Apply(chosen);
                     }

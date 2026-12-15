@@ -3203,10 +3203,11 @@ fn resolve_prevention_formula(
     state: &GameState,
     rid: ReplacementId,
     formula: &PreventionFormula,
-    damage_amount: u32,
-) -> Option<u32> {
+    damage_amount: u64,
+) -> Option<u64> {
     match formula {
-        PreventionFormula::Fixed(value) => Some(*value),
+        PreventionFormula::Fixed(u32::MAX) => Some(damage_amount),
+        PreventionFormula::Fixed(value) => Some(u64::from(*value).min(damage_amount)),
         PreventionFormula::Quantity { quantity } => {
             let controller = if rid.source == ObjectId(0) {
                 rid.index_as_usize()
@@ -3219,8 +3220,10 @@ fn resolve_prevention_formula(
                     .map(replacement_source_player)
             }?;
             Some(
-                crate::game::quantity::resolve_quantity(state, quantity, controller, rid.source)
-                    .max(0) as u32,
+                damage_amount.min(
+                    crate::game::quantity::resolve_quantity(state, quantity, controller, rid.source)
+                        .max(0) as u64,
+                ),
             )
         }
         PreventionFormula::Fraction {
@@ -3228,13 +3231,13 @@ fn resolve_prevention_formula(
             denominator,
             rounding,
         } => {
-            let product = u64::from(damage_amount).saturating_mul(u64::from(*numerator));
-            let denominator = u64::from(denominator.get());
+            let product = u128::from(damage_amount) * u128::from(*numerator);
+            let denominator = u128::from(denominator.get());
             let quotient = match rounding {
                 RoundingMode::Down => product / denominator,
-                RoundingMode::Up => product.saturating_add(denominator - 1) / denominator,
+                RoundingMode::Up => product.div_ceil(denominator),
             };
-            Some(quotient.min(u64::from(u32::MAX)) as u32)
+            Some(quotient.min(u128::from(damage_amount)) as u64)
         }
     }
 }
@@ -3403,7 +3406,16 @@ pub(crate) fn accumulate_batch_prevention(
     };
     tally
         .entry((applied_key, recipient.clone()))
-        .and_modify(|previous| previous.merge(prevented))
+        .and_modify(|previous| {
+            // CR 615.13: multiple positive shares can fill the reporting
+            // slot. Preserve source and rider merging even at saturation.
+            previous.merge(PreventedDamage {
+                amount: prevented
+                    .amount
+                    .min(i32::MAX.saturating_sub(previous.amount)),
+                ..prevented
+            });
+        })
         .or_insert(prevented);
     true
 }
@@ -3942,22 +3954,23 @@ fn damage_done_applier(
                 // provenance does the `DamagePrevented` bookkeeping below.
                 DamageModification::Minus { value } => amount.saturating_sub(value),
                 DamageModification::PreventionMinus { value } => {
-                    let prevented = match resolve_prevention_formula(state, rid, &value, amount) {
-                        Some(prevented) => prevented,
-                        // A formula that needs an unavailable replacement authority
-                        // must not turn into an arbitrary default amount.
-                        None => {
-                            return ApplyResult::Modified(ProposedEvent::Damage {
-                                source_id,
-                                target,
-                                amount,
-                                is_combat,
-                                source_name,
-                                source_incarnation,
-                                applied,
-                            })
-                        }
-                    };
+                    let prevented =
+                        match resolve_prevention_formula(state, rid, &value, u64::from(amount)) {
+                            Some(prevented) => prevented as u32,
+                            // A formula that needs an unavailable replacement authority
+                            // must not turn into an arbitrary default amount.
+                            None => {
+                                return ApplyResult::Modified(ProposedEvent::Damage {
+                                    source_id,
+                                    target,
+                                    amount,
+                                    is_combat,
+                                    source_name,
+                                    source_incarnation,
+                                    applied,
+                                })
+                            }
+                        };
                     amount.saturating_sub(prevented)
                 }
                 // CR 614.1a: Conditional — if amount < source's power, set to power.
@@ -4221,7 +4234,7 @@ fn damage_done_applier(
                 PreventionShieldRoute::Prevent => {}
             }
 
-            let prevented_amount = shield_prevention_amount(amount, dmg);
+            let prevented_amount = shield_prevention_amount(amount, u64::from(dmg)) as u32;
             let result;
             // CR 510.2 + CR 615.7: A `Prevention::All` shield encountered during a
             // simultaneous combat-damage batch defers its prevented-amount
@@ -7336,12 +7349,42 @@ fn finite_next(amount: PreventionAmount) -> Option<u32> {
 
 /// CR 615.6 + CR 615.7 + CR 615.10: both the prompt and application
 /// measure prevention against the current damage to this recipient.
-fn shield_prevention_amount(amount: PreventionAmount, incoming: u32) -> u32 {
-    if let PreventionAmount::AllBut(keep) = amount {
-        incoming.saturating_sub(keep)
-    } else {
-        finite_next(amount).map_or(incoming, |n| incoming.min(n))
+fn shield_prevention_amount(amount: PreventionAmount, incoming: u64) -> u64 {
+    match amount {
+        PreventionAmount::AllBut(keep) => incoming.saturating_sub(u64::from(keep)),
+        PreventionAmount::Next(n) => incoming.min(u64::from(n)),
+        PreventionAmount::All => incoming,
     }
+}
+
+/// CR 615.10 + CR 615.12: only continuing, compulsory prevention measured
+/// against this event needs a joint calculation. Keep ordinary All shields,
+/// unpreventable riders and consumable effects on their own paths.
+fn static_damage_prevention(state: &GameState, event: &ProposedEvent, rid: ReplacementId) -> bool {
+    if !matches!(event, ProposedEvent::Damage { amount: 1.., .. }) {
+        return false;
+    }
+    let Some(def) = stored_replacement_definition(state, rid) else {
+        return false;
+    };
+    def.event == ReplacementEvent::DamageDone
+        && !def.is_consumed
+        && matches!(def.mode, ReplacementMode::Mandatory)
+        && !replacement_definition_spends_shared_capacity(def)
+        && match (&def.damage_modification, def.shield_kind) {
+            (Some(DamageModification::PreventionMinus { .. }), _) => true,
+            (
+                None,
+                ShieldKind::Prevention {
+                    amount: amount @ PreventionAmount::AllBut(_),
+                },
+            ) => matches!(
+                prevention_shield_route_for_def(def, amount),
+                PreventionShieldRoute::Prevent
+            ),
+            _ => false,
+        }
+        && !is_prevention_disabled(state, event)
 }
 
 /// CR 510.2 + CR 615.7 + CR 615.12: only positive, preventable combat
@@ -7556,8 +7599,8 @@ struct DamageMember<'a> {
     occurrence: &'a DamageOccurrence,
 }
 
-/// CR 616.1e: a local application has one member. A finite redirect is one
-/// operation across all eligible members of the same source's event.
+/// CR 616.1 + CR 615.10: a finite redirect can span recipients. Static
+/// prevention groups only eligible hits to the same recipient.
 struct DamageOffer<'a> {
     player: PlayerId,
     operation: DamageOperation,
@@ -7719,6 +7762,7 @@ fn damage_offers<'a>(
 
     let mut offers: Vec<DamageOffer<'a>> = Vec::new();
     let mut caps = HashMap::new();
+    let mut prevention = HashMap::new();
     for member in members {
         let leg = member.leg;
         let event = damage_proposal(leg);
@@ -7747,6 +7791,46 @@ fn damage_offers<'a>(
                     continue;
                 }
                 finite_redirect(state, &event, id, rid).ok_or_else(invalid_damage_operation)?
+            } else if static_damage_prevention(state, &event, rid) {
+                // CR 400.7 + CR 700.1 + CR 615.10: one live rid fixes the
+                // definition and host throughout this read. A missing dealer
+                // incarnation or object pin cannot prove a common event.
+                use crate::types::identifiers::LEGACY_INCARNATION;
+                let operation = damage_operation(state, id, rid, None);
+                if let Some(dealer) = leg
+                    .context
+                    .as_ref()
+                    .and_then(|ctx| ctx.snapshot.source_incarnation)
+                    .filter(|&incarnation| {
+                        incarnation != LEGACY_INCARNATION && leg.source != ObjectId(0)
+                    })
+                    .filter(|_| {
+                        deal_damage::live_damage_leg(state, leg)
+                            && member
+                                .occurrence
+                                .recipient
+                                .is_none_or(|pin| pin.incarnation != LEGACY_INCARNATION)
+                            && operation
+                                .host
+                                .is_none_or(|pin| pin.incarnation != LEGACY_INCARNATION)
+                    })
+                {
+                    let group = (
+                        rid,
+                        operation.host,
+                        player,
+                        leg.source,
+                        dealer,
+                        leg.is_combat,
+                        &leg.target,
+                    );
+                    let position = *prevention.entry(group).or_insert(offers.len());
+                    if let Some(offer) = offers.get_mut(position) {
+                        offer.members.push(member);
+                        continue;
+                    }
+                }
+                operation
             } else if material
                 || replacement_is_optional(state, rid)
                 || replacement_spends_shared_capacity(state, rid)
@@ -7794,9 +7878,32 @@ pub(crate) fn damage_decision(
             .map(|offer| offer.decision(state))
             .transpose();
     }
-    if !offers
-        .iter()
-        .any(|offer| offer.operation.destination.is_some() || offer.prevention_capacity.is_some())
+    // CR 616.1f: a forced static application was parked only to discover
+    // peers. Release it (including a singleton) before offering unrelated
+    // orders. An overlapping choice may change its inputs and must compete.
+    let mut has_static_prevention = false;
+    for offer in &offers {
+        if !static_damage_prevention(
+            state,
+            &damage_proposal(offer.members[0].leg),
+            offer.operation.rid,
+        ) {
+            continue;
+        }
+        has_static_prevention = true;
+        if offer.members.iter().all(|member| {
+            let event = damage_proposal(member.leg);
+            let tier = damage_tier(state, &event);
+            (offer.members.len() > 1 || member.leg.auto_choice_tail.is_none())
+                && (tier.len() == 1 || !replacement_ordering_is_material(state, &tier, &event))
+        }) {
+            return Ok(Some(DamageDecision::Selected(offer.operation.clone())));
+        }
+    }
+    if !has_static_prevention
+        && !offers.iter().any(|offer| {
+            offer.operation.destination.is_some() || offer.prevention_capacity.is_some()
+        })
     {
         return Ok(None);
     }
@@ -7934,36 +8041,50 @@ pub(crate) fn choose_damage_operation(
 }
 
 impl DamageOffer<'_> {
+    /// CR 615.10 + CR 107.1a: round once over the currently eligible
+    /// damage. Occurrence ids are unique u32s, each carrying at most u32::MAX.
+    fn prevention_shares(&self, state: &GameState) -> Option<Vec<u32>> {
+        let def = self.operation.definition.as_deref()?;
+        let incoming = self
+            .members
+            .iter()
+            .try_fold(0u64, |sum, member| {
+                sum.checked_add(u64::from(member.leg.amount))
+            })
+            .expect("distinct u32 occurrence ids bound the sum");
+        let mut remaining = match &def.damage_modification {
+            Some(DamageModification::PreventionMinus { value }) => {
+                resolve_prevention_formula(state, self.operation.rid, value, incoming).unwrap_or(0)
+            }
+            Some(_) => return None,
+            None => match def.shield_kind {
+                ShieldKind::Prevention { amount } => shield_prevention_amount(amount, incoming),
+                _ => return None,
+            },
+        };
+        Some(
+            self.members
+                .iter()
+                .map(|member| {
+                    let share = remaining.min(u64::from(member.leg.amount));
+                    remaining -= share;
+                    share as u32
+                })
+                .collect(),
+        )
+    }
+
     fn rows(&self, state: &GameState, offers: &[Self]) -> Vec<DamageRow> {
         // CR 615.7: contested prevention spends just one point per choice.
         let capacity = self
             .contested_prevention(offers)
             .map(|_| 1)
             .or_else(|| self.capacity());
-        let maximum = |incoming: u32| {
-            if let Some(n) = capacity {
-                return incoming.min(n);
-            }
-            let Some(def) = self.operation.definition.as_deref() else {
-                return incoming;
-            };
-            // CR 615.1a + CR 615.10: follow damage_done_applier's precedence.
-            match &def.damage_modification {
-                Some(DamageModification::PreventionMinus { value }) => {
-                    resolve_prevention_formula(state, self.operation.rid, value, incoming)
-                        .unwrap_or(0)
-                        .min(incoming)
-                }
-                Some(_) => incoming,
-                None => match def.shield_kind {
-                    ShieldKind::Prevention { amount } => shield_prevention_amount(amount, incoming),
-                    _ => incoming,
-                },
-            }
-        };
+        let prevention = self.prevention_shares(state);
         self.members
             .iter()
-            .map(|member| {
+            .enumerate()
+            .map(|(index, member)| {
                 let leg = member.leg;
                 let hit = member.occurrence;
                 DamageRow {
@@ -7981,11 +8102,117 @@ impl DamageOffer<'_> {
                         })
                         .collect(),
                     incoming: leg.amount,
-                    max: maximum(leg.amount),
+                    max: capacity.map_or_else(
+                        || {
+                            prevention
+                                .as_ref()
+                                .map_or(leg.amount, |shares| shares[index])
+                        },
+                        |n| leg.amount.min(n),
+                    ),
                 }
             })
             .collect()
     }
+}
+
+/// CR 614.5 + CR 615.10 + CR 616.1f: apply a common prevention once,
+/// without merging the paths available to subsequent replacements. Stage
+/// every member before mutating the owner's legs, including zero shares.
+pub(crate) fn commit_group_prevention(
+    state: &mut GameState,
+    legs: &mut [DeferredDamageChoice],
+    chosen: &DamageOperation,
+    events: &mut Vec<GameEvent>,
+) -> Result<Vec<u32>, EffectError> {
+    let anchor = &legs[deal_damage::damage_leg_index(legs, chosen.occurrence)?];
+    let rid = chosen.rid;
+    let mut proposal = damage_proposal(anchor);
+    if !static_damage_prevention(state, &proposal, rid) {
+        return Ok(Vec::new());
+    }
+    let offer = damage_offers(state, legs)?
+        .into_iter()
+        .find(|offer| offer.operation == *chosen)
+        .ok_or_else(invalid_damage_operation)?;
+    if offer.members.len() == 1 {
+        return Ok(Vec::new());
+    }
+    let shares = offer
+        .prevention_shares(state)
+        .ok_or_else(invalid_damage_operation)?;
+    let mut staged = Vec::with_capacity(shares.len());
+    let mut ids = Vec::with_capacity(shares.len());
+    for (member, &share) in offer.members.iter().zip(&shares) {
+        let key = AppliedReplacementKey::for_event(&damage_proposal(member.leg), rid);
+        if member.leg.applied.contains(&key) {
+            return Err(invalid_damage_operation());
+        }
+        staged.push((
+            member.index,
+            key,
+            member
+                .leg
+                .amount
+                .checked_sub(share)
+                .ok_or_else(invalid_damage_operation)?,
+            member
+                .leg
+                .depth
+                .checked_add(1)
+                .ok_or_else(invalid_damage_operation)?,
+        ));
+        ids.push(member.occurrence.id);
+    }
+    // CR 615.5 + CR 615.13: the continuation sees the prevented delta.
+    // Only its scalar slot is bounded to u32. Feed all positive shares to
+    // the existing saturating batch tally without narrowing the total.
+    let prevented = shares.iter().copied().map(u64::from).sum::<u64>();
+    let prevented = u32::try_from(prevented).unwrap_or(u32::MAX);
+    proposal.mark_applied(rid);
+    let ProposedEvent::Damage { amount, .. } = &mut proposal else {
+        return Err(invalid_damage_operation());
+    };
+    *amount = offer.members.iter().fold(0u32, |total, member| {
+        total.saturating_add(member.leg.amount)
+    });
+    let key = AppliedReplacementKey::for_event(&proposal, rid);
+    apply_replacement_with(
+        state,
+        proposal,
+        rid,
+        ReplacementBranch::Execute,
+        replacement_registry(),
+        events,
+        |_, mut event, state, _| {
+            for &share in &shares {
+                accumulate_batch_prevention(state, key, anchor.source, &anchor.target, share);
+            }
+            if prevented > 0
+                && (shield_has_per_event_execute_followup(state, rid)
+                    || shield_rider_reflects_per_event(state, rid)
+                    || shield_has_inline_runtime_rider(state, rid, key, &anchor.target))
+            {
+                state.last_effect_count = Some(u32_to_i32_saturating(prevented));
+            }
+            if let ProposedEvent::Damage { amount, .. } = &mut event {
+                *amount -= prevented;
+            }
+            ApplyResult::Modified(event)
+        },
+    )
+    .map_err(|_| invalid_damage_operation())?;
+    for (index, key, amount, depth) in staged {
+        let leg = &mut legs[index];
+        leg.applied.push(key);
+        leg.applied.sort_unstable();
+        leg.amount = amount;
+        leg.depth = depth;
+        leg.candidates.clear();
+        leg.auto_choice_tail = None;
+    }
+    dirty_replacement_index(state);
+    Ok(ids)
 }
 
 /// CR 616.1 + CR 614.9: expose only display terms. The owning continuation
@@ -15458,12 +15685,46 @@ pub(crate) fn executable_candidate_positions(
 #[allow(clippy::result_large_err)]
 fn apply_single_replacement(
     state: &mut GameState,
-    mut proposed: ProposedEvent,
+    proposed: ProposedEvent,
     rid: ReplacementId,
     branch: ReplacementBranch,
     compound_adjustment: Option<CompoundTokenAdjustment>,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     events: &mut Vec<GameEvent>,
+) -> Result<ProposedEvent, ApplyResult> {
+    apply_replacement_with(
+        state,
+        proposed,
+        rid,
+        branch,
+        registry,
+        events,
+        |apply, event, state, events| {
+            if compound_adjustment.is_some() {
+                apply_create_token_replacement(event, rid, state, compound_adjustment)
+            } else {
+                apply(event, rid, state, events)
+            }
+        },
+    )
+}
+
+/// CR 615.5: a joint prevention has already calculated its shares. Run
+/// the ordinary continuation and event bookkeeping once for its result.
+#[allow(clippy::result_large_err)]
+fn apply_replacement_with(
+    state: &mut GameState,
+    mut proposed: ProposedEvent,
+    rid: ReplacementId,
+    branch: ReplacementBranch,
+    registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
+    events: &mut Vec<GameEvent>,
+    apply: impl FnOnce(
+        ReplacementApplier,
+        ProposedEvent,
+        &mut GameState,
+        &mut Vec<GameEvent>,
+    ) -> ApplyResult,
 ) -> Result<ProposedEvent, ApplyResult> {
     // CR 703.4q + CR 614.1a: Path A carve-out for step-end empty-mana events.
     // Step-end mana handlers carry no `ReplacementDefinition` (no execute /
@@ -16157,10 +16418,8 @@ fn apply_single_replacement(
             && !matches!(proposed, ProposedEvent::Discard { .. })
         {
             ApplyResult::Modified(proposed)
-        } else if compound_adjustment.is_some() {
-            apply_create_token_replacement(proposed, rid, state, compound_adjustment)
         } else {
-            (handler.applier)(proposed, rid, state, events)
+            apply(handler.applier, proposed, state, events)
         };
         match applier_result {
             ApplyResult::Modified(mut new_event) => {
@@ -20296,6 +20555,7 @@ fn pipeline_loop(
             && candidates.iter().any(|&rid| {
                 intercepts_redirect(state, &proposed, rid)
                     || combat_prevention_capacity(state, &proposed, rid).is_some()
+                    || static_damage_prevention(state, &proposed, rid)
             })
         {
             if replacement_order_choice_player(state, &proposed).is_none() {
@@ -20988,7 +21248,7 @@ fn run_combat_damage_pass(
             break CombatDamageReplacementOutcome::Complete;
         };
         if let Some(consult) = pass.redirect.as_mut().filter(|_| !optional) {
-            let orders = CombatOrders::project(&pass.entries, &pass.resolved)
+            let mut orders = CombatOrders::project(&pass.entries, &pass.resolved)
                 .expect("every collected combat order has its original source and occurrence");
             // CR 101.4c + CR 616.2: inspect both directions before even
             // a forced operation or replay can erase the dependency.
@@ -21019,6 +21279,52 @@ fn run_combat_damage_pass(
                     continue;
                 }
                 Some(DamageDecision::Selected(chosen)) => {
+                    let changed = commit_group_prevention(state, &mut orders.legs, &chosen, events)
+                        .expect("the combat decision was checked against these offers");
+                    if !changed.is_empty() {
+                        // CR 510.2 + CR 120.8: retain assignment credit in
+                        // place. Empty tiers are re-proposed at their new depth.
+                        for id in changed {
+                            let leg = orders.leg(id);
+                            let progress = &mut pass.resolved[orders.slots[&id]];
+                            if leg.amount == 0 {
+                                *progress = PendingCombatLegProgress::Settled(None);
+                            } else {
+                                let PendingCombatLegProgress::AwaitingChoice {
+                                    parked: Some(parked),
+                                    ..
+                                } = progress
+                                else {
+                                    unreachable!("projected combat order")
+                                };
+                                parked.pending.proposed = damage_proposal(leg);
+                                parked.pending.depth = leg.depth;
+                                parked.pending.candidates.clear();
+                                parked.auto_choice_tail.clone_from(&leg.auto_choice_tail);
+                            }
+                        }
+                        if state.has_post_replacement_drain() {
+                            let slot = orders.slots[&chosen.occurrence];
+                            let anchor = orders.leg(chosen.occurrence);
+                            let result = if anchor.amount == 0 {
+                                ReplacementResult::Prevented
+                            } else {
+                                previous = Some(damage_proposal(anchor));
+                                repropose_deferred_damage(
+                                    state,
+                                    damage_proposal(anchor),
+                                    anchor.depth,
+                                    anchor.auto_choice_tail.clone(),
+                                    events,
+                                )
+                            };
+                            step = Some((
+                                slot,
+                                settle_combat_damage_replacement(state, result, events),
+                            ));
+                        }
+                        continue;
+                    }
                     if orders
                         .commit_prevention_point(state, pass, &chosen)
                         .expect("the combat decision was checked against these offers")
@@ -33764,6 +34070,179 @@ mod tests {
         };
         assert_eq!(members, [0, 1]);
         (state, legs, consult, chosen)
+    }
+
+    fn static_prevention_legs(
+        definition: ReplacementDefinition,
+    ) -> (GameState, Vec<DeferredDamageChoice>) {
+        let (mut state, mut legs, _, _) = converging_redirect();
+        state.pending_damage_replacements[0] = definition;
+        state.combat_prevention_tally = Some(Default::default());
+        // The later occurrence has a distinct origin, depth and prior effect.
+        legs[0].target = TargetRef::Player(P1);
+        legs[0].occurrence.as_mut().unwrap().recipient = None;
+        legs[0].depth = 1;
+        legs[0]
+            .applied
+            .push(AppliedReplacementKey::object(ObjectId(21), 0));
+        for leg in &mut legs {
+            leg.amount = 1;
+        }
+        (state, legs)
+    }
+
+    /// CR 615.10 + CR 614.5: even a zero share uses this opportunity.
+    #[test]
+    fn grouped_static_prevention_preview_matches_commit_and_exhausts_the_tier() {
+        let half = |rounding| PreventionFormula::Fraction {
+            numerator: 1,
+            denominator: std::num::NonZeroU32::new(2).unwrap(),
+            rounding,
+        };
+        let quantity = PreventionFormula::Quantity {
+            quantity: QuantityExpr::Fixed { value: 1 },
+        };
+        for (value, controller, expected) in [
+            (half(RoundingMode::Down), Some(P1), 1),
+            (half(RoundingMode::Up), Some(P1), 1),
+            (PreventionFormula::Fixed(1), Some(P1), 1),
+            (quantity.clone(), Some(P1), 1),
+            (quantity, None, 0),
+        ] {
+            let mut def = damage_repl(DamageModification::PreventionMinus { value });
+            def.source_controller = controller;
+            let (mut state, mut legs) = static_prevention_legs(def);
+            let Some(DamageDecision::Selected(chosen)) =
+                damage_decision(&state, &legs, None).unwrap()
+            else {
+                panic!("one forced group")
+            };
+            assert_eq!(chosen.occurrence, 0);
+            for _ in 0..2 {
+                let offers = damage_offers(&state, &legs).unwrap();
+                assert_eq!(offers.len(), 1);
+                let rows = offers[0].rows(&state, &offers);
+                assert_eq!(
+                    rows.iter()
+                        .map(|row| (row.occurrence, row.max))
+                        .collect::<Vec<_>>(),
+                    [(0, expected), (1, 0)]
+                );
+                assert!(state.combat_prevention_tally.as_ref().unwrap().is_empty());
+            }
+            assert_eq!(
+                commit_group_prevention(&mut state, &mut legs, &chosen, &mut Vec::new()).unwrap(),
+                [0, 1]
+            );
+            assert_eq!((legs[0].amount, legs[1].amount), (1, 1 - expected));
+            assert_eq!((legs[0].depth, legs[1].depth), (2, 1));
+            assert_eq!((legs[0].applied.len(), legs[1].applied.len()), (2, 1));
+            assert!(legs
+                .iter()
+                .all(|leg| damage_proposal(leg).already_applied(&chosen.rid)));
+            assert!(damage_decision(&state, &legs, None).unwrap().is_none());
+            assert_eq!(
+                state
+                    .combat_prevention_tally
+                    .as_ref()
+                    .unwrap()
+                    .values()
+                    .map(|entry| entry.amount)
+                    .sum::<i32>(),
+                expected as i32
+            );
+        }
+    }
+
+    /// CR 400.7 + CR 615.12: never infer a missing incarnation from
+    /// the live source. Restrictions and the depth guard apply per leg.
+    #[test]
+    fn grouped_static_prevention_requires_known_matching_dealers_and_live_tiers() {
+        use crate::types::ability::{GameRestriction, RestrictionExpiry, RestrictionScope};
+        use crate::types::identifiers::LEGACY_INCARNATION;
+        let (mut state, legs) = static_prevention_legs(
+            make_repl(ReplacementEvent::DamageDone).prevention_shield(PreventionAmount::AllBut(1)),
+        );
+        let sizes = |state: &GameState, legs: &[DeferredDamageChoice]| {
+            damage_offers(state, legs)
+                .unwrap()
+                .iter()
+                .map(|offer| offer.members.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(&state, &legs), [2]);
+        for incarnation in [None, Some(LEGACY_INCARNATION)] {
+            let mut unknown = legs.clone();
+            for leg in &mut unknown {
+                leg.context.as_mut().unwrap().snapshot.source_incarnation = incarnation;
+            }
+            assert_eq!(sizes(&state, &unknown), [1, 1]);
+        }
+        let mut distinct = legs.clone();
+        distinct[0]
+            .context
+            .as_mut()
+            .unwrap()
+            .snapshot
+            .source_incarnation = Some(9876);
+        assert_eq!(sizes(&state, &distinct), [1, 1]);
+        let mut guarded = legs.clone();
+        guarded[0].depth = MAX_REPLACEMENT_DEPTH;
+        assert_eq!(sizes(&state, &guarded), [1]);
+        let mut dealers = legs;
+        dealers[0].source = ObjectId(10);
+        dealers[0].context.as_mut().unwrap().snapshot.source_id = ObjectId(10);
+        assert_eq!(sizes(&state, &dealers), [1, 1]);
+        state
+            .restrictions
+            .push(GameRestriction::DamagePreventionDisabled {
+                source: ObjectId(99),
+                expiry: RestrictionExpiry::EndOfTurn,
+                scope: Some(RestrictionScope::SpecificSource(ObjectId(10))),
+            });
+        assert_eq!(sizes(&state, &dealers), [1]);
+    }
+
+    #[test]
+    fn grouped_static_prevention_uses_wide_inputs_and_keeps_all_shields_local() {
+        let (mut state, mut legs) = static_prevention_legs(
+            make_repl(ReplacementEvent::DamageDone).prevention_shield(PreventionAmount::All),
+        );
+        assert!(damage_offers(&state, &legs).unwrap().is_empty());
+        for leg in &mut legs {
+            leg.amount = u32::MAX;
+        }
+        for (value, tail) in [
+            (PreventionFormula::Fixed(u32::MAX), u32::MAX),
+            (
+                PreventionFormula::Fraction {
+                    numerator: u32::MAX - 1,
+                    denominator: std::num::NonZeroU32::new(u32::MAX).unwrap(),
+                    rounding: RoundingMode::Down,
+                },
+                u32::MAX - 2,
+            ),
+        ] {
+            state.pending_damage_replacements[0] =
+                damage_repl(DamageModification::PreventionMinus { value });
+            let offers = damage_offers(&state, &legs).unwrap();
+            assert_eq!(
+                offers[0].prevention_shares(&state),
+                Some(vec![u32::MAX, tail])
+            );
+            let mut input = legs.clone();
+            commit_group_prevention(
+                &mut state,
+                &mut input,
+                &offers[0].operation,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!((input[0].amount, input[1].amount), (u32::MAX - tail, 0));
+            let tally = state.combat_prevention_tally.as_ref().unwrap();
+            assert_eq!(tally.len(), 1);
+            assert_eq!(tally.values().next().unwrap().amount, i32::MAX);
+        }
     }
 
     /// CR 614.9 + CR 616.2: a later choice sees one hit and every contributor,
