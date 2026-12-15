@@ -313,7 +313,7 @@ function ActiveDraftCard({ meta }: { meta: ActiveQuickDraftMeta }) {
     if (!meta.currentGameId) return;
     loadGame(meta.currentGameId).then((saved) => {
       if (saved) setMidMatchGameId(meta.currentGameId!);
-    });
+    }).catch(() => { /* The optional mid-match label can wait for a readable save. */ });
   }, [meta.currentGameId]);
 
   function getPhaseLabel(): string {

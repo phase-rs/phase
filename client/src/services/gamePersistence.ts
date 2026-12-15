@@ -528,11 +528,8 @@ async function authoritativePersistenceState(
 }
 
 export async function loadGame(gameId: string): Promise<PersistedGameState | null> {
-  try {
-    return await loadGameStrict(gameId);
-  } catch {
-    return null;
-  }
+  // A refused lock must stop resume, not send it down the fresh-game path.
+  return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId).catch(() => null));
 }
 
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
