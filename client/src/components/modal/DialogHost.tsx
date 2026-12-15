@@ -212,12 +212,12 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // and its ± steppers (AmountInput), which ChooseXValueUI's mount-integration
   // test drives for exactly this reason. The guard is NOT obsolete just because
   // the control it was written for is gone.
+  // The usual preview strip would cover the log's events on a phone or
+  // the right edge of Close on a wider screen. Restore remains separate.
   const slideTransform = peeked
     ? isNarrow
-      // Restore is on the log's view row. The usual 64px preview would
-      // obscure the filtered events below it, especially in landscape.
       ? { x: 0, y: logOpen ? "100vh" : "calc(100vh - 64px)" }
-      : { x: "calc(100vw - 32px)", y: 0 }
+      : { x: logOpen ? "100vw" : "calc(100vw - 32px)", y: 0 }
     : undefined;
 
   return (
