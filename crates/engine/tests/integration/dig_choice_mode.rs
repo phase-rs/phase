@@ -197,3 +197,60 @@ fn strategic_planning_prompts_for_one_card_to_keep() {
     assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
+
+#[test]
+fn thassas_oracle_one_card_look_still_selects() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // One blue pip makes X=1 while the library holds two cards, so the look
+    // is a whole pile of one that the "up to" keep may still decline.
+    scenario
+        .add_creature(P0, "Blue Devotion", 1, 1)
+        .with_mana_cost(blue_cost(0));
+    let below = scenario.add_card_to_library_top(P0, "Below Look Window");
+    let looked = scenario.add_card_to_library_top(P0, "Looked At");
+    let oracle = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Thassa's Oracle",
+            1,
+            3,
+            "When this creature enters, look at the top X cards of your library, where X is your devotion to blue. Put up to one of them on top of your library and the rest on the bottom of your library in a random order. If X is greater than or equal to the number of cards in your library, you win the game.",
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(oracle).resolve();
+    let WaitingFor::DigChoice {
+        cards,
+        mode,
+        keep_count,
+        up_to,
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!("expected Thassa's Oracle to offer its up-to-one choice");
+    };
+    // CR 608.2c: "up to one" leaves keeping nothing open, so a one-card look
+    // is still a selection, not a whole-pile reorder.
+    assert_eq!(*mode, DigChoiceMode::Select);
+    assert_eq!(*keep_count, 1);
+    assert!(*up_to);
+    assert_eq!(cards, &vec![looked]);
+
+    // Keeping nothing sends the looked-at card under the other one, which a
+    // whole-pile reorder could not express.
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("declining the optional top card resolves");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().players[0]
+            .library
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![below, looked]
+    );
+}
