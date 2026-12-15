@@ -18499,6 +18499,7 @@ mod tests {
                     occurrence,
                     source: Some(source),
                     origin: recipient.clone(),
+                    additional_origins: vec![],
                     recipient,
                     via: vec![],
                     incoming: 1,

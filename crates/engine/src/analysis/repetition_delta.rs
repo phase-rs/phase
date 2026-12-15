@@ -5894,6 +5894,7 @@ impl AdvanceOperands for DamageRow {
             occurrence: _, // Local to the batch, independent of object allocation.
             source,
             origin,
+            additional_origins,
             recipient,
             via,
             incoming: _,
@@ -5901,6 +5902,7 @@ impl AdvanceOperands for DamageRow {
         } = self;
         source.operands(f);
         origin.operands(f);
+        additional_origins.operands(f);
         recipient.operands(f);
         via.operands(f);
     }
@@ -15774,7 +15776,7 @@ mod tests {
     fn damage_replacement_operands_advance_without_renumbering_hits() {
         use crate::types::game_state_kinds::DistributionUnit;
 
-        let records = |[source, origin, recipient, via, destination]: [ObjectId; 5]| {
+        let records = |[source, origin, other, recipient, via, destination]: [ObjectId; 6]| {
             let mut shield = ReplacementDefinition::new(ReplacementEvent::DamageDone);
             shield.chosen_damage_source = Some(ObjectIncarnationRef::of(source, 3));
             shield.redirect_destination = Some(ObjectIncarnationRef::of(destination, 4));
@@ -15783,6 +15785,7 @@ mod tests {
                     occurrence: 7,
                     source: Some(source),
                     origin: TargetRef::Object(recipient),
+                    additional_origins: vec![],
                     recipient: TargetRef::Object(recipient),
                     via: vec![],
                     incoming: 4,
@@ -15792,6 +15795,7 @@ mod tests {
                     occurrence: 8,
                     source: Some(source),
                     origin: TargetRef::Object(origin),
+                    additional_origins: vec![TargetRef::Object(other)],
                     recipient: TargetRef::Object(recipient),
                     via: vec![via],
                     incoming: 2,
@@ -15819,8 +15823,8 @@ mod tests {
             };
             (shield, candidate, prompt)
         };
-        let original = [7, 8, 9, 10, 11].map(ObjectId);
-        let advanced = [17, 18, 19, 20, 21].map(ObjectId);
+        let original = [7, 8, 9, 10, 11, 12].map(ObjectId);
+        let advanced = [17, 18, 19, 20, 21, 22].map(ObjectId);
         let (mut shield, mut candidate, mut prompt) = records(original);
         for (from, to) in original.into_iter().zip(advanced) {
             advance_object(&mut shield, from, to);

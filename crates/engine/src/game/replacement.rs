@@ -7970,6 +7970,7 @@ impl DamageOffer<'_> {
                     occurrence: hit.id,
                     source: (leg.source != ObjectId(0)).then_some(leg.source),
                     origin: hit.origin.clone(),
+                    additional_origins: hit.additional_origins.clone(),
                     recipient: leg.target.clone(),
                     via: hit
                         .via
@@ -8068,9 +8069,8 @@ pub(crate) fn damage_decision_prompt(
     }
 }
 
-/// CR 614.9 + CR 616.2: an allocated child is a new occurrence of the
-/// same damage, gated once. Its history is independent of other damage to
-/// this recipient, even if both shares later merge for delivery.
+/// CR 614.9 + CR 616.2: gate each redirected share with its own history.
+/// The id is tentative until the owner groups compatible shares.
 fn redirect_child(
     state: &GameState,
     member: DamageMember<'_>,
@@ -8105,13 +8105,7 @@ fn redirect_child(
     let mut occurrence = member.occurrence.clone();
     occurrence.id = id;
     occurrence.via.push(chosen.rid);
-    occurrence.recipient = match &child.target {
-        TargetRef::Object(target) => state
-            .objects
-            .get(target)
-            .map(ObjectIncarnationRef::from_object),
-        TargetRef::Player(_) => None,
-    };
+    occurrence.recipient = deal_damage::damage_recipient_pin(state, &child.target);
     Ok(DeferredDamageChoice {
         occurrence: Some(occurrence),
         chooser: proposed.affected_player(state),
@@ -8133,15 +8127,58 @@ fn redirect_child(
     })
 }
 
-/// CR 614.5 + CR 614.9: validate all terms and stage all children before
-/// mutating any proposal or the shield. Only positive shares spend capacity.
-/// No child bypasses the owner's next replacement pass.
+/// CR 700.1 + CR 615.10: prevention sees the same source's simultaneous
+/// damage to one recipient. CR 614.5: preserve distinct opportunities even
+/// there. split_redirect has already canonicalized each applied set.
+fn compatible_redirect_shares(
+    state: &GameState,
+    first: &DeferredDamageChoice,
+    next: &DeferredDamageChoice,
+) -> bool {
+    let (Some(a), Some(b), Some(source)) = (&first.occurrence, &next.occurrence, &first.context)
+    else {
+        return false;
+    };
+    first.source == next.source
+        && first.context == next.context
+        && first.target == next.target
+        && a.recipient == b.recipient
+        && a.via == b.via
+        && first.is_combat == next.is_combat
+        && first.chooser == next.chooser
+        && first.depth == next.depth
+        && first.applied == next.applied
+        && first.candidates.is_empty()
+        && next.candidates.is_empty()
+        && first.auto_choice_tail.is_none()
+        && next.auto_choice_tail.is_none()
+        // CR 400.7: equal missing or legacy identities are insufficient.
+        && deal_damage::split_damage_recipient(state, &first.target)
+            .and_then(|recipient| deal_damage::delivery_group(&source.snapshot, &first.target, recipient))
+            .is_some()
+}
+
+/// CR 614.9: noncombat damage carries all credit in its named source.
 pub(crate) fn commit_redirect(
     state: &mut GameState,
     legs: &mut Vec<DeferredDamageChoice>,
     consult: &mut DamageConsult,
     chosen: &DamageOperation,
     shares: &[(u32, u32)],
+) -> Result<Vec<(u32, u32)>, EffectError> {
+    commit_redirect_with_credit(state, legs, consult, chosen, shares, |_, _| true)
+}
+
+/// CR 614.5 + CR 614.9: validate all terms and stage all children before
+/// mutating any proposal or the shield. Only positive shares spend capacity.
+/// No child bypasses the owner's next replacement pass.
+fn commit_redirect_with_credit(
+    state: &mut GameState,
+    legs: &mut Vec<DeferredDamageChoice>,
+    consult: &mut DamageConsult,
+    chosen: &DamageOperation,
+    shares: &[(u32, u32)],
+    same_credit: impl Fn(u32, u32) -> bool,
 ) -> Result<Vec<(u32, u32)>, EffectError> {
     let offer = damage_offers(state, legs)?
         .into_iter()
@@ -8183,34 +8220,53 @@ pub(crate) fn commit_redirect(
     }
 
     let mut next_id = consult.next_id;
-    let mut children = Vec::new();
-    for (member, &(_, share)) in offer.members.into_iter().zip(shares) {
-        if share != 0 {
-            let child = redirect_child(state, member, chosen, share, next_id)?;
-            children.push((member.index, child));
+    let mut children: Vec<(u32, DeferredDamageChoice)> = Vec::new();
+    let mut lineage = Vec::new();
+    let mut residuals = Vec::new();
+    // CR 120.4b + CR 616.1f: combine only this operation's gated shares,
+    // before either owner rediscovers replacements. The offer is in id order.
+    for (member, &(parent, share)) in offer.members.into_iter().zip(shares) {
+        if share == 0 {
+            continue;
+        }
+        let child = redirect_child(state, member, chosen, share, next_id)?;
+        residuals.push((member.index, share, child.applied.clone(), child.depth));
+        let id = if let Some((_, first)) = children.iter_mut().find(|(donor, first)| {
+            same_credit(*donor, parent) && compatible_redirect_shares(state, first, &child)
+        }) {
+            first.amount = first
+                .amount
+                .checked_add(share)
+                .ok_or_else(invalid_damage_operation)?;
+            let hit = first
+                .occurrence
+                .as_mut()
+                .ok_or_else(invalid_damage_operation)?;
+            let incoming = child.occurrence.ok_or_else(invalid_damage_operation)?;
+            hit.additional_origins.push(incoming.origin);
+            hit.additional_origins.extend(incoming.additional_origins);
+            hit.id
+        } else {
+            let id = next_id;
             next_id = next_id
                 .checked_add(1)
                 .ok_or_else(invalid_damage_operation)?;
-        }
+            children.push((parent, child));
+            id
+        };
+        lineage.push((parent, id));
     }
     debit_redirect(state, chosen.rid, recipient, lifetime, capacity, spent);
     consult.next_id = next_id;
-    // CR 614.5: combat keeps its original slots, even for a fully
-    // redirected parent. Record the lineage before compacting the proposals.
-    let mut lineage = Vec::with_capacity(children.len());
-    for (index, child) in children {
+    for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
-        lineage.push((
-            residual.occurrence.as_ref().expect("validated member").id,
-            child.occurrence.as_ref().expect("allocated child").id,
-        ));
-        residual.amount -= child.amount;
-        residual.applied.clone_from(&child.applied);
-        residual.depth = child.depth;
+        residual.amount -= share;
+        residual.applied = applied;
+        residual.depth = depth;
         residual.candidates.clear();
-        legs.push(child);
     }
     legs.retain(|leg| leg.amount > 0);
+    legs.extend(children.into_iter().map(|(_, child)| child));
     Ok(lineage)
 }
 
@@ -21913,14 +21969,21 @@ impl CombatOrders {
         shares: &[(u32, u32)],
     ) {
         let consult = pass.redirect.as_mut().expect("collected combat damage");
-        let lineage = commit_redirect(state, &mut self.legs, consult, chosen, shares)
+        // CR 702.15b + CR 704.6c: combat also books credit from the original
+        // assignment. Only interchangeable donors can share a child slot.
+        let lineage =
+            commit_redirect_with_credit(state, &mut self.legs, consult, chosen, shares, |a, b| {
+                let first = &pass.entries[self.slots[&a]];
+                let next = &pass.entries[self.slots[&b]];
+                first.source_is_commander == next.source_is_commander
+                    && first.lifelink_controller == next.lifelink_controller
+            })
             .expect("the combat decision was checked against these offers");
-        let children: HashMap<_, _> = lineage
-            .iter()
-            .map(|&(parent, child)| (child, self.slots[&parent]))
-            .collect();
-        for (parent, _) in lineage {
-            pass.resolved[self.slots[&parent]] = PendingCombatLegProgress::Settled(None);
+        let mut children = HashMap::new();
+        for (parent, child) in lineage {
+            let slot = self.slots[&parent];
+            children.entry(child).or_insert(slot);
+            pass.resolved[slot] = PendingCombatLegProgress::Settled(None);
         }
         for leg in self.legs {
             let id = leg.occurrence.as_ref().expect("collected occurrence").id;
@@ -33558,6 +33621,7 @@ mod tests {
             occurrence: Some(DamageOccurrence {
                 id: 0,
                 origin: TargetRef::Player(P1),
+                additional_origins: Vec::new(),
                 via: Vec::new(),
                 recipient: None,
             }),
@@ -33578,6 +33642,7 @@ mod tests {
             occurrence: Some(DamageOccurrence {
                 id: 1,
                 origin: TargetRef::Object(ObjectId(10)),
+                additional_origins: Vec::new(),
                 via: vec![prior],
                 recipient: None,
             }),
@@ -33645,6 +33710,239 @@ mod tests {
                 redirected.via.split_last(),
                 Some((&rid, parent.via.as_slice()))
             );
+        }
+    }
+
+    fn converging_redirect() -> (
+        GameState,
+        Vec<DeferredDamageChoice>,
+        DamageConsult,
+        DamageOperation,
+    ) {
+        let source = ObjectId(50);
+        let creature = ObjectId(10);
+        let mut state = test_state_with_damage_repl(source, P0, Vec::new());
+        state
+            .objects
+            .insert(creature, make_creature(creature, P1, Zone::Battlefield));
+        state.battlefield.push_back(creature);
+        let mut shield = shared_redirect_shield(source);
+        shield.source_controller = Some(P1);
+        state.pending_damage_replacements.push(shield);
+        let mut consult = DamageConsult::default();
+        let context = DamageContext::from_source(&state, source)
+            .unwrap()
+            .capped_child_source();
+        let mut leg = |target, amount| DeferredDamageChoice {
+            occurrence: Some(deal_damage::admit_damage(&state, &mut consult, &target).unwrap()),
+            chooser: P1,
+            source,
+            target,
+            amount,
+            is_combat: false,
+            applied: Vec::new(),
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            candidates: vec![ReplacementId {
+                source: ObjectId(0),
+                index: 0,
+            }],
+            context: Some(context.clone()),
+            depth: 0,
+            auto_choice_tail: None,
+        };
+        let mut legs = vec![
+            leg(TargetRef::Player(P1), 4),
+            leg(TargetRef::Object(creature), 2),
+        ];
+        legs.reverse();
+        let Some(DamageDecision::Allocate {
+            chosen, members, ..
+        }) = damage_decision(&state, &legs, None).unwrap()
+        else {
+            panic!("expected shared allocation");
+        };
+        assert_eq!(members, [0, 1]);
+        (state, legs, consult, chosen)
+    }
+
+    /// CR 614.9 + CR 616.2: a later choice sees one hit and every contributor,
+    /// including an origin inherited from an earlier split.
+    #[test]
+    fn finite_redirect_converges_before_rediscovery_and_preserves_origins() {
+        let (mut state, mut legs, mut consult, chosen) = converging_redirect();
+        let creature = legs[0].target.clone();
+        let inherited = TargetRef::Object(ObjectId(99));
+        legs[0]
+            .occurrence
+            .as_mut()
+            .unwrap()
+            .additional_origins
+            .push(inherited.clone());
+        let shares = [(0, 1), (1, 1)];
+        let before = legs.clone();
+        for invalid in [[(0, 1), (0, 1)], [(0, 1), (2, 1)]] {
+            assert!(
+                commit_redirect(&mut state, &mut legs, &mut consult, &chosen, &invalid).is_err()
+            );
+            assert_eq!(legs, before);
+            assert_eq!(consult.next_id, 2);
+            assert!(!state.pending_damage_replacements[0].is_consumed);
+        }
+        let lineage =
+            commit_redirect(&mut state, &mut legs, &mut consult, &chosen, &shares).unwrap();
+        assert_eq!(lineage, [(0, 2), (1, 2)]);
+        assert_eq!(consult.next_id, 3);
+        assert!(state.pending_damage_replacements[0].is_consumed);
+        assert_eq!(
+            legs.iter().map(|leg| leg.amount).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+        let child = &legs[2];
+        let hit = child.occurrence.as_ref().unwrap();
+        assert_eq!(hit.id, 2);
+        assert_eq!(hit.origin, TargetRef::Player(P1));
+        assert_eq!(
+            hit.additional_origins,
+            [creature.clone(), inherited.clone()]
+        );
+        assert_eq!(hit.via, [chosen.rid]);
+        for leg in &legs {
+            assert_eq!(leg.depth, 1);
+            assert!(damage_proposal(leg).already_applied(&chosen.rid));
+        }
+        for target in [
+            TargetFilter::SpecificPlayer { id: P1 },
+            TargetFilter::SpecificObject { id: ObjectId(10) },
+        ] {
+            let mut shield = shared_redirect_shield(child.source).redirect_target(target);
+            shield.source_controller = Some(P0);
+            state.pending_damage_replacements.push(shield);
+        }
+        let restored: Vec<DeferredDamageChoice> =
+            serde_json::from_slice(&serde_json::to_vec(&legs).unwrap()).unwrap();
+        assert_eq!(restored, legs);
+        let decision = damage_decision(&state, &restored, None).unwrap().unwrap();
+        state.waiting_for = damage_decision_prompt(&state, &restored, &decision).unwrap();
+        let check = |prompt: &WaitingFor, last: TargetRef| {
+            let WaitingFor::ReplacementChoice {
+                player: P0,
+                candidates,
+                ..
+            } = prompt
+            else {
+                panic!("expected competing redirects");
+            };
+            assert_eq!(candidates.len(), 2);
+            for candidate in candidates {
+                let rows = &candidate.damage.as_ref().unwrap().rows;
+                assert_eq!(rows.len(), 1);
+                let row = &rows[0];
+                assert_eq!((row.occurrence, row.incoming, row.max), (2, 2, 2));
+                assert_eq!(row.origin, TargetRef::Player(P1));
+                assert_eq!(row.additional_origins, [creature.clone(), last.clone()]);
+            }
+        };
+        check(&state.waiting_for, inherited);
+        let view = crate::game::visibility::filter_state_for_viewer(&state, P0);
+        check(&view.waiting_for, TargetRef::Object(ObjectId(0)));
+    }
+
+    /// CR 400.7 + CR 614.5: hold route and depth constant while varying
+    /// one prior application, the dealer snapshot or the live victim pin.
+    #[test]
+    fn finite_redirect_keeps_incompatible_shares_independent() {
+        let (state, legs, consult, chosen) = converging_redirect();
+        let shares = [(0, 1), (1, 1)];
+        let separate = |mut input: Vec<DeferredDamageChoice>| {
+            let mut state = state.clone();
+            let mut consult = consult.clone();
+            let lineage =
+                commit_redirect(&mut state, &mut input, &mut consult, &chosen, &shares).unwrap();
+            assert_eq!(lineage, [(0, 2), (1, 3)]);
+            assert_eq!(consult.next_id, 4);
+            assert_eq!((input[2].amount, input[3].amount), (1, 1));
+        };
+        let mut prior = legs.clone();
+        prior[0]
+            .applied
+            .push(AppliedReplacementKey::object(ObjectId(21), 0));
+        separate(prior);
+        let mut snapshot = legs.clone();
+        snapshot[0]
+            .context
+            .as_mut()
+            .unwrap()
+            .snapshot
+            .has_deathtouch = true;
+        separate(snapshot);
+        let mut legacy = legs.clone();
+        for leg in &mut legacy {
+            leg.context.as_mut().unwrap().snapshot.source_incarnation = None;
+        }
+        separate(legacy);
+        let mut stale = legs;
+        stale[0]
+            .occurrence
+            .as_mut()
+            .unwrap()
+            .recipient
+            .as_mut()
+            .unwrap()
+            .incarnation += 1;
+        let before = stale.clone();
+        let mut state = state;
+        let mut consult = consult;
+        assert!(commit_redirect(&mut state, &mut stale, &mut consult, &chosen, &shares).is_err());
+        assert_eq!(stale, before);
+        assert_eq!(consult.next_id, 2);
+        assert!(!state.pending_damage_replacements[0].is_consumed);
+    }
+
+    /// CR 510.2 + CR 702.15b + CR 704.6c: a single child slot is valid
+    /// only when both assignments carry the same combat credit.
+    #[test]
+    fn finite_redirect_combat_slots_follow_compatible_credit() {
+        for (commander, lifelink, amounts) in [
+            (false, None, vec![1, 3, 2]),
+            (true, None, vec![1, 3, 1, 1]),
+            (false, Some(P0), vec![1, 3, 1, 1]),
+        ] {
+            let (mut state, mut legs, consult, chosen) = converging_redirect();
+            let mut pass = CombatDamageReplacementPass {
+                redirect: Some(Box::new(consult)),
+                ..Default::default()
+            };
+            let mut slots = HashMap::new();
+            for (slot, leg) in legs.iter_mut().enumerate() {
+                leg.is_combat = true;
+                slots.insert(leg.occurrence.as_ref().unwrap().id, slot);
+                pass.entries.push(PendingCombatDamageEntry {
+                    occurrence: leg.occurrence.clone(),
+                    context: leg.context.as_ref().unwrap().snapshot,
+                    target: match leg.target {
+                        TargetRef::Object(id) => crate::game::combat::DamageTarget::Object(id),
+                        TargetRef::Player(id) => crate::game::combat::DamageTarget::Player(id),
+                    },
+                    source_is_commander: slot == 0 && commander,
+                    lifelink_controller: if slot == 0 { lifelink } else { None },
+                });
+                pass.resolved
+                    .push(PendingCombatLegProgress::Unstarted(damage_proposal(leg)));
+            }
+            CombatOrders { legs, slots }.commit(&mut state, &mut pass, &chosen, &[(0, 1), (1, 1)]);
+            assert_eq!(pass.entries.len(), amounts.len());
+            assert_eq!(pass.resolved.len(), amounts.len());
+            assert_eq!(
+                pass.redirect.as_ref().unwrap().next_id as usize,
+                amounts.len()
+            );
+            let orders = CombatOrders::project(&pass.entries, &pass.resolved).unwrap();
+            assert_eq!(
+                orders.legs.iter().map(|leg| leg.amount).collect::<Vec<_>>(),
+                amounts
+            );
+            assert_eq!(orders.slots[&2], 2);
         }
     }
 

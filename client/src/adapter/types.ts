@@ -2985,6 +2985,7 @@ export interface DamageRow {
   occurrence: number;
   source?: ObjectId;
   origin: TargetRef;
+  additional_origins?: TargetRef[];
   recipient: TargetRef;
   via: ObjectId[];
   incoming: number;

@@ -157,6 +157,25 @@ describe("damage redirection", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  it("shows both original recipients of a merged hit with one redirect path and one stepper", async () => {
+    const rows: DamageRow[] = [
+      { ...hits[0], incoming: 3 },
+      { ...hits[1], incoming: 3 },
+      { ...hits[2], recipient: { Player: 0 }, additional_origins: [{ Object: 102 }] },
+    ];
+    seedAllocation(allocation("merged", rows), 0, rows);
+    render(<CardChoiceModal />);
+    await screen.findByText(/2 remaining/);
+    expect(screen.getAllByText(/^Original recipient/).map((label) => label.textContent)).toEqual([
+      "Original recipient · Serra Angel #101",
+      "Original recipient · Serra Angel #102",
+      "Original recipient · Serra Angel #101",
+      "Original recipient · Serra Angel #102",
+    ]);
+    expect(screen.getByText("Redirected by Harm's Way #9")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^\+ Hit #8 / })).toBeEnabled();
+  });
+
   it("uses row caps, decrement flags and the engine's exact gate even at zero remaining", async () => {
     const rows = [hits[0], hits[1], { ...hits[2], incoming: 1, max: 1 }];
     seedAllocation(allocation("limited", rows), 0, rows);

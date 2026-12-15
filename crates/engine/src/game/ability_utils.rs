@@ -34103,6 +34103,7 @@ mod tests {
             occurrence: 1,
             source: Some(ObjectId(1)),
             origin: recipient.clone(),
+            additional_origins: vec![],
             recipient: recipient.clone(),
             via: vec![],
             incoming: 2,

@@ -18258,6 +18258,9 @@ pub struct DamageRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ObjectId>,
     pub origin: TargetRef,
+    /// Historical contributors after the first. The whole row has one allocation bound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_origins: Vec<TargetRef>,
     pub recipient: TargetRef,
     pub via: Vec<ObjectId>,
     pub incoming: u32,

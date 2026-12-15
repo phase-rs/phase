@@ -3428,7 +3428,12 @@ mod finite_allocation {
     }
 
     fn staticaster<const N: usize>() -> (GameRunner, ObjectId, [ObjectId; N]) {
-        let mut scenario = board(2);
+        staticaster_on(board(2))
+    }
+
+    fn staticaster_on<const N: usize>(
+        mut scenario: GameScenario,
+    ) -> (GameRunner, ObjectId, [ObjectId; N]) {
         let source = card(&mut scenario, P0, "Izzet Staticaster", Zone::Battlefield);
         let bears =
             std::array::from_fn(|_| card(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield));
@@ -3437,6 +3442,51 @@ mod finite_allocation {
         activate(&mut r, source, bears[0]);
         protect(&mut r, way, Player(P0), source);
         (r, source, bears)
+    }
+
+    // CR 614.9 + CR 700.1 + CR 615.10. After redirection Gisela sees one
+    // source dealing two to P0, so she rounds prevention only once.
+    #[test]
+    fn gisela_rounds_converging_staticaster_damage_once() {
+        let mut s = board(2);
+        let gisela = card(&mut s, P0, "Gisela, Blade of Goldnight", Zone::Battlefield);
+        let (mut r, source, bears) = staticaster_on::<2>(s);
+        paused(&mut r, source, &bears, &[2]);
+        let index = redirect(r.state(), Player(P0));
+        let WaitingFor::ReplacementChoice { candidates, .. } = &r.state().waiting_for else {
+            unreachable!()
+        };
+        let rows = &candidates[index].damage.as_ref().unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        for bear in bears {
+            let row = rows
+                .iter()
+                .find(|row| row.recipient == Object(bear))
+                .unwrap();
+            assert_eq!(row.source, Some(source));
+            assert_eq!((row.incoming, row.max), (1, 1));
+            assert_eq!(candidates[local(r.state(), bear)].source_id, gisela);
+        }
+        let events = order(&mut r, index);
+        assert_eq!(r.life(P0), 19);
+        settled(&r, &events, source, &[(Player(P0), 1)]);
+        let prevented: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    source_id,
+                    target,
+                    amount,
+                } => Some((*source_id, target.clone(), *amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prevented, [(source, Player(P0), 1)]);
+        assert!(budgets(r.state()).is_empty());
+        for bear in bears {
+            assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(&r, bear), 0);
+        }
     }
 
     // CR 614.3 + CR 614.4 + CR 614.9. No allocation when the whole wave fits.
@@ -3861,6 +3911,86 @@ mod finite_allocation {
                 assert!(budgets(live.state()).is_empty());
             }
         }
+    }
+
+    // CR 616.1 + CR 616.2 + CR 614.9. P0 redirects one point from each Bear.
+    // P1 can then redirect from the combined hit and the remaining original hit.
+    #[test]
+    fn second_shield_keeps_both_origins_of_one_redirected_row_after_reload() {
+        let mut s = board(2);
+        let bears = [P0, P0, P1].map(|seat| card(&mut s, seat, "Grizzly Bears", Zone::Battlefield));
+        let spell = card(&mut s, P0, "Pyroclasm", Zone::Hand);
+        let first = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        let [second] = shields(&mut s);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let mut r = s.build();
+        r.cast(spell).commit();
+        protect(&mut r, second, Player(P0), spell);
+        protect_as(&mut r, P0, first, Player(P1), spell);
+        paused(&mut r, spell, &bears, &[2, 2]);
+        let initial = rows_for(r.state(), P0, Player(P1));
+        assert_eq!(initial.len(), 2);
+        for row in initial {
+            assert_eq!(row.source, Some(spell));
+            assert_eq!(row.incoming, 2);
+            assert_eq!(row.origin, row.recipient);
+            assert!(row.additional_origins.is_empty());
+        }
+        let origins = [initial[0].origin.clone(), initial[1].origin.clone()];
+        for bear in &bears[..2] {
+            assert!(origins.contains(&Object(*bear)));
+        }
+        let split = division_for(r.state(), P0, Player(P1), |_| 1);
+        let mut events = answer_as(&mut r, P0, split);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+        let prompt = r.state().waiting_for.clone();
+        r = reload_redirect(&r);
+        assert_eq!(r.state().waiting_for, prompt);
+        assert_eq!(budgets(r.state()), [2]);
+        let viewer = filter_state_for_viewer(r.state(), P1);
+        let offered = rows(&viewer, Player(P0));
+        assert_eq!(offered, rows(r.state(), Player(P0)));
+        assert_eq!(offered.len(), 2);
+        let combined = offered
+            .iter()
+            .find(|row| row.recipient == Player(P1))
+            .unwrap();
+        assert_eq!(combined.source, Some(spell));
+        assert_eq!((combined.incoming, combined.max), (2, 2));
+        assert_eq!(combined.origin, origins[0]);
+        assert_eq!(combined.additional_origins, origins[1..]);
+        let own = offered
+            .iter()
+            .find(|row| row.recipient == Object(bears[2]))
+            .unwrap();
+        assert_eq!(own.incoming, 2);
+        assert!(own.additional_origins.is_empty());
+        let action = division(r.state(), Player(P0), |_| 1);
+        let mut duplicate = issued(r.state(), P1, &action);
+        let InteractionResponse::AssignAmounts { assignments } = &mut duplicate.response else {
+            unreachable!()
+        };
+        assignments[1] = assignments[0].clone();
+        reject(&mut r, P1, duplicate);
+        events.extend(answer(&mut r, action));
+        let [a, b, c] = bears;
+        settled(
+            &r,
+            &events,
+            spell,
+            &[
+                (Object(a), 1),
+                (Object(b), 1),
+                (Object(c), 1),
+                (Player(P0), 2),
+                (Player(P1), 1),
+            ],
+        );
+        assert_eq!(bears.map(|id| damage_marked(&r, id)), [1, 1, 1]);
+        assert_eq!([r.life(P0), r.life(P1)], [18, 19]);
+        assert!(budgets(r.state()).is_empty());
     }
 
     fn conjurants() -> (GameRunner, ObjectId, [ObjectId; 2]) {
@@ -4998,7 +5128,7 @@ mod finite_allocation {
             assert_eq!(row.source, Some(attacker));
             assert_eq!(row.origin, recipient);
             assert!(row.via.is_empty());
-            assert_eq!((row.incoming, row.max), (amount, 2));
+            assert_eq!((row.incoming, row.max), (amount, amount.min(2)));
         }
     }
 
@@ -5042,7 +5172,7 @@ mod finite_allocation {
     fn combat_hits(
         events: &[GameEvent],
         expected: &[(ObjectId, TargetRef, u32)],
-        prevention: Option<(TargetRef, u32)>,
+        prevention: impl IntoIterator<Item = (TargetRef, u32)>,
     ) {
         let mut hits = Vec::new();
         let mut totals = Vec::new();
@@ -5091,7 +5221,10 @@ mod finite_allocation {
         expected.retain(|(_, target, _)| matches!(target, Player(_)));
         totals.sort_unstable();
         assert_eq!(totals, expected);
-        assert_eq!(prevented.as_slice(), prevention.as_slice());
+        let mut expected_prevention: Vec<_> = prevention.into_iter().collect();
+        expected_prevention.sort_unstable();
+        prevented.sort_unstable();
+        assert_eq!(prevented, expected_prevention);
     }
 
     // CR 510.3 + CR 120.3a + CR 120.3e + CR 704.5g.
@@ -5273,6 +5406,107 @@ mod finite_allocation {
             trample_rows(&op.rows, attacker, blocker, incoming);
             true
         })
+    }
+
+    // CR 510.2 + CR 614.9 + CR 615.10. Gisela rounds the redirected damage
+    // to P1 separately from the Bear's return damage to Dreadmaw.
+    #[test]
+    fn combat_gisela_rounds_converging_trample_damage_once() {
+        let (mut s, attacker, bear, way) = trample_board(2, "Grizzly Bears");
+        card(&mut s, P1, "Gisela, Blade of Goldnight", Zone::Battlefield);
+        let mut r = block(s, attacker, bear);
+        combat_shield(&mut r, way, Player(P1), attacker);
+        let mut events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        let index = trample_operation(r.state(), attacker, bear, [2, 4], Player(P1));
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index },
+        ));
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        for (share, blocked, excess, life, marks) in [(1, 2, 6, 14, None), (2, 0, 8, 12, Some(0))] {
+            let mut branch = reload_redirect(&r);
+            let split = trample_split(&branch, attacker, bear, [2, 4], Player(P1), share);
+            let mut delivered = events.clone();
+            delivered.extend(answer_as(&mut branch, P0, split));
+            combat_hits(
+                &delivered,
+                &[
+                    (attacker, Object(bear), blocked),
+                    (attacker, Player(P0), excess),
+                    (attacker, Player(P1), 1),
+                    (bear, Object(attacker), 1),
+                ],
+                [(Player(P1), 1), (Object(attacker), 1)],
+            );
+            assert!(budgets(branch.state()).is_empty());
+            combat_done(&branch, attacker, bear, [life, 19], marks, 1);
+        }
+    }
+
+    // CR 510.2 + CR 614.5 + CR 616.1f. After the first two shares converge,
+    // the next shield still allocates against the two independent residuals.
+    #[test]
+    fn combat_second_shield_allocates_after_convergence_and_reload() {
+        let (mut s, attacker, bear, first) = trample_board(3, "Grizzly Bears");
+        let second = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        let mut r = block(s, attacker, bear);
+        combat_shield(&mut r, first, Player(P1), attacker);
+        combat_shield(&mut r, second, Player(P2), attacker);
+        let mut events = assign(&mut r, attacker, bear, 2, 4);
+        bind(&mut r);
+        combat_pause(&mut r, &events, &[attacker, bear], &[2, 2]);
+        let index = trample_operation(r.state(), attacker, bear, [2, 4], Player(P1));
+        assert_ne!(
+            index,
+            trample_operation(r.state(), attacker, bear, [2, 4], Player(P2))
+        );
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index },
+        ));
+        combat_pause(&mut r, &events, &[attacker, bear], &[2, 2]);
+        let split = trample_split(&r, attacker, bear, [2, 4], Player(P1), 1);
+        let stale = issued(r.state(), P0, &split);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_pause(&mut r, &events, &[attacker, bear], &[2]);
+        assert_unspent_redirect(r.state(), Player(P2), attacker);
+        let pass = r
+            .state()
+            .pending_combat_lifelink
+            .as_ref()
+            .unwrap()
+            .replacement
+            .as_ref()
+            .unwrap();
+        // Three original assignments and just one new occurrence for both shares.
+        assert_eq!(pass.entries.len(), 4);
+        assert_eq!(pass.redirect.as_ref().unwrap().next_id, 4);
+        let child = pass.entries.last().unwrap().occurrence.as_ref().unwrap();
+        assert_eq!(child.id, 3);
+        let split = trample_split(&r, attacker, bear, [1, 3], Player(P2), 1);
+        let residuals = rows_for(r.state(), P0, Player(P2));
+        assert_eq!(child.origin, residuals[0].origin);
+        assert_eq!(child.additional_origins, [residuals[1].origin.clone()]);
+        reject(&mut r, P0, stale);
+        events.extend(answer_as(&mut r, P0, split));
+        combat_hits(
+            &events,
+            &[
+                (attacker, Player(P0), 2),
+                (attacker, Player(P1), 2),
+                (attacker, Player(P2), 2),
+                (bear, Object(attacker), 2),
+            ],
+            None,
+        );
+        assert!(budgets(r.state()).is_empty());
+        assert_eq!(r.life(P2), 18);
+        combat_done(&r, attacker, bear, [18, 18], Some(0), 2);
     }
 
     fn competing_trample() -> (GameRunner, ObjectId, ObjectId) {

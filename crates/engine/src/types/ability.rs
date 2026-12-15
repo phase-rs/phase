@@ -2044,12 +2044,15 @@ pub struct JoinedDamageRunIdentity {
 }
 
 /// CR 614.5 + CR 614.9: identity of one portion within a simultaneous batch.
-/// A residual keeps its id. A redirected child inherits the origin and extends
+/// A residual keeps its id. A redirected child inherits all origins and extends
 /// the path, even when it lands on another portion's recipient.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DamageOccurrence {
     pub id: u32,
     pub origin: TargetRef,
+    /// Other contributors in occurrence order, all sharing the same redirect path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_origins: Vec<TargetRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<ReplacementId>,
     /// CR 400.7: the current recipient's incarnation for an object hit.

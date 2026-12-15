@@ -2597,6 +2597,7 @@ pub(in crate::game) fn admit_damage(
     Ok(DamageOccurrence {
         id,
         origin: target.clone(),
+        additional_origins: Vec::new(),
         via: Vec::new(),
         recipient: damage_recipient_pin(state, target),
     })
@@ -8893,6 +8894,44 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn damage_origins_round_trip_and_omit_single_origin_defaults() {
+        use crate::types::game_state::DamageRow;
+
+        let state = GameState::new_two_player(42);
+        let target = TargetRef::Player(PlayerId(0));
+        let single = admit_damage(&state, &mut DamageConsult::default(), &target).unwrap();
+        assert!(single.additional_origins.is_empty());
+        let merged = DamageOccurrence {
+            additional_origins: vec![
+                TargetRef::Object(ObjectId(7)),
+                TargetRef::Player(PlayerId(1)),
+            ],
+            ..single.clone()
+        };
+        for hit in [single, merged] {
+            let row = DamageRow {
+                occurrence: hit.id,
+                source: None,
+                origin: hit.origin.clone(),
+                additional_origins: hit.additional_origins.clone(),
+                recipient: target.clone(),
+                via: vec![],
+                incoming: 2,
+                max: 2,
+            };
+            let encoded = serde_json::to_value((&hit, &row)).unwrap();
+            for record in encoded.as_array().unwrap() {
+                assert_eq!(
+                    record.get("additional_origins").is_none(),
+                    row.additional_origins.is_empty()
+                );
+            }
+            let restored: (DamageOccurrence, DamageRow) = serde_json::from_value(encoded).unwrap();
+            assert_eq!(restored, (hit, row));
+        }
+    }
 
     #[test]
     fn damage_ownership_keeps_one_repeated_prefix_and_excludes_same_source_child() {

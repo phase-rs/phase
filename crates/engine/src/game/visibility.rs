@@ -4559,6 +4559,7 @@ fn redact_damage_decision(state: &GameState, filtered: &mut GameState, viewer: O
             row.source = row.source.filter(visible);
             row.via.retain(visible);
             redact_target(&mut row.origin);
+            row.additional_origins.iter_mut().for_each(redact_target);
             redact_target(&mut row.recipient);
         }
     };
@@ -10566,6 +10567,64 @@ mod tests {
 
         // Authoritative state still carries the provenance for the resume.
         assert!(members(&state.waiting_for).is_some());
+    }
+
+    /// CR 400.2 + CR 614.9: historical recipients can now be in a hidden zone.
+    #[test]
+    fn damage_allocation_redacts_each_origin_without_reordering_rows() {
+        let mut state = GameState::new_two_player(42);
+        let hidden = create_object(&mut state, CardId(1), P1, "Hidden".into(), Zone::Hand);
+        let public = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let first = DamageRow {
+            occurrence: 1,
+            source: None,
+            origin: TargetRef::Object(public),
+            additional_origins: vec![],
+            recipient: TargetRef::Object(public),
+            via: vec![],
+            incoming: 1,
+            max: 1,
+        };
+        let mut merged = DamageRow {
+            occurrence: 2,
+            origin: TargetRef::Player(P1),
+            additional_origins: vec![TargetRef::Object(hidden), TargetRef::Object(public)],
+            recipient: TargetRef::Player(P0),
+            incoming: 3,
+            max: 2,
+            ..first.clone()
+        };
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: vec![first.recipient.clone(), merged.recipient.clone()],
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows: vec![first.clone(), merged.clone()],
+            },
+        };
+        let rows_for = |viewer| {
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, .. },
+                ..
+            } = filter_state_for_scope(&state, viewer).waiting_for
+            else {
+                panic!("expected the damage allocation prompt");
+            };
+            rows
+        };
+        assert_ne!(hidden, ObjectId(0));
+        merged.additional_origins[0] = TargetRef::Object(ObjectId(0));
+        assert_eq!(rows_for(Some(P0)), vec![first, merged]);
+        assert!(rows_for(Some(P1)).is_empty());
+        assert!(rows_for(None).is_empty());
     }
 
     fn dummy_pending_mana_ability(

@@ -60,12 +60,12 @@ export function DamageDestination({ destination }: { destination: TargetRef }) {
   );
 }
 
-// CR 614.9: retain the original recipient and public redirect path even
-// when several hits now reach the same permanent.
+// CR 614.9: show every original recipient and the shared redirect path for a hit.
 export function DamageRowLabel({ row }: { row: DamageRow }) {
   const { t } = useTranslation("game");
   const objects = useGameStore((s) => s.gameState?.objects);
   const objectLabel = (id: number) => damageTarget({ Object: id }, objects, t);
+  const origins = [row.origin, ...(row.additional_origins ?? [])];
   return (
     <span className="block text-xs text-gray-300">
       <span className="block text-sm font-medium text-white">
@@ -79,9 +79,11 @@ export function DamageRowLabel({ row }: { row: DamageRow }) {
           source: row.source == null ? t("damageReplacement.unknownSource") : objectLabel(row.source),
         })}
       </span>
-      <span className="block">
-        {t("damageReplacement.origin", { target: damageTarget(row.origin, objects, t) })}
-      </span>
+      {origins.map((origin, index) => (
+        <span key={index} className="block">
+          {t("damageReplacement.origin", { target: damageTarget(origin, objects, t) })}
+        </span>
+      ))}
       {row.via.length > 0 && (
         <span className="block">{t("damageReplacement.via", { path: row.via.map(objectLabel).join(" → ") })}</span>
       )}
