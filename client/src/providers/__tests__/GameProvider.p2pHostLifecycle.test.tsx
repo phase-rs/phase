@@ -1,5 +1,6 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearGame, clearP2PHostSession } from "../../stores/gameStore";
 import { detectAndParseDeck } from "../../services/deckParser";
 import type { ArtChainEntry, CardArtOverride } from "../../stores/preferencesStore";
 import type { PrintingEntry } from "../../services/scryfall";
@@ -572,6 +573,8 @@ describe("GameProvider P2P host lifecycle", () => {
     const failed = mount();
     await waitFor(() => expect(event).toHaveBeenCalledWith({ type: "error", message: "storage unavailable" }));
     expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
     expect(gameStore.initGame).not.toHaveBeenCalled();
     expect(hostRoom).not.toHaveBeenCalled();
     failed.unmount();
@@ -595,6 +598,8 @@ describe("GameProvider P2P host lifecycle", () => {
     const first = mount();
     await waitFor(() => expect(event).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })));
     expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
     expect(gameStore.initGame).not.toHaveBeenCalled();
     first.unmount();
     mount();
@@ -617,6 +622,9 @@ describe("GameProvider P2P host lifecycle", () => {
     render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={onP2PEvent}><div /></GameProvider>);
     await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
     expect(loadGame).not.toHaveBeenCalled();
+    expect(clearGame).not.toHaveBeenCalled();
+    expect(clearP2PHostSession).not.toHaveBeenCalled();
+    expect(clearGameStrict).not.toHaveBeenCalled();
     expect(ensureNativeEngine).toHaveBeenCalledOnce();
     expect(adapters[0].constructorArgs[10]).toMatchObject({ resumeData: { session } });
     expect(gameStore.initGame).not.toHaveBeenCalled();
