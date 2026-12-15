@@ -549,37 +549,55 @@ const pendingDiscards = new Set<string>();
 const discardKey = (gameId: string) => "phase-conceded:" + gameId;
 
 export function markConceded(gameId: string): void {
-  try {
-    localStorage.setItem(discardKey(gameId), "1");
-  } catch {
-    pendingDiscards.add(gameId);
+  // sessionStorage can survive a reload even if the origin-wide quota is full.
+  pendingDiscards.add(gameId);
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try {
+      window[storage].setItem(discardKey(gameId), "1");
+      return;
+    } catch { /* retain at least the current document's intent */ }
   }
 }
 
 export function needsDiscard(gameId: string): boolean {
   if (pendingDiscards.has(gameId)) return true;
-  try {
-    return localStorage.getItem(discardKey(gameId)) === "1";
-  } catch {
-    return false;
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try {
+      if (window[storage].getItem(discardKey(gameId)) === "1") return true;
+    } catch { /* try the other store */ }
   }
+  return false;
 }
 
-async function finishDiscard(gameId: string): Promise<null> {
+// A read may have queued before Concede. Recheck after admission and after
+// the IDB read. Exclusive cleanup must run outside the shared lock.
+const discarded = Symbol("discarded checkpoint");
+async function readCheckpoint<T>(gameId: string, read: () => Promise<T>): Promise<T | typeof discarded> {
+  if (needsDiscard(gameId)) return discarded;
+  return withCheckpointLock<T | typeof discarded>(gameId, "shared", async () => {
+    if (needsDiscard(gameId)) return discarded;
+    const value = await read();
+    return needsDiscard(gameId) ? discarded : value;
+  });
+}
+
+async function readSavedGame(gameId: string, strict: boolean): Promise<PersistedGameState | null> {
+  const saved = await readCheckpoint(gameId, () => {
+    const record = readGameRecord(gameId);
+    return strict ? record : record.catch(() => null);
+  });
+  if (saved !== discarded) return saved;
   await clearGameStrict(gameId);
   return null;
 }
 
-export async function loadGame(gameId: string): Promise<PersistedGameState | null> {
-  if (needsDiscard(gameId)) return finishDiscard(gameId);
-  // A refused lock must stop resume, not send it down the fresh-game path.
-  return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId).catch(() => null));
+export function loadGame(gameId: string): Promise<PersistedGameState | null> {
+  return readSavedGame(gameId, false);
 }
 
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
-export async function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
-  if (needsDiscard(gameId)) return finishDiscard(gameId);
-  return withCheckpointLock(gameId, "shared", () => readGameRecord(gameId));
+export function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
+  return readSavedGame(gameId, true);
 }
 
 async function readGameRecord(gameId: string): Promise<PersistedGameState | null> {
@@ -608,7 +626,9 @@ export async function clearGameStrict(gameId: string): Promise<void> {
     GAME_CHECKPOINTS_PREFIX + gameId, P2P_HOST_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId,
   ], getGameStore()), { mode: "exclusive", retryRefusal: true });
   pendingDiscards.delete(gameId);
-  try { localStorage.removeItem(discardKey(gameId)); } catch { /* storage denied */ }
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try { window[storage].removeItem(discardKey(gameId)); } catch { /* storage denied */ }
+  }
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
   if (ownsActiveGame(gameId, pointer)) clearActiveGame();
@@ -872,14 +892,13 @@ export class CheckpointHistoryUnavailable extends Error {}
 
 /** Never install an empty ring just because an existing one could not be read. */
 export async function loadCheckpoints(gameId: string): Promise<PersistedGameState[]> {
-  const read = () => withCheckpointLock(gameId, "shared", () =>
+  const read = () => readCheckpoint(gameId, () =>
     get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
   try {
-    if (needsDiscard(gameId)) {
-      await finishDiscard(gameId);
-      return [];
-    }
     const checkpoints = await read().catch(read);
+    // The caller may already have read the primary save. Do not install it
+    // with empty history if the game was conceded between the two reads.
+    if (checkpoints === discarded) throw new Error("Discard pending");
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
   } catch (cause) {
     throw new CheckpointHistoryUnavailable(undefined, { cause });
