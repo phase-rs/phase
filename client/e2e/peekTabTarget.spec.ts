@@ -1843,9 +1843,9 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
 }
 
 // The menu is wider than what a shifted button would leave it on a narrow screen.
-for (const { width, height, rootFont, inset = 0 } of [{ width: 320, height: 700, rootFont: 20 }, { width: 320, height: 640, rootFont: 16 }, { width: 320, height: 700, rootFont: 24, inset: 44 }]) {
+for (const { width, height, rootFont, inset = 0 } of [{ width: 320, height: 700, rootFont: 20 }, { width: 320, height: 640, rootFont: 16 }, { width: 320, height: 700, rootFont: 24, inset: 44 }, { width: 320, height: 700, rootFont: 40, inset: 44 }]) {
   for (const scene of [withGesture(attack), withGesture(aura)]) {
-    test.describe(`coarse ${width}x${height} Un-actions menu over a moved-aside ${scene.key} dialog, ${inset}px cutout`, () => {
+    test.describe(`coarse ${width}x${height} Un-actions menu over a moved-aside ${scene.key} dialog, ${inset}px cutout, ${rootFont}px root`, () => {
       test.use({ viewport: { width, height }, hasTouch: true });
 
       test("the whole menu stays on screen, and both controls take touches", async ({ page }) => {
@@ -1859,6 +1859,8 @@ for (const { width, height, rootFont, inset = 0 } of [{ width: 320, height: 700,
         await expect(restore).toBeVisible();
         await page.waitForTimeout(700);
         const button = (await launcherOf(page).boundingBox())!;
+        expect(button.x).toBeGreaterThanOrEqual(inset);
+        expect(button.x + button.width).toBeLessThanOrEqual(width - inset);
         const tab = await probe(page, RESTORE);
         expect(button.x >= tab.area.right || button.x + button.width <= tab.area.left, "the button stands clear of the tab").toBe(true);
         await page.touchscreen.tap(button.x + 14, button.y + 6);
