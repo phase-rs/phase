@@ -23,7 +23,7 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PendingDiscardBatchCompletion, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -35,6 +35,7 @@ use crate::support::shared_card_db;
 const NANTUKO_CULTIVATOR: &str = "When this creature enters, you may discard any number of land cards. Put that many +1/+1 counters on this creature and draw that many cards.";
 const BORBORYGMOS_AND_FBLTHP: &str = "Whenever Borborygmos and Fblthp enters or attacks, draw a card, then you may discard any number of land cards. When you discard one or more cards this way, Borborygmos and Fblthp deals twice that much damage to target creature.\n{1}{U}: Put Borborygmos and Fblthp into its owner's library third from the top.";
 const HYPOTHESIZZLE: &str = "Draw two cards. Then you may discard a nonland card. When you do, Hypothesizzle deals 4 damage to target creature.";
+const POX: &str = "Each player loses a third of their life, then discards a third of the cards in their hand, then sacrifices a third of the creatures they control of their choice, then sacrifices a third of the lands they control of their choice. Round up each time.";
 
 fn mana(kinds: &[ManaType]) -> Vec<ManaUnit> {
     kinds
@@ -553,6 +554,115 @@ fn hypothesizzle_forced_discard_without_library_of_leng_deals_four() {
     assert_eq!(seen.leng_prompts, 0);
     assert_eq!(sol_ring_zone, Zone::Graveyard);
     assert_eq!(damage, 4);
+}
+
+// --- Pox: a per-seat discard naming no characteristic ---------------------
+
+/// Pox parses with no `Unimplemented` node, and the fixture's spell is this
+/// source tree's parse.
+#[test]
+fn pox_parses_fully_and_the_fixture_matches_the_source_parse() {
+    let db = shared_card_db().expect("generated card data");
+    let parsed = parse_oracle_text(POX, "Pox", &[], &["Sorcery".to_string()], &[]);
+    let dbg = format!("{parsed:#?}");
+    assert!(
+        !dbg.contains("Unimplemented"),
+        "Pox: expected zero Unimplemented nodes:\n{dbg}"
+    );
+    let face = db.get_face_by_name("Pox").expect("Pox is in the fixture");
+    assert_eq!(face.oracle_text.as_deref(), Some(POX), "Pox: Oracle text");
+    assert_eq!(
+        face.abilities[0].effect, parsed.abilities[0].effect,
+        "Pox: the fixture is this tree's parse"
+    );
+    assert_eq!(
+        face.abilities[0].sub_ability, parsed.abilities[0].sub_ability,
+        "Pox: the fixture's continuation (the discard onward) is this tree's parse"
+    );
+}
+
+/// CR 701.9a + CR 608.2f: "discards a third of the cards in their hand" names
+/// no characteristic, so P0's Library of Leng pause parks an ordinary batch
+/// carrying the rest of the clause's seats, and the clause finishes for P1.
+fn pox(leng: bool) {
+    let db = shared_card_db().expect("generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pox = scenario.add_real_card(P0, "Pox", Zone::Hand, db);
+    let mine = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let theirs = scenario.add_real_card(P1, "Forest", Zone::Hand, db);
+    if leng {
+        scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    }
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    cast(&mut runner, pox);
+    for _ in 0..10 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            || runner.state().stack.is_empty()
+        {
+            break;
+        }
+        runner.pass_holding_team().expect("resolve Pox");
+    }
+    if leng {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { .. }
+            ),
+            "reach: P0's discard paused on Library of Leng, got {:?}",
+            runner.state().waiting_for
+        );
+        let batch = runner
+            .state()
+            .pending_discard_batch
+            .as_deref()
+            .expect("P0's discard parked its batch");
+        assert_eq!(batch.player, P0);
+        assert_eq!(
+            batch.completion,
+            PendingDiscardBatchCompletion::Standard,
+            "a noun naming no characteristic parks an ordinary batch"
+        );
+        let fan_out = batch
+            .fan_out
+            .as_deref()
+            .expect("the batch carries the clause's remaining seats");
+        assert_eq!(fan_out.remaining_players, vec![P1]);
+    }
+    let seen = drive(
+        &mut runner,
+        Answers {
+            leng: if leng {
+                VecDeque::from(["Accept"])
+            } else {
+                VecDeque::new()
+            },
+            ..Answers::default()
+        },
+    );
+    assert_eq!(seen.leng_prompts, usize::from(leng));
+    let mine_zone = if leng { Zone::Library } else { Zone::Graveyard };
+    assert_eq!(zone(&runner, mine), mine_zone);
+    if leng {
+        assert_eq!(library_top(&runner), Some(mine), "on top of the library");
+    }
+    assert_eq!(zone(&runner, theirs), Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+}
+
+#[test]
+fn pox_under_library_of_leng_parks_an_ordinary_batch_and_finishes_the_clause() {
+    pox(true);
+}
+
+#[test]
+fn pox_without_library_of_leng_discards_both_cards() {
+    pox(false);
 }
 
 /// Library of Leng's offer labels its accept option with its own replacement
