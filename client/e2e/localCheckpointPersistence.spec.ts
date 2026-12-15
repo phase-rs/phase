@@ -310,3 +310,37 @@ for (const refusals of [1, 2]) {
     expect(await readSave(page, key)).toBeUndefined();
   });
 }
+
+test("reload cannot reopen a concession queued behind another tab", async ({ page, context }) => {
+  const { key } = await warmSave(page);
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  // A same-origin document without menu storage listeners holds only the reader.
+  const holder = await context.newPage();
+  await holder.route("**/checkpoint-holder", (route) => route.fulfill({ contentType: "text/html", body: "<title>Reader</title>" }));
+  await holder.goto("/checkpoint-holder");
+  await holder.evaluate((key) => new Promise<void>((resolve) => {
+    void navigator.locks.request(key, { mode: "shared" }, () => new Promise<void>((release) => {
+      window.addEventListener("release-reader", () => release(), { once: true });
+      resolve();
+    }));
+  }), key);
+  const waitingWriter = () => holder.evaluate(async (key) =>
+    (await navigator.locks.query()).pending?.find((lock) => lock.name === key && lock.mode === "exclusive")?.clientId, key);
+  try {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Concede", exact: true }).click();
+    await expect.poll(waitingWriter).toBeTruthy();
+    const oldWriter = await waitingWriter();
+    expect(await readSave(page, key)).toBeDefined();
+    await page.reload();
+    await expect.poll(async () => {
+      const writer = await waitingWriter();
+      return Boolean((writer && writer !== oldWriter) || await page.evaluate(() => window.checkpointProbe.resumed));
+    }).toBe(true);
+  } finally {
+    await holder.evaluate(() => window.dispatchEvent(new Event("release-reader")));
+  }
+  await expect.poll(() => readSave(holder, key)).toBeUndefined();
+  expect(await page.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
+});
