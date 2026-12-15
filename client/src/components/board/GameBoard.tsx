@@ -358,6 +358,7 @@ export const GameBoard = memo(function GameBoard({
           playerId={myId}
           mode="full"
           fitSeat={!!bounds || splitBoardActive}
+          splitViewer={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

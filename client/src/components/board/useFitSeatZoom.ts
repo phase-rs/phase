@@ -38,9 +38,11 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
   // The local HUD floats above the scrolling rows. When the rail has
   // narrowed them, fitting only the scrollport leaves the plate on top of
   // the cards behind it. Fit the middle row before relying on scrolling.
-  const middle = content.querySelector<HTMLElement>("[data-rail-padded] [data-debug-label='Middle Row']");
-  const band = middle?.closest<HTMLElement>("[data-rail-yield]");
-  if (middle && band && middle.getBoundingClientRect().height > band.getBoundingClientRect().height + 0.5) return false;
+  if (content.hasAttribute("data-fit-middle-row")) {
+    const middle = content.querySelector<HTMLElement>("[data-rail-padded] [data-debug-label='Middle Row']");
+    const band = middle?.closest<HTMLElement>("[data-rail-yield]");
+    if (middle && band && middle.getBoundingClientRect().height > band.getBoundingClientRect().height + 0.5) return false;
+  }
   const placed: { rect: DOMRect; row: Element | null }[] = [];
   for (const card of content.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
     const rect = card.getBoundingClientRect();

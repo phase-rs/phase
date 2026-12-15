@@ -398,6 +398,8 @@ interface PlayerAreaProps {
   splitOverview?: boolean;
   /** Zoom this area to fit when a many-seat split board leaves it too little room. */
   fitSeat?: boolean;
+  /** The local player below the split opponent panes. */
+  splitViewer?: boolean;
 }
 
 export function PlayerArea({
@@ -410,6 +412,7 @@ export function PlayerArea({
   hud,
   splitOverview = false,
   fitSeat = false,
+  splitViewer = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -930,6 +933,7 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
+        data-fit-middle-row={splitViewer && isCompactHeight ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
       >
