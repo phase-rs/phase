@@ -110,18 +110,34 @@ async function settledX(page: Page, dialog: Locator) {
 // the browser's own paint, so it can miss a one-frame offset entirely; and
 // the left edge moves during the entrance's scale tween even when the panel
 // is centred (scaling about the centre shrinks both edges inward), so it's
-// the wrong axis to compare against a settled left-edge baseline. Arming a
-// rAF callback on the retained panel *before* the reopen click, and reading
-// back its horizontal centre, pins down the very first live frame without
-// racing a second request, and compares a quantity scale alone can't move.
+// the wrong axis to compare against a settled left-edge baseline.
+//
+// A bare rAF armed before the click isn't enough either: while the prior
+// exit is still playing, the panel's own exit tween keeps requesting frames,
+// so an rAF armed a moment too early can fire on one of *those* frames,
+// before the reopen click has even been dispatched - sampling the still-
+// exiting (offset) panel, not the reopened one. DialogShell.tsx toggles its
+// overlay's `inert` the instant `isPresent` flips, in the same React commit
+// as the dragX/dragY reset - a real signal tied to the reopen itself, not a
+// generic animation tick. Watch for `inert` to clear, then sample the very
+// next frame after that (Motion's own style write for the reset can lag the
+// commit by one rAF), so the measurement is anchored to the reopen, not to
+// whatever frame happened to be in flight when the sampler was armed.
 async function armFirstFrameCenter(panel: ElementHandle<SVGElement | HTMLElement>) {
   await panel.evaluate((node) => {
     const w = window as typeof window & { __firstFrameCenterX?: number | null };
     w.__firstFrameCenterX = null;
-    requestAnimationFrame(() => {
-      const rect = node.getBoundingClientRect();
-      w.__firstFrameCenterX = rect.x + rect.width / 2;
+    const overlay = node.parentElement;
+    if (!overlay) throw new Error("dialog panel has no parent overlay to observe");
+    const observer = new MutationObserver(() => {
+      if (overlay.hasAttribute("inert")) return;
+      observer.disconnect();
+      requestAnimationFrame(() => {
+        const rect = node.getBoundingClientRect();
+        w.__firstFrameCenterX = rect.x + rect.width / 2;
+      });
     });
+    observer.observe(overlay, { attributes: true, attributeFilter: ["inert"] });
   });
 }
 
