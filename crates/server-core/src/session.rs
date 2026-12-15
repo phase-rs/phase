@@ -3018,7 +3018,10 @@ impl SessionManager {
 
     /// Restore a pre-built session (e.g., from disk persistence).
     /// Registers all player tokens in the token-to-game index.
-    pub fn restore_session(&mut self, mut session: GameSession) {
+    ///
+    /// # Errors
+    /// Refuses an exhausted journal before registering the session or any tokens.
+    pub fn restore_session(&mut self, mut session: GameSession) -> Result<(), String> {
         // Deployment shape is a property of THIS process, never of the
         // persisted blob. Re-stamped here, never deserialized. This is the
         // sole entry for a restored session into a manager (`sessions.insert`
@@ -3032,7 +3035,7 @@ impl SessionManager {
         // `hosting` just stamped.
         session.revoke_unentitled_debug_capability();
         // A contest's clock epoch did not survive the restart.
-        session.cancel_contest_after_restore();
+        session.cancel_contest_after_restore()?;
         let game_code = session.game_code.clone();
         for token in &session.player_tokens {
             if !token.is_empty() {
@@ -3041,6 +3044,7 @@ impl SessionManager {
         }
         self.sessions
             .insert(game_code, Arc::new(Mutex::new(session)));
+        Ok(())
     }
 }
 
@@ -7842,7 +7846,9 @@ mod tests {
         );
 
         let mut sidecar = SessionManager::single_user(Duration::from_secs(60));
-        sidecar.restore_session(restored);
+        sidecar
+            .restore_session(restored)
+            .expect("restore sidecar session");
         let mut session = sidecar.try_session(&code).unwrap();
         assert_eq!(session.hosting, HostingMode::SingleUser);
 
@@ -8056,7 +8062,9 @@ mod tests {
         );
 
         let mut shared = SessionManager::new();
-        shared.restore_session(restored);
+        shared
+            .restore_session(restored)
+            .expect("restore shared session");
         let session = shared.try_session(&code).unwrap();
         assert_eq!(session.hosting, HostingMode::Shared);
         assert!(
@@ -8090,7 +8098,9 @@ mod tests {
 
         let restored = round_trip_through_disk(&origin, &db);
         let mut shared = SessionManager::new();
-        shared.restore_session(restored);
+        shared
+            .restore_session(restored)
+            .expect("restore shared session");
         let session = shared.try_session(&code).unwrap();
         assert!(session.state.debug_mode);
         assert_eq!(
@@ -8112,7 +8122,9 @@ mod tests {
         let restored = round_trip_through_disk(&origin_mgr.try_session(&code).unwrap(), &db);
 
         let mut sidecar = SessionManager::single_user(Duration::from_secs(60));
-        sidecar.restore_session(restored);
+        sidecar
+            .restore_session(restored)
+            .expect("restore sidecar session");
         let session = sidecar.try_session(&code).unwrap();
         assert!(session.state.debug_mode);
         assert_eq!(session.state.debug_permitted, BTreeSet::from([PlayerId(0)]));
@@ -10754,6 +10766,37 @@ mod tests {
             WaitingFor::ResolveAllReady { .. }
         ));
         let revision_before = restored.state_revision;
+        let original = restored.state.resolved_rules_journal.clone();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let mut journal = serde_json::to_value(&original).unwrap();
+        journal["next_command_ordinal"] = limit.into();
+        restored.state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+        restored.state.refuse_exhausted_rules_journal().unwrap();
+        let error = restored
+            .resume_restored_stack_automation()
+            .expect_err("repair would spend the restore reserve");
+        assert!(
+            error
+                .to_string()
+                .contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_eq!(restored.state_revision, revision_before);
+        assert_eq!(
+            restored
+                .state
+                .resolved_rules_journal
+                .next_command_ordinal()
+                .0,
+            limit
+        );
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        assert_eq!(restored.state.stack.len(), 1);
+
+        restored.state.resolved_rules_journal = original;
         let resumed = restored
             .resume_restored_stack_automation()
             .expect("the fixture's restore resume is representable");
@@ -11895,7 +11938,9 @@ mod tests {
                 assert_eq!(session.decks[1].as_ref().unwrap().sleeve, bot_sleeve);
                 round_trip_through_disk(&session, &db)
             };
-            manager.restore_session(pending);
+            manager
+                .restore_session(pending)
+                .expect("restore pending session");
             let mut pending = manager.try_session(&code).unwrap();
             assert_eq!(pending.hosting(), hosting);
             assert_eq!(pending.decks[0].as_ref().unwrap().sleeve, human_sleeve);

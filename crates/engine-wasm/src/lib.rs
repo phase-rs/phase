@@ -5059,7 +5059,7 @@ fn decode_and_rehydrate_restored_game_state(
 ) -> Result<DecodedRestoredGameState, String> {
     let restored = prepare_restored_game_state(json_str)?;
     let debug_permitted_was_serialized = restored.debug_permitted_was_serialized;
-    let state = restored
+    let mut state = restored
         .state
         .finalize_after_rehydration(|state| {
             // Keep the generic decode body compatible with legacy local undo
@@ -5069,12 +5069,16 @@ fn decode_and_rehydrate_restored_game_state(
             // (Issue #8692); widening the format bounds would instead make
             // the saved config fail its own deserialization admission gate.
             rehydrate_restored_state_from_card_db(state)?;
-            // Combat declaration snapshots are display data derived from the rehydrated
-            // live board. Rebuild them before this external state becomes interactive.
-            engine::game::combat::refresh_combat_declaration_waiting_for(state);
             restore_runtime(state)?;
             Ok(())
         })
+        .map_err(|error| format!("Failed to restore GameState: {error}"))?;
+    // CR 509.1a + CR 613.1f: rebuild combat declarations only after layers reapply
+    // ability grants, so legal blocker targets and available room use the same board.
+    engine::game::combat::refresh_combat_declaration_waiting_for(&mut state);
+    // The rebuild writes through the journal after the engine's last check.
+    state
+        .refuse_exhausted_rules_journal()
         .map_err(|error| format!("Failed to restore GameState: {error}"))?;
     let restored = DecodedRestoredGameState {
         state,
@@ -5202,6 +5206,15 @@ pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
         .map_err(|error| JsValue::from_str(&error))
 }
 
+// The saved contest clock is obsolete. Settlement can spend ordinals after
+// the shared decoder's last check, so admit the result before installation.
+fn settle_restored_contest(state: &mut GameState) -> Result<(), String> {
+    engine::game::contest::cancel_contest_after_restore(state);
+    state
+        .refuse_exhausted_rules_journal()
+        .map_err(|error| format!("Failed to restore GameState: {error}"))
+}
+
 /// The natively-callable body of [`restore_game_state`].
 ///
 /// Split for the same reason — and in the same shape — as `scored_candidates_inner`:
@@ -5239,9 +5252,7 @@ fn restore_local_game_state_with_intent(
     state.debug_mode = true;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, false);
     bind_interaction_session(&mut state);
-    // A contest's timestamps belong to the host clock that stamped them; this restore
-    // may be an import from another page or worker (see the engine function).
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
     // A restore over a live game replaces it in place (undo, developer restore, recovery):
     // continue the replaced state's revision and advance it, so the restored snapshot never
     // repeats a revision already used with different rules state (the clients' staleness key).
@@ -5458,9 +5469,7 @@ fn resume_multiplayer_host_state_inner(
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, true);
 
     bind_interaction_session(&mut state);
-    // The host clock that stamped a saved contest does not survive the reload; see
-    // `restore_game_state_inner`.
-    engine::game::contest::cancel_contest_after_restore(&mut state);
+    settle_restored_contest(&mut state)?;
 
     install_game_state(Some(state));
     MULTIPLAYER_MODE.with(|cell| cell.set(true));
@@ -5478,6 +5487,55 @@ fn resume_multiplayer_host_state_inner(
 mod restored_card_db_requirements_tests {
     use super::*;
     use engine::types::phase::Phase;
+
+    #[test]
+    fn restored_ready_resume_refuses_to_spend_the_reserve_locally_and_on_host() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let ordinary = serde_json::to_string(&legacy_ready_state()).unwrap();
+        let mut save: serde_json::Value = serde_json::from_str(&ordinary).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        restore_game_state_inner(&json).expect("Ready is admissible before resume");
+        let assert_ready = || {
+            with_state(|state| {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::ResolveAllReady { .. }
+                ));
+                assert_eq!(state.stack.len(), 1);
+                assert_eq!(state.resolved_rules_journal.next_command_ordinal().0, limit);
+                state.refuse_exhausted_rules_journal().unwrap();
+            })
+            .unwrap();
+        };
+        assert_ready();
+        let error = resume_loaded_stack_automation(false).expect_err("local resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_ready();
+        clear_game_state();
+
+        let error =
+            resume_multiplayer_host_state_inner(&json).expect_err("host resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert!(!game_state_present());
+        assert!(!is_multiplayer_mode());
+
+        let resumed =
+            resume_multiplayer_host_state_inner(&ordinary).expect("ordinary Ready resumes");
+        assert_eq!(resumed.outcome, RestoredStackAutomationOutcome::Progressed);
+        assert!(with_state(|state| state.stack.is_empty()).unwrap());
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
 
     /// The one activated ability of the printed artifact `name` whose effect
     /// `is_wanted` picks, parsed from its verbatim Oracle text `oracle` (these
@@ -9016,8 +9074,16 @@ mod combat_prompt_restore_tests {
 
     use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
     use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::parser::oracle::parse_oracle_text;
+    use engine::types::ability::PtValue;
+    use engine::types::card::CardFace;
+    use engine::types::card_type::{CardType, CoreType};
     use engine::types::game_state::WaitingFor;
+    use engine::types::keywords::Keyword;
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
 
     #[test]
     fn restore_rebuilds_an_empty_declare_attackers_target_snapshot() {
@@ -9032,6 +9098,7 @@ mod combat_prompt_restore_tests {
         let mut runner = scenario.build();
         runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
         let WaitingFor::DeclareAttackers {
+            player,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
@@ -9039,6 +9106,9 @@ mod combat_prompt_restore_tests {
         else {
             panic!("scenario must enter DeclareAttackers");
         };
+        // A saved owner that disagrees with the active player: the rebuilt
+        // prompt names the active player, and the submitter has to follow it.
+        *player = P1;
         valid_attack_targets.clear();
         *valid_attack_targets_by_attacker = Some(std::collections::HashMap::from([
             (pyrogoyf, Vec::new()),
@@ -9047,8 +9117,10 @@ mod combat_prompt_restore_tests {
 
         let json = serde_json::to_string(runner.state())
             .expect("stale externally exported prompt serializes");
-        restore_game_state(&json).expect("external restore succeeds");
+        restore_game_state_inner(&json).expect("external restore succeeds");
 
+        with_state(|state| assert_eq!(state.priority_player, P0))
+            .expect("restored state remains available");
         with_state(|state| match &state.waiting_for {
             WaitingFor::DeclareAttackers {
                 valid_attack_targets,
@@ -9090,6 +9162,69 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored target choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_refuses_an_exhausted_journal_before_and_after_the_declaration_rebuild() {
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::DeclareAttackers);
+        let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        let WaitingFor::DeclareAttackers {
+            valid_attack_targets,
+            valid_attack_targets_by_attacker,
+            ..
+        } = &mut runner.state_mut().waiting_for
+        else {
+            panic!("scenario must enter DeclareAttackers");
+        };
+        valid_attack_targets.clear();
+        *valid_attack_targets_by_attacker =
+            Some(std::collections::HashMap::from([(attacker, Vec::new())]));
+        let save = serde_json::to_value(runner.state())
+            .expect("stale externally exported prompt serializes");
+
+        let save_at = |next_command: u64| {
+            let mut save = save.clone();
+            let slot = save
+                .get_mut("resolved_rules_journal")
+                .and_then(|journal| journal.get_mut("next_command_ordinal"))
+                .expect("the save carries its journal");
+            *slot = serde_json::json!(next_command);
+            save.to_string()
+        };
+
+        // Reach guard: at the last admitted ordinal the engine restore accepts this
+        // save and writes nothing, so only the check after the rebuild can refuse it.
+        let last_admitted = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let admitted = prepare_restored_game_state(&save_at(last_admitted))
+            .expect("the engine restore prepares the save")
+            .state
+            .finalize_after_rehydration(|state| {
+                rehydrate_restored_state_from_card_db(state)?;
+                state.rehydrate_rng();
+                Ok(())
+            })
+            .expect("the engine restore admits the save");
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            last_admitted
+        );
+
+        for next_command in [u64::MAX, last_admitted] {
+            clear_game_state();
+            let error = restore_game_state_inner(&save_at(next_command))
+                .expect_err("an exhausted journal is refused");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{next_command}: {error}"
+            );
+        }
         clear_game_state();
     }
 
@@ -9150,6 +9285,119 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored blocker choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_rebuilds_blocker_offer_after_layers_settle() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+
+        const HIGH_GROUND: &str =
+            "Each creature you control can block an additional creature each combat.";
+        const JUMP: &str = "Target creature gains flying until end of turn.";
+        let high_ground = CardFace {
+            name: "High Ground".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::White],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Enchantment],
+                ..Default::default()
+            },
+            oracle_text: Some(HIGH_GROUND.into()),
+            static_abilities: parse_oracle_text(
+                HIGH_GROUND,
+                "High Ground",
+                &[],
+                &["Enchantment".into()],
+                &[],
+            )
+            .statics,
+            scryfall_oracle_id: Some("b59053d5-b5f2-44aa-a29c-7f3908d86577".into()),
+            ..Default::default()
+        };
+        let bears = CardFace {
+            name: "Grizzly Bears".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".into()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            oracle_text: Some(String::new()),
+            scryfall_oracle_id: Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0".into()),
+            ..Default::default()
+        };
+        let db = CardDatabase::from_json_str(
+            &serde_json::json!({ "high ground": high_ground, "grizzly bears": bears }).to_string(),
+        )
+        .expect("printed battlefield faces deserialize");
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [first_ground, second_ground, flyer] = std::array::from_fn(|_| {
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+        });
+        let blocker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        scenario.add_real_card(P1, "High Ground", Zone::Battlefield, &db);
+        let jump = scenario
+            .add_spell_to_hand_from_oracle(P0, "Jump", true, JUMP)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+
+        let mut runner = scenario.build();
+        let _ = runner.cast(jump).target_object(flyer).resolve();
+        runner.advance_to_combat();
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: [first_ground, second_ground, flyer]
+                    .into_iter()
+                    .map(|attacker| (attacker, AttackTarget::Player(P1)))
+                    .collect(),
+                bands: vec![],
+            })
+            .expect("all three creatures enter combat");
+        runner.pass_both_players();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ));
+        assert!(runner.state().objects[&flyer].has_keyword(&Keyword::Flying));
+
+        let json = serde_json::to_string(runner.state()).expect("blocker prompt serializes");
+        restore_game_state_inner(&json).expect("external restore succeeds");
+
+        with_state(|state| match &state.waiting_for {
+            WaitingFor::DeclareBlockers {
+                valid_block_targets,
+                block_capacities,
+                block_draft_rooms,
+                ..
+            } => {
+                assert_eq!(block_capacities[&blocker], Some(2));
+                let targets = &valid_block_targets[&blocker];
+                assert_eq!(targets.len(), 2, "Jump's target cannot be blocked");
+                assert!(targets.contains(&first_ground) && targets.contains(&second_ground));
+                assert_eq!(block_draft_rooms[&blocker].as_slice(), &[2, 1]);
+            }
+            waiting_for => panic!("expected DeclareBlockers after restore, got {waiting_for:?}"),
+        })
+        .expect("restored state remains available");
         clear_game_state();
     }
 }
@@ -15965,8 +16213,87 @@ mod contest_restore_tests {
             // does not fire twice either.
             assert_eq!(state.objects[&victim].zone, Zone::Battlefield);
             assert!(state.stack.is_empty());
+            state.refuse_exhausted_rules_journal().unwrap();
         })
         .expect("a live game");
+    }
+
+    fn contest_at_restore_limit(phase: &str) -> String {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let (json, _) = exported_contest(phase);
+        let mut save: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["state"]["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        let admitted = decode_and_rehydrate_restored_game_state(&json, |state| {
+            state.rehydrate_rng();
+            Ok(())
+        })
+        .expect("the shared decoder still admits the parked contest")
+        .state;
+        assert!(matches!(
+            admitted.waiting_for,
+            WaitingFor::PhysicalContest { .. }
+        ));
+        assert_eq!(
+            admitted.resolved_rules_journal.next_command_ordinal().0,
+            limit
+        );
+        json
+    }
+
+    #[test]
+    fn local_restore_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let mut live = GameState::new_two_player(17);
+            live.state_revision = 41;
+            install_game_state(Some(live));
+            let installation = LOCAL_INSTALLATION.with(|slot| slot.get().unwrap());
+            let error = restore_game_state_inner(&json).expect_err("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert_eq!(
+                LOCAL_INSTALLATION.with(|slot| slot.get()),
+                Some(installation)
+            );
+            assert_eq!(
+                with_state(|s| (s.rng_seed, s.state_revision)).unwrap(),
+                (17, 41)
+            );
+            assert!(!is_multiplayer_mode());
+            clear_game_state();
+        }
+    }
+
+    #[test]
+    fn host_resume_refuses_a_contest_that_spends_the_restore_reserve() {
+        for phase in ["Preparing", "Active"] {
+            let json = contest_at_restore_limit(phase);
+            let error = resume_multiplayer_host_state_inner(&json)
+                .expect_err("settlement spent the reserve");
+            assert!(
+                error.contains("resolved-rules journal is exhausted"),
+                "{error}"
+            );
+            assert!(!game_state_present());
+            assert!(!is_multiplayer_mode());
+        }
+    }
+
+    fn assert_settled_save_reloads(victim: ObjectId) {
+        assert_settled_as_cancelled(victim);
+        let json = with_state_mut(serialize_trusted_game_state)
+            .unwrap()
+            .unwrap();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        restore_game_state_inner(&json).expect("the settled save remains playable");
+        assert_settled_as_cancelled(victim);
     }
 
     #[test]
@@ -15978,13 +16305,13 @@ mod contest_restore_tests {
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             restore_game_state_inner(&json).expect("the local restore imports");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);
             load_minimal_test_card_database();
             resume_multiplayer_host_state_inner(&json).expect("the P2P host resumes");
-            assert_settled_as_cancelled(victim);
+            assert_settled_save_reloads(victim);
 
             clear_game_state();
             set_multiplayer_mode(false);

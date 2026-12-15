@@ -717,6 +717,36 @@ describe("manual activation payment payload on the P2P wire", () => {
     expect(legalActionsFromWire(wire).actions).toEqual([autoActivation, manualActivation]);
   });
 
+  // CR 605.3a: a land tap whose mana ability has a mana cost (Overflowing
+  // Basin's "{1}, {T}: Add {G}{U}.") has the same Auto and Manual siblings.
+  const landTapSelection: Extract<GameAction, { type: "TapLandForMana" }>["data"]["selection"] = {
+    source: { object_id: 9, incarnation: 0 },
+    ability_index: 0,
+    mana_type: "Green",
+    output: { type: "Concrete", data: "Green" },
+    atomic_combination: ["Green", "Blue"],
+    restrictions: [],
+    penalty: "None",
+    taps_for_mana: [],
+  };
+  const autoLandTap: GameAction = {
+    type: "TapLandForMana",
+    data: { selection: landTapSelection },
+  };
+  const manualLandTap: GameAction = {
+    type: "TapLandForMana",
+    data: { selection: landTapSelection, payment_mode: { type: "Manual" } },
+  };
+
+  it("keeps the Auto and Manual siblings of one land tap distinct in legal actions", () => {
+    const wire = legalActionsToWire({
+      actions: [autoLandTap, manualLandTap],
+      autoPassRecommended: false,
+    });
+    expect(wire.legalActions).toEqual([autoLandTap, manualLandTap]);
+    expect(legalActionsFromWire(wire).actions).toEqual([autoLandTap, manualLandTap]);
+  });
+
   const pendingActivation = (intent?: ActivationPhyrexianIntent): PendingCast =>
     ({
       object_id: 21,
