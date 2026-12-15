@@ -1,3 +1,4 @@
+import { installCheckpointLocks } from "../../test/helpers/checkpointLocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -158,15 +159,7 @@ describe("game persistence", () => {
       worker.onmessage = null;
       worker.onerror = null;
       vi.stubGlobal("Worker", function () { return worker; });
-      // Serialize requests by key here. The two-page browser spec exercises real Web Locks.
-      const tails = new Map<string, Promise<void>>();
-      vi.stubGlobal("navigator", { locks: {
-        request(name: string, _options: LockOptions, run: () => Promise<unknown>) {
-          const result = (tails.get(name) ?? Promise.resolve()).then(run);
-          tails.set(name, result.then(() => {}, () => {}));
-          return result;
-        },
-      } });
+      installCheckpointLocks();
       persistence = await import("../gamePersistence");
       save = persistence.saveOwnedLocalGame;
     });

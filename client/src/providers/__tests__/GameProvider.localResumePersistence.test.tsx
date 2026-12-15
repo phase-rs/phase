@@ -1,3 +1,4 @@
+import { installCheckpointLocks } from "../../test/helpers/checkpointLocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -608,9 +609,10 @@ describe("local GameProvider resume with usable installed state", () => {
     }
   });
 
-  it.each(["same", "distinct"] as const)("preserves the successor with a %s game ID while the canceled resume waits on its write", async (route) => {
+  it.each(["same", "distinct", "contended"] as const)("preserves the successor with a %s game ID while the canceled resume waits on its write", async (route) => {
     const gameId = "first-save";
-    const successorId = route === "same" ? gameId : "second-save";
+    if (route === "contended") installCheckpointLocks();
+    const successorId = route === "distinct" ? "second-save" : gameId;
     const savedKey = GAME_KEY_PREFIX + gameId;
     const original = { state: buildGameState({ turn_number: 4 }) };
     io.records.set(savedKey, original);
@@ -634,8 +636,16 @@ describe("local GameProvider resume with usable installed state", () => {
     });
     const app = render(<GameProvider gameId={gameId} mode="local"><div /></GameProvider>);
     await waitFor(() => expect(tombstoneRead).toHaveBeenCalledOnce());
+    // A save in another tab queues behind the old resume's shared lock. The
+    // successor cannot get its shared read until that exclusive request runs.
+    const otherSave = vi.fn(async () => {});
+    const writing = route === "contended" ? navigator.locks.request(savedKey, { mode: "exclusive" }, otherSave) : undefined;
     app.rerender(<GameProvider gameId={successorId} mode="local" difficulty="Hard"><div /></GameProvider>);
     await waitFor(() => expect(backend.resumeLocalGame).toHaveBeenCalledTimes(2));
+    if (route === "contended") {
+      expect(otherSave).toHaveBeenCalledOnce();
+      await writing;
+    }
     if (route === "same") expect(io.controllerStart).not.toHaveBeenCalled();
     releaseWrite();
 
