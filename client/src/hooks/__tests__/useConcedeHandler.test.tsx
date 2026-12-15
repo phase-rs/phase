@@ -19,6 +19,8 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 // ---- Mocks -----------------------------------------------------------------
 
 const dispatchMock = vi.fn();
+let gameMode: "ai" | "p2p-join" | "native-ai" = "ai";
+const strictDiscard = vi.fn((...args: unknown[]) => clearGameMock(...args));
 const clearGameMock = vi.fn().mockResolvedValue(undefined);
 const clearPromptOverlayStateMock = vi.fn();
 const recordMatchResultMock = vi.fn();
@@ -28,7 +30,7 @@ let adapterForTest: unknown = { supportsMatchConcede: true, sendMatchConcede: se
 
 vi.mock("../../services/gamePersistence", async (original) => ({
   ...await original<typeof import("../../services/gamePersistence")>(),
-  clearGameStrict: (...args: unknown[]) => clearGameMock(...args),
+  clearGameStrict: (...args: unknown[]) => strictDiscard(...args),
 }));
 
 vi.mock("../../game/sessionCleanup", () => ({
@@ -45,6 +47,7 @@ vi.mock("../../stores/gameStore", async () => ({
   useGameStore: {
     getState: () => ({
       dispatch: dispatchMock,
+      gameMode,
       adapter: adapterForTest,
     }),
   },
@@ -75,6 +78,8 @@ function wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   dispatchMock.mockReset();
+  gameMode = "ai";
+  strictDiscard.mockReset().mockImplementation((...args: unknown[]) => clearGameMock(...args));
   clearGameMock.mockReset();
   clearGameMock.mockResolvedValue(undefined);
   clearPromptOverlayStateMock.mockReset();
@@ -153,6 +158,19 @@ describe("useConcedeHandler", () => {
     expect(dispatchMock).toHaveBeenCalledOnce();
     expect(clearGameMock).toHaveBeenCalledOnce();
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["p2p-join", "native-ai"] as const)("leaves a %s game when strict local discard would fail", async (mode) => {
+    gameMode = mode;
+    strictDiscard.mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "remote-seat", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    expect(strictDiscard).not.toHaveBeenCalled();
+    expect(clearGameMock).toHaveBeenCalledWith("remote-seat");
+    expect(navigateMock).toHaveBeenCalledWith("/");
   });
 
   it("drops a deferred result exit when its game changes", async () => {
