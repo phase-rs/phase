@@ -11,7 +11,8 @@ import { MemoryRouter } from "react-router";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useConcedeHandler } from "../useConcedeHandler";
+import { useExitAfterConcede, useConcedeHandler } from "../useConcedeHandler";
+import { rememberFailedDiscard } from "../../services/gamePersistence";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
@@ -88,6 +89,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  localStorage.clear();
   // This suite's seat row moves state on the REAL stores (see its comment), so
   // it has to put both back or every later row concedes as seat 2.
   const { useGameStore: actualGameStore } =
@@ -151,6 +153,19 @@ describe("useConcedeHandler", () => {
     expect(dispatchMock).toHaveBeenCalledOnce();
     expect(clearGameMock).toHaveBeenCalledOnce();
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it("drops a deferred result exit when its game changes", async () => {
+    const exit = vi.fn();
+    let release!: () => void;
+    clearGameMock.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+    rememberFailedDiscard("old-result");
+    const view = renderHook((id) => useExitAfterConcede(id), { initialProps: "old-result", wrapper });
+    view.result.current(exit);
+    expect(clearGameMock).toHaveBeenCalledWith("old-result");
+    view.rerender("replacement");
+    await act(async () => { release(); });
+    expect(exit).not.toHaveBeenCalled();
   });
 
   it("isDraft branch records match loss then clears + navigates to draft resume", async () => {

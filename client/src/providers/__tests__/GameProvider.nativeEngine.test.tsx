@@ -1622,6 +1622,20 @@ describe("GameProvider native AI routing", () => {
     expect(loadDraftRun).not.toHaveBeenCalled();
   });
 
+  it("initializes a fresh WASM rematch despite a refused checkpoint lock", async () => {
+    preferences.nativeEngineEnabled = false;
+    const refused = new DOMException("Lock refused", "SecurityError");
+    vi.mocked(loadGame).mockRejectedValue(refused);
+    loadGameStrict.mockRejectedValue(refused);
+    const onNoDeck = vi.fn();
+    render(<GameProvider gameId="fresh-rematch" mode="ai" freshAiLaunch onNoDeck={onNoDeck}><div /></GameProvider>);
+    await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
+    expect(gameStoreState.adapter).toBe(wasmAdapters[0]);
+    expect(onNoDeck).not.toHaveBeenCalled();
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(loadGameStrict).not.toHaveBeenCalled();
+  });
+
   it.each(["fresh", "saved", "unreadable"] as const)("keeps a %s launch separate from a refused native checkpoint probe", async (route) => {
     const refused = new DOMException("Checkpoint lock refused", "SecurityError");
     const saved = gameStateFactory.withPlayers(0, 1).build();
