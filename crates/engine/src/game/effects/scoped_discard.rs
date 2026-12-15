@@ -553,7 +553,8 @@ mod tests {
     /// land cards"; the nearest printed card is Flux ("Each player discards any
     /// number of cards, then draws that many cards.", floor 0, not optional).
     /// The parser emits `min_count` from the shared quantifier arm under any
-    /// player scope, so this per-seat path must honor or drop it on purpose.
+    /// player scope, so this per-seat path honors it (`discard_floor`); the
+    /// optional variant exists only as the collector's negative reach guard.
     fn scoped_land_discard(optional: bool) -> ResolvedAbility {
         let mut ability = ResolvedAbility::new(
             Effect::Discard {
@@ -588,9 +589,9 @@ mod tests {
 
     /// SYNTHETIC: no printed card says "each player discards one or more land
     /// cards"; the parser can emit this shape under a player scope (shared
-    /// quantifier arm). CR 701.9b: a non-optional floored discard
-    /// prompts the seat with floor 1, so zero cards is rejected and one land
-    /// is accepted.
+    /// quantifier arm). A non-optional "one or more" discard (floor from the
+    /// card text) prompts the seat with floor 1, so zero cards is rejected and
+    /// one land is accepted.
     #[test]
     fn scoped_floored_discard_prompts_with_the_floor() {
         // Reach guards: the non-optional floored template is collected on this
