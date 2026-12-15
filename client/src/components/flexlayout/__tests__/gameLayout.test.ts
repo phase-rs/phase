@@ -104,6 +104,18 @@ describe("game column reservations", () => {
     expect(p.fanWidth + 190 + p.rail.width).toBeLessThanOrEqual(704);
   });
 
+  it("keeps a complete bar between enlarged piles and a docked rail, including a spectator status line", () => {
+    for (const railHeight of [44, 154]) {
+      const input = { ...inputs(1024, 768), width: 704, pileScale: 2, railHeight };
+      const p = resolveGameLayout(input);
+      expect(p.hand.width).toBe(p.rail.x);
+      expect(p.rail.width).toBeGreaterThanOrEqual(p.railInline);
+      expect(p.pileWidth).toBeCloseTo(input.piles.width * p.pileScale);
+      expect(p.hand.width - p.pileWidth - 8).toBeGreaterThanOrEqual(265);
+      expect(resolveGameLayout({ ...input, width: 1024 }).pileScale).toBe(2);
+    }
+  });
+
   it("holds the earlier higher envelope until the last staggered exit", () => {
     vi.useFakeTimers();
     const { result, unmount } = renderHook(() => useGameLayout(false, false, false));
