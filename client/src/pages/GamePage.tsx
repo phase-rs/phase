@@ -1560,7 +1560,7 @@ function GamePageContent({
     if (canActForWaitingState) {
       for (const objectId of Object.keys(legalActionsByObject)) {
         const obj = objects[objectId];
-        if (obj?.zone !== "Graveyard") continue;
+        if (!obj) continue;
         if (delveActionsForObject(engineWaitingFor, legalActionsByObject, obj).length === 0) continue;
         const pile = getZoneViewerPile(gameState, obj);
         if (pile) offeringPiles.add(`${pile.zone}:${pile.playerId}`);

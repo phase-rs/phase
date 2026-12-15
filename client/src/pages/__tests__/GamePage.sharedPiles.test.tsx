@@ -226,11 +226,11 @@ function twoGraveyardTargetsState(currentSlot: 0 | 1): GameState {
 }
 
 /**
- * Regrowth, "Return target card from your graveyard to your hand.", cast with
- * Teval, Arbiter of Virtue ("Spells you cast have delve."): either card can be
- * the target, and either can then pay the generic mana (CR 702.66a).
+ * Seat 0 casts with Teval, Arbiter of Virtue ("Spells you cast have delve.") and
+ * 101 and 103 in the graveyard: either can be targeted, and either can then pay
+ * generic mana (CR 702.66a).
  */
-function delveRegrowthState(waitingFor: GameState["waiting_for"]): GameState {
+function tevalState(waitingFor: GameState["waiting_for"]): GameState {
   const state = pileState({ shared: false, waitingFor });
   const fuel = buildGameObject({ id: 103, owner: 0, zone: "Graveyard" });
   return {
@@ -242,6 +242,7 @@ function delveRegrowthState(waitingFor: GameState["waiting_for"]): GameState {
   };
 }
 
+/** Regrowth, "Return target card from your graveyard to your hand." */
 function regrowthTargetPrompt() {
   const legalTargets = [{ Object: 101 }, { Object: 103 }];
   return buildTargetSelectionWaitingFor({
@@ -250,6 +251,34 @@ function regrowthTargetPrompt() {
       pending_cast: buildPendingCast(),
       target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
       selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
+    },
+  });
+}
+
+const exileForDelve = (objectId: number): GameAction => ({
+  type: "TapForConvoke",
+  data: { object_id: objectId, mana_type: "Colorless" },
+});
+
+/**
+ * Unmake the Graves, "Convoke" and "Return up to two target creature cards from
+ * your graveyard to your hand.", at its second target with 101 already chosen.
+ */
+function unmakeTheGravesSecondTargetPrompt() {
+  const slot = buildTargetSelectionSlot({
+    legal_targets: [{ Object: 101 }, { Object: 103 }],
+    optional: true,
+  });
+  return buildTargetSelectionWaitingFor({
+    data: {
+      player: 0,
+      pending_cast: buildPendingCast(),
+      target_slots: [slot, slot],
+      selection: buildTargetSelectionProgress({
+        current_slot: 1,
+        selected_slots: [{ Object: 101 }],
+        current_legal_targets: [{ Object: 103 }],
+      }),
     },
   });
 }
@@ -398,15 +427,11 @@ describe("GamePage shared piles", () => {
   });
 
   it("keeps the graveyard viewer open for delve payment, and closes it once the spell is paid for", async () => {
-    seed(delveRegrowthState(regrowthTargetPrompt()), 0);
+    seed(tevalState(regrowthTargetPrompt()), 0);
     render(gamePageTree());
     const viewer = await screen.findByRole("dialog", { name: /Graveyard/ });
 
-    const exileForDelve = (objectId: number): GameAction => ({
-      type: "TapForConvoke",
-      data: { object_id: objectId, mana_type: "Colorless" },
-    });
-    const payment = delveRegrowthState(
+    const payment = tevalState(
       buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
     );
     clickViewerCard(101, () =>
@@ -420,18 +445,37 @@ describe("GamePage shared piles", () => {
     expect(dispatchMock).toHaveBeenLastCalledWith(exileForDelve(103));
     expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBe(viewer);
 
-    seed(delveRegrowthState(buildPriorityWaitingFor()), 0);
+    seed(tevalState(buildPriorityWaitingFor()), 0);
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
     );
   });
 
+  it("keeps the graveyard viewer open for delve payment when the spell also has convoke", async () => {
+    seed(tevalState(unmakeTheGravesSecondTargetPrompt()), 0);
+    render(gamePageTree());
+    const viewer = await screen.findByRole("dialog", { name: /Graveyard/ });
+
+    // With Teval, the engine reports convoke's mode and still offers delve.
+    const payment = tevalState(
+      buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Convoke" } }),
+    );
+    clickViewerCard(103, () =>
+      seed(payment, 0, { 101: [exileForDelve(101)], 103: [exileForDelve(103)] }),
+    );
+    expect(dispatchMock).toHaveBeenLastCalledWith(chooseTarget(103));
+    expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBe(viewer);
+
+    clickViewerCard(101, () => seed(payment, 0, { 103: [exileForDelve(103)] }));
+    expect(dispatchMock).toHaveBeenLastCalledWith(exileForDelve(101));
+  });
+
   it("does not open the graveyard viewer for delve payment by itself", () => {
-    const payment = delveRegrowthState(
+    const payment = tevalState(
       buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
     );
     seed(payment, 0, {
-      103: [{ type: "TapForConvoke", data: { object_id: 103, mana_type: "Colorless" } }],
+      103: [exileForDelve(103)],
     });
     render(gamePageTree());
 

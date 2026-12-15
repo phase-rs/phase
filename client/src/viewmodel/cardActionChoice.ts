@@ -41,18 +41,23 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
 
 /**
  * CR 702.66a: the engine-published actions that exile a graveyard card to pay
- * for a spell with delve, or none outside a delve payment. The single authority
- * for whether a graveyard offers delve payment: the pile's glow, the zone
- * viewer's clickable cards and the viewer staying open all read it.
+ * for a spell with delve. The single authority for whether a graveyard offers
+ * delve payment: the pile's glow, the zone viewer's clickable cards and the
+ * viewer staying open all read it.
+ *
+ * Reads the actions, not `convoke_mode`: a spell that also has convoke (Unmake
+ * the Graves cast with Teval, Arbiter of Virtue) is paid for in `Convoke` mode
+ * with its delve actions still published. Only permanents are tapped for
+ * convoke (CR 702.51a), so this action on a graveyard card is always delve.
  */
 export function delveActionsForObject(
   waitingFor: WaitingFor | null | undefined,
   legalActionsByObject: Record<string, ObjectAction[]> | undefined,
   object: GameObject,
 ): ObjectAction[] {
-  if (waitingFor?.type !== "ManaPayment" || waitingFor.data.convoke_mode !== "Delve") return [];
-  return collectObjectActions(legalActionsByObject, object.id).filter((action) =>
-    isManaObjectAction(action, object),
+  if (waitingFor?.type !== "ManaPayment" || object.zone !== "Graveyard") return [];
+  return collectObjectActions(legalActionsByObject, object.id).filter(
+    (action) => action.type === "TapForConvoke",
   );
 }
 
