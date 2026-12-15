@@ -863,6 +863,8 @@ test("only the visible part of a scrolling local row reserves rail clearance", a
       });
     })).toBe(visible);
     await expect.poll(() => row.evaluate((el) => el.hasAttribute("data-rail-padded"))).toBe(visible);
+    if (!visible) await expect.poll(() => row.evaluate(el =>
+      parseFloat(getComputedStyle(el.parentElement!).paddingBottom))).toBe(32);
     const layout = await settledGeometry(page);
     expect(layout.railOverlaps).toEqual([]);
   }

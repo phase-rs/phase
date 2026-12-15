@@ -1,5 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
-import { scrollportRect } from "../utils/visibleRect.ts";
+import { scrollportRect, visibleRect } from "../utils/visibleRect.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 import { HAND_FAN_RESTING_Y } from "../components/hand/handFanPresentation.ts";
 
@@ -239,17 +239,16 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }
       if (fan) {
         const ribbon = fan.getBoundingClientRect();
-        const bottom = area.getBoundingClientRect().bottom;
         const organizer = fan.querySelector("[data-hand-organizer]")?.getBoundingClientRect();
         // Only the resting fan matters. Do not follow a card on hover.
         const top = ribbon.top + HAND_FAN_RESTING_Y;
         let gap = 32;
         for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
-          const box = card.getBoundingClientRect();
-          if (!box.width || box.left >= ribbon.right || box.right <= ribbon.left) continue;
+          const box = visibleRect(card);
+          if (!box.width || !box.height || box.left >= ribbon.right || box.right <= ribbon.left) continue;
           const edge = organizer?.width && box.left < organizer.right && box.right > organizer.left
             ? Math.min(top, organizer.top - 10) : top;
-          gap = Math.max(gap, Math.min(bottom - edge + 4, clearance));
+          gap = Math.max(gap, Math.min(32 + box.bottom - edge + 4, clearance));
         }
         area.style.setProperty("--local-hand-gap", `${gap}px`);
       }

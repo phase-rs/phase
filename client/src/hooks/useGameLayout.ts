@@ -81,7 +81,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const floatingStack = !mobile && !compact && !split && sizes.width >= 1024 && !stackBlocker;
   useLayoutEffect(() => {
     setStackBlocker(null);
-  }, [stackWidth, stackSide, sizes.width, sizes.height, split, stackOffset]);
+  }, [stackWidth, stackSide, sizes.width, sizes.height, split, stackOffset, hand.count]);
   useLayoutEffect(() => {
     if (!stackWidth) return;
     const board = battlefield.current;
@@ -93,7 +93,26 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         if (!frame.contains(stackBlocker)) setStackBlocker(null);
       });
       removed.observe(frame, { childList: true, subtree: true });
-      return () => removed.disconnect();
+      const scrolled = (event: Event) => {
+        if (!(event.target instanceof Element) || !event.target.contains(stackBlocker)) return;
+        const visible = visibleRect(stackBlocker);
+        if (!visible.width || !visible.height) setStackBlocker(null);
+      };
+      board.addEventListener("scroll", scrolled, true);
+      // AnimatePresence keeps departing cards in the fan after the count
+      // changes. Retry when their boxes actually leave the hand.
+      const size = stackBlocker.getBoundingClientRect();
+      const fanResize = stackBlocker.matches("[data-hand-lift]") && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+          const next = stackBlocker.getBoundingClientRect();
+          if (next.width !== size.width || next.height !== size.height) setStackBlocker(null);
+        }) : null;
+      fanResize?.observe(stackBlocker);
+      return () => {
+        removed.disconnect();
+        fanResize?.disconnect();
+        board.removeEventListener("scroll", scrolled, true);
+      };
     }
     if (!floatingStack) return;
     const check = () => {
@@ -127,6 +146,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     resize?.observe(widget);
     resize?.observe(board);
+    const fan = frame.querySelector("[data-hand-lift]");
+    if (fan) resize?.observe(fan);
     const updates = new MutationObserver(schedule);
     updates.observe(board, { childList: true, subtree: true });
     board.addEventListener("scroll", schedule, true);
@@ -136,7 +157,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       cancelAnimationFrame(pending);
       board.removeEventListener("scroll", schedule, true);
     };
-  }, [floatingStack, stackBlocker, stackWidth, stackSide, stackOffset]);
+  }, [floatingStack, stackBlocker, stackWidth, stackSide, stackOffset, hand.count]);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth: floatingStack ? 0 : stackWidth, hand, heldReach, previousSideDock, railDocked,
     piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: placedRail,
