@@ -681,7 +681,7 @@ test("F1: compact Japanese trigger controls have separate touch hit areas", asyn
 });
 
 for (const dock of ["left", "right"] as const) {
-  test(`F2: ${dock} collapsed tab ignores outward saved translation and restores the fitted position on expand`, async ({ page }) => {
+  test(`F2: ${dock} collapsed tab ignores outward saved translation and restores it on expand`, async ({ page }) => {
     const viewport = { width: 1700, height: 1000 };
     await page.setViewportSize(viewport);
     const dx = dock === "left" ? -60 : 60;
@@ -721,22 +721,22 @@ for (const dock of ["left", "right"] as const) {
     await expect.poll(async () => {
       expanded = await measureExpanded();
       return expanded.before.x - expanded.homeX;
-    }).toBeCloseTo(0, 1);
+    }).toBeCloseTo(dx, 1);
     const before = expanded.before;
-    // The reserved dock is flush with the edge: the stored outward offset
-    // must be fitted to zero even before collapsing.
+    // Storage alone proves nothing: require the rendered, unclamped saved offset
+    // relative to the untransformed dock anchor before testing its suspension.
     expect(expanded.boardLeft).toBeCloseTo(0, 3);
     expect(expanded.boardRight).toBeCloseTo(viewport.width, 3);
-    expect(expanded.inset).toBeCloseTo(0, 3);
-    expect(expanded.dx).toBeCloseTo(0, 3);
+    expect(expanded.inset).toBeCloseTo(112, 3);
+    expect(expanded.dx).toBeCloseTo(dx, 3);
     expect(expanded.dy).toBeCloseTo(0, 3);
     expect(before.x).toBeGreaterThanOrEqual(0);
     expect(before.x + before.width).toBeLessThanOrEqual(viewport.width);
-    // Applying the saved dx to the collapsed tab would hide it entirely.
+    // Reviewed head: collapse removes the inset and retains this measured dx.
     // Its settled 44px tab would be [-60,-16] or [1716,1760], entirely offscreen.
     const oldTabLeft = dock === "left"
-      ? expanded.boardLeft + dx
-      : expanded.boardRight + dx - 44;
+      ? expanded.boardLeft + expanded.dx
+      : expanded.boardRight + expanded.dx - 44;
     if (dock === "left") expect(oldTabLeft + 44).toBeLessThan(0);
     else expect(oldTabLeft).toBeGreaterThan(viewport.width);
     const scrollOffsets = () => panel.evaluate((element) => {
