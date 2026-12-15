@@ -307,7 +307,7 @@ export const GameBoard = memo(function GameBoard({
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}
         // Extend the clip into the existing header without changing the
         // content box. A clip-path here would also cut a fixed carried card.
-        style={bounds && is1v1 && !isMobile ? {
+        style={bounds && !splitBoardActive && !isMobile ? {
           marginTop: -bounds.y, paddingTop: bounds.y, "--hud-headroom": `${bounds.y}px`,
         } as React.CSSProperties : undefined}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}

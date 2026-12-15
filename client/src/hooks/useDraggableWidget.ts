@@ -52,14 +52,23 @@ export interface DraggableWidgetProps {
   scale: number;
 }
 
-/** HUDs inside GameBoard are clipped by the battlefield. Other free widgets
+/** The focused desktop opponent can use the board's extended header clip.
+ * The local HUD remains inside the battlefield. Other free widgets
  * share the safe game column (not the log). An overflowing grid is scrollable:
  * fit to its full extent rather than pinning a widget to the current scroll. */
 const PLACEMENT_AREA = '[data-flex-zone="battlefield"], [data-widget-viewport]';
 const SIDE_CONTROLS = "[data-player-hud-side-controls][data-placement='side']";
 
+function placementArea(el: HTMLElement) {
+  if (el.dataset.flexZone === "opponentHud") {
+    const clip = el.closest("[data-battlefield-clip]");
+    if (clip) return clip;
+  }
+  return el.closest(PLACEMENT_AREA);
+}
+
 function placementBounds(el: HTMLElement): WidgetOffsetBounds {
-  const area = el.closest(PLACEMENT_AREA)?.getBoundingClientRect();
+  const area = placementArea(el)?.getBoundingClientRect();
   const widget = el.getBoundingClientRect();
   // Undo is absolutely positioned beyond the HUD's own border. Include
   // its column in the drag bounds only while it lives beside the plate.
@@ -194,7 +203,7 @@ export function useDraggableWidget(
       moved.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-placement"] });
       followSideControls();
     }
-    const area = el.closest(PLACEMENT_AREA);
+    const area = placementArea(el);
     if (area) observer.observe(area);
     if (el.parentElement) observer.observe(el.parentElement);
     // Transform scale changes painted size without a ResizeObserver entry.
