@@ -58,9 +58,13 @@ const HIT_BOTH_SIDES =
 /** The narrow screen's square restore tab: 4px past the drawn box on every side. */
 export const PEEK_SQUARE_TOUCH_AREA =
   "pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']";
-/** Below `lg` the open game log takes the bottom half of the screen, so the square tab stands above
- * the board's middle, its whole touch area clear of the log's controls. */
-export const PEEK_SQUARE_ABOVE_LOG = "max-lg:[body:has([data-log-open])_&]:top-[calc(50%_-_1.75rem)]";
+/** Below `lg` the open game log takes the bottom half of the screen, and the board above it has cards
+ * and chips all down its left edge. There the square tab stands beside the Game Menu button, its whole
+ * touch area above the player strip. */
+export const PEEK_SQUARE_LOG_OPEN = [
+  "max-lg:[body:has([data-log-open])_&]:left-[calc(3rem_+_2px_+_env(safe-area-inset-left,0px))]",
+  "max-lg:[body:has([data-log-open])_&]:top-[calc(1.375rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))]",
+].join(" ");
 const HIT_INWARD =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[9px] pointer-coarse:before:-right-px pointer-coarse:before:content-['']";
 

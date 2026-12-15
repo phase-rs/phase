@@ -1327,21 +1327,25 @@ for (const side of [0, 44]) {
 
 // A narrow screen draws the square restore tab, and the open log takes its bottom half.
 for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }]) {
-  test.describe(`coarse ${width}x${height} square restore tab over the game log`, () => {
+  for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
     test("the tab stands clear of the log's controls, and a touch on Timeline selects it", async ({ page }) => {
-      const panics = await load(page, aura);
+      const panics = await load(page, scene);
       await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
       await page.getByLabel(PEEK).tap();
       const log = await openLog(page);
       const tab = await probe(page, RESTORE);
       const top = (await log.boundingBox())!.y;
       expect(tab.drawn.bottom + 4, "its whole touch area ends above the log").toBeLessThanOrEqual(top + 0.5);
+      const menu = (await page.getByRole("button", { name: "Game menu", exact: true }).boundingBox())!;
+      expect(tab.area.left, "and starts past the Game Menu button").toBeGreaterThanOrEqual(menu.x + menu.width);
       expect(tab.reach.w, "the restore tab keeps 44px of width").toBeGreaterThanOrEqual(43);
       expect(tab.tall, "and of height").toBeGreaterThanOrEqual(43);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
-      expect((await beneath(page)).controls, "no control lies under it").toEqual([]);
+      const under = await beneath(page);
+      expect(under.controls, "no control lies under it").toEqual([]);
+      for (const card of under.overlapped) expect(card.point, `card ${card.id} keeps somewhere to take a touch`).not.toBeNull();
       await log.getByRole("button", { name: "Details", exact: true }).tap();
       const timeline = log.getByRole("button", { name: "Timeline", exact: true });
       await expect(timeline).toHaveAttribute("aria-pressed", "false");
