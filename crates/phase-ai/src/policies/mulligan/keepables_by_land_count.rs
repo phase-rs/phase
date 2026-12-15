@@ -27,9 +27,11 @@
 //! - Full-size hand that passes all checks → `Score { +3.0 }`.
 
 use engine::game::cost_payability::AbilityCostPayability;
+use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, Effect, TriggerDefinition,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, Effect, TargetFilter,
+    TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -130,15 +132,17 @@ pub(crate) fn hand_mana_source_ids(hand: &[ObjectId], state: &GameState) -> Vec<
         if is_land_source(object) {
             continue;
         }
-        if has_castable_face(
-            &forecast.lands,
-            state,
-            hand,
-            player,
-            object,
-            land_count,
-            SpellFaceRole::ManaSource,
-        ) {
+        if forecast.assignments.iter().any(|assignment| {
+            has_castable_face(
+                std::slice::from_ref(&assignment.lands),
+                state,
+                hand,
+                player,
+                object,
+                land_count,
+                SpellFaceRole::ManaSource,
+            )
+        }) {
             sources.push(id);
         }
     }
@@ -176,21 +180,33 @@ impl SpellFaceRole {
     }
 }
 
-/// The bounded opening-hand board projections. Each `lands` entry fixes one
-/// legal land face for every modal land card, so a Pathway never supplies both
-/// faces in one line (CR 712.12). `uncertain_development` records a land whose
-/// fetch/development ability the forecast does not model; the policy will not
-/// force a mulligan on an incomplete forecast.
+/// The bounded opening-hand board projections. Each assignment fixes one
+/// legal land face for every modal land card and one legal basic fetched by a
+/// fetch land, so a Pathway never supplies both faces in one line (CR 712.12)
+/// and a fetch with no legal library target supplies nothing (CR 701.23a).
+struct LandAssignment {
+    lands: HandProjection,
+    early: HandProjection,
+}
+
 struct LandForecast {
-    lands: Vec<HandProjection>,
-    early: Vec<HandProjection>,
-    uncertain_development: bool,
+    assignments: Vec<LandAssignment>,
+}
+
+#[derive(Clone, Copy)]
+struct LandOption {
+    use_back: bool,
+    fetched: Option<ObjectId>,
 }
 
 fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> LandForecast {
-    let mut face_options: Vec<(ObjectId, Vec<bool>)> = Vec::new();
-    let mut uncertain_development = false;
-    for &id in &land_cards(hand, state) {
+    let library: Vec<ObjectId> = state.players[player.0 as usize]
+        .library
+        .iter()
+        .copied()
+        .collect();
+    let mut choices: Vec<(ObjectId, Vec<LandOption>)> = Vec::new();
+    for id in land_cards(hand, state) {
         let Some(object) = state.objects.get(&id) else {
             continue;
         };
@@ -198,14 +214,14 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
         let back = modal_back_face(object)
             .filter(|face| face.card_types.core_types.contains(&CoreType::Land));
         let back_is_land = back.is_some();
-        let mut options = Vec::new();
+        let mut face_options = Vec::new();
         if front_is_land
             && !object
                 .trigger_definitions
                 .iter_all()
-                .any(|entry| trigger_reduces_board(&entry.definition))
+                .any(|entry| trigger_destructively_changes_board(&entry.definition))
         {
-            options.push(false);
+            face_options.push(false);
         }
         if back_is_land {
             let Some(face) = modal_back_face(object) else {
@@ -214,69 +230,129 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
             if !face
                 .trigger_definitions
                 .iter_all()
-                .any(trigger_reduces_board)
+                .any(trigger_destructively_changes_board)
             {
-                options.push(true);
+                face_options.push(true);
             }
         }
-        let front_develops =
-            front_is_land && land_abilities_develop_without_mana(&object.abilities);
-        let back_develops = back_is_land
-            && land_abilities_develop_without_mana(
-                &modal_back_face(object)
-                    .expect("back_is_land checked above")
-                    .abilities,
-            );
-        uncertain_development |= front_develops || back_develops;
-        if options.is_empty() {
-            // A land whose entry trigger destroys or removes lands is not a
-            // stable mana source; the forecast does not project it.
+        if face_options.is_empty() {
+            // A land whose entry trigger destroys or removes lands without a
+            // fetch is not a stable mana source; the forecast does not project it.
             continue;
         }
-        face_options.push((id, options));
-    }
-
-    const MAX_FACE_ASSIGNMENTS: usize = 32;
-    let mut assignments: Vec<Vec<(ObjectId, bool)>> = vec![Vec::new()];
-    for (id, options) in face_options {
-        let mut next = Vec::new();
-        for assignment in &assignments {
-            for &use_back in &options {
-                let mut extended = assignment.clone();
-                extended.push((id, use_back));
-                next.push(extended);
-                if next.len() >= MAX_FACE_ASSIGNMENTS {
-                    break;
+        let mut land_options = Vec::new();
+        for use_back in face_options {
+            let filter = if use_back {
+                let face = modal_back_face(object).expect("back_is_land checked above");
+                land_search_filter(&face.abilities, face.trigger_definitions.iter_all())
+            } else {
+                land_search_filter(
+                    &object.abilities,
+                    object
+                        .trigger_definitions
+                        .iter_all()
+                        .map(|entry| &entry.definition),
+                )
+            };
+            let matched: Vec<ObjectId> = filter
+                .map(|filter| {
+                    let ctx = FilterContext::from_source_with_controller(id, player);
+                    library
+                        .iter()
+                        .copied()
+                        .filter(|candidate| {
+                            state.objects.get(candidate).is_some_and(|library_object| {
+                                library_object.zone == engine::types::zones::Zone::Library
+                                    && matches_target_filter(state, *candidate, filter, &ctx)
+                            })
+                        })
+                        .take(8)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if matched.is_empty() {
+                land_options.push(LandOption {
+                    use_back,
+                    fetched: None,
+                });
+            } else {
+                for fetched in matched {
+                    land_options.push(LandOption {
+                        use_back,
+                        fetched: Some(fetched),
+                    });
                 }
             }
-            if next.len() >= MAX_FACE_ASSIGNMENTS {
-                break;
+        }
+        choices.push((id, land_options));
+    }
+
+    const MAX_ASSIGNMENTS: usize = 32;
+    let mut assignments: Vec<Vec<(ObjectId, bool)>> = Vec::new();
+    fn extend_assignments(
+        index: usize,
+        choices: &[(ObjectId, Vec<LandOption>)],
+        current: &mut Vec<(ObjectId, bool)>,
+        used_library: &mut Vec<ObjectId>,
+        out: &mut Vec<Vec<(ObjectId, bool)>>,
+    ) {
+        if out.len() >= MAX_ASSIGNMENTS {
+            return;
+        }
+        if index == choices.len() {
+            out.push(current.clone());
+            return;
+        }
+        let (id, options) = &choices[index];
+        for option in options {
+            if let Some(fetched) = option.fetched {
+                if used_library.contains(&fetched) {
+                    continue;
+                }
+                used_library.push(fetched);
+            }
+            current.push((*id, option.use_back));
+            if let Some(fetched) = option.fetched {
+                current.push((fetched, false));
+            }
+            extend_assignments(index + 1, choices, current, used_library, out);
+            if option.fetched.is_some() {
+                current.pop();
+            }
+            current.pop();
+            if option.fetched.is_some() {
+                used_library.pop();
             }
         }
-        assignments = next;
+    }
+    let mut current = Vec::new();
+    let mut used_library = Vec::new();
+    extend_assignments(
+        0,
+        &choices,
+        &mut current,
+        &mut used_library,
+        &mut assignments,
+    );
+    if assignments.is_empty() {
+        assignments.push(Vec::new());
     }
 
-    let lands: Vec<HandProjection> = assignments
+    let assignments = assignments
         .into_iter()
-        .map(|cards| HandProjection::for_cards_with_faces(state, player, cards))
+        .map(|cards| {
+            let lands = HandProjection::for_cards_with_faces(state, player, cards);
+            let early = lands.clone().with_progression_mana();
+            LandAssignment { lands, early }
+        })
         .collect();
-    let early = lands
-        .iter()
-        .cloned()
-        .map(HandProjection::with_progression_mana)
-        .collect();
-    LandForecast {
-        lands,
-        early,
-        uncertain_development,
-    }
+    LandForecast { assignments }
 }
 
-fn trigger_reduces_board(trigger: &TriggerDefinition) -> bool {
-    trigger
-        .execute
-        .as_deref()
-        .is_some_and(ability_chain_reduces_board)
+fn trigger_destructively_changes_board(trigger: &TriggerDefinition) -> bool {
+    trigger.execute.as_deref().is_some_and(|ability| {
+        ability_chain_reduces_board(ability) && !ability_chain_searches_library(ability)
+    })
 }
 
 fn ability_chain_reduces_board(ability: &AbilityDefinition) -> bool {
@@ -298,14 +374,40 @@ fn effect_reduces_board(effect: &Effect) -> bool {
     )
 }
 
-/// A non-mana activated land ability that searches the library (Evolving
-/// Wilds, fetch lands) can develop mana the bounded projection does not see.
-fn land_abilities_develop_without_mana(abilities: &[AbilityDefinition]) -> bool {
-    abilities.iter().any(|ability| {
-        ability.kind == AbilityKind::Activated
-            && !engine::game::mana_abilities::is_mana_ability(ability)
-            && ability_chain_searches_library(ability)
-    })
+/// The search filter of an activated or triggered land ability (Evolving
+/// Wilds, Brokers Hideout): a legal library target is the land development.
+fn land_search_filter<'a>(
+    abilities: &'a [AbilityDefinition],
+    triggers: impl Iterator<Item = &'a TriggerDefinition>,
+) -> Option<&'a TargetFilter> {
+    abilities
+        .iter()
+        .filter(|ability| {
+            ability.kind == AbilityKind::Activated
+                && !engine::game::mana_abilities::is_mana_ability(ability)
+        })
+        .find_map(ability_chain_search_filter)
+        .or_else(|| {
+            triggers
+                .filter_map(|trigger| trigger.execute.as_deref())
+                .find_map(ability_chain_search_filter)
+        })
+}
+
+fn ability_chain_search_filter(ability: &AbilityDefinition) -> Option<&TargetFilter> {
+    match &*ability.effect {
+        Effect::SearchLibrary { filter, .. } => Some(filter),
+        _ => ability
+            .sub_ability
+            .as_deref()
+            .and_then(ability_chain_search_filter)
+            .or_else(|| {
+                ability
+                    .else_ability
+                    .as_deref()
+                    .and_then(ability_chain_search_filter)
+            }),
+    }
 }
 
 fn ability_chain_searches_library(ability: &AbilityDefinition) -> bool {
@@ -343,181 +445,201 @@ impl MulliganPolicy for KeepablesByLandCount {
             };
         };
         let forecast = land_forecast(state, player, hand);
-        let lands = &forecast.lands;
-        let early_lands = &forecast.early;
-        let uncertain_development = forecast.uncertain_development;
-
-        let mut land_count: i64 = 0;
-        let mut land_only_count: i64 = 0;
-        let mut spell_count: i64 = 0;
-
-        for &oid in hand.iter() {
-            let Some(obj) = state.objects.get(&oid) else {
-                continue;
-            };
-            if is_land_source(obj) {
-                land_count += 1;
-            }
-            if has_spell_face(obj) {
-                spell_count += 1;
-            } else {
-                land_only_count += 1;
+        let mut first_mulligan_reason = None;
+        for assignment in &forecast.assignments {
+            let score =
+                evaluate_assignment(hand, state, player, turn_order, mulligans_taken, assignment);
+            match score {
+                MulliganScore::ForceMulligan { reason } => {
+                    if first_mulligan_reason.is_none() {
+                        first_mulligan_reason = Some(reason);
+                    }
+                }
+                keep => return keep,
             }
         }
-
-        let min_lands = min_land_sources(hand_size);
-        // Nonland cards only: a land source is already spent reaching the land
-        // count, so its spell face cannot also be the play that follows it.
-        let nonland_cards = || {
-            hand.iter()
-                .filter_map(|oid| state.objects.get(oid))
-                .filter(|obj| !is_land_source(obj))
-        };
-
-        // After 2+ mulligans, be lenient about flood and curve (bottoming sheds
-        // surplus lands), but still require the land floor: the redraw is seven
-        // cards, and a one-lander stays a one-lander after bottoming. A mana
-        // source the hand's lands can cast stands in for a land.
-        if mulligans_taken >= 2 {
-            let has_spell = spell_count >= 1;
-            let mana_sources = if land_count >= 1 {
-                nonland_cards()
-                    .filter(|obj| {
-                        has_castable_face(
-                            lands,
-                            state,
-                            hand,
-                            player,
-                            obj,
-                            land_count as u32,
-                            SpellFaceRole::ManaSource,
-                        )
-                    })
-                    .count() as i64
-            } else {
-                0
-            };
-            if land_count + mana_sources >= min_lands && has_spell {
-                return MulliganScore::Score {
-                    delta: 2.0,
-                    reason: PolicyReason::new("hand_lenient_after_mulligans")
-                        .with_fact("hand_size", hand_size as i64)
-                        .with_fact("land_count", land_count)
-                        .with_fact("mana_sources", mana_sources)
-                        .with_fact("mulligans_taken", mulligans_taken as i64),
-                };
-            }
-            if uncertain_development && has_spell {
-                return MulliganScore::Score {
-                    delta: 2.0,
-                    reason: PolicyReason::new("hand_forecast_uncertain_development")
-                        .with_fact("hand_size", hand_size as i64)
-                        .with_fact("land_count", land_count)
-                        .with_fact("mulligans_taken", mulligans_taken as i64),
-                };
-            }
-            return MulliganScore::ForceMulligan {
-                reason: PolicyReason::new("hand_lenient_reject")
+        MulliganScore::ForceMulligan {
+            reason: first_mulligan_reason.unwrap_or_else(|| {
+                PolicyReason::new("hand_no_legal_land_assignment")
                     .with_fact("hand_size", hand_size as i64)
-                    .with_fact("mulligans_taken", mulligans_taken as i64)
+            }),
+        }
+    }
+}
+
+fn evaluate_assignment(
+    hand: &[ObjectId],
+    state: &GameState,
+    player: PlayerId,
+    turn_order: TurnOrder,
+    mulligans_taken: u8,
+    assignment: &LandAssignment,
+) -> MulliganScore {
+    let hand_size = hand.len();
+    let lands = std::slice::from_ref(&assignment.lands);
+    let early_lands = std::slice::from_ref(&assignment.early);
+
+    let mut land_count: i64 = 0;
+    let mut land_only_count: i64 = 0;
+    let mut spell_count: i64 = 0;
+
+    for &oid in hand.iter() {
+        let Some(obj) = state.objects.get(&oid) else {
+            continue;
+        };
+        if is_land_source(obj) {
+            land_count += 1;
+        }
+        if has_spell_face(obj) {
+            spell_count += 1;
+        } else {
+            land_only_count += 1;
+        }
+    }
+
+    let min_lands = min_land_sources(hand_size);
+    // Nonland cards only: a land source is already spent reaching the land
+    // count, so its spell face cannot also be the play that follows it.
+    let nonland_cards = || {
+        hand.iter()
+            .filter_map(|oid| state.objects.get(oid))
+            .filter(|obj| !is_land_source(obj))
+    };
+
+    // After 2+ mulligans, be lenient about flood and curve (bottoming sheds
+    // surplus lands), but still require the land floor: the redraw is seven
+    // cards, and a one-lander stays a one-lander after bottoming. A mana
+    // source the hand's lands can cast stands in for a land.
+    if mulligans_taken >= 2 {
+        let has_spell = spell_count >= 1;
+        let mana_sources = if land_count >= 1 {
+            nonland_cards()
+                .filter(|obj| {
+                    has_castable_face(
+                        lands,
+                        state,
+                        hand,
+                        player,
+                        obj,
+                        land_count as u32,
+                        SpellFaceRole::ManaSource,
+                    )
+                })
+                .count() as i64
+        } else {
+            0
+        };
+        if land_count + mana_sources >= min_lands && has_spell {
+            return MulliganScore::Score {
+                delta: 2.0,
+                reason: PolicyReason::new("hand_lenient_after_mulligans")
+                    .with_fact("hand_size", hand_size as i64)
                     .with_fact("land_count", land_count)
                     .with_fact("mana_sources", mana_sources)
-                    .with_fact("min_lands", min_lands)
-                    .with_fact("has_spell", i64::from(has_spell)),
-            };
-        }
-
-        let land_ok = if hand_size >= 6 {
-            land_count >= min_lands && land_only_count <= 5
-        } else {
-            land_count >= min_lands && spell_count >= 1
-        };
-
-        if !land_ok {
-            let kind = if land_count < min_lands {
-                "hand_too_few_lands"
-            } else {
-                "hand_too_many_lands"
-            };
-            return MulliganScore::ForceMulligan {
-                reason: PolicyReason::new(kind)
-                    .with_fact("hand_size", hand_size as i64)
-                    .with_fact("land_count", land_count)
                     .with_fact("mulligans_taken", mulligans_taken as i64),
             };
         }
+        return MulliganScore::ForceMulligan {
+            reason: PolicyReason::new("hand_lenient_reject")
+                .with_fact("hand_size", hand_size as i64)
+                .with_fact("mulligans_taken", mulligans_taken as i64)
+                .with_fact("land_count", land_count)
+                .with_fact("mana_sources", mana_sources)
+                .with_fact("min_lands", min_lands)
+                .with_fact("has_spell", i64::from(has_spell)),
+        };
+    }
 
-        // Castability check: count spells castable in the first 3 turns given
-        // available land colors and expected mana progression.
-        let castable_early = hand
-            .iter()
-            .filter_map(|oid| state.objects.get(oid))
-            .filter(|obj| {
-                has_castable_face(
-                    early_lands,
-                    state,
-                    hand,
-                    player,
-                    obj,
-                    land_count as u32 + 1,
-                    SpellFaceRole::AnySpell,
-                )
-            })
-            .count();
+    let land_ok = if hand_size >= 6 {
+        land_count >= min_lands && land_only_count <= 5
+    } else {
+        land_count >= min_lands && spell_count >= 1
+    };
 
-        if castable_early == 0 && spell_count > 0 && !uncertain_development {
-            return MulliganScore::ForceMulligan {
-                reason: PolicyReason::new("hand_no_early_castable")
-                    .with_fact("hand_size", hand_size as i64)
-                    .with_fact("land_count", land_count)
-                    .with_fact("spell_count", spell_count),
-            };
-        }
-
-        // A seven-card keep with exactly two lands needs a bridge to a third mana
-        // source: a cheap castable dork or rock, or enough cheap plays to use the
-        // turns before the third land. Otherwise it stalls on two and should
-        // mulligan for three. Once a keep bottoms cards, the floor above is enough.
-        if hand_size >= 7
-            && land_count == MIN_LAND_SOURCES
-            && keep_retains_whole_hand(state, hand_size, mulligans_taken)
-        {
-            let cheap = |role| {
-                nonland_cards()
-                    .filter(|obj| {
-                        has_castable_face(
-                            lands,
-                            state,
-                            hand,
-                            player,
-                            obj,
-                            CHEAP_PLAY_MAX_MANA_VALUE,
-                            role,
-                        )
-                    })
-                    .count()
-            };
-            let cheap_mana_sources = cheap(SpellFaceRole::ManaSource);
-            let cheap_plays = cheap(SpellFaceRole::AnySpell);
-            let required = required_cheap_plays(turn_order);
-            if cheap_mana_sources == 0 && cheap_plays < required && !uncertain_development {
-                return MulliganScore::ForceMulligan {
-                    reason: PolicyReason::new("hand_two_lands_no_cheap_plays")
-                        .with_fact("hand_size", hand_size as i64)
-                        .with_fact("land_count", land_count)
-                        .with_fact("cheap_plays", cheap_plays as i64)
-                        .with_fact("required", required as i64),
-                };
-            }
-        }
-
-        MulliganScore::Score {
-            delta: 3.0,
-            reason: PolicyReason::new("hand_has_land_range")
+    if !land_ok {
+        let kind = if land_count < min_lands {
+            "hand_too_few_lands"
+        } else {
+            "hand_too_many_lands"
+        };
+        return MulliganScore::ForceMulligan {
+            reason: PolicyReason::new(kind)
                 .with_fact("hand_size", hand_size as i64)
                 .with_fact("land_count", land_count)
-                .with_fact("castable_early", castable_early as i64),
+                .with_fact("mulligans_taken", mulligans_taken as i64),
+        };
+    }
+
+    // Castability check: count spells castable in the first 3 turns given
+    // available land colors and expected mana progression.
+    let castable_early = hand
+        .iter()
+        .filter_map(|oid| state.objects.get(oid))
+        .filter(|obj| {
+            has_castable_face(
+                early_lands,
+                state,
+                hand,
+                player,
+                obj,
+                land_count as u32 + 1,
+                SpellFaceRole::AnySpell,
+            )
+        })
+        .count();
+
+    if castable_early == 0 && spell_count > 0 {
+        return MulliganScore::ForceMulligan {
+            reason: PolicyReason::new("hand_no_early_castable")
+                .with_fact("hand_size", hand_size as i64)
+                .with_fact("land_count", land_count)
+                .with_fact("spell_count", spell_count),
+        };
+    }
+
+    // A seven-card keep with exactly two lands needs a bridge to a third mana
+    // source: a cheap castable dork or rock, or enough cheap plays to use the
+    // turns before the third land. Otherwise it stalls on two and should
+    // mulligan for three. Once a keep bottoms cards, the floor above is enough.
+    if hand_size >= 7
+        && land_count == MIN_LAND_SOURCES
+        && keep_retains_whole_hand(state, hand_size, mulligans_taken)
+    {
+        let cheap = |role| {
+            nonland_cards()
+                .filter(|obj| {
+                    has_castable_face(
+                        lands,
+                        state,
+                        hand,
+                        player,
+                        obj,
+                        CHEAP_PLAY_MAX_MANA_VALUE,
+                        role,
+                    )
+                })
+                .count()
+        };
+        let cheap_mana_sources = cheap(SpellFaceRole::ManaSource);
+        let cheap_plays = cheap(SpellFaceRole::AnySpell);
+        let required = required_cheap_plays(turn_order);
+        if cheap_mana_sources == 0 && cheap_plays < required {
+            return MulliganScore::ForceMulligan {
+                reason: PolicyReason::new("hand_two_lands_no_cheap_plays")
+                    .with_fact("hand_size", hand_size as i64)
+                    .with_fact("land_count", land_count)
+                    .with_fact("cheap_plays", cheap_plays as i64)
+                    .with_fact("required", required as i64),
+            };
         }
+    }
+
+    MulliganScore::Score {
+        delta: 3.0,
+        reason: PolicyReason::new("hand_has_land_range")
+            .with_fact("hand_size", hand_size as i64)
+            .with_fact("land_count", land_count)
+            .with_fact("castable_early", castable_early as i64),
     }
 }
 
@@ -617,6 +739,7 @@ fn spell_face_is_castable(
                 hand,
                 player,
                 source_id,
+                use_back_face,
                 max_mana_value,
             ),
         }
@@ -669,21 +792,22 @@ fn ability_cost_mana(cost: &AbilityCost) -> Option<ManaCost> {
 /// projected hand can pay the source's activation cost. Springleaf Drum's
 /// "{T}, Tap an untapped creature you control" needs a creature the hand can
 /// actually deploy; a hand without one does not count the Drum as a source.
+/// When the directly projected source yields zero mana (an unkicked
+/// Everflowing Chalice), an affordable cast through the engine's deployment
+/// path is probed before rejecting it.
 fn renewable_source_activatable(
     lands_projection: &HandProjection,
     state: &GameState,
     hand: &[ObjectId],
     player: PlayerId,
     source_id: ObjectId,
+    use_back_face: bool,
     max_mana_value: u32,
 ) -> bool {
-    let Some(object) = state.objects.get(&source_id) else {
+    let Some(object) = lands_projection.state().objects.get(&source_id) else {
         return false;
     };
-    let Some(ability_index) = object.abilities.iter().position(|ability| {
-        ability.kind == AbilityKind::Activated
-            && engine::game::mana_abilities::is_renewable_mana_ability(ability)
-    }) else {
+    let Some(ability_index) = renewable_mana_ability_index(object) else {
         return false;
     };
     let mut cards: Vec<ObjectId> = vec![source_id];
@@ -709,8 +833,27 @@ fn renewable_source_activatable(
         }
     }
     let mut projection = lands_projection.with_cards_on_battlefield(cards);
+    if activation_produces_mana(projection.state_mut(), player, source_id, ability_index) {
+        return true;
+    }
+    deploy_source_via_cast_produces_mana(lands_projection, player, source_id, use_back_face)
+}
+
+fn renewable_mana_ability_index(object: &GameObject) -> Option<usize> {
+    object.abilities.iter().position(|ability| {
+        ability.kind == AbilityKind::Activated
+            && engine::game::mana_abilities::is_renewable_mana_ability(ability)
+    })
+}
+
+fn activation_produces_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: usize,
+) -> bool {
     let result = engine::game::engine::apply_for_simulation(
-        projection.state_mut(),
+        state,
         player,
         GameAction::ActivateAbility {
             source_id,
@@ -723,7 +866,7 @@ fn renewable_source_activatable(
     };
     // A zero-output activation (Everflowing Chalice with no charge counters)
     // succeeds without adding mana; only an activation that actually yields a
-    // unit (or pauses to choose its color) counts as a source.
+    // unit (or pauses to choose its color or pay the rest of its cost) counts.
     result
         .events
         .iter()
@@ -732,6 +875,91 @@ fn renewable_source_activatable(
             result.waiting_for,
             WaitingFor::ChooseManaColor { .. } | WaitingFor::PayCost { .. }
         )
+}
+
+/// Probe an affordable deployment through CastSpell and the real entry path,
+/// accepting offered optional kicker payments (CR 702.33c) as far as the board
+/// can pay, then resolve the source onto the battlefield before measuring its
+/// activation.
+fn deploy_source_via_cast_produces_mana(
+    lands_projection: &HandProjection,
+    player: PlayerId,
+    source_id: ObjectId,
+    use_back_face: bool,
+) -> bool {
+    let mut deployed = lands_projection.state().clone();
+    let Some(source) = deployed.objects.get_mut(&source_id) else {
+        return false;
+    };
+    if source.zone != engine::types::zones::Zone::Hand {
+        return false;
+    }
+    let card_id = source.card_id;
+    if use_back_face {
+        source.modal_back_face = true;
+    }
+    source.cast_face_committed = true;
+    deployed.active_player = player;
+    deployed.priority_player = player;
+    deployed.phase = engine::types::phase::Phase::PreCombatMain;
+    deployed.waiting_for = WaitingFor::Priority { player };
+    deployed.stack.clear();
+    if engine::game::engine::apply_as_current_for_simulation(
+        &mut deployed,
+        GameAction::CastSpell {
+            object_id: source_id,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let mut steps = 0;
+    while steps < 32 {
+        steps += 1;
+        match &deployed.waiting_for {
+            WaitingFor::OptionalCostChoice { .. } => {
+                if engine::game::engine::apply_as_current_for_simulation(
+                    &mut deployed,
+                    GameAction::DecideOptionalCost { index: 0 },
+                )
+                .is_err()
+                {
+                    return false;
+                }
+            }
+            WaitingFor::Priority { .. } => {
+                match deployed.objects.get(&source_id).map(|source| source.zone) {
+                    Some(engine::types::zones::Zone::Battlefield) => break,
+                    Some(engine::types::zones::Zone::Graveyard) => return false,
+                    _ => {}
+                }
+                if engine::game::engine::apply_as_current_for_simulation(
+                    &mut deployed,
+                    GameAction::PassPriority,
+                )
+                .is_err()
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    if steps >= 32 {
+        return false;
+    }
+    let Some(ability_index) = deployed
+        .objects
+        .get(&source_id)
+        .and_then(renewable_mana_ability_index)
+    else {
+        return false;
+    };
+    activation_produces_mana(&mut deployed, player, source_id, ability_index)
 }
 
 #[cfg(test)]

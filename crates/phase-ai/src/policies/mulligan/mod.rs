@@ -327,16 +327,24 @@ impl HandProjection {
 }
 
 fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
-    if state
-        .objects
-        .get(&id)
-        .is_none_or(|object| object.zone != engine::types::zones::Zone::Hand)
-    {
+    let Some(zone) = state.objects.get(&id).map(|object| object.zone) else {
+        return;
+    };
+    if !matches!(
+        zone,
+        engine::types::zones::Zone::Hand | engine::types::zones::Zone::Library
+    ) {
         return;
     }
-    state.players[player.0 as usize]
-        .hand
-        .retain(|candidate| *candidate != id);
+    match zone {
+        engine::types::zones::Zone::Hand => state.players[player.0 as usize]
+            .hand
+            .retain(|candidate| *candidate != id),
+        engine::types::zones::Zone::Library => state.players[player.0 as usize]
+            .library
+            .retain(|candidate| *candidate != id),
+        _ => {}
+    }
     state.battlefield.push_back(id);
     let turn = state.turn_number;
     if let Some(object) = state.objects.get_mut(&id) {
