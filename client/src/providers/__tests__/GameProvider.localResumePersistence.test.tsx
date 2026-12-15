@@ -1,4 +1,4 @@
-import { installCheckpointLocks } from "../../test/helpers/checkpointLocks";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -611,7 +611,7 @@ describe("local GameProvider resume with usable installed state", () => {
 
   it.each(["same", "distinct", "contended"] as const)("preserves the successor with a %s game ID while the canceled resume waits on its write", async (route) => {
     const gameId = "first-save";
-    if (route === "contended") installCheckpointLocks();
+    if (route === "contended") vi.stubGlobal("navigator", { locks: new FifoWebLocks() });
     const successorId = route === "distinct" ? "second-save" : gameId;
     const savedKey = GAME_KEY_PREFIX + gameId;
     const original = { state: buildGameState({ turn_number: 4 }) };

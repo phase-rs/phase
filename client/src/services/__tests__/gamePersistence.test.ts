@@ -1,4 +1,4 @@
-import { installCheckpointLocks } from "../../test/helpers/checkpointLocks";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -159,7 +159,7 @@ describe("game persistence", () => {
       worker.onmessage = null;
       worker.onerror = null;
       vi.stubGlobal("Worker", function () { return worker; });
-      installCheckpointLocks();
+      vi.stubGlobal("navigator", { locks: new FifoWebLocks() });
       persistence = await import("../gamePersistence");
       save = persistence.saveOwnedLocalGame;
     });
