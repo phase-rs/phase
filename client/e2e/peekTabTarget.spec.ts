@@ -1344,7 +1344,7 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
         await expect(log.getByRole("button", { name: view, exact: true })).toHaveAttribute("aria-pressed", "true");
       }
       const row = log.getByRole("group").first();
-      // Neither the view buttons nor the entry count lies under the tab's touch area, wrapped or not.
+      // Neither the view buttons nor the entry count lies under the tab's touch area.
       for (const part of [...await row.getByRole("button").all(), row.locator("span").last()]) {
         const at = (await part.boundingBox())!;
         expect(at.x + at.width <= tab.area.left || at.y >= tab.drawn.bottom + 4 || at.y + at.height <= tab.drawn.top - 4,
@@ -1362,6 +1362,12 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
       // Its upper part, where the tab's added area used to reach.
       await page.touchscreen.tap(box.x + 12, box.y + 18);
       await expect(timeline, "the touch selects Timeline").toHaveAttribute("aria-pressed", "true");
+      // What sits under the row is still on screen.
+      const filters = log.getByRole("button", { name: /^Filters/ });
+      await expect(filters, "Filters is on screen").toBeInViewport({ ratio: 0.9 });
+      const at = (await filters.boundingBox())!;
+      await page.touchscreen.tap(at.x + at.width / 2, at.y + 6);
+      await expect(filters, "and opens").toHaveAttribute("aria-expanded", "true");
       await expect(page.getByLabel(RESTORE), "and the dialog stays moved aside").toHaveCount(1);
       await page.getByLabel(RESTORE).tap();
       await expect(page.getByLabel(RESTORE)).toHaveCount(0);
