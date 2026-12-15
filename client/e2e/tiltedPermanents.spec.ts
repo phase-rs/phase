@@ -1372,17 +1372,23 @@ test("8 seats split 1024x768: every control in a zoomed seat draws at full size"
 const seatZoom = (page: Page, seat: number) => page.getByTestId(`player-area-${seat}`).evaluate((area) => Number(area.querySelector<HTMLElement>(":scope > [style*=zoom]")?.style.zoom || 1));
 
 // Expanding or regrouping a pile changes what a split pane holds without resizing it: the seat is fitted again in both directions.
-test("768x1024 split: expanding and regrouping a pile refits the settled seat", async ({ page }) => {
-  await page.setViewportSize({ width: 768, height: 1024 });
+for (const height of [1024, 1064]) test(`768x${height} split: expanding and regrouping a pile refits the settled seat`, async ({ page }) => {
+  await page.setViewportSize({ width: 768, height });
   await loadBoard(page, { seats: 6, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
   await page.waitForTimeout(1500);
   const grouped = await seatZoom(page, 1);
   expect(grouped, "the grouped seat is zoomed to fit").toBeLessThan(1);
   const pane = page.getByTestId("player-area-1");
   await pane.getByRole("button", { name: /^Expand .* group$/ }).evaluate((button) => (button as HTMLElement).click());
-  await expect.poll(() => seatZoom(page, 1), { message: "refitted after expanding" }).toBe(1);
+  await expect.poll(() => seatZoom(page, 1), { message: "refitted after expanding" }).toBeGreaterThan(grouped);
   await page.waitForTimeout(4000);
-  expect(await seatZoom(page, 1), "the expanded seat stays at full size").toBe(1);
+  // At 1024px a full-size third land overlaps the first expanded Lion by
+  // 15px. The extra 40px lets the seat recover all the way to full size.
+  const expanded = await seatZoom(page, 1);
+  expect(expanded).toBeGreaterThan(grouped);
+  if (height === 1064) expect(expanded, "the expanded seat stays at full size").toBe(1);
+  const seat = (await measureSeats(page)).find(entry => entry.seat === "player-area-1")!;
+  expectFrameClean(seat, "after expanding the pile");
   await pane.getByRole("button", { name: /^Collapse .* group$/ }).evaluate((button) => (button as HTMLElement).click());
   await expect.poll(() => seatZoom(page, 1), { message: "refitted after regrouping" }).toBeCloseTo(grouped, 1);
   await page.waitForTimeout(4000);
