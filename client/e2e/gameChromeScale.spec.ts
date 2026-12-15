@@ -555,7 +555,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en",
+  logPanelLastChoice, licidCount, companion = false, language = "en", stackLayout,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -572,6 +572,7 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
+  stackLayout?: { side: "left" | "right"; scale: number };
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
@@ -579,7 +580,7 @@ async function loadBoard(page: Page, {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -595,16 +596,18 @@ async function loadBoard(page: Page, {
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
-        ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
+        ...(stackLayout ? { stackDockSide: stackLayout.side } : {}),
+        ...(bands || stackLayout || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
-          ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
+          ...(stackLayout || summaryScale !== undefined || railScale !== undefined ? { scales: {
+            ...(stackLayout ? { stack: stackLayout.scale } : {}),
             ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
             ...(railScale !== undefined ? { actionRail: railScale } : {}),
           } } : {}),
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout });
   await page.goto("/");
   if (startAt === "menu") return;
   await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
@@ -2084,6 +2087,37 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
   await expect(rows.locator('[data-permanent-card="140"]')).toBeAttached();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
   await expect(panel).toBeVisible();
+});
+
+test("filtering the hand releases and reclaims space beside the same live stack", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const state = boardState(2, false, "stack");
+  // Keep the trigger source and a six-card hand with just one land.
+  for (const id of state.battlefield) if (id !== 140) delete state.objects[id];
+  state.battlefield = [140];
+  for (let id = 2; id <= 6; id++) {
+    state.objects[id] = boardObject("grizzly bears", id, 0, "Hand");
+    state.players[0].hand.push(id);
+  }
+  await loadBoard(page, {
+    seats: 2, scene: "stack", restoredState: state, display: "art_crop", logPanelLastChoice: "closed",
+    dismissedHints: ["flow", "sandbox", "report"], stackLayout: { side: "left", scale: 1.6 },
+  });
+  const board = page.locator('[data-flex-zone="battlefield"]');
+  const panel = page.getByTestId("stack-panel");
+  const filter = page.locator("select:has(option[value=lands])");
+  for (const value of ["lands", "none", "lands"]) {
+    if (!await filter.isVisible()) await page.getByRole("button", { name: "Organize hand" }).click();
+    await filter.selectOption(value);
+    await page.mouse.move(1, 1);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(value === "lands" ? 1 : 6);
+    await expect.poll(async () => (await board.boundingBox())!.width === 1024).toBe(value === "lands");
+    await expect.poll(async () => {
+      const p = (await panel.boundingBox())!;
+      const fan = (await page.locator("[data-hand-lift]").boundingBox())!;
+      return p.x + p.width <= fan.x || p.y + p.height <= fan.y;
+    }).toBe(true);
+  }
 });
 
 test("a scaled scrolling rail opens phase stops in the viewport", async ({ page }) => {

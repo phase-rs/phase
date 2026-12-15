@@ -33,7 +33,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const pileScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
-  const [stackBlocker, setStackBlocker] = useState<Element | null>(null);
+  const [stackBlocker, setStackBlocker] = useState<{ element: Element; panel: DOMRect } | null>(null);
   const stackOffset = usePreferencesStore((s) => s.flexLayout.widgets.stackPanel);
   const [hand, setHand] = useState<HandDemand>({ count: 0, cardHeight: 0, reach: 0, organizer: false });
   const [sizes, setSizes] = useState(() => ({
@@ -89,25 +89,32 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const widget = frame?.querySelector<HTMLElement>('[data-flex-zone="stackPanel"]');
     if (!frame || !board || !widget || stackOffset?.dx || stackOffset?.dy) return;
     if (stackBlocker) {
-      const removed = new MutationObserver(() => {
-        if (!frame.contains(stackBlocker)) setStackBlocker(null);
-      });
+      const { element, panel } = stackBlocker;
+      // The hand can finish an exit between the collision and observer
+      // setup. Compare against the original floating panel, including on
+      // the first delivery, never the newly docked panel or a later size.
+      const fanBlocked = element.matches("[data-hand-lift]");
+      const release = () => {
+        if (!frame.contains(element)) {
+          setStackBlocker(null);
+        } else if (fanBlocked) {
+          const fan = element.getBoundingClientRect();
+          if (!fan.width || fan.right <= panel.left || fan.left >= panel.right) setStackBlocker(null);
+        }
+      };
+      release();
+      const removed = new MutationObserver(release);
       removed.observe(frame, { childList: true, subtree: true });
       const scrolled = (event: Event) => {
-        if (!(event.target instanceof Element) || !event.target.contains(stackBlocker)) return;
-        const visible = visibleRect(stackBlocker);
+        if (!(event.target instanceof Element) || !event.target.contains(element)) return;
+        const visible = visibleRect(element);
         if (!visible.width || !visible.height) setStackBlocker(null);
       };
       board.addEventListener("scroll", scrolled, true);
       // AnimatePresence keeps departing cards in the fan after the count
       // changes. Retry when their boxes actually leave the hand.
-      const size = stackBlocker.getBoundingClientRect();
-      const fanResize = stackBlocker.matches("[data-hand-lift]") && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-          const next = stackBlocker.getBoundingClientRect();
-          if (next.width !== size.width || next.height !== size.height) setStackBlocker(null);
-        }) : null;
-      fanResize?.observe(stackBlocker);
+      const fanResize = fanBlocked && typeof ResizeObserver !== "undefined" ? new ResizeObserver(release) : null;
+      fanResize?.observe(element);
       return () => {
         removed.disconnect();
         fanResize?.disconnect();
@@ -126,7 +133,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       )) {
         const b = visibleRect(card);
         if (b.width && b.height && b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top) {
-          setStackBlocker(card);
+          setStackBlocker({ element: card, panel: p });
           break;
         }
       }
