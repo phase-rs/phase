@@ -29,8 +29,8 @@
 //!
 //! The pending spell's damage is therefore reduced to a typed [`DamageOutcome`]
 //! (marked damage + -1/-1 counters + deathtouch) resolved per damage source,
-//! and only then judged against the target in [`outcome_is_lethal`], which
-//! mirrors the state-based-action precedence in `engine::game::sba`. Where the
+//! and only then judged against the target in [`DamageOutcome::kills`], which
+//! uses the engine's live lethal-damage basis. Where the
 //! source is not knowable while a target is still being chosen, the term
 //! reports [`PendingDamage::Unresolved`] and the policy stays neutral rather
 //! than scoring a guess.
@@ -44,12 +44,9 @@
 //! modelled damage to the target, so `-X/-X`, destroy, and exile removal are
 //! untouched.
 
-use engine::game::effects::deal_damage::{
-    damage_counter_placement_can_change, damage_delivery_is_fixed, damage_would_result_in_counters,
-};
+use engine::game::effects::deal_damage::{CreatureDamageForecast, DivisionDamage};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
-use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::players::is_opponent;
 use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets_slice};
 use engine::game::targeting::find_legal_targets;
@@ -60,8 +57,7 @@ use engine::types::ability::{
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, KeywordKind};
-use engine::types::proposed_event::CounterCause;
+use engine::types::keywords::Keyword;
 
 use super::context::PolicyContext;
 use super::effect_classify::{
@@ -200,6 +196,17 @@ pub(crate) struct DamageOutcome {
     pub(crate) deathtouch: bool,
 }
 
+impl DamageOutcome {
+    fn kills(&self, state: &GameState, target: &GameObject) -> bool {
+        CreatureDamageForecast {
+            marked: self.marked,
+            minus_counters: Some(self.minus_counters),
+            deathtouch: self.deathtouch,
+        }
+        .kills(state, target)
+    }
+}
+
 /// What the pending spell or ability does to one candidate object, resolved
 /// against live game state (so `X` and dynamic amounts are concrete).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,42 +285,24 @@ pub(crate) fn pending_damage_to_object(
                     return PendingDamage::Unresolved;
                 };
                 found = true;
-                let dealt = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
-                if dealt == 0 {
+                let amount = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
+                if amount == 0 {
                     continue;
                 }
-                // CR 120.4b + CR 614.6: a replaced hit supplies no damage results.
-                let recipient = TargetRef::Object(target_id);
-                if !damage_delivery_is_fixed(ctx.state, source_id, &recipient, dealt) {
+                // CR 120.4b + CR 120.4c: aggregate only results the engine
+                // forecasts at this recipient after replacements.
+                let Some(hit) = DivisionDamage::from_source(ctx.state, source_id)
+                    .forecast(ctx.state, &TargetRef::Object(target_id), amount)
+                    .creature_damage
+                else {
                     return PendingDamage::Unresolved;
-                }
-                // CR 702.2b: the deathtouch flag comes from the source that
-                // actually dealt damage, mirroring `dealt_deathtouch_damage`.
-                outcome.deathtouch |= object_has_effective_keyword_kind(
-                    ctx.state,
-                    source_id,
-                    KeywordKind::Deathtouch,
-                );
-                // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
-                // creature is dealt as -1/-1 counters and is never marked.
-                if damage_would_result_in_counters(ctx.state, source_id, &recipient, None) {
-                    if damage_counter_placement_can_change(
-                        ctx.state,
-                        ctx.state
-                            .objects
-                            .get(&source_id)
-                            .map(|source| source.controller),
-                        target_id,
-                        dealt,
-                        CounterCause::ResolvingEffect,
-                    ) {
-                        uncertain_counters = true;
-                        continue;
-                    }
-                    outcome.minus_counters = outcome.minus_counters.saturating_add(dealt);
+                };
+                outcome.deathtouch |= hit.deathtouch;
+                outcome.marked = outcome.marked.saturating_add(hit.marked);
+                if let Some(count) = hit.minus_counters {
+                    outcome.minus_counters = outcome.minus_counters.saturating_add(count);
                 } else {
-                    // CR 120.3e: otherwise the damage is marked on the creature.
-                    outcome.marked = outcome.marked.saturating_add(dealt);
+                    uncertain_counters = true;
                 }
             }
             // CR 120.1: multi-source batches and mass damage put damage on this
@@ -333,7 +322,7 @@ pub(crate) fn pending_damage_to_object(
             .state
             .objects
             .get(&target_id)
-            .is_some_and(|target| outcome_is_lethal(target, &outcome))
+            .is_some_and(|target| outcome.kills(ctx.state, target))
     {
         PendingDamage::Unresolved
     } else if found {
@@ -343,7 +332,8 @@ pub(crate) fn pending_damage_to_object(
     }
 }
 
-/// Does `outcome` kill `target` at the next state-based action check?
+/// State-free toughness estimate for stack awareness, including hypothetical
+/// pumped objects. Target selection uses [`DamageOutcome::kills`] with live statics.
 ///
 /// Ordered to match the precedence in `engine::game::sba`:
 ///
@@ -407,7 +397,7 @@ pub(crate) fn lethality_bonus(
         return 0.0;
     };
     let has_damage_or_counters = outcome.marked > 0 || outcome.minus_counters > 0;
-    if (has_damage_or_counters || outcome.deathtouch) && outcome_is_lethal(target, &outcome) {
+    if outcome.kills(ctx.state, target) {
         return LETHAL_BONUS;
     }
     if !has_damage_or_counters {
@@ -450,9 +440,7 @@ fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
 struct DividedDamageFacts {
     /// CR 601.2d: the WHOLE pool being divided, not a per-target share.
     total: u32,
-    source_id: ObjectId,
-    /// CR 702.2b: the source has deathtouch, so any damage it deals is lethal.
-    deathtouch: bool,
+    damage: DivisionDamage,
 }
 
 /// CR 601.2d: the divided-damage pool and its source facts for the effect that
@@ -485,12 +473,7 @@ fn divided_damage_facts(
         };
         Some(DividedDamageFacts {
             total: resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
-            source_id,
-            deathtouch: object_has_effective_keyword_kind(
-                ctx.state,
-                source_id,
-                KeywordKind::Deathtouch,
-            ),
+            damage: DivisionDamage::from_source(ctx.state, source_id),
         })
     })
 }
@@ -498,66 +481,24 @@ fn divided_damage_facts(
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
 /// `target`, or `Ok(None)` when no share within `budget` does.
 /// Uncertain damage delivery or counter placement makes the requirement unknown.
-///
-/// [`outcome_is_lethal`] is MONOTONE in the share for a fixed source — more
-/// marked damage only crosses the CR 704.5g threshold, more -1/-1 counters only
-/// lower the CR 704.5f toughness — and a share equal to the creature's
-/// toughness is already lethal under either routing whenever any share is. The
-/// scan is therefore bounded by the toughness, never by the pool: a 100-point
-/// Fireball still costs O(toughness), not O(100).
 fn divided_lethal_requirement(
     state: &GameState,
     facts: &DividedDamageFacts,
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
-    let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
-    let recipient = TargetRef::Object(target.id);
-    let as_counters = damage_would_result_in_counters(state, facts.source_id, &recipient, None);
-    let actor = state
-        .objects
-        .get(&facts.source_id)
-        .map(|source| source.controller);
-    for dealt in 1..=budget.min(toughness) {
-        // CR 120.4b: establish delivery for this share before crediting any result.
-        if !damage_delivery_is_fixed(state, facts.source_id, &recipient, dealt) {
-            return Err(());
-        }
-        // CR 702.2b: delivered deathtouch damage can kill even if
-        // replacements change or forbid the resulting counters.
-        if facts.deathtouch
-            && outcome_is_lethal(
-                target,
-                &DamageOutcome {
-                    deathtouch: true,
-                    ..DamageOutcome::default()
-                },
-            )
-        {
-            return Ok(Some(dealt));
-        }
-        if as_counters
-            && damage_counter_placement_can_change(
-                state,
-                actor,
-                target.id,
-                dealt,
-                CounterCause::ResolvingEffect,
-            )
-        {
-            return Err(());
-        }
-        if outcome_is_lethal(
-            target,
-            &DamageOutcome {
-                marked: if as_counters { 0 } else { dealt },
-                minus_counters: if as_counters { dealt } else { 0 },
-                deathtouch: facts.deathtouch,
-            },
-        ) {
-            return Ok(Some(dealt));
-        }
+    if budget == 0 || target.toughness.unwrap_or(0) <= 0 {
+        return Ok(None);
     }
+    let recipient = TargetRef::Object(target.id);
+    if let Some(share) = facts.damage.lethal_share(state, &recipient, budget) {
+        return Ok(Some(share));
+    }
+    // Do not veto a target or commit its reserve on an unresolved result.
+    let hit = facts.damage.forecast(state, &recipient, budget);
+    hit.creature_damage
+        .and_then(|hit| hit.minus_counters)
+        .ok_or(())?;
     Ok(None)
 }
 
@@ -711,7 +652,7 @@ pub(crate) fn divided_damage_verdict(
 ///
 /// It returns `false` (veto) **only** when at least one legal object target was
 /// fully modelled as [`PendingDamage::Dealt`] and **every** modelled target is
-/// provably non-lethal per [`outcome_is_lethal`] (CR 704.5f / 704.5g / 704.5h).
+/// provably non-lethal per [`DamageOutcome::kills`] (CR 704.5f / 704.5g / 704.5h).
 pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
     // CR 120.3: to resolve a damage source the caster's source object must be
     // known. Without it, no filter controller and no resolvable source — fail
@@ -790,7 +731,7 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
                     modelled_any_target = true;
                     // CR 704.5f/g/h: even one legal target this spell can kill
                     // means the cast is not a total whiff.
-                    if outcome_is_lethal(object, &outcome) {
+                    if outcome.kills(ctx.state, object) {
                         return true;
                     }
                 }
@@ -2417,38 +2358,193 @@ mod tests {
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("announce damage spell");
-        let state = runner.state();
+        [hydra, myr].map(|id| {
+            let object = &runner.state().objects[&id];
+            assert_eq!(object.toughness, Some(2));
+            assert!(object.has_keyword(&Keyword::Indestructible));
+            with_cast_target(runner.state(), TargetRef::Object(id), |ctx| {
+                score(ctx, id, object)
+            })
+        })
+    }
+
+    fn with_cast_target<T>(
+        state: &GameState,
+        target: TargetRef,
+        score: impl FnOnce(&PolicyContext<'_>) -> T,
+    ) -> T {
+        use engine::game::scenario::P0;
+
         assert!(matches!(
             state.waiting_for,
             WaitingFor::TargetSelection { player: P0, .. }
         ));
         let decision = engine::ai_support::build_decision_context(state);
+        let action = GameAction::ChooseTarget {
+            target: Some(target),
+        };
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|c| c.action == action)
+            .expect("legal target candidate");
         let config = AiConfig::default();
         let context = crate::context::AiContext::empty(&config.weights);
-        [hydra, myr].map(|id| {
-            let object = &state.objects[&id];
-            assert_eq!(object.toughness, Some(2));
-            assert!(object.has_keyword(&Keyword::Indestructible));
-            let action = GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(id)),
-            };
-            let candidate = decision
-                .candidates
-                .iter()
-                .find(|c| c.action == action)
-                .expect("both creatures must be legal target candidates");
-            let ctx = PolicyContext {
-                state,
-                decision: &decision,
-                candidate,
-                ai_player: P0,
-                config: &config,
-                context: &context,
-                cast_facts: None,
-                search_depth: crate::policies::context::SearchDepth::Root,
-            };
-            score(&ctx, id, object)
+        score(&PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: P0,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
         })
+    }
+
+    fn furnace_cast(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+        add_target: impl FnOnce(&mut engine::game::scenario::GameScenario) -> ObjectId,
+    ) -> (engine::game::scenario::GameRunner, ObjectId) {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Furnace of Rath",
+            "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+        );
+        let target = add_target(&mut scenario);
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce damage spell");
+        (runner, target)
+    }
+
+    /// CR 120.4b + CR 704.5g + CR 101.1: Shock marks four damage, short
+    /// of Zilortha's power-based lethal threshold.
+    #[test]
+    fn shock_gets_lethal_credit_under_furnace_of_rath() {
+        use engine::game::scenario::P1;
+
+        for zilortha in [false, true] {
+            let (mut runner, target) = furnace_cast(
+                "Shock",
+                true,
+                "Shock deals 2 damage to any target.",
+                "{R}",
+                |scenario| {
+                    if zilortha {
+                        scenario.add_creature(P1, "Zilortha, Strength Incarnate", 7, 3)
+                        .as_legendary().from_oracle_text_with_keywords(
+                            &["Trample"],
+                            "Trample\nLethal damage dealt to creatures you control is determined by their power rather than their toughness.",
+                        ).id()
+                    } else {
+                        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id()
+                    }
+                },
+            );
+            let action = with_cast_target(runner.state(), TargetRef::Object(target), |ctx| {
+                let bonus = lethality_bonus(ctx, target, &ctx.state.objects[&target]);
+                if zilortha {
+                    assert!(
+                        bonus <= 0.0,
+                        "four damage cannot kill a seven-power Zilortha"
+                    );
+                } else {
+                    assert_eq!(bonus, LETHAL_BONUS);
+                }
+                let PendingDamage::Dealt(damage) = pending_damage_to_object(ctx, target) else {
+                    panic!("expected a known Shock hit");
+                };
+                assert_eq!(damage.marked, 4);
+                ctx.candidate.action.clone()
+            });
+            runner.act(action).expect("target creature");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            if zilortha {
+                assert_eq!(state.objects[&target].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&target].damage_marked, 4);
+            } else {
+                assert_eq!(state.objects[&target].zone, Zone::Graveyard);
+            }
+        }
+    }
+
+    /// CR 601.2d + CR 120.4b: one assigned point delivers two to the Bears.
+    #[test]
+    fn arc_lightning_reserves_one_for_bears_under_furnace_of_rath() {
+        use engine::game::scenario::{P0, P1};
+
+        let (mut runner, bears) = furnace_cast(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            |scenario| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        );
+        let first = with_cast_target(runner.state(), TargetRef::Object(bears), |ctx| {
+            assert_eq!(
+                divided_damage_verdict(ctx, bears, &ctx.state.objects[&bears]),
+                Some(DividedDamage::Lethal)
+            );
+            ctx.candidate.action.clone()
+        });
+        runner.act(first).expect("target Bears first");
+        let second = with_cast_target(runner.state(), TargetRef::Player(P1), |ctx| {
+            assert_eq!(divided_damage_remaining_budget(ctx), Some(2));
+            ctx.candidate.action.clone()
+        });
+        runner.act(second).expect("target P1 second");
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .expect("decline the third target");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DistributeAmong {
+                player: P0,
+                unit: DistributionUnit::Damage,
+                total: 3,
+                ..
+            }
+        ));
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(bears), 1), (TargetRef::Player(P1), 2)],
+            })
+            .expect("commit the reserved share");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+        assert_eq!(state.players[1].life, 16);
     }
 
     /// CR 614.6 + CR 120.3d: only the Myr actually takes wither damage.
@@ -2544,10 +2640,13 @@ mod tests {
         let state = runner.state();
         let facts = DividedDamageFacts {
             total: 5,
-            source_id: hellkite,
-            deathtouch: object_has_effective_keyword_kind(state, hellkite, KeywordKind::Deathtouch),
+            damage: DivisionDamage::from_source(state, hellkite),
         };
-        assert!(facts.deathtouch);
+        assert!(engine::game::keywords::object_has_effective_keyword_kind(
+            state,
+            hellkite,
+            engine::types::keywords::KeywordKind::Deathtouch,
+        ));
         assert_eq!(
             divided_lethal_requirement(state, &facts, &state.objects[&bears], facts.total),
             Ok(Some(1)),

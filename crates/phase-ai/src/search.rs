@@ -5656,13 +5656,13 @@ fn validated_declare_attackers(
 /// in a different entry order may differ by an ulp, and must still tie.
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
-/// CR 601.2d + CR 608.2d: pick the offered damage division with the best kill
-/// score. Break announced ties by lethal player hits, then planeswalker
-/// kills, then life and loyalty actually lost, favoring harm to opponents.
+/// CR 601.2d + CR 608.2d: pick the offered damage division with the best results.
 /// Keep the earlier division on any remaining tie.
 ///
 /// The kill score depends on the division's scope:
-/// - `AnnouncedTargets` (CR 601.2d): count lethal creature hits first.
+/// - `AnnouncedTargets` (CR 601.2d): rank lethal player hits (CR 704.5a)
+///   above creature kills, then planeswalker kills, then life and loyalty lost.
+///   Opposing losses count positively and friendly losses negatively.
 ///   A creature that also dies to loyalty loss is counted only once.
 /// - `ResolutionCandidates` (CR 608.2d): the recipients are whoever the effect
 ///   names, so each destroyed creature scores its intrinsic value, positive
@@ -5700,6 +5700,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
     struct AnnouncedResults {
         lethal_players: i64,
+        creature_kills: i64,
         planeswalker_kills: i64,
         losses: i64,
     }
@@ -5714,9 +5715,6 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
             let hit = damage.forecast(state, target, *share);
             match scope {
                 DistributionScope::AnnouncedTargets => {
-                    if hit.kills_creature {
-                        score += 1.0;
-                    }
                     let controller = match target {
                         TargetRef::Player(player) => *player,
                         TargetRef::Object(id) => {
@@ -5734,7 +5732,9 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
                     if hit.lethal_to_player {
                         results.lethal_players += sign;
                     }
-                    if hit.kills_planeswalker && !hit.kills_creature {
+                    if hit.kills_creature {
+                        results.creature_kills += sign;
+                    } else if hit.kills_planeswalker {
                         results.planeswalker_kills += sign;
                     }
                     results.losses += sign * i64::from(hit.life_loss + hit.loyalty_loss);
@@ -18395,7 +18395,7 @@ mod tests {
         );
     }
 
-    fn arc_lightning_under_torment() -> (GameScenario, ObjectId) {
+    fn arc_lightning_scenario() -> (GameScenario, ObjectId) {
         use engine::types::mana::parse_mtgjson_mana_cost;
 
         let mut scenario = GameScenario::new();
@@ -18409,6 +18409,11 @@ mod tests {
             P0, "Arc Lightning", false,
             "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
         ).with_mana_cost(parse_mtgjson_mana_cost("{2}{R}")).id();
+        (scenario, spell)
+    }
+
+    fn arc_lightning_under_torment() -> (GameScenario, ObjectId) {
+        let (mut scenario, spell) = arc_lightning_scenario();
         scenario.add_enchantment_from_oracle(
             P0, "Everlasting Torment",
             "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
@@ -18520,7 +18525,7 @@ mod tests {
         assert!(state.stack.is_empty());
         if lethal_to_creature {
             assert_eq!(state.objects[&recipient].zone, Zone::Graveyard);
-            assert_eq!(state.players[1].life, 1);
+            assert_eq!(state.players[1].life, 2);
             assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
             assert!(state
                 .counter_added_this_turn
@@ -18535,6 +18540,150 @@ mod tests {
                 state.waiting_for,
                 WaitingFor::GameOver { winner: Some(P0) }
             ));
+        }
+    }
+
+    /// CR 120.4b + CR 704.5g: two assigned points kill the Giant under
+    /// Furnace. Prefer this split only against an opposing Giant.
+    #[test]
+    fn arc_lightning_under_furnace_of_rath_kills_only_the_opposing_giant() {
+        for controller in [P1, P0] {
+            let (mut scenario, spell) = arc_lightning_scenario();
+            scenario.with_life(P1, 20);
+            scenario.add_enchantment_from_oracle(
+                P0, "Furnace of Rath",
+                "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+            );
+            let giant = scenario.add_creature(controller, "Hill Giant", 3, 3).id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let chosen = choose_arc_lightning_split(
+                &mut runner,
+                spell,
+                giant,
+                vec![TargetRef::Object(giant), TargetRef::Player(P1)],
+                if controller == P1 { 2 } else { 1 },
+            );
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            if controller == P1 {
+                assert_eq!(state.objects[&giant].zone, Zone::Graveyard);
+                assert_eq!(state.players[1].life, 18);
+            } else {
+                assert_eq!(state.objects[&giant].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&giant].damage_marked, 2);
+                assert_eq!(state.players[1].life, 16);
+            }
+        }
+    }
+
+    /// CR 120.4b + CR 704.5a: the doubled player share wins at four life.
+    #[test]
+    fn arc_lightning_fiendish_duo_doubles_the_winning_share() {
+        let (mut scenario, spell) = arc_lightning_scenario();
+        scenario.with_life(P1, 4);
+        scenario.add_creature_from_oracle(
+            P0, "Fiendish Duo", 5, 5,
+            "First strike (This creature deals combat damage before creatures without first strike.)\nIf a source would deal damage to an opponent, it deals double that damage to that player instead.",
+        );
+        let jace = scenario.add_planeswalker_from_oracle(
+            P1, "Jace Beleren", "Jace", 3,
+            "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.",
+        ).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let chosen = choose_arc_lightning_split(
+            &mut runner,
+            spell,
+            jace,
+            vec![TargetRef::Object(jace), TargetRef::Player(P1)],
+            1,
+        );
+        runner.act(chosen).expect("commit the winning split");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert_eq!(state.objects[&jace].loyalty, Some(2));
+        assert_eq!(state.players[1].life, 0);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        ));
+    }
+
+    /// CR 704.5a + CR 704.5f + CR 101.2: prefer a win to killing Tajic,
+    /// but keep the creature kill when the opponent can't lose.
+    #[test]
+    fn arc_lightning_prefers_winning_to_killing_tajic() {
+        for protected in [false, true] {
+            for player_first in [false, true] {
+                let (mut scenario, spell) = arc_lightning_under_torment();
+                let tajic = scenario.add_creature_from_oracle(
+                    P1, "Tajic, Blade of the Legion", 2, 2,
+                    "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
+                ).id();
+                if protected {
+                    scenario.add_creature(P1, "Platinum Angel", 4, 4)
+                        .as_artifact_creature()
+                        .from_oracle_text_with_keywords(
+                            &["Flying"],
+                            "Flying\nYou can't lose the game and your opponents can't win the game.",
+                        );
+                }
+                let mut runner = scenario.build();
+                engine::game::layers::evaluate_layers(runner.state_mut());
+                let mut targets = vec![TargetRef::Object(tajic), TargetRef::Player(P1)];
+                if player_first {
+                    targets.reverse();
+                }
+                let chosen = choose_arc_lightning_split(
+                    &mut runner,
+                    spell,
+                    tajic,
+                    targets,
+                    if protected { 2 } else { 1 },
+                );
+                let state = runner.state();
+                let damage = engine::game::effects::deal_damage::DivisionDamage::pending(
+                    state,
+                    &DistributionScope::AnnouncedTargets,
+                );
+                assert!(damage.kills(state, &TargetRef::Object(tajic), 2));
+                assert_eq!(
+                    damage
+                        .forecast(state, &TargetRef::Player(P1), 2)
+                        .lethal_to_player,
+                    !protected
+                );
+                runner.act(chosen).expect("submit the chosen division");
+                assert_eq!(runner.state().stack.len(), 1);
+                runner.resolve_top();
+                let state = runner.state();
+                assert!(state.stack.is_empty());
+                if protected {
+                    assert_eq!(state.objects[&tajic].zone, Zone::Graveyard);
+                    assert_eq!(state.players[1].life, 1);
+                    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                } else {
+                    assert_eq!(state.objects[&tajic].zone, Zone::Battlefield);
+                    assert_eq!(
+                        state.objects[&tajic]
+                            .counters
+                            .get(&CounterType::Minus1Minus1),
+                        Some(&1)
+                    );
+                    assert_eq!(state.players[1].life, 0);
+                    assert!(matches!(
+                        state.waiting_for,
+                        WaitingFor::GameOver { winner: Some(P0) }
+                    ));
+                }
+            }
         }
     }
 
@@ -18672,6 +18821,9 @@ mod tests {
                         P1, "Solemnity",
                         "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
                     );
+                } else {
+                    // Neither legal player share wins in the creature-kill control.
+                    scenario.with_life(P1, 3);
                 }
                 let mut runner = scenario.build();
                 engine::game::layers::evaluate_layers(runner.state_mut());
@@ -18974,15 +19126,14 @@ mod tests {
         );
     }
 
-    /// CR 601.2d: announce-time divisions keep the kill-count metric — the
-    /// recipients' controller does not matter, a 2-kill beats a 1-kill, and an
-    /// equal count keeps the earlier division.
+    /// CR 601.2d: prefer killing more opposing creatures at announcement
+    /// and keep the earlier division on an equal count.
     #[test]
     fn announced_division_choice_keeps_kill_count() {
         let config = AiConfig::default();
         let mut state = GameState::new_two_player(42);
-        let frail = add_creature(&mut state, P0, 1, 1);
-        let tough = add_creature(&mut state, P0, 1, 3);
+        let frail = add_creature(&mut state, P1, 1, 1);
+        let tough = add_creature(&mut state, P1, 1, 3);
         park_announced_division(
             &mut state,
             4,
@@ -18999,7 +19150,7 @@ mod tests {
                 None
             ),
             Some(two_kills),
-            "two kills beat one even when the chooser controls both bodies"
+            "killing two opposing creatures beats killing one"
         );
         let other_one_kill = division(&[(frail, 3), (tough, 1)]);
         assert_eq!(

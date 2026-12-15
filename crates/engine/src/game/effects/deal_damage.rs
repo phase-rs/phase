@@ -721,16 +721,42 @@ fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
         .is_empty()
 }
 
-/// CR 120.4b + CR 614.9: can a live source count on delivering this
-/// noncombat hit to the proposed recipient without replacement?
-pub fn damage_delivery_is_fixed(
+/// CR 120.4b + CR 614.6 + CR 616.1: run a noncombat hit through the
+/// resolver's replacements without consuming shields or answering choices.
+/// Return the final recipient and amount, or no forecast for a choice or
+/// a substitute event whose results cannot be valued as damage.
+fn forecast_damage_delivery(
     state: &GameState,
-    source_id: ObjectId,
+    source: &DamageContext,
     target: &TargetRef,
     amount: u32,
-) -> bool {
-    DamageContext::from_source(state, source_id)
-        .is_some_and(|source| !damage_is_not_fixed(state, &source, target, amount, false))
+) -> Option<(TargetRef, u32)> {
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(state, source, target, amount, false)
+    else {
+        return Some((target.clone(), 0));
+    };
+    if !event_has_replacement(state, &proposed) {
+        return Some((target.clone(), amount));
+    }
+    let mut events = Vec::new();
+    match replacement::replace_event(&mut state.clone(), proposed, &mut events) {
+        ReplacementResult::Execute(ProposedEvent::Damage { target, amount, .. }) => {
+            Some((target, amount))
+        }
+        // CR 615.6: prevention leaves no damage. Cross-event substitutions
+        // also stop the pipeline, but do not emit a prevention event.
+        ReplacementResult::Prevented
+            if events
+                .iter()
+                .any(|event| matches!(event, GameEvent::DamagePrevented { .. })) =>
+        {
+            Some((target.clone(), 0))
+        }
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => None,
+    }
 }
 
 pub(crate) fn apply_damage_to_target(
@@ -6226,10 +6252,20 @@ fn single_damage_source(
 /// characteristics as resolution (CR 608.2h).
 pub struct DivisionDamage(pub(crate) Option<DamageContext>);
 
+/// CR 120.3d + CR 120.3e: contributions of one hit to a creature.
+/// A prohibited or unresolved counter placement gives no reliable counter
+/// count, but the delivered hit can still carry deathtouch (CR 702.2b).
+pub struct CreatureDamageForecast {
+    pub marked: u32,
+    pub minus_counters: Option<u32>,
+    pub deathtouch: bool,
+}
+
 /// CR 120.4c: guaranteed results at the announced recipient. A permanent
 /// can be both a creature and a planeswalker.
 #[derive(Default)]
 pub struct DivisionDamageForecast {
+    pub creature_damage: Option<CreatureDamageForecast>,
     pub kills_creature: bool,
     pub kills_planeswalker: bool,
     pub lethal_to_player: bool,
@@ -6238,6 +6274,11 @@ pub struct DivisionDamageForecast {
 }
 
 impl DivisionDamage {
+    /// Bind a live dealer while its spell or ability is selecting targets.
+    pub fn from_source(state: &GameState, source_id: ObjectId) -> Self {
+        Self(DamageContext::from_source(state, source_id))
+    }
+
     pub fn pending(state: &GameState, scope: &DistributionScope) -> Self {
         let ability = match scope {
             DistributionScope::AnnouncedTargets => state
@@ -6273,7 +6314,7 @@ impl DivisionDamage {
     }
 
     /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
-    /// each independent result. Replaced or unresolved events earn no credit.
+    /// each independent result. Credit only damage reaching this recipient.
     pub fn forecast(
         &self,
         state: &GameState,
@@ -6282,25 +6323,34 @@ impl DivisionDamage {
     ) -> DivisionDamageForecast {
         let mut result = DivisionDamageForecast::default();
         let Some(source) = &self.0 else { return result };
-        if share == 0 || damage_is_not_fixed(state, source, target, share, false) {
+        let Some((recipient, delivered)) = forecast_damage_delivery(state, source, target, share)
+        else {
+            return result;
+        };
+        if recipient != *target {
             return result;
         }
         match target {
             TargetRef::Player(player) => {
                 // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
-                if damage_results_in_counters(state, source, target) {
+                if delivered == 0 || damage_results_in_counters(state, source, target) {
                     return result;
                 }
                 let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
                     return result;
                 };
-                if super::life::proposed_damage_life_loss(state, *player, source.source_id, share)
-                    .is_some_and(|loss| !event_has_replacement(state, &loss))
+                if super::life::proposed_damage_life_loss(
+                    state,
+                    *player,
+                    source.source_id,
+                    delivered,
+                )
+                .is_some_and(|loss| !event_has_replacement(state, &loss))
                 {
-                    result.life_loss = share;
+                    result.life_loss = delivered;
                     // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
                     // the applicable life total and honor can't-lose effects.
-                    result.lethal_to_player = i64::from(share) >= pool.to_threshold
+                    result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
                         && !crate::game::sba::player_has_cant_lose(state, *player);
                 }
             }
@@ -6308,10 +6358,13 @@ impl DivisionDamage {
                 let Some(object) = state.objects.get(id) else {
                     return result;
                 };
-                if object.card_types.core_types.contains(&CoreType::Creature)
-                    && object.toughness.unwrap_or(0) > 0
-                {
-                    result.kills_creature = Self::kills_creature(state, source, object, share);
+                if object.card_types.core_types.contains(&CoreType::Creature) {
+                    let hit = Self::creature_damage(state, source, object, delivered);
+                    result.kills_creature = hit.kills(state, object);
+                    result.creature_damage = Some(hit);
+                }
+                if delivered == 0 {
+                    return result;
                 }
                 // CR 120.3c + CR 704.5i: only actual loyalty removal can
                 // reduce a planeswalker to zero.
@@ -6325,90 +6378,77 @@ impl DivisionDamage {
                         &ProposedEvent::RemoveCounter {
                             object_id: *id,
                             counter_type: CounterType::Loyalty,
-                            count: share,
+                            count: delivered,
                             loyalty_cost_root: None,
                             applied: HashSet::new(),
                         },
                     )
                 {
                     let loyalty = object.loyalty.unwrap_or(0);
-                    result.loyalty_loss = share.min(loyalty);
-                    result.kills_planeswalker = loyalty > 0 && share >= loyalty;
+                    result.loyalty_loss = delivered.min(loyalty);
+                    result.kills_planeswalker = loyalty > 0 && delivered >= loyalty;
                 }
             }
         }
         result
     }
 
-    fn kills_creature(
+    fn creature_damage(
         state: &GameState,
         source: &DamageContext,
         object: &crate::game::game_object::GameObject,
-        share: u32,
-    ) -> bool {
-        let deathtouch = source.has_deathtouch;
-        let destroyed = |marked| {
-            crate::game::lethal_damage::is_destroyed_by_lethal_damage(
-                state,
-                object,
-                marked,
+        delivered: u32,
+    ) -> CreatureDamageForecast {
+        let deathtouch = delivered > 0 && source.has_deathtouch;
+        if delivered == 0
+            || !damage_results_in_counters(state, source, &TargetRef::Object(object.id))
+        {
+            return CreatureDamageForecast {
+                marked: delivered,
+                minus_counters: Some(0),
                 deathtouch,
-                &[],
-            )
-        };
-        // CR 702.2b + CR 704.5h: damage was dealt even if its counters cannot land.
-        if deathtouch && destroyed(object.damage_marked) {
-            return true;
-        }
-        if !damage_results_in_counters(state, source, &TargetRef::Object(object.id)) {
-            return destroyed(object.damage_marked.saturating_add(share));
+            };
         }
 
         let actor = source.controller;
         let cause = CounterCause::ResolvingEffect;
-        let count =
-            if damage_counter_placement_can_change(state, Some(actor), object.id, share, cause) {
+        let minus_counters =
+            if damage_counter_placement_can_change(state, Some(actor), object.id, delivered, cause)
+            {
                 use counters::CounterAdditionPreview;
                 match counters::preview_counter_addition(
                     state,
                     actor,
                     ObjectIncarnationRef::from_object(object),
                     CounterType::Minus1Minus1,
-                    share,
+                    delivered,
                     cause,
                 ) {
                     Some(
                         CounterAdditionPreview::Applied { count }
                         | CounterAdditionPreview::Transformed { count },
-                    ) => count,
+                    ) => Some(count),
                     Some(
                         CounterAdditionPreview::Prevented
                         | CounterAdditionPreview::ChoiceRequired { .. }
                         | CounterAdditionPreview::Unsupported,
                     )
-                    | None => return false,
+                    | None => None,
                 }
             } else {
-                share
+                Some(delivered)
             };
 
-        // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
-        // CR 704.5g: existing marked damage can become lethal as either
-        // characteristic drops by the number of counters actually placed.
-        count >= object.toughness.unwrap_or(0) as u32
-            || (count > 0
-                && object.damage_marked > 0
-                && destroyed(object.damage_marked.saturating_add(count)))
+        CreatureDamageForecast {
+            marked: 0,
+            minus_counters,
+            deathtouch,
+        }
     }
 
     /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
     /// as for pricing the offered shares.
-    pub(crate) fn lethal_share(
-        &self,
-        state: &GameState,
-        target: &TargetRef,
-        budget: u32,
-    ) -> Option<u32> {
+    pub fn lethal_share(&self, state: &GameState, target: &TargetRef, budget: u32) -> Option<u32> {
         let TargetRef::Object(id) = target else {
             return None;
         };
@@ -6416,8 +6456,8 @@ impl DivisionDamage {
         if !object.card_types.core_types.contains(&CoreType::Creature) {
             return None;
         }
-        // The supported counter-count transformations are monotone. Search
-        // the affordable range without walking a potentially large X pool.
+        // Search the whole affordable range. Partial prevention can push the
+        // lethal threshold above toughness, and amplification can lower it.
         if !self.kills(state, target, budget) {
             return None;
         }
@@ -6431,6 +6471,36 @@ impl DivisionDamage {
             }
         }
         Some(low)
+    }
+}
+
+impl CreatureDamageForecast {
+    /// CR 704.5f + CR 613.11: exclude creatures already at zero toughness
+    /// and use the live rule for determining lethal marked damage.
+    pub fn kills(&self, state: &GameState, object: &crate::game::game_object::GameObject) -> bool {
+        let toughness = object.toughness.unwrap_or(0);
+        if toughness <= 0 {
+            return false;
+        }
+        // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
+        let count = self.minus_counters.unwrap_or(0);
+        if count == 0 && self.marked == 0 && !self.deathtouch {
+            return false;
+        }
+        if count >= toughness as u32 {
+            return true;
+        }
+        // CR 704.5g + CR 704.5h: shrinking can make marked damage lethal.
+        // Deathtouch still applies if the counters cannot land.
+        let marked = object.damage_marked.saturating_add(self.marked);
+        (marked > 0 || self.deathtouch)
+            && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
+                state,
+                object,
+                marked.saturating_add(count),
+                self.deathtouch,
+                &[],
+            )
     }
 }
 
