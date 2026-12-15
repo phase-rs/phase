@@ -10,7 +10,7 @@
 //! can apply a static.
 //!
 //! The engine moves the members of one event one at a time, in a deterministic
-//! order that is not creation order, so every test asserts the order it observed.
+//! order, so every test asserts the order it observed.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ChosenAttribute, TargetRef};
@@ -498,19 +498,19 @@ fn a_host_judged_before_a_returned_auras_protection_is_attached() {
     let siona = scenario
         .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
         .id();
-    let holy = aura_card(
-        &mut scenario,
-        Zone::Graveyard,
-        "Holy Strength",
-        HOLY_STRENGTH,
-        cost(vec![ManaCostShard::White], 0),
-    );
     let tattoo = aura_card(
         &mut scenario,
         Zone::Graveyard,
         "Tattoo Ward",
         TATTOO_WARD,
         cost(vec![ManaCostShard::White], 2),
+    );
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
     );
     let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
     let mut runner = scenario.build();
@@ -604,6 +604,13 @@ fn a_staged_return_approved_after_ordering_still_excludes_the_co_entrant() {
     let mut scenario = scenario();
     let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
     let (_orb, archelos) = orb_and_archelos(&mut scenario);
+    let holy = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Holy Strength",
+        HOLY_STRENGTH,
+        cost(vec![ManaCostShard::White], 0),
+    );
     let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
     let pacifism = aura_card(
         &mut scenario,
@@ -611,13 +618,6 @@ fn a_staged_return_approved_after_ordering_still_excludes_the_co_entrant() {
         "Pacifism",
         PACIFISM,
         cost(vec![ManaCostShard::White], 1),
-    );
-    let holy = aura_card(
-        &mut scenario,
-        Zone::Graveyard,
-        "Holy Strength",
-        HOLY_STRENGTH,
-        cost(vec![ManaCostShard::White], 0),
     );
     let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
     let mut runner = scenario.build();
@@ -801,13 +801,6 @@ fn a_cage_switched_off_by_a_returned_aura_still_kept_its_card_in_place() {
         .id();
     // Creation order chosen so the engine processes Fang, Song, Animate Dead
     // (pinned below).
-    let animate = aura_card(
-        &mut scenario,
-        Zone::Graveyard,
-        "Animate Dead",
-        ANIMATE_DEAD,
-        cost(vec![ManaCostShard::Black], 1),
-    );
     let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
     let song = aura_card(
         &mut scenario,
@@ -815,6 +808,13 @@ fn a_cage_switched_off_by_a_returned_aura_still_kept_its_card_in_place() {
         "Song of the Dryads",
         SONG_OF_THE_DRYADS,
         cost(vec![ManaCostShard::Green], 2),
+    );
+    let animate = aura_card(
+        &mut scenario,
+        Zone::Graveyard,
+        "Animate Dead",
+        ANIMATE_DEAD,
+        cost(vec![ManaCostShard::Black], 1),
     );
     let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
     let mut runner = scenario.build();
@@ -1589,8 +1589,8 @@ fn retether_returns_tattoo_ward_and_holy_strength_onto_siona() {
     let siona = scenario
         .add_creature_from_oracle(P0, "Siona, Captain of the Pyleas", 2, 2, SIONA)
         .id();
-    let holy = holy_strength(&mut scenario);
     let tattoo = graveyard_aura(&mut scenario, P0, "Tattoo Ward", TATTOO_WARD, vec!["Aura"]);
+    let holy = holy_strength(&mut scenario);
     let spell = retether(&mut scenario);
     let mut runner = scenario.build();
 

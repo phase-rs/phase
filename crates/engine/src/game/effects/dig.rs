@@ -306,7 +306,7 @@ pub fn resolve(
         Some(raw_keep_count)
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         mode: dig_choice_mode(
             &filter,
             kept_dest,
@@ -343,7 +343,7 @@ pub fn resolve(
         }),
         prior_kept: vec![],
         constraint,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -588,11 +588,11 @@ fn resolve_from_prior_look(
             // player chooses "put on bottom in any order" as one of the options.
             if dest == Zone::Library && rest_order == DigRestOrder::PlayerChoice && cards.len() >= 2
             {
-                state.waiting_for = WaitingFor::DigBottomOrder {
+                state.set_waiting_for(WaitingFor::DigBottomOrder {
                     player: ability.controller,
                     source_id: ability.source_id,
                     cards: cards.clone(),
-                };
+                });
                 return Ok(());
             }
             match crate::game::engine_resolution_choices::route_rest_partition(
@@ -691,7 +691,7 @@ fn resolve_from_prior_look(
         Some(raw_keep_count)
     };
 
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
         mode: dig_choice_mode(
             &filter,
             kept_dest,
@@ -728,7 +728,7 @@ fn resolve_from_prior_look(
         }),
         prior_kept: vec![],
         constraint,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Dig,
@@ -963,7 +963,7 @@ pub(crate) mod constrained_dig_fixture {
         state.phase = Phase::PreCombatMain;
         state.active_player = P0;
         state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
         let source_card = CardId(state.next_object_id);
         let source = create_object(
             &mut state,

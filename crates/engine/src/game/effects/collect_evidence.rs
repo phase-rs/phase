@@ -172,14 +172,14 @@ pub(crate) fn resolve(
         // the engine drains that continuation once the choice is made. That
         // drain is what lets a "when you do" reflexive trigger only after the
         // evidence is actually exiled, so the resume carries no tail of its own.
-        state.waiting_for = waiting_state(
+        state.set_waiting_for(waiting_state(
             state,
             ability.controller,
             amount,
             CollectEvidenceResume::Resolution {
                 source_id: ability.source_id,
             },
-        );
+        ));
     }
 
     events.push(GameEvent::EffectResolved {
@@ -363,12 +363,12 @@ fn complete_cost_payment(
         // resolution-local tracked sets, chosen values and action facts the
         // parked tail reads.
         CollectEvidenceResume::Resolution { .. } => {
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             Ok(state.waiting_for.clone())
         }
         // A legacy prompt carries its own tail; finish it as it was created.
         CollectEvidenceResume::Effect { pending_ability } => {
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             super::resolve_ability_chain(state, &pending_ability, events, 0)
                 .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
             Ok(state.waiting_for.clone())

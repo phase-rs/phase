@@ -1958,6 +1958,7 @@ pub fn create_horde_library_card(
     // always empty), so without a pin the wave would never find an uncommon-or-
     // better card and would reveal the whole library. Fall back to the card
     // face's lowest printing rarity if a deck ever relies on DB-supplied rarity.
+    #[expect(clippy::disallowed_methods, reason = "printing rarity order")]
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         obj.horde_library_rarity =
             rarity_override.or_else(|| card_face.rarities.iter().min().copied());
@@ -3050,15 +3051,11 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     }
 
     // Collect all creature subtypes for Changeling CDA expansion.
-    // CR 205.2b + CR 205.3m + CR 308.1: creature subtypes are shared by Creature
-    // and Kindred (legacy Tribal) faces. Subtype categories are disjoint, so a
-    // multi-type entry ("Land Creature — Forest Dryad") carries non-creature
-    // subtypes alongside the creature type; subtract any subtype that also
-    // appears on a non-creature entry so land/artifact/enchantment types don't
-    // leak in. This must stay in lockstep with `collect_creature_type_vocabulary`
-    // in `database/card_db.rs` (the db==Some path's corpus seed).
-    let mut creature_candidates: HashSet<String> = HashSet::new();
-    let mut non_creature_subtypes: HashSet<String> = HashSet::new();
+    // CR 205.2b + CR 205.3g + CR 205.3m + CR 205.3q + CR 308.1: delegate to the
+    // single shared vocabulary authority in `database/card_db.rs` so deck-only
+    // loads exclude canonical non-creature subtypes (e.g. Vehicle on a Kindred
+    // Artifact — Wizard Vehicle, Forest on a Land Creature — Forest Dryad) even
+    // when no pure non-creature card carrying that subtype is in the decks.
     let all_entries = payload
         .player
         .main_deck
@@ -3072,24 +3069,9 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
                 .iter()
                 .flat_map(|d| d.main_deck.iter().chain(d.commander.iter())),
         );
-    for entry in all_entries {
-        let core_types = &entry.card.card_type.core_types;
-        let is_creature = core_types.contains(&crate::types::card_type::CoreType::Creature)
-            || core_types.contains(&crate::types::card_type::CoreType::Kindred)
-            || core_types.contains(&crate::types::card_type::CoreType::Tribal);
-        let bucket = if is_creature {
-            &mut creature_candidates
-        } else {
-            &mut non_creature_subtypes
-        };
-        bucket.extend(entry.card.card_type.subtypes.iter().cloned());
-    }
-    let mut sorted: Vec<String> = creature_candidates
-        .difference(&non_creature_subtypes)
-        .cloned()
-        .collect();
-    sorted.sort();
-    state.all_creature_types = sorted;
+    state.all_creature_types = crate::database::card_db::collect_creature_type_vocabulary(
+        all_entries.map(|entry| &entry.card.card_type),
+    );
 
     if !state.planar_deck.is_empty() {
         crate::util::im_ext::shuffle_vector(

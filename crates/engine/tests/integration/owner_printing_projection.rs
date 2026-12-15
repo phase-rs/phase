@@ -2034,7 +2034,7 @@ fn face_down_cast_conceals_the_printing_through_turn_up_and_departure() {
     board.assert_nowhere("BEAST", "resolved face down");
     board.act(GameAction::TurnFaceUp {
         object_id: morph,
-        x: 0,
+        x: Some(0),
     });
     let object = &board.state().objects[&morph];
     assert!(!object.face_down, "reach: turned face up");

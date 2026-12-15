@@ -15,6 +15,7 @@ use engine::game::engine::{
 use engine::game::game_object::AttachTarget;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
+    submit_interaction,
 };
 use engine::game::scenario::GameScenario;
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -37,8 +38,9 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::interaction::{
-    InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
-    InteractionSessionId, InteractionSubmission,
+    InteractionActionCode, InteractionAvailability, InteractionOpportunityResponse,
+    InteractionPresentationSurface, InteractionResponse, InteractionSessionId,
+    InteractionSubmission,
 };
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
@@ -2843,6 +2845,364 @@ fn shared_team_consent_run_seeds_the_current_teammate_and_resolves() {
         state.stack.is_empty(),
         "the consented run must resolve the stack instead of stalling on the teammate's missing pass"
     );
+}
+
+/// Three seats, P0 at 20 with Corpse Knight ("Whenever another creature you control enters,
+/// each opponent loses 1 life.") and two untapped Plains, P1 at 5, P2 at 40; P0 has cast Secure
+/// the Wastes ("Create X 1/1 white Warrior creature tokens.") for X = 20, so 20 Corpse Knight
+/// triggers wait on the stack at P0's priority, and a second Secure the Wastes is in P0's hand.
+fn corpse_knight_run() -> (GameState, ObjectId) {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 0x13a);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .with_life(P0, 20)
+        .with_life(P1, 5)
+        .with_life(P2, 40);
+    scenario.add_real_card(P0, "Corpse Knight", Zone::Battlefield, db);
+    let first = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Secure the Wastes", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let mut pool = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])];
+    pool.extend((0..20).map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])));
+    scenario.with_mana_pool(P0, pool);
+    let mut runner = scenario.build();
+    runner.cast(first).x(20).commit();
+    let mut state = runner.state().clone();
+    while state.stack.iter().any(|entry| entry.id == first) || state.stack.is_empty() {
+        match &state.waiting_for {
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                apply(&mut state, player, GameAction::PassPriority).expect("the pass applies");
+            }
+            WaitingFor::OrderTriggers { player, triggers } => {
+                let (player, order) = (*player, (0..triggers.len()).collect());
+                apply(&mut state, player, GameAction::OrderTriggers { order })
+                    .expect("the order applies");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert_eq!(state.stack.len(), 20, "reach: one trigger per Warrior");
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    (state, second)
+}
+
+/// Passes every priority until the stack is empty; the events.
+pub(crate) fn pass_until_empty(state: &mut GameState) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    while !state.stack.is_empty() {
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            panic!("unexpected prompt {:?}", state.waiting_for);
+        };
+        events.extend(
+            apply(state, player, GameAction::PassPriority)
+                .expect("the pass applies")
+                .events,
+        );
+    }
+    events
+}
+
+/// P0 begins a shared, uncapped Resolve All and each living opponent grants with its prompt's
+/// epoch, which must be the counter's value when P0 began; the events.
+pub(crate) fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
+    let minted = state.next_resolve_all_consent_epoch;
+    let mut events = apply(
+        state,
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    )
+    .expect("P0 begins Resolve All")
+    .events;
+    while let WaitingFor::ResolveAllConsent {
+        epoch,
+        representative,
+    } = state.waiting_for
+    {
+        assert_eq!(
+            epoch, minted,
+            "the prompt carries this state's counter value"
+        );
+        events.extend(
+            apply(
+                state,
+                representative,
+                GameAction::RespondResolveAllConsent {
+                    epoch,
+                    decision: ResolveAllConsentDecision::Grant,
+                },
+            )
+            .expect("the grant is accepted")
+            .events,
+        );
+    }
+    events.extend(pass_until_empty(state));
+    events
+}
+
+/// Equal events less `PriorityPassed`, and equal serialized states with the journal's
+/// prompt transitions, the interaction ids and the consent epoch masked.
+pub(crate) fn assert_parity_without_epoch(
+    row: &str,
+    a: &(GameState, Vec<GameEvent>),
+    b: &(GameState, Vec<GameEvent>),
+) {
+    let passes = |events: &[GameEvent]| -> Vec<GameEvent> {
+        events
+            .iter()
+            .filter(|event| !matches!(event, GameEvent::PriorityPassed { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(passes(&a.1), passes(&b.1), "{row}: events differ");
+    let masked = |state: &GameState| {
+        let mut value = crate::support::state_modulo_journal_ordinals(state);
+        let object = value.as_object_mut().expect("state is an object");
+        object.remove("next_resolve_all_consent_epoch");
+        // CR 732.2c: a skipped priority window mints no interaction, so the serial and the
+        // live slot's id count prompts; the slot's owner and kind are still compared.
+        object.remove("next_interaction_serial");
+        for slot in object
+            .get_mut("active_interaction_slots")
+            .and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            slot.as_object_mut()
+                .expect("a slot is an object")
+                .remove("interactionId");
+        }
+        value
+    };
+    let (a_state, b_state) = (masked(&a.0), masked(&b.0));
+    let (a_map, b_map) = (a_state.as_object().unwrap(), b_state.as_object().unwrap());
+    let differing: BTreeSet<&String> = a_map
+        .keys()
+        .chain(b_map.keys())
+        .filter(|key| a_map.get(key.as_str()) != b_map.get(key.as_str()))
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{row}: states differ in {differing:?}"
+    );
+}
+
+/// CR 502.1 + CR 702.26c + CR 613.1d + CR 702.131b + CR 702.195a + CR 702.195c + CR 503.1a: P0's
+/// Mycosynth Lattice ("All permanents are artifacts in addition to their other types.") phases in
+/// at P0's untap step, making ten permanents, every one an artifact. As the upkeep begins P0 gets
+/// the city's blessing and then an enduring story, before the first priority, and Bifur, Melodic
+/// Rider's doubling ("if a triggered ability of a Dwarf you control triggers, that ability
+/// triggers an additional time") puts Radiant Scrollwielder's upkeep trigger on the stack twice.
+#[test]
+fn the_blessing_is_granted_before_the_story_as_the_upkeep_begins() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::End);
+    for name in ["Twilight Prophet", "Bifur, Melodic Rider"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let scrollwielder = scenario.add_real_card(P0, "Radiant Scrollwielder", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let lattice = scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db);
+    let mut state = scenario.build().state().clone();
+    engine::game::phasing::phase_out_object(
+        &mut state,
+        lattice,
+        engine::game::game_object::PhaseOutCause::Directly,
+        &mut Vec::new(),
+    );
+    engine::game::layers::flush_layers(&mut state);
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+
+    let mut events = Vec::new();
+    for _ in 0..50 {
+        if state.active_player == P0 && state.phase == Phase::Upkeep {
+            if let WaitingFor::Priority { .. } = state.waiting_for {
+                break;
+            }
+        }
+        let result = match &state.waiting_for {
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                apply(&mut state, player, GameAction::PassPriority)
+            }
+            WaitingFor::OrderTriggers { player, triggers } => {
+                let (player, order) = (*player, (0..triggers.len()).collect());
+                apply(&mut state, player, GameAction::OrderTriggers { order })
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        events.extend(result.expect("the action applies").events);
+    }
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::Upkeep),
+        "reach: P0's upkeep"
+    );
+    let position = |wanted: &GameEvent| {
+        events
+            .iter()
+            .position(|event| event == wanted)
+            .unwrap_or_else(|| panic!("{wanted:?} before the first priority"))
+    };
+    assert!(
+        position(&GameEvent::CityBlessingGained { player_id: P0 })
+            < position(&GameEvent::EnduringStoryGained { player_id: P0 })
+    );
+    assert!(state.city_blessing.contains(&P0) && state.enduring_story.contains(&P0));
+    assert_eq!(
+        state
+            .stack
+            .iter()
+            .filter(
+                |entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && entry.source_id == scrollwielder
+            )
+            .count(),
+        2
+    );
+}
+
+/// CR 704.5a + CR 800.4a + CR 117.5: under a unanimous Resolve All the first boundary commits the
+/// four members before P1's departing one; the fifth resolves alone and P1 leaves at 0 life, which
+/// ends the session; each later member costs P2, the only opponent left, one life. The end state
+/// is one-at-a-time play's, with priority to P0.
+#[test]
+fn a_bulk_commits_the_members_before_a_departing_one_and_play_goes_on_one_at_a_time() {
+    let (start, _) = corpse_knight_run();
+
+    let mut one_at_a_time = start.clone();
+    let one_events = pass_until_empty(&mut one_at_a_time);
+
+    let mut bulk = start;
+    engine::game::perf_counters::reset();
+    let bulk_events = unanimous_resolve_all(&mut bulk);
+    let counters = engine::game::perf_counters::snapshot();
+    assert_eq!(
+        (counters.stack_batch_plans, counters.stack_batched_entries),
+        (1, 4),
+        "one boundary committed members 1-4"
+    );
+
+    for state in [&one_at_a_time, &bulk] {
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            vec![20, 0, 20]
+        );
+        assert!(state.players[1].is_eliminated);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+    assert_parity_without_epoch("B3c", &(bulk, bulk_events), &(one_at_a_time, one_events));
+}
+
+/// CR 732.2a: the consent epoch only numbers a Resolve All request. From the two end states of the
+/// departure row, one counter apart, a further Resolve All over a second Secure the Wastes for
+/// X = 1 is prompted with each state's own counter and granted with that epoch, and the two end
+/// states are again equal with the counter masked.
+#[test]
+fn the_consent_epoch_numbers_each_request_and_changes_nothing_else() {
+    let (start, second) = corpse_knight_run();
+    let mut one_at_a_time = start.clone();
+    pass_until_empty(&mut one_at_a_time);
+    let mut bulk = start;
+    unanimous_resolve_all(&mut bulk);
+    assert_eq!(
+        bulk.next_resolve_all_consent_epoch,
+        one_at_a_time.next_resolve_all_consent_epoch + 1,
+        "reach: the legs' counters differ"
+    );
+
+    let mut legs = Vec::new();
+    for state in [one_at_a_time, bulk] {
+        let mut runner = engine::game::scenario::GameRunner::from_state(state);
+        runner.cast(second).x(1).commit();
+        let mut state = runner.state().clone();
+        let events = unanimous_resolve_all(&mut state);
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            vec![20, 0, 19]
+        );
+        legs.push((state, events));
+    }
+    assert_eq!(
+        legs[1].0.next_resolve_all_consent_epoch,
+        legs[0].0.next_resolve_all_consent_epoch + 1
+    );
+    assert_parity_without_epoch("B3e", &legs[1], &legs[0]);
+}
+
+/// CR 732.2c: a skipped priority window mints no interaction, so the serial and the live slot's
+/// id only number prompts. With interaction authority bound, the departure row's two end states
+/// carry different ids for P0's priority; each state's own id answers P0's pass there and only
+/// there, and the two end states are again equal under the mask.
+#[test]
+fn the_interaction_id_numbers_each_prompt_and_changes_nothing_else() {
+    let (mut start, _) = corpse_knight_run();
+    bind_interaction_authority(&mut start, InteractionSessionId("b3f".to_string()))
+        .expect("P0's priority binds");
+    let mut one_at_a_time = start.clone();
+    pass_until_empty(&mut one_at_a_time);
+    let mut bulk = start;
+    unanimous_resolve_all(&mut bulk);
+    let pass_submission = |state: &GameState| {
+        let view = derive_viewer_interaction(state, &filter_state_for_viewer(state, P0), P0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("P0 has one opportunity: {:?}", view.opportunities);
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("priority is an exact choice");
+        };
+        let pass = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Action {
+                            code: InteractionActionCode::PassPriority,
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("P0 may pass");
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: pass.id.clone(),
+            },
+        }
+    };
+    let submissions = [pass_submission(&one_at_a_time), pass_submission(&bulk)];
+    assert_ne!(
+        submissions[0].interaction_id, submissions[1].interaction_id,
+        "reach: the legs' ids differ"
+    );
+
+    let mut legs = Vec::new();
+    for (index, mut state) in [one_at_a_time, bulk].into_iter().enumerate() {
+        let foreign = &submissions[1 - index];
+        assert!(
+            submit_interaction(&mut state.clone(), P0, foreign.clone()).is_err(),
+            "the other leg's id is refused"
+        );
+        let applied = submit_interaction(&mut state, P0, submissions[index].clone())
+            .expect("each leg's own id is accepted");
+        assert_eq!(applied.action, GameAction::PassPriority);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P2 });
+        legs.push((state, applied.result.events));
+    }
+    assert_parity_without_epoch("B3f", &legs[1], &legs[0]);
 }
 
 #[test]

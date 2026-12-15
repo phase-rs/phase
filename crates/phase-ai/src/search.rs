@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -2123,10 +2125,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -2974,6 +2976,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2995,6 +2998,7 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
     if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
@@ -5561,11 +5565,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
@@ -21176,7 +21181,14 @@ one on the bottom of your library.";
         use engine::game::scenario::P1;
         use engine::types::actions::PrecastCopyShortcutResponse;
 
-        let mut runner = precast_responder_window(GameScenario::new());
+        // CR 732.2b: P1 may shorten only where it has a different game choice, so it holds
+        // a printed Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") and a
+        // Mountain to cast it with.
+        let mut scenario = GameScenario::new();
+        let db = shared_integration_card_db();
+        scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+        let mut runner = precast_responder_window(scenario);
         let WaitingFor::RespondToPrecastCopyShortcut {
             epoch,
             ref breakpoint_ids,
@@ -25883,9 +25895,16 @@ one on the bottom of your library.";
                     epoch,
                     response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                 };
+                // The engine now refuses a Shorten where P1 has no different game choice
+                // (CR 732.2b), so the validated contract drops it; the public breakpoint stays.
                 assert_eq!(
                     contract_actions(state, P1),
-                    vec![accept.clone(), shorten.clone()]
+                    if bolt {
+                        vec![accept.clone(), shorten.clone()]
+                    } else {
+                        vec![accept.clone()]
+                    },
+                    "bolt={bolt}"
                 );
                 let expected = if bolt { shorten } else { accept };
                 for seed in 0..3 {
@@ -25895,6 +25914,194 @@ one on the bottom of your library.";
                         "bolt={bolt} seed {seed}"
                     );
                 }
+            }
+        }
+
+        /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
+        /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
+        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
+        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
+        #[test]
+        fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the Accept below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(state, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
+        /// R5c. A pre-cast responder whose only extra choice is Elvish Spirit Guide in hand
+        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 732.1:
+        /// the Guide's mana ability is an action it may take at its priority). The AI either
+        /// accepts, or shortens and then has a non-pass answer at the committed boundary, where the
+        /// latch withholds the pass (CR 732.2c): it is never stranded behind its own Shorten, and
+        /// the reducer takes the answer it gives there.
+        #[test]
+        fn a_spirit_guide_only_precast_responder_accepts_or_is_never_stranded_behind_its_shorten() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Elvish Spirit Guide", Zone::Hand, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the answer below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let choice = answer(state, AiDifficulty::Medium, seed).expect("an answer");
+                if choice == accept {
+                    continue;
+                }
+                assert_eq!(choice, shorten, "seed {seed}");
+                let mut committed = state.clone();
+                apply(&mut committed, P1, shorten.clone()).expect("the Shorten is admitted");
+                apply(&mut committed, PlayerId(2), accept.clone()).expect("P2 accepts");
+                assert_eq!(
+                    committed.waiting_for,
+                    WaitingFor::Priority { player: P1 },
+                    "seed {seed}: reach guard: P1 holds the shortened boundary"
+                );
+                let follow_up = answer(&committed, AiDifficulty::Medium, seed)
+                    .expect("an answer at the shortened boundary");
+                assert_ne!(
+                    follow_up,
+                    GameAction::PassPriority,
+                    "seed {seed}: a Shorten the AI commits to must leave it a non-pass answer"
+                );
+                apply(&mut committed, P1, follow_up).expect("the reducer takes the answer");
+            }
+        }
+
+        /// R5d. Bane of the Living ("Morph {X}{B}{B}") alone makes Shorten
+        /// available. Force that branch, then ask the AI for both decisions.
+        #[test]
+        fn an_x_morph_only_precast_responder_can_shorten_and_finish_the_flip() {
+            use engine::types::identifiers::ObjectId;
+            use engine::types::mana::{ManaType, ManaUnit};
+
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            let bane = scenario.add_real_card(P1, "Bane of the Living", Zone::Battlefield, db);
+            let mut runner = precast_responder_window(scenario);
+            {
+                let state = runner.state_mut();
+                let object = state.objects.get_mut(&bane).expect("Bane exists");
+                object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+                object.face_down = true;
+                for _ in 0..3 {
+                    state.players[1].mana_pool.add(ManaUnit::new(
+                        ManaType::Black,
+                        ObjectId(0),
+                        false,
+                        vec![],
+                    ));
+                }
+            }
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let action = answer(state, AiDifficulty::Medium, seed).expect("shortcut reply");
+                assert!(action == accept || action == shorten);
+            }
+            let mut boundary = state.clone();
+            apply(&mut boundary, P1, shorten).expect("Bane alone permits Shorten");
+            apply(&mut boundary, PlayerId(2), accept).expect("P2 accepts");
+            let flip = GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            };
+            assert_eq!(contract_actions(&boundary, P1), vec![flip.clone()]);
+            for seed in 0..3 {
+                let mut committed = boundary.clone();
+                let open = answer(&committed, AiDifficulty::Medium, seed).expect("a non-pass");
+                assert_eq!(open, flip);
+                apply(&mut committed, P1, open).unwrap();
+                let amounts = contract_actions(&committed, P1);
+                assert_eq!(amounts.len(), 2, "never offer a cancellation loop");
+                for amount in 0..=1 {
+                    assert!(amounts.contains(&GameAction::SubmitPayAmount { amount }));
+                }
+                let choice = answer(&committed, AiDifficulty::Medium, seed).expect("choose X");
+                let GameAction::SubmitPayAmount { amount } = choice else {
+                    panic!("the AI must answer the number prompt");
+                };
+                apply(&mut committed, P1, choice).expect("the announced amount is payable");
+                assert!(!committed.objects[&bane].face_down);
+                assert_eq!(committed.players[1].mana_pool.total(), 1 - amount as usize);
+                apply(&mut committed, P1, GameAction::PassPriority).expect("the flip committed");
             }
         }
 
@@ -25910,7 +26117,13 @@ one on the bottom of your library.";
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             assert_eq!(fallback_action(&state, &config, &contract), Some(accept()));
 
-            let runner = precast_responder_window(GameScenario::new());
+            // CR 732.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
+            // any target.") and a Mountain, so its Shorten is admitted and issued.
+            let mut scenario = GameScenario::new();
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
             let precast = runner.state();
             let contract = AiDecisionContract::issue(precast, P1);
             assert_eq!(
