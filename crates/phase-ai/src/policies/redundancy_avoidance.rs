@@ -1417,6 +1417,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         // Exhaustive: classify each new StaticMode explicitly here to decide
         // whether it supports redundancy.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack

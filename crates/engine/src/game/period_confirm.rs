@@ -5038,6 +5038,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
+        | Q::PreventionDamageAmount { .. }
         | Q::EventContextPlayerCount { .. }
         | Q::AttachmentsOnLeavingObject { .. }
         | Q::EventContextSourceCostX
@@ -9116,6 +9117,9 @@ mod tests {
         let named = |options: &[&str], free_entry: Option<FreeEntry>| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::NamedChoice {
+                purpose: None,
+                prior_quality_choices: vec![],
+                substituted_quality: None,
                 decision_subject_id: None,
                 free_entry,
                 player: PlayerId(0),

@@ -1250,6 +1250,9 @@ mod tests {
                         &game_db,
                         &spectators,
                         &identity,
+                        &Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                        &Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                        &Arc::new(engine::database::ComboTable::default()),
                     )
                     .await;
                     messages.recv().await.unwrap()
@@ -1630,6 +1633,9 @@ mod tests {
                         &game_db,
                         &spectators,
                         &identity,
+                        &Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                        &Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                        &Arc::new(engine::database::ComboTable::default()),
                     )
                     .await;
                 }
