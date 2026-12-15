@@ -1296,6 +1296,21 @@ for (const seats of [2, 4]) {
   }
 }
 
+test.describe("side Peek beside a cutout", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+  for (const scene of [aura, attack]) test(`${scene.key} keeps all 44px inside the safe edge`, async ({ page }) => {
+    await load(page, scene);
+    if (scene === attack) await page.getByRole("button", { name: "Distribute", exact: true }).tap();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 44, right: 44 } });
+    const tab = await probe(page, PEEK);
+    expect(tab.area.right).toBeLessThanOrEqual(768.5);
+    expect(tab.reach.w).toBeGreaterThanOrEqual(43.5);
+    await page.touchscreen.tap(tab.area.right - 2, tab.drawn.top + tab.drawn.h / 2);
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+  });
+});
+
 // A notched phone on its side: `viewport-fit=cover` runs a full-width choice under the cutout, so
 // its tab has to keep inside the right safe-area inset, and its choices clear of the tab.
 test.describe("coarse 812x375 with a right safe-area inset", () => {
