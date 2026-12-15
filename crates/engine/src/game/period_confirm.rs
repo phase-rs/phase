@@ -4289,6 +4289,19 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         first_frames,
         _probe,
     } = replayed;
+    // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
+    // points the offer publishes.
+    for pin in end.announced.borrow().iter() {
+        record_choice(&mut choices, Some(pin.clone()))?;
+    }
+    let ended_points = s_n1
+        .game_end
+        .is_some()
+        .then(|| {
+            pinned_decisions_to_points(&choices, frame, holder)
+                .ok_or(OfferRefusal::UnanswerablePrompt)
+        })
+        .transpose()?;
     let scan = SourceScan::of(&frames, &events);
     let executed = scan.all();
     let stated_as = |next: Option<GameState>| StatedRepetition {
@@ -4300,16 +4313,9 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         events: first_from..second_from,
         holder,
     };
-    // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
-    // points the offer publishes.
-    for pin in end.announced.borrow().iter() {
-        record_choice(&mut choices, Some(pin.clone()))?;
-    }
     // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
     // count the offer states.
-    if s_n1.game_end.is_some() {
-        let points = pinned_decisions_to_points(&choices, frame, holder)
-            .ok_or(OfferRefusal::UnanswerablePrompt)?;
+    if let Some(points) = ended_points {
         let mut count = Count::default();
         count.note(seats(&s_n), &s_n1, &second, 0);
         let ending = counted_ending(holder, &s_n, &events[..second_from], &second)
