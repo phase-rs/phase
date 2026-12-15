@@ -1854,17 +1854,30 @@ async function railClearance(page: Page) {
   });
 }
 
-async function expectRailOutsideBoard(page: Page) {
-  await expect.poll(() => railClearance(page)).toBeGreaterThanOrEqual(-0.5);
+async function expectRailInDock(page: Page) {
+  await expect.poll(() => page.locator('[data-flex-zone="actionRail"]').evaluate((rail) => {
+    const dock = rail.closest("[data-action-dock]")!.getBoundingClientRect();
+    const hand = document.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
+    const { transform } = getComputedStyle(rail);
+    const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    // The rail can share the battlefield's x range. Its corner is reserved
+    // in the hand band, or below it when the phone is upright.
+    return Math.abs(e) < 0.5 && Math.abs(f) < 0.5 &&
+      (Math.abs(hand.right - dock.left) <= 0.5 || Math.abs(hand.bottom - dock.top) <= 0.5);
+  })).toBe(true);
 }
 
 async function dragIntoBattlefield(page: Page) {
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
   const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
   const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
   await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height - 12);
   await page.mouse.down();
   await page.mouse.move(board.x + board.width / 2, board.y + board.height / 2, { steps: 12 });
+  await expect.poll(() => page.locator('[data-flex-zone="actionRail"]').evaluate((element) => {
+    const { e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+    return Math.hypot(e, f);
+  })).toBeGreaterThan(40);
   await expect.poll(() => railClearance(page)).toBeLessThan(-40);
   await page.mouse.up();
   await expect.poll(() => railClearance(page)).toBeLessThan(-40);
@@ -1909,7 +1922,7 @@ test("short landscape with the log open keeps a scrollable stack body and a reac
   await pile.hover();
   await page.mouse.wheel(0, -300);
   await expect.poll(() => pile.evaluate((el) => el.scrollTop)).toBe(0);
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
 });
 
@@ -2029,7 +2042,7 @@ test("a held rail adopts and leaves scroll bounds without releasing the pointer"
 test("automatic rail clears the board on load and resize; a deliberate drop can overlap it", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
   await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", logPanelLastChoice: "closed" });
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
   for (const [width, height] of [[375, 812], [812, 375], [1600, 1200]]) {
     await page.setViewportSize({ width, height });
     // The grid can stretch before ResizeObserver commits its new tracks.
@@ -2042,14 +2055,16 @@ test("automatic rail clears the board on load and resize; a deliberate drop can 
       const dock = grid.querySelector("[data-action-dock]")!.getBoundingClientRect();
       const frame = grid.getBoundingClientRect();
       const board = grid.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
-      const rail = grid.querySelector('[data-flex-zone="actionRail"]')!.getBoundingClientRect();
+      const hand = grid.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
       if (frame.width !== viewport.width || Math.abs(dock.right - frame.right) > 0.5) return false;
       if (viewport.width < viewport.height) {
         if (rows[4] <= 0 || Math.abs(rows[4] - dock.height) > 0.5) return false;
       } else if (viewport.height < 500) {
-        if (rows[4] !== 0 || Math.abs(columns[2] - dock.width) > 0.5) return false;
+        if (rows[4] !== 0 || columns[2] !== 0 || Math.abs(board.right - frame.right) > 0.5) return false;
       } else if (rows[4] !== 0 || Math.abs(frame.height - grid.parentElement!.clientHeight) > 0.5) return false;
-      return Math.max(rail.left - board.right, board.left - rail.right, rail.top - board.bottom, board.top - rail.bottom) >= -0.5;
+      return viewport.width < viewport.height
+        ? Math.abs(hand.bottom - dock.top) <= 0.5
+        : Math.abs(hand.right - dock.left) <= 0.5;
     }, { width, height })).toBe(true);
   }
   await openCustomizeLayout(page);
@@ -2158,7 +2173,7 @@ for (const { scene, surface, options } of [
     await loadBoard(page, { seats: 4, scene, layout: "split", ...options });
     const target = page.getByTestId("player-area-3").locator(surface).first();
     await expect(target).toBeVisible();
-    await expectRailOutsideBoard(page);
+    await expectRailInDock(page);
     await expect.poll(() => cardTakesTapAtCentre(target)).toBe(true);
     await expect(page.locator("[data-rail-nudge]")).toBeVisible();
   });
@@ -2471,7 +2486,7 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   await expect(bears).toBeVisible();
   await expect(bears).not.toHaveAttribute("data-tap-angle");
   await expect(page.locator("[data-rail-nudge]")).toHaveCount(0);
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
   // Resolve: the stack empties (the hint is due) as the Bears start to turn.
   await startHintFrames(page, '[data-testid="player-area-3"] [data-permanent-card="104"]');
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
@@ -2486,7 +2501,7 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
   expect(frames.length).toBeGreaterThan(30);
   expect(frames.filter((frame) => frame.overlap)).toEqual([]);
   expect(new Set(frames.slice(-30).map((frame) => frame.drawn))).toEqual(new Set([true]));
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
 });
 
 test("a first-run hint stays docked across changes to bands, orientation, layout and log", async ({ page }) => {
@@ -2498,23 +2513,23 @@ test("a first-run hint stays docked across changes to bands, orientation, layout
   await page.mouse.down();
   await page.mouse.move(grip.x + grip.width / 2, grip.y + 130, { steps: 8 });
   await page.mouse.up();
-  await expectRailOutsideBoard(page);
+  await expectRailInDock(page);
   await page.getByRole("button", { name: "Done", exact: true }).click();
   for (const action of ["Switch to split table view", "Switch to legacy focused view"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
-    await expectRailOutsideBoard(page);
+    await expectRailInDock(page);
   }
   for (const [width, height] of [[700, 740], [900, 740], [900, 900], [900, 885], [900, 700]]) {
     await page.setViewportSize({ width, height });
     await expect(page.locator("[data-rail-nudge]")).toBeVisible();
-    await expectRailOutsideBoard(page);
+    await expectRailInDock(page);
   }
   for (const name of ["Close Game Log", "Open Game Log"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
     await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(name === "Open Game Log" ? 1 : 0);
-    await expectRailOutsideBoard(page);
+    await expectRailInDock(page);
   }
 });
 
