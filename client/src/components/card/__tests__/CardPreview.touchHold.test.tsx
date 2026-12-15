@@ -89,7 +89,6 @@ describe("CardPreview touch hold", () => {
     expect(Number.parseFloat(preview!.style.left)).toBeCloseTo((width - drawn - 2) / 2, 5);
     expect(preview!.style.bottom).toBe("0px");
     expect(preview!.style.top).toBe("");
-    expect(preview!.textContent).not.toMatch(/Alt: parsed abilities|preview[.]altParsedAbilities/i);
 
     const { width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(drawn, 5);

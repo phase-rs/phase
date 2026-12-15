@@ -1374,7 +1374,7 @@ function CardPreviewInner({
               : !suppressArtLookup && backFaceName != null && !showOtherFace
                 ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
-            altAvailable={!touchHoldPreview && Boolean(frontParseDetails || engineFrontFace)}
+            altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
         )}
