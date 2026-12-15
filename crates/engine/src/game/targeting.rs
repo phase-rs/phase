@@ -4522,8 +4522,8 @@ pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent)
 /// CR 603.2c: the amount a trigger event carries ("that many" / "that much"),
 /// read at the width of the event's own field, so a u32 amount past i32::MAX
 /// is whole.
-/// CR 603.7c: Returns the quantity relevant to the event type (damage dealt,
-/// life changed, etc.).
+/// Returns the quantity relevant to the event type (damage dealt, life
+/// changed, etc.).
 pub(crate) fn extract_amount_from_event_exact(
     event: &crate::types::events::GameEvent,
 ) -> Option<i64> {
