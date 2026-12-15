@@ -262,10 +262,12 @@ export function StackDisplay({
   onDockWidth,
   inBottomRow = false,
   railScroll = false,
+  floating = false,
 }: {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   inBottomRow?: boolean;
   railScroll?: boolean;
+  floating?: boolean;
   /** Intrinsic width, before the host cap. Keep the reservation through exit. */
   onDockWidth?: (width: number) => void;
 }) {
@@ -598,7 +600,7 @@ export function StackDisplay({
   // what overflows it, so a touch screen keeps the full 16px of padding on a phone too.
   const panelPaddingX = viewport.width < 768 && !toggleRoom ? 12 : PANEL_PADDING_X;
   const panelPaddingY = viewport.width < 768 ? 10 : PANEL_PADDING_Y;
-  const rightOffsetPx = onDockWidth ? 0 :
+  const rightOffsetPx = onDockWidth && !floating ? 0 :
     viewport.width < 640 ? 12 :
       viewport.width < 1024 ? 28 :
         viewport.width < 1440 ? 56 : STACK_RIGHT_OFFSET_PX;

@@ -2072,11 +2072,12 @@ function GamePageContent({
         <div
           data-stack-dock=""
           className="pointer-events-none absolute z-[35] min-h-0 min-w-0"
-          style={{ left: stack.x, top: stack.y, width: stack.width, height: stack.height }}
+          style={layout.floatingStack ? { inset: 0 } : { left: stack.x, top: stack.y, width: stack.width, height: stack.height }}
         >
           <StackDisplay
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             onDockWidth={layout.setStackWidth}
+            floating={layout.floatingStack}
             inBottomRow={stack.y > 0}
             railScroll={plan.railScroll}
           />

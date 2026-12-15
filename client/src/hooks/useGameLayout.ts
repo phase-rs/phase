@@ -3,6 +3,7 @@ import { resolveGameLayout } from "../components/flexlayout/gameLayout.ts";
 import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../components/hand/handFanPresentation.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 /** The frame is sized only by its parent. The three observed children have
  * intrinsic block sizes; never observe the tracks that consume those sizes. */
@@ -32,6 +33,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const pileScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
+  const [stackBlocked, setStackBlocked] = useState(false);
+  const stackOffset = usePreferencesStore((s) => s.flexLayout.widgets.stackPanel);
   const [hand, setHand] = useState<HandDemand>({ count: 0, cardHeight: 0, reach: 0, organizer: false });
   const [sizes, setSizes] = useState(() => ({
     width: window.innerWidth, height: window.innerHeight, scale: screenScale(),
@@ -72,10 +75,48 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   // and card budget. Never carry a tall portrait reservation into landscape.
   const heldReach = sizes.width === held.width && sizes.height === held.height ? held.reach : 0;
   const [previousSideDock, setPreviousSideDock] = useState(false);
+  // Start at the familiar floating anchor on a roomy desktop. If a card
+  // would be hidden, reserve a column for this stack through its exit.
+  // Releasing it just because that column cleared the card would oscillate.
+  const floatingStack = !mobile && !compact && !split && sizes.width >= 1024 && !stackBlocked;
+  useLayoutEffect(() => {
+    if (!stackWidth) {
+      setStackBlocked(false);
+      return;
+    }
+    const board = battlefield.current;
+    const widget = root.current?.querySelector<HTMLElement>('[data-flex-zone="stackPanel"]');
+    if (!floatingStack || !board || !widget || stackOffset?.dx || stackOffset?.dy) return;
+    const check = () => {
+      if (widget.hasAttribute("data-widget-dragging")) return;
+      // The wrapper is stationary while the panel inside slides in.
+      const p = widget.getBoundingClientRect();
+      if (!p.width || !p.height) return;
+      for (const card of board.querySelectorAll("[data-permanent-card], [data-command-dock], [data-zone-summary]")) {
+        const b = visibleRect(card);
+        if (b.width && b.height && b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top) {
+          setStackBlocked(true);
+          break;
+        }
+      }
+    };
+    check();
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    resize?.observe(widget);
+    resize?.observe(board);
+    const updates = new MutationObserver(check);
+    updates.observe(board, { childList: true, subtree: true });
+    board.addEventListener("scroll", check, true);
+    return () => {
+      resize?.disconnect();
+      updates.disconnect();
+      board.removeEventListener("scroll", check, true);
+    };
+  }, [floatingStack, stackWidth, stackSide, stackOffset]);
   const plan = useMemo(() => resolveGameLayout({
-    ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, railDocked,
+    ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth: floatingStack ? 0 : stackWidth, hand, heldReach, previousSideDock, railDocked,
     piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: placedRail,
-  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked, placedRail]);
+  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, floatingStack, hand, heldReach, previousSideDock, pileScale, railDocked, placedRail]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.
   useLayoutEffect(() => {
@@ -92,5 +133,5 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     return () => window.clearTimeout(timer);
   }, [plan.fanReach, heldReach, held, hand.count, sizes.width, sizes.height]);
   useLayoutEffect(() => setPreviousSideDock(plan.sideDock), [plan.sideDock]);
-  return { root, battlefield, plan, setHand, setStackWidth };
+  return { root, battlefield, plan, setHand, setStackWidth, floatingStack };
 }
