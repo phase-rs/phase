@@ -2845,6 +2845,11 @@ fn run_damage_batch_phases(
                         )?
                         .is_empty()
                         {
+                            // CR 614.9 + CR 120.4b: a whole redirect can also
+                            // bring separate portions together for delivery.
+                            if chosen.destination.is_some() {
+                                schedule.split = DamageBatchSplit::Split;
+                            }
                             // CR 120.8 + CR 616.1f: retire prevented damage
                             // before rediscovering any surviving member.
                             deferred.retain(|leg| leg.amount > 0);
