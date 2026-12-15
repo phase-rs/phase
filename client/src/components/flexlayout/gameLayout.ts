@@ -147,7 +147,9 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     : Math.min(viewportHeight * 0.18, 150 * scale));
   // Match the slim bar's resting reveal. Only the origin moves; the
   // measured card cannot increase the height used to size itself.
-  const fanLift = bar ? bar + (input.referenceCardHeight || hand.cardHeight) / 4 : 0;
+  // The bar slot can be taller than its visible 54px plate when controls
+  // wrap. Keep the fan on the same baseline across those transitions.
+  const fanLift = bar ? 54 * scale + 6 + (input.referenceCardHeight || hand.cardHeight) / 4 : 0;
   // A floating rail gives up its dock. If it still covers the right end
   // of the fan, keep the cards to its left without narrowing the bar.
   const offset = input.railOffset;
@@ -182,7 +184,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const handFloor = Math.max(bar, pileHeight, reach - localRoom);
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
-  const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
+  const shared = Math.max(handFloor, reach, bandPixels(input.bands.bottom, height, scale, compact));
   const sideDock = !portrait && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
   const rightDock = sideDock ? dockedRailWidth : 0;
   // Sharing the rail's side track is a real conflict only while the rail is

@@ -263,7 +263,8 @@ export const GameBoard = memo(function GameBoard({
   // Keep those lanes reachable rather than painting one over the next.
   // Dense tablet lanes need room for two readable faces, a commander
   // and their gaps. Let the split band scroll before shrinking them again.
-  const laneFloor = opponents.length > 3 && !isMobile ? 200 : 140;
+  const hasCommandDock = gameState.command_zone?.some(id => opponents.includes(gameState.objects[id]?.owner));
+  const laneFloor = isMobile ? 140 : opponents.length > 3 && hasCommandDock ? 200 : 132;
   const crowdedSplit = bounds && (bounds.width < (laneFloor + 4) * opponents.length + 4 || bounds.height < 400);
   // The table wash shows who the game is waiting on. It is decoration only, and
   // an ordinary priority window waits for the shared pause. When the page hands
@@ -285,8 +286,10 @@ export const GameBoard = memo(function GameBoard({
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
       <div data-tap-through data-battlefield-clip={bounds ? "" : undefined}
-        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-        style={bounds ? { clipPath: `inset(${is1v1 && !isMobile ? -bounds.y : 0}px 0 0)` } : undefined}>
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}
+        style={bounds && is1v1 && !isMobile ? {
+          overflow: "visible", clipPath: `inset(-${bounds.y}px 0 0)`, "--hud-headroom": `${bounds.y}px`,
+        } as React.CSSProperties : undefined}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />

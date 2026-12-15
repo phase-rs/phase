@@ -853,7 +853,7 @@ export function PlayerArea({
       : { kind: "opponentHud", tableSize: "oneVsOne" };
   const hudBand = hud ? (
     <div
-      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-0 lg:bottom-[130%] lg:top-auto lg:translate-y-full" : "bottom-0"}`}
+      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-[max(-30%,calc(-1*var(--hud-headroom,0px)))]" : "bottom-0"}`}
       data-debug-label="HUD"
       {...(mode === "full" ? { "data-player-hud-anchor": "" } : {})}
       // The local plate is centred on the hand, which reserves the corner
@@ -977,7 +977,11 @@ export function PlayerArea({
               data-tap-through={mode === "full" ? "" : undefined}
               data-rail-yield={isOwnArea ? "" : undefined}
               className="relative flex min-h-0 flex-col"
-              style={{ maxHeight: `${opponentRowsHeightFraction * 100}%` }}
+              // Let a natural middle row use the space left by one line
+              // of creatures before clipping cards into a scrollport.
+              style={{ maxHeight: isCompactHeight || creatures.length > 3
+                ? `${opponentRowsHeightFraction * 100}%`
+                : `max(50%, calc(100% - ${creatures.length ? MINI_CARD_H + ROW_GAP_PX : 0}px))` }}
             >
               {/* One data-rail-yield on this wrapper (not nested per-row): it covers middleRow,
                   the other row and hudBand together so useRailFootprintReserve pads this whole
