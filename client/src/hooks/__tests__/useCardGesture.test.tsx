@@ -392,6 +392,20 @@ describe("useCardGesture", () => {
     expect(useUiStore.getState().isDragging).toBe(false);
   });
 
+  it.each(["pointermove", "pointerup", "pointercancel"])("cancels before another primary pointer's %s can drive the pan", async (type) => {
+    const { result, commitPlay, onCancel } = setup();
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: -90 }));
+      window.dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: "mouse", isPrimary: true }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 }));
+    });
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(onCancel).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
   it("cancels a live drag on the second pointerdown itself, which Framer never forwards", async () => {
     const { result, commitPlay } = setup();
     act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
