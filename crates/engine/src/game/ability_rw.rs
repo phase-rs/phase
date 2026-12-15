@@ -2375,7 +2375,8 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         }
         | QuantityRef::ObjectTypelineComponentCount { scope, .. }
         | QuantityRef::ManaSymbolsInManaCost { scope, .. } => legacy_object_scope(scope),
-        QuantityRef::HandSize { .. }
+        QuantityRef::PreventionDamageAmount { basis: _ }
+        | QuantityRef::HandSize { .. }
         | QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::StartingLifeTotal { .. }
@@ -7682,6 +7683,8 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         // TimesCostPaidThisResolution twin — event-live, NOT a frozen D5 carrier,
         // so no `legacy_batch_prompt` (that would be `legacy_ref()`).
         QuantityRef::EventContextSourceModesChosen => reads_event_live(),
+        // CR 615.5: the prevention application has already captured the amount.
+        QuantityRef::PreventionDamageAmount { basis: _ } => frozen_source_read(),
         // D5 carriers.
         QuantityRef::EventContextAmount
         | QuantityRef::EventContextSourceCostX

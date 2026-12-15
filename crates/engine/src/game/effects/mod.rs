@@ -14048,6 +14048,7 @@ fn replacement_matchers_read_filter_population(
         active_zones: _,
         damage_modification,
         damage_source_filter,
+        prevention_application_scope: _,
         damage_target_filter: _,
         target_recipient_incarnation: _,
         combat_scope: _,
@@ -14539,6 +14540,7 @@ fn static_mode_reads_filter_population(
         StaticMode::MaxUntapPerType { filter, .. } => has_filter(filter),
         // Filter-free: nothing to read.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -39598,21 +39600,24 @@ pub(crate) fn evaluate_condition(
                 ),
             },
         },
-        // CR 615.5 + CR 120.1: "If damage from a [type] source is prevented this
-        // way, …" — gate a prevention rider on the type of the PREVENTED event's
-        // damage source (Comeuppance). Reads `post_replacement_event_source`,
-        // populated while the prevention continuation drains; absent outside that
-        // window → the gate is false and the rider does not fire.
-        AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => state
-            .post_replacement_event_source()
-            .is_some_and(|source_id| {
-                crate::game::filter::matches_target_filter(
-                    state,
-                    source_id,
-                    filter,
-                    &crate::game::filter::FilterContext::from_ability(ability),
-                )
-            }),
+        // CR 615.5 + CR 615.12: The source qualifier describes damage the shield
+        // actually prevented. An unpreventable event can still supply a source,
+        // but its prevention rider receives an amount of zero.
+        AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => {
+            crate::game::quantity::current_replacement_action()
+                .and_then(|action| action.amount)
+                .is_some_and(|amount| amount > 0)
+                && state
+                    .post_replacement_event_source()
+                    .is_some_and(|source_id| {
+                        crate::game::filter::matches_target_filter(
+                            state,
+                            source_id,
+                            filter,
+                            &crate::game::filter::FilterContext::from_ability(ability),
+                        )
+                    })
+        }
         AbilityCondition::ZoneChangeObjectMatchesFilter {
             origin,
             destination,
@@ -84657,7 +84662,10 @@ mod replacement_action_continuation_tests {
         assert!(active.head_payment_origin.is_fresh_choice());
         assert_eq!(
             active.replacement_action,
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
         let accepted = frame(state.resolution_stack.active_predecessor());
         assert_eq!(
@@ -84667,7 +84675,10 @@ mod replacement_action_continuation_tests {
         assert!(matches!(accepted.chain.effect, Effect::PayCost { .. }));
         assert_eq!(
             accepted.replacement_action,
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
 
         prepend_to_pending_continuation(state, draw_payment().sub_ability(paid_life(11)));
@@ -84738,7 +84749,7 @@ mod replacement_action_continuation_tests {
         ));
         assert!(runner.state().resolution_stack.iter().any(|frame| matches!(
             frame, ResolutionFrame::AbilityContinuation(frame)
-                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: Some(2) })
+                if frame.pending.replacement_action == Some(ReplacementActionScope { amount: Some(2) , damage_offered: None})
         )), "the paused draw has an action-owned continuation parent");
         let state = runner.state_mut();
         state.battlefield.retain(|id| *id != humility);
@@ -84778,7 +84789,10 @@ mod replacement_action_continuation_tests {
     /// prepended from outside is parked above it (it runs first, as a merge would have run it).
     #[test]
     fn a_replacement_actions_continuation_never_merges_with_work_of_another_owner() {
-        let action = Some(ReplacementActionScope { amount: Some(2) });
+        let action = Some(ReplacementActionScope {
+            amount: Some(2),
+            damage_offered: None,
+        });
         let mut state = GameState::new_two_player(42);
         with_replacement_action_scope(Some(2), || {
             let pending = PendingContinuation::new(Box::new(draw(1)), &state);
@@ -84883,7 +84897,10 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: Some(2) })
+                Some(ReplacementActionScope {
+                    amount: Some(2),
+                    damage_offered: None
+                })
             );
             assert_eq!(crate::game::quantity::current_replacement_action(), None);
             let events = runner
@@ -84914,7 +84931,10 @@ mod replacement_action_continuation_tests {
             ));
             assert_eq!(
                 offered_in(runner.state()),
-                scope.map(|amount| ReplacementActionScope { amount }),
+                scope.map(|amount| ReplacementActionScope {
+                    amount,
+                    damage_offered: None
+                }),
                 "scope: {scope:?}"
             );
             assert_eq!(
@@ -84958,7 +84978,10 @@ mod replacement_action_continuation_tests {
             );
             assert_eq!(
                 offered_in(runner.state()),
-                Some(ReplacementActionScope { amount: Some(2) })
+                Some(ReplacementActionScope {
+                    amount: Some(2),
+                    damage_offered: None
+                })
             );
             let events = runner
                 .act(GameAction::DecideOptionalEffect { accept })
@@ -85000,7 +85023,10 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: Some(2) })
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            })
         );
         let events = runner
             .act(GameAction::DecideOptionalEffect { accept: true })
@@ -85017,7 +85043,10 @@ mod replacement_action_continuation_tests {
         );
         assert_eq!(
             offered_in(runner.state()),
-            Some(ReplacementActionScope { amount: Some(2) }),
+            Some(ReplacementActionScope {
+                amount: Some(2),
+                damage_offered: None
+            }),
             "the re-offer belongs to the same action"
         );
         assert_eq!(crate::game::quantity::current_replacement_action(), None);

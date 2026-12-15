@@ -13053,7 +13053,7 @@ mod tests {
                     prevention_tally: Vec::new(),
                     sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                     replacement: None,
-                    unpreventable_counter_riders: Vec::new(),
+                    unpreventable_damage_riders: Vec::new(),
                     phase_c_remnant: None,
                 }));
             assert!(
