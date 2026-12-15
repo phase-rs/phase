@@ -3,7 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Re
 import { Reorder, useDragControls } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
-import type { Phase, PlayerId } from "../../adapter/types.ts";
+import type { PlayerId } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import {
   usePreferencesStore,
@@ -49,13 +49,6 @@ const MIN_ZONE_SCALE = 0.35;
 const MIN_WRAPPED_ROW_ZOOM = 0.5;
 /** Longer than the cards' layout and tap springs take to settle. */
 const ROW_SETTLE_MS = 900;
-
-/** Whether a step comes after the turn's combat phase (CR 500.1: beginning, precombat main, combat, postcombat main, ending). */
-const AFTER_COMBAT: Record<Phase, boolean> = {
-  Untap: false, Upkeep: false, Draw: false, PreCombatMain: false,
-  BeginCombat: false, DeclareAttackers: false, DeclareBlockers: false, CombatDamage: false, EndCombat: false,
-  PostCombatMain: true, End: true, Cleanup: true,
-};
 
 /** Compute dynamic scale that shrinks as group count increases */
 function zoneScale(baseScale: number, groupCount: number): number {
@@ -460,9 +453,11 @@ export function PlayerArea({
       const { card_types, attached_to } = gameState.objects[id];
       return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
     }).join(",") ?? "";
-  // The fit tries full size again as each turn begins and as play moves on from its combat (also back into an extra combat):
-  // points the game reaches every turn, so a seat a misread look left small does not stay small for the rest of the game.
-  const quietAt = gameState ? `${gameState.turn_number}:${AFTER_COMBAT[gameState.phase]}` : "";
+  // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
+  // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
+  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
+  // the next turn retries.
+  const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
   // The action rail docks over the viewer's board: its rows lay out beside it.
