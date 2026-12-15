@@ -225,7 +225,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanLift, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift, fanReach, fanWidth, fanInset, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,
