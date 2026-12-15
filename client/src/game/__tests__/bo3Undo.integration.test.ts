@@ -33,6 +33,7 @@ import { getLocalGameBinding, retainsLocalGameBinding, submitLocalMutation, useG
 import { isEngineRecovering } from "../../stores/engineRecoveryGate";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { abandonPendingDispatches, dispatchAction, dispatchActionWithOutcome, dispatchAiActionProposal, isDispatchIdle, reachedEngine, restoreGameState, undoLastAction } from "../dispatch";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
@@ -1118,6 +1119,32 @@ function reachTurnStartingPass(freeformDeck?: string[]): { before: TrustedGameSt
   }
   throw new Error("Expected real priority to advance to the next turn");
 }
+
+it("keeps the prior turn through resume and the next turn after a refused ring read", async () => {
+  const gameId = "turn-ring-refusal";
+  const { before, actor } = reachTurnStartingPass();
+  await seedGameOneSave(gameId, before);
+  const locks = new FifoWebLocks();
+  const request = vi.spyOn(locks, "request");
+  const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+  try {
+    const saved = await loadGameStrict(gameId);
+    expect(saved).toBeTruthy();
+    request.mockRejectedValueOnce(new DOMException("Ring lock refused", "SecurityError"));
+    expect(await useGameStore.getState().resumeGame(gameId, adapter, saved!)).toBe("installed");
+    await dispatchAction(pass, actor);
+    await waitFor(async () => {
+      const { game, ring } = await rawLocalSave(gameId);
+      expect(persistedGameStateView(game!).turn_number).toBe(before.state.turn_number + 1);
+      expect(ring).toEqual([before, game]);
+    });
+    expect(request.mock.calls.slice(0, 3).map(([name]) => name)).toEqual(Array(3).fill(GAME_KEY_PREFIX + gameId));
+  } finally {
+    if (original) Object.defineProperty(navigator, "locks", original);
+    else Reflect.deleteProperty(navigator, "locks");
+  }
+}, 30_000);
 
 it.each(["failed export", "captured", "deadline"] as const)(
   "finishes a healthy turn recovery independently of its save (%s)", async (disposition) => {

@@ -563,6 +563,27 @@ describe("GameProvider P2P host lifecycle", () => {
     }
   });
 
+  it("reconnects a native host even when the browser checkpoint lock would be refused", async () => {
+    const session = {
+      gameStarted: true, roomCode: "ABCDE", sessionKey: "session-key",
+      nativeSession: {
+        gameCode: "native-game", fullKey: { game_code: "native-game", generation: 1 },
+        playerTokens: { 0: "host-token", 1: "guest-token" },
+      },
+    };
+    loadP2PHostSession.mockResolvedValue(session);
+    loadGame.mockRejectedValue(new DOMException("Checkpoint lock refused", "SecurityError"));
+    nativeEngineKeyForCurrentOrigin.mockReturnValue({ release: { version: "test-version" } });
+    const onP2PEvent = vi.fn();
+    render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={onP2PEvent}><div /></GameProvider>);
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(ensureNativeEngine).toHaveBeenCalledOnce();
+    expect(adapters[0].constructorArgs[10]).toMatchObject({ resumeData: { session } });
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    expect(onP2PEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  });
+
   it("resumes a native P2P host from its durable terminal result", async () => {
     const terminal = {
       key: "session-key",

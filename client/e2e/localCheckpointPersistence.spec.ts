@@ -259,3 +259,31 @@ test("a refused checkpoint lock preserves Resume Game for the next successful va
   await menu.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(menu.getByRole("button", { name: /Resume Game/ })).toBeVisible();
 });
+
+test("concede retries a refused cleanup before Back can restore the old game", async ({ page }) => {
+  const { key } = await warmSave(page);
+  const gameUrl = page.url();
+  await page.getByRole("button", { name: "Confirm", exact: true }).click();
+  await expect.poll(() => readSave(page, key)).toMatchObject({ state: { waiting_for: { type: "Priority" } } });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.evaluate((key) => {
+    window.checkpointProbe.resumed = undefined;
+    navigator.locks.request = new Proxy(navigator.locks.request, {
+      apply(request, receiver, args) {
+        if (args[0] === key && !document.body.dataset.cleanupRefused) {
+          document.body.dataset.cleanupRefused = "true";
+          return Promise.reject(new DOMException("Cleanup lock refused", "SecurityError"));
+        }
+        return Reflect.apply(request, receiver, args);
+      },
+    });
+  }, key);
+  await page.getByRole("button", { name: "Concede", exact: true }).click();
+  await expect(page).toHaveURL(new URL("/", gameUrl).href);
+  await expect(page.locator("body")).toHaveAttribute("data-cleanup-refused", "true");
+  expect(await readSave(page, key)).toBeUndefined();
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Load Game State", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
+  expect(await readSave(page, key)).toBeUndefined();
+});
