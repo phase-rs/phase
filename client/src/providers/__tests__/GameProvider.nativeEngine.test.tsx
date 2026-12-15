@@ -1624,8 +1624,10 @@ describe("GameProvider native AI routing", () => {
 
   it.each(["fresh", "saved", "unreadable"] as const)("keeps a %s launch separate from a refused native checkpoint probe", async (route) => {
     const refused = new DOMException("Checkpoint lock refused", "SecurityError");
-    const saved = { players: [{}, {}] } as never;
-    const probe = vi.fn<() => Promise<null>>().mockRejectedValueOnce(refused);
+    const saved = gameStateFactory.withPlayers(0, 1).build();
+    // Both readers see the same transient refusal. Only the strict reader
+    // can distinguish a failed IndexedDB read from confirmed absence.
+    const probe = vi.fn<typeof loadGame>().mockRejectedValueOnce(refused);
     if (route === "unreadable") probe.mockRejectedValue(refused);
     else probe.mockResolvedValue(route === "saved" ? saved : null);
     loadGameStrict.mockImplementation(probe);
@@ -1654,7 +1656,24 @@ describe("GameProvider native AI routing", () => {
       expect(saveActiveGame).not.toHaveBeenCalled();
       expect(clearActiveGame).not.toHaveBeenCalled();
     }
-    expect(probe).toHaveBeenCalledTimes(2);
+    expect(loadGameStrict).toHaveBeenCalledTimes(2);
+    expect(loadGame).not.toHaveBeenCalled();
+    expect(multiplayerState.showToast).not.toHaveBeenCalled();
+  });
+
+  it("abandons a pending native checkpoint retry on unmount", async () => {
+    const refusal = new DOMException("Checkpoint lock refused", "SecurityError");
+    let finish!: () => void;
+    loadGameStrict.mockRejectedValueOnce(refusal).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve(null);
+    }));
+    const view = render(<GameProvider gameId="retry-unmount" mode="ai"><div /></GameProvider>);
+    await waitFor(() => expect(loadGameStrict).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => { finish(); });
+    expect(ensureNativeEngine).not.toHaveBeenCalled();
+    expect(gameStoreState.initGame).not.toHaveBeenCalled();
+    expect(saveActiveGame).not.toHaveBeenCalled();
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
   });
 
