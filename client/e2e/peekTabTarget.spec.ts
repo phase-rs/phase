@@ -1417,6 +1417,16 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
       const at = (await filters.boundingBox())!;
       await page.touchscreen.tap(at.x + at.width / 2, at.y + 6);
       await expect(filters, "and opens").toHaveAttribute("aria-expanded", "true");
+      if (rootFont === 40) {
+        const search = log.locator("#game-log-search");
+        await search.tap({ timeout: 4_000 });
+        await expect(search).toBeFocused();
+        await search.fill("Mountain");
+        await expect(filters).toHaveText("Filters (1)");
+        await filters.tap();
+        await log.getByRole("button", { name: "Close game log" }).tap({ timeout: 4_000 });
+        await expect(log).toHaveCount(0);
+      }
       await expect(page.getByLabel(RESTORE), "and the dialog stays moved aside").toHaveCount(1);
       await page.getByLabel(RESTORE).tap();
       await expect(page.getByLabel(RESTORE)).toHaveCount(0);

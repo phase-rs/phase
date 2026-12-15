@@ -3027,7 +3027,7 @@ for (const seats of [2, 4] as const) {
 
 test.describe("host header target hit ownership", () => {
   test.use({ hasTouch: true });
-  for (const scene of ["targeting", "ordinary"] as const) test(`a legal player target owns the kick extension / ordinary play: ${scene}`, async ({ page }) => {
+  for (const scene of ["targeting", "ordinary", "peeked"] as const) test(`a legal player target owns the kick extension / ordinary play: ${scene}`, async ({ page }) => {
     await page.setViewportSize({ width: 820, height: 1180 });
     await loadBoard(page, { layout: "split", scene: "bolt", startAt: "menu" });
     // Resume the shipped host page, not a synthetic React mount. Only PeerJS
@@ -3036,6 +3036,10 @@ test.describe("host header target hit ownership", () => {
       socket.send(JSON.stringify({ type: "OPEN" }));
       socket.onMessage(() => {});
     });
+    const hostSave = structuredClone(idleHostSave) as { state: { waiting_for: unknown } };
+    if (scene === "peeked") {
+      hostSave.state.waiting_for = { type: "DiscardToHandSize", data: { player: 0, cards: [1], count: 1 } };
+    }
     const gameId = await page.evaluate(async (state) => {
       const meta = { id: crypto.randomUUID() };
       const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -3059,11 +3063,26 @@ test.describe("host header target hit ownership", () => {
       await promise;
       localStorage.setItem("phase-active-game", JSON.stringify({ id: meta.id, mode: "p2p-host", difficulty: "" }));
       return meta.id;
-    }, scene === "targeting" ? targetSave : idleHostSave);
+    }, scene === "targeting" ? targetSave : hostSave);
     await page.goto(`/game/${gameId}?mode=p2p-host&players=4`);
     const header = page.getByTestId("opponent-seat-header-3");
     const target = header.getByRole("button", { name: /^Target / });
     const kick = header.getByRole("button", { name: "Kick player 4", exact: true });
+    if (scene === "peeked") {
+      await page.getByLabel("Move dialog out of the way", { exact: true }).tap();
+      const restore = page.getByLabel("Restore dialog", { exact: true });
+      await expect(restore).toBeVisible();
+      const tab = (await restore.boundingBox())!;
+      await kick.tap();
+      const alert = page.getByRole("alertdialog", { name: /Kick/i });
+      await expect(alert).toBeVisible();
+      await page.touchscreen.tap(tab.x + tab.width / 2, tab.y + tab.height / 2);
+      await expect(alert).toHaveCount(0);
+      await expect(restore).toBeVisible();
+      await restore.tap();
+      await expect(restore).toHaveCount(0);
+      return;
+    }
     await expect(kick).toBeVisible();
     const box = (await kick.boundingBox())!;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 - 16 };
