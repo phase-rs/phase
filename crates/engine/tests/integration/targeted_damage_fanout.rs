@@ -395,7 +395,7 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
     assert!(runner.state().stack.is_empty());
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "automatic Dralnu collection did not settle: {:?}",
+        "Staticaster's damage did not settle after the replacement choices: {:?}",
         runner.state().waiting_for
     );
 }
@@ -508,7 +508,7 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
         .act(GameAction::SelectCards {
             cards: p1_lands[..4].to_vec(),
         })
-        .expect("P1 must choose four permanents after P0's automatic choice");
+        .expect("P1 must choose four permanents after P0 answers");
     runner.advance_until_stack_empty();
 
     let selected: Vec<_> = p0_lands[..4]
