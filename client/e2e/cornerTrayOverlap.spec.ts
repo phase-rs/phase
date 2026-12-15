@@ -1058,12 +1058,23 @@ const railTransform = (rail: ReturnType<Page["locator"]>) => rail.evaluate((elem
 async function dragActionRail(page: Page, dx: number, dy: number) {
   const rail = page.locator("[data-flex-zone='actionRail']");
   await page.keyboard.press("Control+Shift+L");
-  const box = (await rail.boundingBox())!;
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  // The horizontal hand splitter can cross the rail's upper edge after
+  // detachment. Press an exposed point on the outline, then verify travel.
+  const { x, y } = await rail.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const x = box.right - 4;
+    for (const y of [box.top + 3, box.bottom - 4, box.top + box.height / 2]) {
+      if (el.contains(document.elementFromPoint(x, y))) return { x, y };
+    }
+    throw new Error("No exposed drag point on the rail");
+  });
   const [startE, startF] = await railTransform(rail);
-  await page.mouse.move(box.x + box.width - 4, box.y + 3);
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width - 4 + dx, box.y + 3 + dy, { steps: 8 });
+  await page.mouse.move(x + dx, y + dy, { steps: 8 });
   await page.mouse.up();
+  await expect.poll(() => railTransform(rail)).not.toEqual([startE, startF]);
   await page.keyboard.press("Control+Shift+L");
   // useDraggableWidget clamps the drop to its own fit bounds, so a large
   // request (e.g. detachActionRail's corner target) can land short of
