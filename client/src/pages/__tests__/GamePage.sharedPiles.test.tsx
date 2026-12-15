@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
@@ -311,6 +311,22 @@ function riftsweeperPrompt() {
   });
 }
 
+/**
+ * Mystic Sanctuary, "When this land enters untapped, you may put target instant
+ * or sorcery card from your graveyard on top of your library.": with a shared
+ * graveyard (Dandân), seat 1 may target a card of either owner.
+ */
+function mysticSanctuaryPrompt() {
+  const legalTargets = [{ Object: 101 }, { Object: 102 }];
+  return buildTriggerTargetSelectionWaitingFor({
+    data: {
+      player: 1,
+      target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
+      selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
+    },
+  });
+}
+
 /** Clicks a card in the open viewer; the engine answers with `next`. */
 function clickViewerCard(objectId: number, next: () => void) {
   dispatchMock.mockImplementationOnce(next);
@@ -382,6 +398,32 @@ describe("GamePage shared piles", () => {
     render(gamePageTree());
 
     expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+  });
+
+  it("closes a shared graveyard the non-holding seat reopened by hand once its target is chosen", async () => {
+    seed(pileState({ shared: true, waitingFor: mysticSanctuaryPrompt() }), 1);
+    render(gamePageTree());
+    const opened = await screen.findByRole("dialog", { name: /Graveyard/ });
+
+    fireEvent.click(within(opened).getByRole("button", { name: /close/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
+    // The engine stores the shared pile with seat 0; seat 1 opens it.
+    fireEvent.click(document.querySelector('[data-graveyard-pile="0"]')!);
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    clickViewerCard(101, () =>
+      seed(
+        pileState({ shared: true, waitingFor: buildPriorityWaitingFor({ data: { player: 1 } }) }),
+        1,
+      ),
+    );
+
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(chooseTarget(101));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
   });
 
   it("leaves a prompt over two seats' own graveyards for the player to choose", () => {
@@ -470,16 +512,17 @@ describe("GamePage shared piles", () => {
     expect(dispatchMock).toHaveBeenLastCalledWith(exileForDelve(101));
   });
 
-  it("does not open the graveyard viewer for delve payment by itself", () => {
+  // "Convoke" is the mode of a spell with convoke and delve (Unmake the Graves
+  // with Teval): its delve payment is offered there too.
+  it.each(["Delve", "Convoke"] as const)("glows the graveyard for delve payment in %s mode without opening the viewer", (mode) => {
     const payment = tevalState(
-      buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
+      buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: mode } }),
     );
     seed(payment, 0, {
       103: [exileForDelve(103)],
     });
     render(gamePageTree());
 
-    // Reach-guard: the pile glows, so its delve payment was offered.
     expect(document.querySelector('[data-graveyard-pile="0"]')).toHaveClass("ring-2");
     expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument();
   });

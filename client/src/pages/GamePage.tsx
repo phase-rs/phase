@@ -246,6 +246,7 @@ import {
   isSplitBoardActive,
   resolveMultiplayerBoardLayout,
   resolveFocusedOpponent,
+  resolvePileSeat,
   shouldRenderFocusedOpponentTopRow,
 } from "../viewmodel/gameStateView.ts";
 import { gameButtonClass } from "../components/ui/buttonStyles.ts";
@@ -1863,7 +1864,15 @@ function GamePageContent({
     ) => {
       zoneViewerReturnFocusRef.current =
         launcher ?? gameMenuTriggerRef.current;
-      setViewingZone({ zone, playerId: zonePlayerId });
+      // A shared pile has one identity whichever seat opens it: the holder that
+      // `getZoneViewerPile` reports for its cards. Keeping the opener's seat
+      // would hide the pile from the check that closes the viewer.
+      const { gameState: currentGameState } = useGameStore.getState();
+      setViewingZone({
+        zone,
+        playerId:
+          zone === "exile" ? zonePlayerId : resolvePileSeat(currentGameState, zone, zonePlayerId),
+      });
     },
     [],
   );
