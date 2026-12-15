@@ -296,6 +296,9 @@ it("carries a Manual Overflowing Basin tap into its payment window across the WA
     await advanceToMainPhaseOf(1);
     const guestPlains = await playLand(1, "Plains");
     const guestTap = offeredLandTap(await legalFor(1), guestBasin);
+    // Settle in-flight decodes first: a late backfill would write into the
+    // truncated array and leave holes that the frame search below reads.
+    await link.guest.getSentMessages();
     link.guest.sent.length = 0;
     await submit(1, stampedManual(guestTap));
     state = await stateOf(1);
