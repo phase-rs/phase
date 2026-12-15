@@ -1,0 +1,127 @@
+phonePlanarSave.json: a two-player Planechase game with Susan Foreman on the battlefield and Akoum and Agyrem
+under Cliffside Market in the planar deck, paused on her planar-deck choice, before the planeswalk it replaces
+completes. The generator checks that keeping either card makes that card the active plane.
+
+Written by the engine, not by hand. Cards come from crates/engine/tests/fixtures/integration_cards/.
+Engine: the crates of eca97f2a24 (this branch changes none). Generator: the test below, run as
+crates/engine/tests/zz_phone_export.rs with the output paths in the environment; it is not part of the test suite.
+
+    //! Scratch export for #12107's phone spec; never committed to `crates`. It writes two saves built from the committed
+    //! card export: a two-player Planechase game paused on Susan Foreman's planar-deck choice (to `PHONE_EXPORT`), and a
+    //! four-seat Free-for-All choosing Lightning Bolt's target with a Mountain to pay for it (to `PHONE_EXPORT_BOLT`).
+
+    use engine::database::card_db::CardDatabase;
+    use engine::game::planechase::{
+        active_plane, planar_ability_sentinel_id, restamp_planar_objects_to_controller,
+    };
+    use engine::game::scenario::{GameRunner, GameScenario, P0};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+    use engine::types::actions::GameAction;
+    use engine::types::format::FormatConfig;
+    use engine::types::game_state::{TrustedGameStateEnvelope, WaitingFor};
+    use engine::types::phase::Phase;
+    use engine::types::player::PlayerId;
+    use engine::types::zones::Zone;
+
+    #[test]
+    fn export_susan_foreman_pending_choice() {
+        let db = CardDatabase::from_integration_fixture().expect("fixture loads");
+        let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 2, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Susan Foreman", Zone::Battlefield, &db);
+        let active = scenario.add_real_card(P0, "Cliffside Market", Zone::Command, &db);
+        let top = scenario.add_real_card(P0, "Akoum", Zone::Command, &db);
+        let second = scenario.add_real_card(P0, "Agyrem", Zone::Command, &db);
+
+        let mut state = scenario.build().state_mut().clone();
+        // The planar deck: the two planes under the active one, face down.
+        for id in [top, second] {
+            state.command_zone.retain(|&other| other != id);
+            state.planar_deck.push_back(id);
+            state.objects.get_mut(&id).expect("plane exists").face_down = true;
+        }
+        state.planar_controller = Some(P0);
+        restamp_planar_objects_to_controller(&mut state);
+        assert_eq!(active_plane(&state), Some(active));
+
+        // CR 701.31: the planar controller planeswalks; Susan Foreman replaces it with the arrange-then-planeswalk.
+        let ability = ResolvedAbility::new(
+            Effect::Planeswalk,
+            vec![],
+            planar_ability_sentinel_id(P0),
+            P0,
+        );
+        let mut events = Vec::new();
+        engine::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
+            .expect("planeswalking ability resolves");
+        let WaitingFor::ArrangePlanarDeckTopChoice {
+            ref cards,
+            keep_on_top,
+            ..
+        } = state.waiting_for
+        else {
+            panic!("expected the arrange choice, got {:?}", state.waiting_for);
+        };
+        assert_eq!(cards, &vec![top, second]);
+        assert_eq!(keep_on_top, 1);
+        assert_eq!(active_plane(&state), Some(active));
+
+        // Either card, kept, becomes the active plane.
+        for kept in [top, second] {
+            let mut runner = GameRunner::from_state(state.clone());
+            runner
+                .act(GameAction::SelectCards { cards: vec![kept] })
+                .expect("arrange choice resolves");
+            assert_eq!(active_plane(runner.state()), Some(kept));
+        }
+
+        let path = std::env::var("PHONE_EXPORT").expect("PHONE_EXPORT names the output file");
+        let json = serde_json::to_string(&TrustedGameStateEnvelope::capture(state)).expect("serializes");
+        std::fs::write(path, json + "\n").expect("writes");
+        println!("ids: active={active:?} top={top:?} second={second:?}");
+    }
+
+    #[test]
+    fn export_four_seat_bolt_target_choice() {
+        let db = CardDatabase::from_integration_fixture().expect("fixture loads");
+        let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+        for seat in 0..4 {
+            scenario.add_real_card(PlayerId(seat), "Grizzly Bears", Zone::Battlefield, &db);
+        }
+
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&bolt].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("Lightning Bolt is cast");
+        let state = runner.state().clone();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::TargetSelection { .. }),
+            "expected the target choice, got {:?}",
+            state.waiting_for
+        );
+
+        // The engine accepts the first opponent, and the spell on the stack names that player.
+        let mut chosen = GameRunner::from_state(state.clone());
+        let first_opponent = TargetRef::Player(PlayerId(1));
+        chosen
+            .act(GameAction::ChooseTarget {
+                target: Some(first_opponent.clone()),
+            })
+            .expect("the first opponent is a legal, payable target");
+        let top = chosen.state().stack.back().expect("the spell is on the stack");
+        println!("after target: {}", serde_json::to_string(top).expect("serializes"));
+
+        let path = std::env::var("PHONE_EXPORT_BOLT").expect("PHONE_EXPORT_BOLT names the output file");
+        let json = serde_json::to_string(&TrustedGameStateEnvelope::capture(state)).expect("serializes");
+        std::fs::write(path, json + "\n").expect("writes");
+    }

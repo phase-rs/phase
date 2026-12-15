@@ -15,7 +15,8 @@ use super::game_state::{
 };
 use super::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use super::identifiers::{
-    CardId, DamageDeliveryOwnerId, EpicEffectId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION,
+    CardId, DamageDeliveryOwnerId, EpicEffectId, ObjectId, ObjectIncarnationRef, TrackedSetId,
+    LEGACY_INCARNATION,
 };
 use super::keywords::Keyword;
 use super::mana::{ManaColor, ManaCost, ManaType};
@@ -5915,6 +5916,39 @@ impl ResolvedAbility {
         self.trigger_source = carried;
         for (_, child) in self.child_links_mut() {
             child.clear_source_provenance_for_loop_carrying_source(carrier_source, carry);
+        }
+    }
+
+    /// CR 603.7c: every announced target and pin naming `from` names `to` instead, through the
+    /// chain, for a comparison frame that identifies the two objects.
+    pub(crate) fn rename_target_object_for_loop(&mut self, from: ObjectId, to: ObjectId) {
+        for target in self.targets.iter_mut() {
+            if *target == TargetRef::Object(from) {
+                *target = TargetRef::Object(to);
+            }
+        }
+        for pin in self
+            .target_incarnations
+            .iter_mut()
+            .chain(self.target_pins.iter_mut().flatten())
+        {
+            if pin.object_id == from {
+                pin.object_id = to;
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.rename_target_object_for_loop(from, to);
+        }
+    }
+
+    /// CR 608.2c: each mass population naming tracked set `from` names `to` instead, through the
+    /// chain.
+    pub(crate) fn rename_tracked_set_for_loop(&mut self, from: TrackedSetId, to: TrackedSetId) {
+        if let Some(population) = mass_population_target_mut(&mut self.effect) {
+            population.rebind_tracked_set(from, to);
+        }
+        for (_, child) in self.child_links_mut() {
+            child.rename_tracked_set_for_loop(from, to);
         }
     }
 
