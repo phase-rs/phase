@@ -179,6 +179,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
+  "[@media(min-height:500px)]:right-[max(0.75rem,env(safe-area-inset-right,0px))]",
   "pointer-coarse:min-w-[36px] pointer-coarse:min-h-[44px]",
   // The picker stays inside the board column when the log is stacked.
   "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
