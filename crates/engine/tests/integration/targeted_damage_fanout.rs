@@ -5,7 +5,7 @@
 //! chosen creature and the matching population are two portions of one damage
 //! instruction, dealt simultaneously.
 
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::EffectKind;
@@ -806,15 +806,23 @@ fn oracle_text_homing_lightning_continues_dralnu_choices_after_concession() {
     }
 }
 
-#[test]
-fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() {
+struct LastChooserConcession {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    spell: ObjectId,
+    p0_dralnu: ObjectId,
+    p2_permanent: ObjectId,
+    selected: Vec<ObjectId>,
+}
+
+fn last_chooser_concedes(creature: &str, permanent: &str) -> LastChooserConcession {
     let db = shared_card_db().expect("printed card fixture");
     let mut scenario = GameScenario::new_n_player(3, 11);
     scenario.at_phase(Phase::PreCombatMain);
     let p0_dralnu = scenario.add_real_card(P0, "Dralnu, Lich Lord", Zone::Battlefield, db);
     let p1_dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
-    let observer = scenario.add_real_card(P2, "Poison-Tip Archer", Zone::Battlefield, db);
-    let mut selected = vec![scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db)];
+    let p2_permanent = scenario.add_real_card(P2, permanent, Zone::Battlefield, db);
+    let mut selected = vec![scenario.add_real_card(P0, creature, Zone::Battlefield, db)];
     selected.extend((0..3).map(|_| scenario.add_basic_land(P0, ManaColor::Red)));
     for _ in 0..4 {
         scenario.add_basic_land(P1, ManaColor::Blue);
@@ -831,29 +839,68 @@ fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() 
         );
     };
     let mut runner = scenario.build();
-    runner.cast(spell).target_object(p0_dralnu).resolve();
+    let cast = runner.cast(spell).target_object(p0_dralnu).resolve();
+    let mut events = cast.events().to_vec();
 
     // CR 101.4: P0's selections wait on the battlefield while P1 chooses.
     assert_prompt(&runner.state().waiting_for, P0);
-    runner
+    let choice = runner
         .act(GameAction::SelectCards {
             cards: selected.clone(),
         })
         .expect("P0 chooses the first four permanents");
+    events.extend(choice.events);
     assert_prompt(&runner.state().waiting_for, P1);
     for id in &selected {
         assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
     }
 
     // CR 104.3a + CR 800.4a: P1 and their Dralnu leave during P1's choice.
-    runner
+    let concession = runner
         .act(GameAction::Concede { player_id: P1 })
         .expect("P1 concedes before choosing permanents");
+    events.extend(concession.events);
+    assert!(!runner.state().battlefield.contains(&p1_dralnu));
 
-    let state = runner.state();
-    assert!(!state.battlefield.contains(&p1_dralnu));
+    LastChooserConcession {
+        runner,
+        events,
+        spell,
+        p0_dralnu,
+        p2_permanent,
+        selected,
+    }
+}
+
+impl LastChooserConcession {
+    fn resolutions(&self) -> usize {
+        self.events.iter().filter(|event| {
+            matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == self.spell)
+        }).count()
+    }
+
+    fn assert_finished(&self, destination: Zone) {
+        let state = self.runner.state();
+        // CR 614.6: The sacrifices replaced the damage to Dralnu.
+        assert_eq!(state.objects[&self.p0_dralnu].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&self.p0_dralnu].damage_marked, 0);
+        // CR 608.2n + CR 117.3b: Homing Lightning finishes once before priority returns.
+        assert_eq!(self.resolutions(), 1);
+        assert_eq!(state.objects[&self.spell].zone, destination);
+        assert!(state.pending_player_scope_sacrifice_choice.is_none());
+        assert!(state.resolving_stack_entry.is_none());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+}
+
+#[test]
+fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() {
+    let board = last_chooser_concedes("Grizzly Bears", "Poison-Tip Archer");
+    board.assert_finished(Zone::Graveyard);
+    let state = board.runner.state();
+    let selected = &board.selected;
     // CR 101.4 + CR 701.21a: P0's four selections are sacrificed together.
-    for id in &selected {
+    for id in selected {
         assert_eq!(state.objects[id].zone, Zone::Graveyard);
         let record = state
             .zone_changes_this_turn
@@ -866,12 +913,6 @@ fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() 
             .filter(|other| *other != id)
             .all(|other| record.co_departed.contains(other)));
     }
-    // CR 614.6: P0's Dralnu takes no damage because the sacrifice replaced it.
-    assert_eq!(state.objects[&p0_dralnu].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&p0_dralnu].damage_marked, 0);
-    // CR 608.2n + CR 117.3b: The concession action finishes the spell and restores P0's priority.
-    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
-    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     // CR 603.2c + CR 603.3 + CR 700.4: Only Grizzly Bears died, so P2 has one trigger.
     assert_eq!(state.stack.len(), 1);
     let trigger = state
@@ -882,7 +923,71 @@ fn homing_lightning_completes_collected_sacrifices_when_last_chooser_concedes() 
         trigger.kind,
         StackEntryKind::TriggeredAbility { .. }
     ));
-    assert_eq!((trigger.source_id, trigger.controller), (observer, P2));
+    assert_eq!(
+        (trigger.source_id, trigger.controller),
+        (board.p2_permanent, P2)
+    );
+}
+
+#[test]
+fn homing_lightning_resumes_nested_replacement_when_last_chooser_concedes() {
+    let mut board = last_chooser_concedes("Darksteel Colossus", "Rest in Peace");
+    let colossus = board.selected[0];
+    let state = board.runner.state();
+    // CR 616.1 + CR 608.2n: P0 orders the competing moves before the spell can finish.
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected P0's Colossus replacement choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|c| c.source_id == board.p2_permanent));
+    let index = candidates
+        .iter()
+        .position(|c| c.source_id == colossus)
+        .expect("Colossus can replace its own graveyard move");
+    assert_eq!(state.objects[&board.spell].zone, Zone::Stack);
+    assert_eq!(board.resolutions(), 0);
+    for id in &board.selected {
+        assert_eq!(state.objects[id].zone, Zone::Battlefield);
+    }
+
+    let answer = board
+        .runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("P0 chooses to shuffle the Colossus into their library");
+    board.events.extend(answer.events);
+    board.assert_finished(Zone::Exile);
+    let state = board.runner.state();
+    assert!(state.stack.is_empty());
+    // CR 701.21a + CR 616.1f: each selection is sacrificed once despite the changed destinations.
+    let sacrifices: Vec<_> = board
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PermanentSacrificed {
+                player_id,
+                object_id,
+            } => Some((*player_id, *object_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sacrifices.len(), board.selected.len());
+    for id in board.selected {
+        assert!(sacrifices.contains(&(P0, id)));
+        let destination = if id == colossus {
+            Zone::Library
+        } else {
+            Zone::Exile
+        };
+        assert_eq!(state.objects[&id].zone, destination);
+    }
 }
 
 #[test]
