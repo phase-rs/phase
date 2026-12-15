@@ -3853,21 +3853,24 @@ const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDispla
 
 // A cost of five or more symbols wraps on the card beside the seat strip, below the ribbon, and the
 // name moves clear of it and of its backing. Atraxa, Grand Unifier has five; Progenitus has ten.
-for (const { width, height, cardSize, casts, commander, symbols } of ([
+for (const { width, height, cardSize, casts, commander, symbols, seats = 6 } of ([
+  { seats: 2, width: 2880, height: 3240, cardSize: "small", casts: 0 },
+  { seats: 2, width: 2880, height: 3240, cardSize: "small", casts: 1 },
   { width: 1024, height: 520, cardSize: "small", casts: 0 }, { width: 1024, height: 520, cardSize: "small", casts: 1 },
   { width: 1024, height: 1366, cardSize: "small", casts: 1 }, { width: 1024, height: 520, cardSize: "medium", casts: 0 },
   { width: 1024, height: 1366, cardSize: "medium", casts: 1 },
   { width: 1024, height: 520, cardSize: "medium", casts: 0, commander: "atraxa, grand unifier", symbols: 5 },
-] as { width: number; height: number; cardSize: "small" | "medium"; casts: number; commander?: keyof typeof database; symbols?: number }[])
+] as { width: number; height: number; seats?: 2 | 6; cardSize: "small" | "medium"; casts: number; commander?: keyof typeof database; symbols?: number }[])
   .map((entry) => ({ commander: "progenitus" as const, symbols: 10, ...entry }))) test(`opponent command dock keeps a long commander cost on its card, clear of the ribbon and name, ${symbols} symbols, ${width}x${height} ${cardSize} cards, ${casts} casts`, async ({ page }) => {
   await page.setViewportSize({ width, height });
-  const state = boardState(6, false, "commanders");
-  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject(commander, 160 + seat, seat, "Command", { is_commander: true });
+  // At 2880×3240 the portrait card width is capped while the surrounding UI scales up.
+  const state = boardState(seats, false, "commanders");
+  for (let seat = 1; seat < seats; seat++) state.objects[160 + seat] = boardObject(commander, 160 + seat, seat, "Command", { is_commander: true });
   // One earlier cast puts the tax badge on the card. The engine prices a cost for the priority holder
   // only, so this opponent's row keeps the printed ten symbols; an eleventh fills the same three rows.
-  if (casts) Object.assign(state, { commander_cast_count: Object.fromEntries([161, 162, 163, 164, 165].map((id) => [id, casts])) });
+  if (casts) Object.assign(state, { commander_cast_count: { 161: casts } });
   await loadBoard(page, {
-    seats: 6, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
+    seats, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
@@ -3882,11 +3885,12 @@ for (const { width, height, cardSize, casts, commander, symbols } of ([
     const overlaps = (r: DOMRect, other: DOMRect) => r.left < other.right - 0.5 && r.right > other.left + 0.5
       && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
     const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
-    const name = holder.querySelector('[role="img"]')!.getBoundingClientRect();
+    const name = holder.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
     const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
     return {
       pips: pips.length,
       wrap: getComputedStyle(node.parentElement!).flexWrap,
+      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-top-1")!.getBoundingClientRect()),
       backingOverName: overlaps(node.getBoundingClientRect(), name),
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
@@ -3896,7 +3900,7 @@ for (const { width, height, cardSize, casts, commander, symbols } of ([
       tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
     };
   }), { message: "every pip is on the card and readable" }).toEqual({
-    pips: symbols, wrap: "wrap", backingOverName: false, outside: 0, underRibbon: 0, overName: 0, underTax: 0,
+    pips: symbols, wrap: "wrap", backingUnderRibbon: false, backingOverName: false, outside: 0, underRibbon: 0, overName: 0, underTax: 0,
     tax: casts ? "clear" : "none",
   });
 });

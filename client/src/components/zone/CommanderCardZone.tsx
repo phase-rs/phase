@@ -339,7 +339,9 @@ function CommanderCard({
       whileDrag={{ cursor: "grabbing" }}
       data-object-id={commander.id}
       data-command-card={commander.id}
-      className={`group relative ${
+      // Tall portrait layouts cap --card-base in index.css. Keep the wrapped
+      // cost, badges and fallback name on that same scale inside the card.
+      className={`group relative ${wrapCost ? "[@media(max-aspect-ratio:10/11)]:[--screen-scale:1]" : ""} ${
         canCast ? "cursor-grab" : canNinjutsu ? "cursor-pointer" : "cursor-default"
       }`}
       title={
