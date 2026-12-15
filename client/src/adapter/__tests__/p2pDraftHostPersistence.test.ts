@@ -487,7 +487,8 @@ describe("P2PDraftHost persistence disposal", () => {
     privateHost.guestSessions.set(1, failedSession);
     privateHost.guestSessions.set(2, liveSession);
     privateHost.hostPeer.destroy = vi.fn();
-    privateHost.hostConnectionUnsub = vi.fn();
+    const hostConnectionUnsub = vi.fn();
+    privateHost.hostConnectionUnsub = hostConnectionUnsub;
     privateHost.persistSession();
     await privateHost.persistQueue;
     expect(saveDraftHostSession).toHaveBeenCalledWith("shared-recovery", expect.any(Object));
@@ -507,7 +508,8 @@ describe("P2PDraftHost persistence disposal", () => {
       expect(liveSession.send).toHaveBeenCalledBefore(clearDraftHostSession);
       expect(clearDraftHostSession).toHaveBeenCalledBefore(dispose);
       expect(dispose).toHaveBeenCalledOnce();
-      expect(privateHost.hostConnectionUnsub).toHaveBeenCalledOnce();
+      expect(hostConnectionUnsub).toHaveBeenCalledOnce();
+      expect(privateHost.hostConnectionUnsub).toBeNull();
       expect(failedSession.close).toHaveBeenCalledOnce();
       expect(liveSession.close).toHaveBeenCalledOnce();
       expect(privateHost.guestSessions.size).toBe(0);
@@ -1947,5 +1949,372 @@ describe("P2PDraftHost persistence disposal", () => {
     expect(session.onMessage).not.toHaveBeenCalled();
     expect(session.send).not.toHaveBeenCalled();
     expect(rollbackSnapshot).toMatchObject({ seatTokens: {}, seatNames: { 0: "Host" } });
+  });
+
+  it("awaits the first durable write before resolving initialize or subscribing guests", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host-init" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+      undefined,
+      "shared-recovery",
+      "ABCDE",
+    );
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+
+    let saveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+
+    let initialized = false;
+    const init = host.initialize().then(() => { initialized = true; });
+    await entered;
+    await Promise.resolve();
+    expect(initialized).toBe(false);
+    expect(onGuestConnected).not.toHaveBeenCalled();
+
+    releaseSave();
+    await init;
+    expect(initialized).toBe(true);
+    expect(onGuestConnected).toHaveBeenCalledOnce();
+    await host.dispose();
+
+    const ephemeralOnGuestConnected = vi.fn(() => vi.fn());
+    const ephemeral = new P2PDraftHost(
+      { id: "ephemeral-init" } as never,
+      ephemeralOnGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+    );
+    (ephemeral as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    saveDraftHostSession.mockClear();
+    await ephemeral.initialize();
+    expect(saveDraftHostSession).not.toHaveBeenCalled();
+    expect(ephemeralOnGuestConnected).toHaveBeenCalledOnce();
+    await ephemeral.dispose();
+  });
+
+  it("rejects initialize when the first durable write fails without subscribing guests", async () => {
+    const onGuestConnected = vi.fn(() => vi.fn());
+    const host = new P2PDraftHost(
+      { id: "host-init-fail" } as never,
+      onGuestConnected,
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Premier",
+      8,
+      "Host",
+      "Swiss",
+      "Casual",
+      undefined,
+      "shared-recovery",
+      "ABCDE",
+    );
+    (host as unknown as { adapter: Record<string, unknown> }).adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      saveDraftHostSession.mockRejectedValueOnce(new Error("idb write failed"));
+      await expect(host.initialize()).rejects.toThrow("idb write failed");
+      expect(onGuestConnected).not.toHaveBeenCalled();
+      await host.dispose();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fences initialize when closed before, during procedure lookup, or during a held first write", async () => {
+    const makeInitHost = () => {
+      const onGuestConnected = vi.fn(() => vi.fn());
+      const host = new P2PDraftHost(
+        { id: "host-closed-init" } as never,
+        onGuestConnected,
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+        "Premier",
+        8,
+        "Host",
+        "Swiss",
+        "Casual",
+        undefined,
+        "shared-recovery",
+        "ABCDE",
+      );
+      const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+      adapter.draftProcedure = vi.fn(async () => ({
+        packs_per_player: 3,
+        cards_per_pick: 1,
+        distribution: "PickAndPass",
+        min_deck_size: 40,
+        match_config: { match_type: "Bo1" },
+      }));
+      return { host, onGuestConnected, adapter };
+    };
+
+    // Closed before initialize()
+    const before = makeInitHost();
+    await before.host.dispose();
+    await expect(before.host.initialize()).rejects.toThrow("Draft host is closed");
+    expect(before.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during ensureProcedure()
+    const duringProcedure = makeInitHost();
+    let releaseProcedure!: () => void;
+    let procedureEntered!: () => void;
+    const procGate = new Promise<void>((resolve) => { procedureEntered = resolve; });
+    duringProcedure.adapter.draftProcedure = vi.fn(
+      () => new Promise((resolve) => {
+        procedureEntered();
+        releaseProcedure = () => resolve({
+          packs_per_player: 3,
+          cards_per_pick: 1,
+          distribution: "PickAndPass",
+          min_deck_size: 40,
+          match_config: { match_type: "Bo1" },
+        });
+      }),
+    );
+    const procInit = duringProcedure.host.initialize();
+    await procGate;
+    await duringProcedure.host.dispose();
+    releaseProcedure();
+    await expect(procInit).rejects.toThrow("Draft host is closed");
+    expect(duringProcedure.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during held first write when write resolves
+    const duringResolve = makeInitHost();
+    let saveEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+    const resolveInit = duringResolve.host.initialize();
+    await entered;
+    let disposalSettled = false;
+    const disposal = duringResolve.host.dispose().then(() => { disposalSettled = true; });
+    await Promise.resolve();
+    expect(disposalSettled).toBe(false);
+    releaseSave();
+    await expect(resolveInit).rejects.toThrow("Draft host is closed");
+    await disposal;
+    expect(disposalSettled).toBe(true);
+    expect(duringResolve.onGuestConnected).not.toHaveBeenCalled();
+
+    // Closed during held first write when write rejects
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const duringReject = makeInitHost();
+      let rejectEntered!: () => void;
+      const enteredReject = new Promise<void>((resolve) => { rejectEntered = resolve; });
+      let rejectSave!: (error: Error) => void;
+      saveDraftHostSession.mockImplementationOnce(
+        () => new Promise<void>((_resolve, reject) => {
+          rejectEntered();
+          rejectSave = reject;
+        }),
+      );
+      const rejectInit = duringReject.host.initialize();
+      await enteredReject;
+      let rejectDisposalSettled = false;
+      const rejectDisposal = duringReject.host.dispose().then(() => { rejectDisposalSettled = true; });
+      await Promise.resolve();
+      expect(rejectDisposalSettled).toBe(false);
+      rejectSave(new Error("idb disk full"));
+      await expect(rejectInit).rejects.toThrow("idb disk full");
+      await expect(rejectDisposal).resolves.toBeUndefined();
+      expect(duringReject.onGuestConnected).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("fences authoritative mutations at both entry and queued continuation once disposed", async () => {
+    // Entry guard after dispose
+    const closedHost = recoveredHost("Closed");
+    const closedAdapter = (closedHost as unknown as { adapter: Record<string, unknown> }).adapter;
+    const closedCreate = vi.fn(async () => {});
+    closedAdapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    closedAdapter.createMultiplayerDraft = closedCreate;
+    closedAdapter.getViewForSeat = vi.fn(async () => ({
+      status: "Drafting",
+      pick_number: 1,
+      seats: [
+        { seat_index: 0, is_bot: false, display_name: "Closed", picks: [] },
+        { seat_index: 1, is_bot: true, display_name: "Bot 1", picks: [] },
+      ],
+      current_pack: [],
+      pairings: [],
+      current_round: 1,
+    }));
+    closedAdapter.exportSession = vi.fn(async () => '{"status":"Drafting"}');
+    await closedHost.dispose();
+    await expect(closedHost.startDraft()).rejects.toThrow("Draft host is closed");
+    expect(closedCreate).not.toHaveBeenCalled();
+
+    // Queued continuation guard behind an in-flight mutation
+    const host = recoveredHost("Queued");
+    const adapter = (host as unknown as { adapter: Record<string, unknown> }).adapter;
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { firstEntered = resolve; });
+    let releaseFirst!: () => void;
+    const draftingView = {
+      status: "Drafting",
+      pick_number: 1,
+      seats: [
+        { seat_index: 0, is_bot: false, display_name: "Queued", picks: [] },
+        { seat_index: 1, is_bot: true, display_name: "Bot 1", picks: [] },
+      ],
+      current_pack: [],
+      pairings: [],
+      current_round: 1,
+    } as unknown as DraftPlayerView;
+    adapter.draftProcedure = vi.fn(async () => ({
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: "PickAndPass",
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    adapter.createMultiplayerDraft = vi.fn(
+      () => new Promise<void>((resolve) => {
+        firstEntered();
+        releaseFirst = resolve;
+      }),
+    );
+    adapter.getViewForSeat = vi.fn(async () => draftingView);
+    adapter.exportSession = vi.fn(async () => '{"status":"Drafting"}');
+    const submitPickForSeat = vi.fn(async () => draftingView);
+    adapter.submitPickForSeat = submitPickForSeat;
+
+    const firstMutation = host.startDraft();
+    await entered;
+    expect((host as unknown as { pendingMutations: number }).pendingMutations).toBe(1);
+
+    const queuedSecond = host.submitHostPick(["card-1"]);
+    const disposal = host.dispose();
+    releaseFirst();
+
+    await firstMutation;
+    await expect(queuedSecond).rejects.toThrow("Draft host is closed");
+    expect(submitPickForSeat).not.toHaveBeenCalled();
+    await disposal;
+  });
+
+  it("memoizes concurrent dispose and terminateDraft drains and allows terminateDraft retry on rejection", async () => {
+    // Concurrent dispose() returns exact same promise
+    const disposeHost = recoveredHost("DisposeMemo");
+    let saveEntered!: () => void;
+    const enteredSave = new Promise<void>((resolve) => { saveEntered = resolve; });
+    let releaseSave!: () => void;
+    saveDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        saveEntered();
+        releaseSave = resolve;
+      }),
+    );
+    (disposeHost as unknown as PersistenceHost).persistSession();
+    await enteredSave;
+
+    const d1 = disposeHost.dispose();
+    const d2 = disposeHost.dispose();
+    expect(d1).toBe(d2);
+    let dSettled = false;
+    const trackedD = d1.then(() => { dSettled = true; });
+    await Promise.resolve();
+    expect(dSettled).toBe(false);
+    releaseSave();
+    await Promise.all([trackedD, d2]);
+    expect(dSettled).toBe(true);
+
+    // Concurrent terminateDraft() returns exact same promise and clears once
+    const termHost = recoveredHost("TerminateMemo");
+    (termHost as unknown as { hostPeer: { destroy: ReturnType<typeof vi.fn> } }).hostPeer.destroy = vi.fn();
+    let clearEntered!: () => void;
+    const enteredClear = new Promise<void>((resolve) => { clearEntered = resolve; });
+    let releaseClear!: () => void;
+    clearDraftHostSession.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        clearEntered();
+        releaseClear = resolve;
+      }),
+    );
+    const t1 = termHost.terminateDraft();
+    const t2 = termHost.terminateDraft();
+    expect(t1).toBe(t2);
+    await enteredClear;
+    releaseClear();
+    await Promise.all([t1, t2]);
+    expect(clearDraftHostSession).toHaveBeenCalledTimes(1);
+
+    // Rejecting terminateDraft() resets terminalSettlement so a later call retries cleanly
+    clearDraftHostSession.mockClear();
+    const retryHost = recoveredHost("TerminateRetry");
+    (retryHost as unknown as { hostPeer: { destroy: ReturnType<typeof vi.fn> } }).hostPeer.destroy = vi.fn();
+    let failClearEntered!: () => void;
+    const enteredFailClear = new Promise<void>((resolve) => { failClearEntered = resolve; });
+    let rejectClear!: (error: Error) => void;
+    clearDraftHostSession
+      .mockImplementationOnce(
+        () => new Promise<void>((_resolve, reject) => {
+          failClearEntered();
+          rejectClear = reject;
+        }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    const r1 = retryHost.terminateDraft();
+    const r2 = retryHost.terminateDraft();
+    expect(r1).toBe(r2);
+    await enteredFailClear;
+    rejectClear(new Error("clear blocked"));
+    await expect(r1).rejects.toThrow("clear blocked");
+    await expect(r2).rejects.toThrow("clear blocked");
+
+    const r3 = retryHost.terminateDraft();
+    expect(r3).not.toBe(r1);
+    await expect(r3).resolves.toBeUndefined();
+    expect(clearDraftHostSession).toHaveBeenCalledTimes(2);
   });
 });

@@ -237,6 +237,12 @@ export class DraftPodHostAdapter {
   private _status: DraftPodHostStatus = "idle";
   private _roomCode: string | null = null;
   private disposed = false;
+  private terminalStatus:
+    | { type: "idle" }
+    | { type: "pending"; promise: Promise<void> }
+    | { type: "failed" }
+    | { type: "completed" } = { type: "idle" };
+  private resourceSettlement: Promise<void> | null = null;
   private listingBroker: BrokerClient | null = null;
   private listingGameCode: string | null = null;
 
@@ -288,6 +294,8 @@ export class DraftPodHostAdapter {
    */
   async initialize(config: DraftPodHostConfig): Promise<void> {
     this.disposed = false;
+    this.terminalStatus = { type: "idle" };
+    this.resourceSettlement = null;
     this.setStatus("connecting");
     let recoveryPreflight: DraftPodHostRecoveryPreflight;
     try {
@@ -312,7 +320,7 @@ export class DraftPodHostAdapter {
     });
     this.pendingInitialization = initializationSettled;
     let pendingHost: P2PDraftHost | null = null;
-    let pendingHostDisposed = false;
+    let pendingHostDisposal: Promise<void> | null = null;
     let pendingHostResult: HostResult | null = null;
     let pendingHostResultDestroyed = false;
     // Set by a recovery's handover. From then on this host is the installed
@@ -334,21 +342,40 @@ export class DraftPodHostAdapter {
         this.hostEventUnsub();
         this.hostEventUnsub = null;
       }
-      if (pendingHost && !pendingHostDisposed) {
-        pendingHostDisposed = true;
-        await pendingHost.dispose();
+      if (pendingHost && !pendingHostDisposal) {
+        pendingHostDisposal = Promise.resolve(pendingHost.dispose());
       }
-      if (pendingHostResult && !pendingHostResultDestroyed) {
-        pendingHostResultDestroyed = true;
-        pendingHostResult.destroy();
+      try {
+        if (pendingHostResult && !pendingHostResultDestroyed) {
+          pendingHostResultDestroyed = true;
+          pendingHostResult.destroy();
+        }
+      } finally {
+        if (pendingHostResult) {
+          if (this.hostResult === pendingHostResult) this.hostResult = null;
+          pendingHostResult = null;
+        }
+        this._roomCode = null;
+        if (pendingHostDisposal) {
+          await pendingHostDisposal;
+        }
       }
-      if (pendingHostResult) {
-        if (this.hostResult === pendingHostResult) this.hostResult = null;
-        pendingHostResult = null;
-      }
-      this._roomCode = null;
     };
     this.pendingDispose = disposePending;
+
+    let activeAbortSignal: AbortSignal | undefined;
+    const onAbort = () => {
+      void disposePending().catch((error: unknown) => {
+        console.warn("[DraftPodHostAdapter] provisional cleanup failed:", error);
+      });
+    };
+    const bindAbortSignal = (signal: AbortSignal | undefined) => {
+      activeAbortSignal?.removeEventListener("abort", onAbort);
+      activeAbortSignal = signal;
+      activeAbortSignal?.addEventListener("abort", onAbort, { once: true });
+      if (activeAbortSignal?.aborted) onAbort();
+    };
+    bindAbortSignal(config.signal);
 
     try {
       if (config.listing) {
@@ -375,7 +402,11 @@ export class DraftPodHostAdapter {
           ...config.listing.request,
           hostPeerId: hostResult.peerId,
         });
-        this.listingGameCode = registered.gameCode;
+        if (this.listingBroker) {
+          this.listingGameCode = registered.gameCode;
+        } else {
+          void config.listing.broker.unregister(registered.gameCode).catch(() => {});
+        }
         abortIfRequested();
       }
 
@@ -443,7 +474,9 @@ export class DraftPodHostAdapter {
           // session, so a recovery first hands over: the lifecycle store
           // retires the installed owner and waits for its teardown.
           if (config.recovery?.handover && typeof persisted.session.draftSessionJson === "string") {
+            bindAbortSignal(undefined);
             ownerSignal = await config.recovery.handover();
+            bindAbortSignal(ownerSignal);
             abortIfRequested();
           }
           const view = await host.restoreFromPersisted(persisted.session);
@@ -464,6 +497,7 @@ export class DraftPodHostAdapter {
       // 6. Start accepting connections
       await host.initialize();
       abortIfRequested();
+      bindAbortSignal(undefined);
       this.host = host;
       pendingHost = null;
       pendingHostResult = null;
@@ -483,6 +517,8 @@ export class DraftPodHostAdapter {
       this.emit({ type: "error", message });
       throw err;
     } finally {
+      activeAbortSignal?.removeEventListener("abort", onAbort);
+      activeAbortSignal = undefined;
       finishInitialization();
       if (this.pendingDispose === disposePending) this.pendingDispose = null;
       if (this.pendingInitialization === initializationSettled) {
@@ -849,24 +885,82 @@ export class DraftPodHostAdapter {
     const pendingInitialization = this.pendingInitialization;
     if (pendingDispose) await pendingDispose();
     if (pendingInitialization) await pendingInitialization;
-    if (this.hostEventUnsub) {
-      this.hostEventUnsub();
-      this.hostEventUnsub = null;
+
+    if (
+      !options.preserveSession
+      && this.host
+      && (this.terminalStatus.type === "idle" || this.terminalStatus.type === "failed")
+    ) {
+      const promise: Promise<void> = Promise.resolve(this.host.terminateDraft()).then(
+        () => {
+          if (this.terminalStatus.type === "pending" && this.terminalStatus.promise === promise) {
+            this.terminalStatus = { type: "completed" };
+          }
+        },
+        (error: unknown) => {
+          if (this.terminalStatus.type === "pending" && this.terminalStatus.promise === promise) {
+            this.terminalStatus = { type: "failed" };
+          }
+          throw error;
+        },
+      );
+      this.terminalStatus = { type: "pending", promise };
     }
-    if (this.host) {
+
+    let terminated = false;
+    if (this.terminalStatus.type === "pending") {
       if (options.preserveSession) {
-        await this.host.dispose();
+        await this.terminalStatus.promise.then(
+          () => {
+            terminated = true;
+          },
+          () => {},
+        );
       } else {
-        await this.host.terminateDraft();
+        await this.terminalStatus.promise;
+        terminated = true;
       }
+    } else if (this.terminalStatus.type === "completed") {
+      terminated = true;
+    }
+
+    await this.disposeResources(terminated);
+    if (terminated) {
       this.host = null;
     }
-    if (this.hostResult) {
-      this.hostResult.destroy();
-      this.hostResult = null;
-    }
-    this.listeners = [];
-    this._roomCode = null;
-    this.setStatus("idle");
+  }
+
+  private disposeResources(hostAlreadyDisposed = false): Promise<void> {
+    if (this.resourceSettlement) return this.resourceSettlement;
+    const settlement: Promise<void> = (async () => {
+      if (this.hostEventUnsub) {
+        this.hostEventUnsub();
+        this.hostEventUnsub = null;
+      }
+      const host = this.host;
+      if (host && !hostAlreadyDisposed) {
+        await host.dispose();
+      }
+      while (this.terminalStatus.type === "pending") {
+        await this.terminalStatus.promise.catch(() => {});
+      }
+      if (this.host === host && this.terminalStatus.type !== "failed") {
+        this.host = null;
+      }
+      if (this.hostResult) {
+        this.hostResult.destroy();
+        this.hostResult = null;
+      }
+      this.listeners = [];
+      this._roomCode = null;
+      this.setStatus("idle");
+    })().catch((error: unknown) => {
+      if (this.resourceSettlement === settlement) {
+        this.resourceSettlement = null;
+      }
+      throw error;
+    });
+    this.resourceSettlement = settlement;
+    return settlement;
   }
 }

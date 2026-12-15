@@ -674,6 +674,8 @@ export class P2PDraftHost {
   private admissionQueue = Promise.resolve();
   private perSeatWorkspaceSnapshots = new Map<number, DraftWorkspaceState>();
   private persistenceClosed = false;
+  private disposal: Promise<void> | null = null;
+  private terminalSettlement: Promise<void> | null = null;
   /**
    * The strength this pod's BOT seats play at, as `map_difficulty`'s 0..=4
    * index — `2` is Medium, the same default (and the same indexing) as
@@ -769,6 +771,9 @@ export class P2PDraftHost {
    * the visibility fence that follows it.
    */
   private enqueueAuthoritativeMutation<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.persistenceClosed) {
+      return Promise.reject(new Error("Draft host is closed"));
+    }
     // Start the first mutation synchronously.  Timer expiry is observable at
     // the same tick it reaches zero, while later DataChannel messages still
     // serialize behind its durable fence.
@@ -786,7 +791,12 @@ export class P2PDraftHost {
       return task;
     }
     this.pendingMutations++;
-    const task = this.mutationQueue.then(operation);
+    const task = this.mutationQueue.then(() => {
+      if (this.persistenceClosed) {
+        throw new Error("Draft host is closed");
+      }
+      return operation();
+    });
     this.mutationQueue = task.then(() => undefined, () => undefined).finally(() => {
       this.pendingMutations--;
     });
@@ -809,6 +819,7 @@ export class P2PDraftHost {
   // ── Initialization ─────────────────────────────────────────────────
 
   async initialize(): Promise<void> {
+    if (this.persistenceClosed) throw new Error("Draft host is closed");
     // FIRST, before `onGuestConnected` registers the handler behind two of
     // `buildLobbyView()`'s three callers (the welcome view and the reconnect
     // ack). That ordering is the binding-time guarantee for those two paths.
@@ -816,12 +827,15 @@ export class P2PDraftHost {
     // ordering — it is covered by `buildLobbyView`'s throw-on-null, which is
     // why that rule is load-bearing rather than defensive.
     await this.ensureProcedure();
+    if (this.persistenceClosed) throw new Error("Draft host is closed");
+
+    await this.persistSessionStrict();
+    if (this.persistenceClosed) throw new Error("Draft host is closed");
 
     this.hostConnectionUnsub = this.onGuestConnected((conn) => {
       this.handleNewConnection(conn);
     });
     this.syncLobbyToGuests();
-    this.persistSession();
   }
 
   /**
@@ -4069,6 +4083,8 @@ export class P2PDraftHost {
         throw error;
       }
 
+      if (this.persistenceClosed) return;
+
       // Server backup upload (D-08, T-60-11: rate-limited to every N picks)
       // `forceBackupUpload` is bound to this queued snapshot, so an earlier
       // queued lobby save cannot consume it.
@@ -4494,13 +4510,18 @@ export class P2PDraftHost {
 
   // ── Cleanup ────────────────────────────────────────────────────────
 
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal;
     // Closing this synchronously is a write fence: `persistSession` continuations
     // may already be queued, but none may snapshot or save after their host loses
     // ownership to a newer recovery using the same persistence ID.
     this.persistenceClosed = true;
+    const disposal = this.persistQueue;
+    this.disposal = disposal;
     this.clearActiveTimer();
-    if (this.hostConnectionUnsub) this.hostConnectionUnsub();
+    const unsubscribe = this.hostConnectionUnsub;
+    this.hostConnectionUnsub = null;
+    unsubscribe?.();
     for (const { timer } of this.disconnectedSeats.values()) {
       if (timer !== null) clearTimeout(timer);
     }
@@ -4514,10 +4535,20 @@ export class P2PDraftHost {
     }
     this.guestSessions.clear();
     this.listeners = [];
-    await this.persistQueue;
+    return disposal;
   }
 
-  async terminateDraft(): Promise<void> {
+  terminateDraft(): Promise<void> {
+    if (this.terminalSettlement) return this.terminalSettlement;
+    const terminal: Promise<void> = this.terminateOwnedDraft().catch((error: unknown) => {
+      if (this.terminalSettlement === terminal) this.terminalSettlement = null;
+      throw error;
+    });
+    this.terminalSettlement = terminal;
+    return terminal;
+  }
+
+  private async terminateOwnedDraft(): Promise<void> {
     // Fence queued non-terminal saves before awaiting guest notifications.
     this.persistenceClosed = true;
     for (const session of this.guestSessions.values()) {

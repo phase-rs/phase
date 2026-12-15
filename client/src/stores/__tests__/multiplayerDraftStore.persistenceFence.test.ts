@@ -215,12 +215,17 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
   });
 
   it("holds a replacement recovery until a route-aborted host's in-flight save drains", async () => {
+    let markSaving!: () => void;
+    const saving = new Promise<void>((resolve) => { markSaving = resolve; });
     let releaseStaleSave!: () => void;
     saveDraftHostSession.mockImplementationOnce(
       () => new Promise<void>((resolve) => {
+        markSaving();
         releaseStaleSave = resolve;
       }),
     );
+
+    const hostInitSpy = vi.spyOn(P2PDraftHost.prototype, "initialize");
     const config = {
       poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
       kind: "Premier" as const,
@@ -232,26 +237,65 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     };
     const controller = new AbortController();
 
-    await expect(useMultiplayerDraftStore.getState().hostDraft({
-      ...config,
-      signal: controller.signal,
-    })).resolves.toEqual({ status: "opened" });
-    await Promise.resolve();
-    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+    let oldSettled = false;
+    try {
+      const stale = useMultiplayerDraftStore.getState().hostDraft({
+        ...config,
+        signal: controller.signal,
+      }).finally(() => {
+        oldSettled = true;
+      });
 
-    controller.abort();
-    const replacement = useMultiplayerDraftStore.getState().hostDraft(config);
-    await Promise.resolve();
-    await Promise.resolve();
+      await saving;
+      await Promise.resolve();
+      const oldResult = await hostRoom.mock.results[0]!.value;
+      const oldHost = hostInitSpy.mock.contexts[0] as P2PDraftHost;
 
-    expect(hostRoom).toHaveBeenCalledOnce();
-    expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(oldSettled).toBe(false);
+      expect(useMultiplayerDraftStore.getState().phase).toBe("connecting");
+      expect(saveDraftHostSession).toHaveBeenCalledOnce();
+      expect(saveActiveDraftPod).not.toHaveBeenCalled();
+      expect(oldResult.onGuestConnected).not.toHaveBeenCalled();
 
-    releaseStaleSave();
+      let markClosed!: () => void;
+      const closed = new Promise<void>((resolve) => { markClosed = resolve; });
+      const originalDispose = oldHost.dispose.bind(oldHost);
+      vi.spyOn(oldHost, "dispose").mockImplementation(() => {
+        const drain = originalDispose();
+        markClosed();
+        return drain;
+      });
 
-    await expect(replacement).resolves.toEqual({ status: "opened" });
-    expect(hostRoom).toHaveBeenCalledTimes(2);
-    expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      controller.abort();
+      await closed;
+      await expect(oldHost.startDraft()).rejects.toThrow("Draft host is closed");
+      expect(oldResult.destroy).toHaveBeenCalledOnce();
+      expect(oldResult.onGuestConnected).not.toHaveBeenCalled();
+
+      const replacement = useMultiplayerDraftStore.getState().hostDraft({
+        ...config,
+        hostDisplayName: "Replacement",
+      });
+      const waiting = Promise.resolve().then(() => Promise.resolve());
+      await waiting;
+
+      expect(hostRoom).toHaveBeenCalledOnce();
+      expect(saveDraftHostSession).toHaveBeenCalledOnce();
+
+      releaseStaleSave();
+
+      await expect(stale).resolves.toEqual({ status: "superseded" });
+      await expect(replacement).resolves.toEqual({ status: "opened" });
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect(saveDraftHostSession).toHaveBeenCalledTimes(2);
+      expect(saveActiveDraftPod).toHaveBeenCalledTimes(1);
+      expect(saveActiveDraftPod).toHaveBeenCalledWith(
+        expect.objectContaining({ hostDisplayName: "Replacement" }),
+      );
+    } finally {
+      releaseStaleSave?.();
+      hostInitSpy.mockRestore();
+    }
   });
 
   it("holds a replacement recovery until a route-aborted delayed hostRoom is destroyed", async () => {

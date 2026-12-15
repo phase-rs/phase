@@ -478,16 +478,455 @@ export function getDraftStore(): ReturnType<typeof createStore> {
 
 // ── Host Persistence ───────────────────────────────────────────────────
 
+declare const hostReservationBrand: unique symbol;
+declare const hostOwnerBrand: unique symbol;
+declare const hostTransferBrand: unique symbol;
+
+export interface DraftHostSessionReservation {
+  readonly [hostReservationBrand]: true;
+}
+
+export interface DraftHostSessionOwner {
+  readonly [hostOwnerBrand]: true;
+}
+
+export interface DraftHostSessionRollback {
+  commit(): DraftHostSessionOwner | null;
+  block(error: unknown): void;
+}
+
+export interface DraftHostSessionTransfer {
+  readonly [hostTransferBrand]: true;
+  save(snapshot: PersistedDraftHostSession): Promise<void>;
+  clear(): Promise<void>;
+  commit(): DraftHostSessionOwner;
+  checkpoint(): DraftHostSessionLoadResult;
+  assertReady(): void;
+  prepareRollback(): Promise<DraftHostSessionRollback>;
+  rollback(): Promise<DraftHostSessionOwner | null>;
+}
+
+type HostStorageAuthority =
+  | { type: "installed"; owner: DraftHostSessionOwner | null }
+  | {
+      type: "transfer";
+      transfer: DraftHostSessionTransfer;
+      reservation: DraftHostSessionReservation;
+      predecessor: DraftHostSessionOwner | null;
+    }
+  | { type: "blocked"; checkpoint: unknown };
+
+interface HostStorageLane {
+  readonly key: string;
+  tail: Promise<void>;
+  pending: number;
+  readonly reservations: Set<DraftHostSessionReservation>;
+  authority: HostStorageAuthority;
+}
+
+const hostStorageLanes = new Map<string, HostStorageLane>();
+const hostReservations = new WeakMap<DraftHostSessionReservation, HostStorageLane>();
+const hostOwners = new WeakMap<DraftHostSessionOwner, HostStorageLane>();
+
+function hostStorageLane(id: string): HostStorageLane {
+  const key = DRAFT_HOST_PREFIX + id;
+  let lane = hostStorageLanes.get(key);
+  if (!lane) {
+    lane = {
+      key,
+      tail: Promise.resolve(),
+      pending: 0,
+      reservations: new Set(),
+      authority: { type: "installed", owner: null },
+    };
+    hostStorageLanes.set(key, lane);
+  }
+  return lane;
+}
+
+function captureHostSnapshot(
+  lane: HostStorageLane,
+  snapshot: PersistedDraftHostSession,
+): PersistedDraftHostSession {
+  if (lane.key !== DRAFT_HOST_PREFIX + snapshot.persistenceId) {
+    throw new Error("Draft host snapshot does not match its storage owner");
+  }
+  return structuredClone(snapshot);
+}
+
+function pruneHostStorageLane(lane: HostStorageLane): void {
+  if (
+    lane.pending === 0
+    && lane.reservations.size === 0
+    && lane.authority.type === "installed"
+    && lane.authority.owner === null
+    && hostStorageLanes.get(lane.key) === lane
+  ) {
+    hostStorageLanes.delete(lane.key);
+  }
+}
+
+function enqueueHostStorage<T>(
+  lane: HostStorageLane,
+  operation: () => Promise<T>,
+): Promise<T> {
+  lane.pending++;
+  const task = lane.tail.then(async () => {
+    try {
+      return await operation();
+    } finally {
+      lane.pending--;
+      pruneHostStorageLane(lane);
+    }
+  });
+  lane.tail = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+function installHostStorageOwner(lane: HostStorageLane): DraftHostSessionOwner {
+  const owner = Object.freeze({}) as DraftHostSessionOwner;
+  hostOwners.set(owner, lane);
+  lane.authority = { type: "installed", owner };
+  return owner;
+}
+
+function withHostStorageOwner<T>(
+  owner: DraftHostSessionOwner,
+  operation: (lane: HostStorageLane) => Promise<T>,
+): Promise<T> {
+  const lane = hostOwners.get(owner);
+  if (!lane) return Promise.reject(new Error("Stale draft host storage owner"));
+  return enqueueHostStorage(lane, async () => {
+    if (lane.authority.type === "blocked") {
+      throw new Error("Blocked draft host storage authority");
+    }
+    if (lane.authority.type !== "installed" || lane.authority.owner !== owner) {
+      throw new Error("Stale draft host storage owner");
+    }
+    return operation(lane);
+  });
+}
+
+function classifyDraftHostSession(raw: unknown): DraftHostSessionLoadResult {
+  // IndexedDB deletion is represented by a nullish read.  Falsy values are
+  // still values: they must pass through the structural classifier so a
+  // corrupt `false`, `0`, or empty string cannot take the absent/guest
+  // fallback route by truthiness.
+  if (raw === undefined || raw === null) return { type: "absent" };
+  if (!isPersistedDraftHostSession(raw)) return { type: "invalid" };
+  const s = raw;
+
+  const snapshots: Record<number, DraftWorkspaceState> = {};
+  if (s.perSeatWorkspaceSnapshots !== undefined) {
+    if (!isPlainRecord(s.perSeatWorkspaceSnapshots)) return { type: "invalid" };
+    const rawSnapshots = s.perSeatWorkspaceSnapshots as unknown as Record<PropertyKey, unknown>;
+    for (const key of Reflect.ownKeys(rawSnapshots)) {
+      if (
+        typeof key !== "string"
+        || !Object.prototype.propertyIsEnumerable.call(rawSnapshots, key)
+      ) {
+        return { type: "invalid" };
+      }
+      const seat = Number(key);
+      if (!Number.isSafeInteger(seat) || seat < 0 || String(seat) !== key) return { type: "invalid" };
+      const snapshot = validateWorkspaceState(rawSnapshots[key]);
+      if ("error" in snapshot) return { type: "invalid" };
+      snapshots[seat] = snapshot;
+    }
+  }
+
+  const session = { ...s, perSeatWorkspaceSnapshots: snapshots };
+
+  const state = persistedDraftHostSessionState(session);
+  if (state === "invalid") return { type: "invalid" };
+  if (state === "terminal") return { type: "terminal", session };
+  return { type: "admitted", session };
+}
+
+export function reserveDraftHostSession(id: string): DraftHostSessionReservation {
+  const lane = hostStorageLane(id);
+  const reservation = Object.freeze({}) as DraftHostSessionReservation;
+  hostReservations.set(reservation, lane);
+  lane.reservations.add(reservation);
+  return reservation;
+}
+
+export function prepareDraftHostSessionTransfer(
+  reservation: DraftHostSessionReservation,
+  expectedInstalled: DraftHostSessionOwner | null,
+): Promise<DraftHostSessionTransfer> {
+  const lane = hostReservations.get(reservation);
+  if (!lane) return Promise.reject(new Error("Stale draft host reservation"));
+  return new Promise<DraftHostSessionTransfer>((resolveResult, rejectResult) => {
+    void enqueueHostStorage(lane, async () => {
+      try {
+        if (lane.authority.type === "blocked") {
+          throw new Error("Blocked draft host storage authority");
+        }
+        if (
+          !lane.reservations.has(reservation)
+          || lane.authority.type !== "installed"
+          || lane.authority.owner !== expectedInstalled
+        ) {
+          throw new Error("Stale draft host reservation or installed owner");
+        }
+        const checkpoint = await get<unknown>(lane.key, getDraftStore());
+        if (lane.authority.type === "blocked") {
+          throw new Error("Blocked draft host storage authority");
+        }
+        if (
+          !lane.reservations.has(reservation)
+          || lane.authority.type !== "installed"
+          || lane.authority.owner !== expectedInstalled
+        ) {
+          throw new Error("Stale draft host reservation or installed owner");
+        }
+
+        let releaseLane!: () => void;
+        const completion = new Promise<void>((resolve) => {
+          releaseLane = resolve;
+        });
+        let state: "active" | "finishing" | "finished" = "active";
+        let innerTail = Promise.resolve();
+        let innerPending = 0;
+        let storageFailed = false;
+        let wrote = false;
+        let rollbackPreparation: Promise<DraftHostSessionRollback> | null = null;
+        let rollbackResult: Promise<DraftHostSessionOwner | null> | null = null;
+
+        const finish = () => {
+          if (state === "finished") return;
+          state = "finished";
+          lane.reservations.delete(reservation);
+          releaseLane();
+          pruneHostStorageLane(lane);
+        };
+
+        const requireActive = () => {
+          if (
+            state !== "active"
+            || lane.authority.type !== "transfer"
+            || lane.authority.transfer !== transfer
+          ) {
+            throw new Error("Stale draft host storage transfer");
+          }
+        };
+
+        const enqueueTransferStorage = (operation: () => Promise<void>): Promise<void> => {
+          requireActive();
+          innerPending++;
+          const task = innerTail.then(async () => {
+            wrote = true;
+            try {
+              await operation();
+              storageFailed = false;
+            } catch (error) {
+              storageFailed = true;
+              throw error;
+            } finally {
+              innerPending--;
+            }
+          });
+          innerTail = task.then(() => undefined, () => undefined);
+          return task;
+        };
+
+        const transfer: DraftHostSessionTransfer = Object.freeze({
+          save(snapshot: PersistedDraftHostSession): Promise<void> {
+            try {
+              requireActive();
+              const captured = captureHostSnapshot(lane, snapshot);
+              return enqueueTransferStorage(async () => {
+                try {
+                  await set(lane.key, captured, getDraftStore());
+                } catch (err) {
+                  console.warn("[saveDraftHostSession] IDB write failed:", err);
+                  throw err;
+                }
+              });
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          },
+          clear(): Promise<void> {
+            try {
+              return enqueueTransferStorage(async () => {
+                await del(lane.key, getDraftStore());
+              });
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          },
+          checkpoint(): DraftHostSessionLoadResult {
+            return classifyDraftHostSession(structuredClone(checkpoint));
+          },
+          assertReady(): void {
+            requireActive();
+            if (innerPending !== 0 || storageFailed) {
+              throw new Error("Draft host transfer storage is not settled successfully");
+            }
+          },
+          commit(): DraftHostSessionOwner {
+            transfer.assertReady();
+            const owner = installHostStorageOwner(lane);
+            finish();
+            return owner;
+          },
+          prepareRollback(): Promise<DraftHostSessionRollback> {
+            if (rollbackPreparation) return rollbackPreparation;
+            try {
+              requireActive();
+            } catch (error) {
+              return Promise.reject(error);
+            }
+            state = "finishing";
+            rollbackPreparation = (async () => {
+              await innerTail;
+              if (wrote) {
+                try {
+                  if (checkpoint === undefined) {
+                    await del(lane.key, getDraftStore());
+                  } else {
+                    await set(lane.key, structuredClone(checkpoint), getDraftStore());
+                  }
+                } catch (error) {
+                  lane.authority = { type: "blocked", checkpoint };
+                  finish();
+                  throw error;
+                }
+              }
+              let outcome:
+                | { owner: DraftHostSessionOwner | null }
+                | { error: unknown }
+                | null = null;
+              return Object.freeze({
+                commit(): DraftHostSessionOwner | null {
+                  if (outcome !== null) {
+                    if ("error" in outcome) throw outcome.error;
+                    return outcome.owner;
+                  }
+                  if (
+                    state !== "finishing"
+                    || lane.authority.type !== "transfer"
+                    || lane.authority.transfer !== transfer
+                  ) {
+                    throw new Error("Stale draft host storage transfer");
+                  }
+                  let restored: DraftHostSessionOwner | null = null;
+                  if (expectedInstalled !== null) {
+                    restored = installHostStorageOwner(lane);
+                  } else {
+                    lane.authority = { type: "installed", owner: null };
+                  }
+                  outcome = { owner: restored };
+                  finish();
+                  return restored;
+                },
+                block(error: unknown): void {
+                  if (outcome !== null) return;
+                  if (
+                    state !== "finishing"
+                    || lane.authority.type !== "transfer"
+                    || lane.authority.transfer !== transfer
+                  ) {
+                    return;
+                  }
+                  outcome = { error };
+                  lane.authority = { type: "blocked", checkpoint };
+                  finish();
+                },
+              });
+            })();
+            return rollbackPreparation;
+          },
+          rollback(): Promise<DraftHostSessionOwner | null> {
+            rollbackResult ??= transfer.prepareRollback().then((rollback) => rollback.commit());
+            return rollbackResult;
+          },
+        }) as DraftHostSessionTransfer;
+
+        lane.authority = {
+          type: "transfer",
+          transfer,
+          reservation,
+          predecessor: expectedInstalled,
+        };
+        resolveResult(transfer);
+        await completion;
+      } catch (error) {
+        rejectResult(error);
+      }
+    });
+  });
+}
+
+export async function saveOwnedDraftHostSession(
+  owner: DraftHostSessionOwner,
+  snapshot: PersistedDraftHostSession,
+): Promise<void> {
+  const lane = hostOwners.get(owner);
+  if (!lane) throw new Error("Stale draft host storage owner");
+  const captured = captureHostSnapshot(lane, snapshot);
+  await withHostStorageOwner(owner, async (activeLane) => {
+    try {
+      await set(activeLane.key, captured, getDraftStore());
+    } catch (err) {
+      console.warn("[saveDraftHostSession] IDB write failed:", err);
+      throw err;
+    }
+  });
+}
+
+export async function clearOwnedDraftHostSession(
+  owner: DraftHostSessionOwner,
+): Promise<void> {
+  await withHostStorageOwner(owner, async (lane) => {
+    await del(lane.key, getDraftStore());
+  });
+}
+
+export function releaseDraftHostSession(
+  handle: DraftHostSessionReservation | DraftHostSessionOwner,
+): boolean {
+  const reservedLane = hostReservations.get(handle as DraftHostSessionReservation);
+  if (reservedLane) {
+    if (
+      reservedLane.authority.type === "transfer"
+      && reservedLane.authority.reservation === handle
+    ) {
+      return false;
+    }
+    const removed = reservedLane.reservations.delete(handle as DraftHostSessionReservation);
+    pruneHostStorageLane(reservedLane);
+    return removed;
+  }
+  const ownedLane = hostOwners.get(handle as DraftHostSessionOwner);
+  if (
+    !ownedLane
+    || ownedLane.authority.type !== "installed"
+    || ownedLane.authority.owner !== handle
+  ) {
+    return false;
+  }
+  ownedLane.authority = { type: "installed", owner: null };
+  pruneHostStorageLane(ownedLane);
+  return true;
+}
+
 export async function saveDraftHostSession(
   id: string,
   session: PersistedDraftHostSession,
 ): Promise<void> {
-  try {
-    await set(DRAFT_HOST_PREFIX + id, session, getDraftStore());
-  } catch (err) {
-    console.warn("[saveDraftHostSession] IDB write failed:", err);
-    throw err;
-  }
+  const lane = hostStorageLane(id);
+  const captured = structuredClone(session);
+  await enqueueHostStorage(lane, async () => {
+    try {
+      await set(lane.key, captured, getDraftStore());
+    } catch (err) {
+      console.warn("[saveDraftHostSession] IDB write failed:", err);
+      throw err;
+    }
+  });
 }
 
 export async function loadDraftHostSession(
@@ -498,48 +937,19 @@ export async function loadDraftHostSession(
       DRAFT_HOST_PREFIX + id,
       getDraftStore(),
     );
-    // IndexedDB deletion is represented by a nullish read.  Falsy values are
-    // still values: they must pass through the structural classifier so a
-    // corrupt `false`, `0`, or empty string cannot take the absent/guest
-    // fallback route by truthiness.
-    if (raw === undefined || raw === null) return { type: "absent" };
-    if (!isPersistedDraftHostSession(raw)) return { type: "invalid" };
-    const s = raw;
-
-    const snapshots: Record<number, DraftWorkspaceState> = {};
-    if (s.perSeatWorkspaceSnapshots !== undefined) {
-      if (!isPlainRecord(s.perSeatWorkspaceSnapshots)) return { type: "invalid" };
-      const rawSnapshots = s.perSeatWorkspaceSnapshots as unknown as Record<PropertyKey, unknown>;
-      for (const key of Reflect.ownKeys(rawSnapshots)) {
-        if (
-          typeof key !== "string"
-          || !Object.prototype.propertyIsEnumerable.call(rawSnapshots, key)
-        ) {
-          return { type: "invalid" };
-        }
-        const seat = Number(key);
-        if (!Number.isSafeInteger(seat) || seat < 0 || String(seat) !== key) return { type: "invalid" };
-        const snapshot = validateWorkspaceState(rawSnapshots[key]);
-        if ("error" in snapshot) return { type: "invalid" };
-        snapshots[seat] = snapshot;
-      }
-    }
-
-    const session = { ...s, perSeatWorkspaceSnapshots: snapshots };
-
-    const state = persistedDraftHostSessionState(session);
-    if (state === "invalid") return { type: "invalid" };
-    if (state === "terminal") return { type: "terminal", session };
-    return { type: "admitted", session };
+    return classifyDraftHostSession(raw);
   } catch (error) {
     return { type: "readFailure", error };
   }
 }
 
 export async function clearDraftHostSession(id: string): Promise<void> {
-  try {
-    await del(DRAFT_HOST_PREFIX + id, getDraftStore());
-  } catch { /* best-effort */ }
+  const lane = hostStorageLane(id);
+  await enqueueHostStorage(lane, async () => {
+    try {
+      await del(lane.key, getDraftStore());
+    } catch { /* best-effort */ }
+  });
 }
 
 // ── Active Host Meta ──────────────────────────────────────────────────

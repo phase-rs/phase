@@ -101,17 +101,29 @@ describe("P2PDraftHost server backup", () => {
   it("uploads the started snapshot even when an earlier lobby save is still pending", async () => {
     const host = makeHost();
     wireAdapter(host);
+    let markLobbySaving!: () => void;
+    const lobbySaving = new Promise<void>((resolve) => { markLobbySaving = resolve; });
     let releaseLobbySave!: () => void;
     vi.mocked(saveDraftHostSession).mockImplementationOnce(
-      () => new Promise<void>((resolve) => { releaseLobbySave = resolve; }),
+      () => new Promise<void>((resolve) => {
+        markLobbySaving();
+        releaseLobbySave = resolve;
+      }),
     );
 
-    await host.initialize();
+    const initializing = host.initialize();
+    await lobbySaving;
+    const lobbyQueue = (host as unknown as { persistQueue: Promise<void> }).persistQueue;
+
     const started = host.startDraft();
-    // Let startDraft() reach its persist fence (queued behind the lobby save).
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let turn = 0; turn < 50; turn++) {
+      if ((host as unknown as { persistQueue: Promise<void> }).persistQueue !== lobbyQueue) break;
+      await Promise.resolve();
+    }
+    expect((host as unknown as { persistQueue: Promise<void> }).persistQueue).not.toBe(lobbyQueue);
+
     releaseLobbySave();
-    await started;
+    await Promise.all([initializing, started]);
     await flushPersistQueue(host);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -120,5 +132,54 @@ describe("P2PDraftHost server backup", () => {
       draftStarted: true,
       draftSessionJson: '{"status":"Drafting"}',
     });
+  });
+
+  it("skips server backup upload when disposed while a started snapshot save is in flight", async () => {
+    // Positive control: without dispose(), a held started save still uploads its backup.
+    const controlHost = makeHost();
+    wireAdapter(controlHost);
+    let controlEntered!: () => void;
+    const controlSaveEntered = new Promise<void>((resolve) => { controlEntered = resolve; });
+    let releaseControlSave!: () => void;
+    vi.mocked(saveDraftHostSession).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        controlEntered();
+        releaseControlSave = resolve;
+      }),
+    );
+
+    const controlStarted = controlHost.startDraft();
+    await controlSaveEntered;
+    releaseControlSave();
+    await controlStarted;
+    await flushPersistQueue(controlHost);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${BACKUP_URL}/p2p-draft-backup`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    await controlHost.dispose();
+
+    // Closed mid-save: post-save guard skips the backup upload.
+    fetchMock.mockClear();
+    const host = makeHost();
+    wireAdapter(host);
+    let markSaveEntered!: () => void;
+    const saveEntered = new Promise<void>((resolve) => { markSaveEntered = resolve; });
+    let releaseSave!: () => void;
+    vi.mocked(saveDraftHostSession).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        markSaveEntered();
+        releaseSave = resolve;
+      }),
+    );
+
+    const started = host.startDraft();
+    await saveEntered;
+    const disposing = host.dispose();
+    releaseSave();
+    await Promise.all([started, disposing]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
