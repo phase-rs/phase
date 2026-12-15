@@ -456,11 +456,11 @@ test("the real connection-lost banner stays above the open picker and its Return
   await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
 });
 
-test("the battlefield sacrifice prompt preserves four prior choices across a WebSocket reconnect", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+function sacrificeState(extraPriorChoices = 0) {
   const p0Picks = (["mountain", "forest", "swamp", "island"] as const).map((name, index) =>
     boardObject(name, 10 + index, 0),
   );
+  for (let i = 0; i < extraPriorChoices; i++) p0Picks.push(boardObject("mountain", 30 + i, 0));
   const p1Lands = (["island", "plains", "forest", "swamp"] as const).map((name, index) =>
     boardObject(name, 20 + index, 1),
   );
@@ -477,6 +477,34 @@ test("the battlefield sacrifice prompt preserves four prior choices across a Web
       prior_choices: p0Picks.map(({ id, name }) => ({ player: 0, chosen: { id, public_name: name } })),
     } },
   };
+  return { state, p0Picks, p1Picks };
+}
+
+test("long sacrifice history scrolls by wheel and keyboard without blocking choices on a short screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 480 });
+  const { state, p1Picks } = sacrificeState(24);
+  await openOnlineFixture(page, state, { playerCount: 2, yourPlayer: 1 });
+  const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
+  const history = prompt.getByRole("region", { name: "Previous choices" });
+  const rows = history.getByRole("listitem");
+  await expect(rows).toHaveCount(28);
+  await expect(rows.last()).not.toBeInViewport();
+  await history.hover();
+  await page.mouse.wheel(0, 1000);
+  await expect(rows.last()).toBeInViewport({ ratio: 1 });
+  expect(await hittable(rows.last())).toBe(true);
+  await history.press("Home");
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+
+  for (const id of p1Picks) await page.locator(`[data-permanent-card="${id}"]`).click();
+  const confirm = prompt.getByRole("button", { name: "Sacrifice (4/4)" });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await confirm.click();
+});
+
+test("the battlefield sacrifice prompt preserves four prior choices across a WebSocket reconnect", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { state, p0Picks, p1Picks } = sacrificeState();
   const { sockets, actions } = await openOnlineFixture(page, state, {
     playerCount: 2,
     yourPlayer: 1,

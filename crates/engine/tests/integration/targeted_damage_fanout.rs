@@ -1008,3 +1008,80 @@ fn oracle_text_homing_lightning_keeps_dralnu_chooser_after_owner_concedes() {
         assert_eq!(state.objects[id].zone, Zone::Graveyard);
     }
 }
+
+/// CR 614.6 + CR 609.3: Once P1 leaves, P2 must sacrifice all four remaining
+/// lands or do nothing if no permanents remain. Neither case needs an answer.
+#[test]
+fn oracle_text_homing_lightning_settles_dralnu_without_a_choice_after_owner_concedes() {
+    for surviving_lands in [4, 0] {
+        let mut scenario = GameScenario::new_n_player(3, 11);
+        scenario.at_phase(Phase::PreCombatMain);
+        let dralnu = scenario
+            .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+            .controlled_by(P2)
+            .id();
+        let borrowed = [(); 4].map(|()| scenario.add_land(P1, "Mountain").controlled_by(P2).id());
+        let islands: Vec<_> = (0..surviving_lands)
+            .map(|_| scenario.add_basic_land(P2, ManaColor::Blue))
+            .collect();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
+            .id();
+        scenario.with_mana_pool(P0, red_mana(4));
+
+        let mut runner = scenario.build();
+        runner.cast(spell).target_object(dralnu).resolve();
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice {
+                player: P2, count: 4, up_to: false, effect_kind: EffectKind::Sacrifice, cards, ..
+            } if cards.contains(&dralnu)
+                && borrowed.iter().chain(&islands).all(|id| cards.contains(id))
+        ));
+        let frame = runner
+            .state()
+            .ability_continuation_at_top_or_parent()
+            .unwrap();
+        let pending = frame
+            .pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_ref()
+            .and_then(|batch| batch.pending_rider_choices.as_deref())
+            .expect("Homing Lightning must park the damage batch before concession");
+        assert!(matches!(
+            pending.entries.as_slice(),
+            [entry] if entry.source == dralnu && entry.player == P2 && entry.selected.is_none()
+        ));
+
+        // CR 104.3a + CR 800.4a: P1's objects leave during P2's choice.
+        let result = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+        let state = runner.state();
+        for id in borrowed.into_iter().chain([dralnu]) {
+            assert!(!state.battlefield.contains(&id));
+        }
+        // CR 608.2n + CR 117.3b: The concession itself finishes the spell.
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(state.stack.is_empty());
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+
+        // CR 701.21a: Only P2's remaining lands were sacrificed.
+        let sacrifices: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::PermanentSacrificed {
+                    player_id,
+                    object_id,
+                } => Some((*player_id, *object_id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sacrifices.len(), islands.len());
+        for id in islands {
+            assert!(sacrifices.contains(&(P2, id)));
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        }
+    }
+}
