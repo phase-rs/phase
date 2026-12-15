@@ -40,6 +40,23 @@ export function isManaObjectAction(action: GameAction, object: GameObject | unde
 }
 
 /**
+ * CR 702.66a: the engine-published actions that exile a graveyard card to pay
+ * for a spell with delve, or none outside a delve payment. The single authority
+ * for whether a graveyard offers delve payment: the pile's glow, the zone
+ * viewer's clickable cards and the viewer staying open all read it.
+ */
+export function delveActionsForObject(
+  waitingFor: WaitingFor | null | undefined,
+  legalActionsByObject: Record<string, ObjectAction[]> | undefined,
+  object: GameObject,
+): ObjectAction[] {
+  if (waitingFor?.type !== "ManaPayment" || waitingFor.data.convoke_mode !== "Delve") return [];
+  return collectObjectActions(legalActionsByObject, object.id).filter((action) =>
+    isManaObjectAction(action, object),
+  );
+}
+
+/**
  * An action with meaningful one-shot consequences that must NOT be
  * auto-dispatched on a single tap — the player must confirm via the choice
  * modal even when it is the only legal action.

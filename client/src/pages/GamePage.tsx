@@ -222,7 +222,7 @@ import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
-import { collectObjectActions } from "../viewmodel/cardActionChoice.ts";
+import { collectObjectActions, delveActionsForObject } from "../viewmodel/cardActionChoice.ts";
 import {
   abilityChoiceLabel,
   abilityLabel,
@@ -1530,6 +1530,7 @@ function GamePageContent({
   // Auto-open graveyard/exile viewer when the engine is waiting for an object
   // choice in that zone (e.g. SelectObjects for Reanimate / Regrowth), and
   // close it once that pile stops offering one.
+  const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const choicePilesRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!objects) {
@@ -1551,8 +1552,22 @@ function GamePageContent({
       groups.add(`${pile.zone}:${pile.playerId}`);
       if (!firstHit) firstHit = pile;
     }
-    const previousGroups = choicePilesRef.current;
-    choicePilesRef.current = groups;
+    // CR 702.66a: a graveyard also offers its cards while they can pay for a
+    // spell with delve (Teval, Arbiter of Virtue casting Regrowth). That keeps an
+    // open viewer open but does not open one, since the mana payment prompt it
+    // would cover can be answered without it.
+    const offeringPiles = new Set(groups);
+    if (canActForWaitingState) {
+      for (const objectId of Object.keys(legalActionsByObject)) {
+        const obj = objects[objectId];
+        if (obj?.zone !== "Graveyard") continue;
+        if (delveActionsForObject(engineWaitingFor, legalActionsByObject, obj).length === 0) continue;
+        const pile = getZoneViewerPile(gameState, obj);
+        if (pile) offeringPiles.add(`${pile.zone}:${pile.playerId}`);
+      }
+    }
+    const previousPiles = choicePilesRef.current;
+    choicePilesRef.current = offeringPiles;
     // The viewer paints above every prompt, so leaving it up after its choice is
     // answered hides the next step (e.g. the sacrifice cost that follows
     // Slimefoot and Squee's graveyard target). A pile that never offered a
@@ -1562,7 +1577,7 @@ function GamePageContent({
     setViewingZone((current) => {
       if (!current) return current;
       const key = `${current.zone}:${current.playerId}`;
-      return previousGroups.has(key) && !groups.has(key) ? null : current;
+      return previousPiles.has(key) && !offeringPiles.has(key) ? null : current;
     });
     // Only auto-open when there's a single zone+owner to open. Otherwise the
     // zone control glow prompts the user to pick.
@@ -1570,7 +1585,7 @@ function GamePageContent({
       zoneViewerReturnFocusRef.current = gameMenuTriggerRef.current;
       setViewingZone(firstHit);
     }
-  }, [canActForWaitingState, engineWaitingFor, objects, gameState]);
+  }, [canActForWaitingState, engineWaitingFor, legalActionsByObject, objects, gameState]);
 
   const handleZoneViewerClose = useCallback(() => {
     setViewingZone(null);
