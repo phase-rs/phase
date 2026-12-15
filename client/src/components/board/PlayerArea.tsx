@@ -507,7 +507,7 @@ export function PlayerArea({
       const laneWidth = contentWidth(lane);
       // Let BattlefieldRow measure the touch-spaced line before falling back
       // to a scrolling overview. It also accounts for melds and open piles.
-      const railCapacity = lane.hasAttribute("data-rail-padded") && lane.clientHeight >= MINI_CARD_H
+      const railCapacity = (lane.hasAttribute("data-rail-padded") || (isPhone && !splitOverview)) && lane.clientHeight >= MINI_CARD_H
         ? railLineCapacity(laneWidth, aspect) : 0;
       const next = {
         lands: zoneCapacity(lands, landSupportRatio),
@@ -542,7 +542,7 @@ export function PlayerArea({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.

@@ -1996,7 +1996,7 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
 
 test("sixth review: the game menu opens over an open bubble and stays usable", async ({ page }) => {
   // Align the compact bottom row's bubble with the Open Game Log item.
-  await page.setViewportSize({ width: 390, height: 620 });
+  await page.setViewportSize({ width: 390, height: 570 });
   await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
   const bubble = shownCallout(page);
   await expect(bubble).toContainText(triggerText);

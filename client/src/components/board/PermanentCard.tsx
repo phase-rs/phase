@@ -1832,7 +1832,7 @@ function AttackArrow({ upward, fullCard = false }: { upward: boolean; fullCard?:
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[max(23%,12px)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[clamp(23%,12px,36%)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}

@@ -2658,6 +2658,9 @@ test("split seat: the stack arc follows the visible face across horizontal scrol
   const arrow = page.locator('path[marker-end*="stack-arrow-"]');
   await expect(arrow).toHaveCount(1);
   await expect(target).toBeAttached();
+  // The seat can still refit after the target mounts. Choose the scroll
+  // offsets from its settled face so each fraction has a stable meaning.
+  await settleOpponentRows(band);
   for (const fraction of [0, 0.5, 1]) {
     await target.evaluate((card, fraction) => {
       const seats = card.closest<HTMLElement>("[data-split-seats]")!;

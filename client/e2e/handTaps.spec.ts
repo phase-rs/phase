@@ -361,7 +361,9 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     const from = { x: box.x + box.width / 2, y: box.y + box.height - 30 };
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
-    await page.mouse.move(from.x, from.y - 360, { steps: 16 });
+    // Detaching releases the portrait band, so the fan returns to the
+    // bottom edge. Keep the controls near that edge after release.
+    await page.mouse.move(from.x, from.y - 32, { steps: 8 });
     await page.mouse.up();
     await page.keyboard.press("Escape");
     await expect(rail.getByRole("slider")).toHaveCount(0);

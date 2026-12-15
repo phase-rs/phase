@@ -431,7 +431,9 @@ export function BattlefieldRow({
         // them (never past the split pane's mini-card height).
         // Beside the rail they go below that only while a line of them leaves each its own touch target; past that the row
         // keeps the floor and scrolls.
-        const railLine = containerSize.besideRail && pileGaps === 0 && n <= railLineCapacity(cw, activeAr);
+        // A narrow phone can be width-bound even away from the rail.
+        const railLine = (containerSize.besideRail || (isPhone && !splitOverview)) &&
+          pileGaps === 0 && n <= railLineCapacity(cw, activeAr);
         const wrapFloor = Math.min(MIN_CARD_H, railLine ? RAIL_CARD_H : MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;

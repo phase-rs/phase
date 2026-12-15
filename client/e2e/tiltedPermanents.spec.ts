@@ -936,7 +936,21 @@ for (const { name, viewport, seats, layout, display, tapped, maxLandLines } of s
     await loadBoard(page, setup);
     const measured = await measureSeats(page);
     expect(measured).toHaveLength(layout === "split" ? seats : 2);
-    for (const seat of measured) expectSeatClean(seat, 4, 0, maxLandLines);
+    const band = page.locator("[data-split-seats]");
+    const scrolls = layout === "split" && await band.evaluate(el => el.scrollWidth > el.clientWidth + 1);
+    for (const seat of measured) {
+      if (!scrolls || seat.seat === "player-area-0") {
+        expectSeatClean(seat, 4, 0, maxLandLines);
+        continue;
+      }
+      // A wide table shows a subset of the lanes. Bring each one into view
+      // and apply the same card, row, seat and viewport checks there.
+      const pane = page.getByTestId(seat.seat!);
+      await pane.scrollIntoViewIfNeeded();
+      await expect(pane).toBeInViewport({ ratio: 0.99 });
+      const current = (await measureSeats(page)).find(entry => entry.seat === seat.seat)!;
+      expectSeatClean(current, 4, 0, maxLandLines);
+    }
   });
 }
 
