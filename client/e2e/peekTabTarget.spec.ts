@@ -536,8 +536,24 @@ test.describe("short Un-actions menu above the log", () => {
       await item.scrollIntoViewIfNeeded();
       await expect(item).toBeInViewport({ ratio: 0.95 });
     }
-    await gestures.first().tap();
+    // Swipe down from the last item to the first without Playwright scrolling
+    // the item back into view as part of the tap.
+    const cdp = await page.context().newCDPSession(page);
+    const bounds = (await menu.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: bounds.y + 12 }] });
+    for (let offset = 24; offset <= 144; offset += 12) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: bounds.y + offset }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(gestures.first()).toBeInViewport({ ratio: 0.95 });
+    const first = (await gestures.first().boundingBox())!;
+    await page.touchscreen.tap(x, first.y + first.height / 2);
     await expect(menu).toHaveCount(0);
+    // Performing a gesture delivers a fresh engine update. DialogHost
+    // deliberately shows the prompt again, so move it aside a second time.
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    await page.getByLabel(PEEK).tap();
     await log.getByRole("button", { name: "Close game log" }).tap();
     await page.getByLabel(RESTORE).tap();
     await expect(page.getByLabel(RESTORE)).toHaveCount(0);
