@@ -334,10 +334,21 @@ async function hasTerminalCleanup(gameId: string): Promise<boolean> {
 }
 
 // Document lifetime: replacing or disposing an engine must not cancel an admitted save.
+const SAVE_ACK_TIMEOUT_MS = 20_000;
 let workerStarted = false;
 let readyWorker: Worker | undefined;
 let nextSaveId = 0;
 const pendingSaves = new Map<number, { resolve(saved: boolean): void; reject(error: Error): void }>();
+
+function disableSaveWorker(worker: Worker, failure: Error): void {
+  readyWorker = undefined;
+  worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  // Stop the writer BEFORE rejecting any request and releasing its Web Lock.
+  // Already-open IDB transactions precede subsequent reads. Never replay them.
+  worker.terminate();
+  for (const pending of pendingSaves.values()) pending.reject(failure);
+  pendingSaves.clear();
+}
 
 function startSaveWorker(): void {
   if (workerStarted) return;
@@ -348,14 +359,7 @@ function startSaveWorker(): void {
   } catch {
     return;
   }
-  const disable = () => {
-    readyWorker = undefined;
-    worker.onmessage = null;
-    worker.terminate();
-    // Posted writes may already have committed. Never replay them on main.
-    for (const pending of pendingSaves.values()) pending.reject(new Error("Game save worker failed"));
-    pendingSaves.clear();
-  };
+  const disable = () => disableSaveWorker(worker, new Error("Game save worker failed"));
   worker.onerror = disable;
   worker.onmessageerror = disable;
   worker.onmessage = ({ data }: MessageEvent<SaveReply>) => {
@@ -434,7 +438,11 @@ export async function saveOwnedLocalGame(
         const result = new Promise<boolean>((resolve, reject) => pendingSaves.set(id, { resolve, reject }));
         try {
           worker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
-          return result;
+          const postedTo = worker;
+          const timeout = setTimeout(() => {
+            disableSaveWorker(postedTo, new Error("Game save worker timed out"));
+          }, SAVE_ACK_TIMEOUT_MS);
+          return result.finally(() => clearTimeout(timeout));
         } catch {
           // A synchronous throw means the message was never queued.
           pendingSaves.delete(id);
