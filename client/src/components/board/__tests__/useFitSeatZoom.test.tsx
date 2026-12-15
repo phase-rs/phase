@@ -364,10 +364,12 @@ describe("useFitSeatZoom", () => {
     useGameStore.setState({ gameState: null });
   });
 
+  const throughDamage = { BeginCombat: 1, DeclareAttackers: 1, DeclareBlockers: 1, CombatDamage: 1 };
   // Aurelia, the Warleader: "Whenever Aurelia attacks for the first time each turn, untap all creatures you control. After this
   // phase, there is an additional combat phase." Her first combat's end of combat step leads straight into the added one.
   it.each([
-    ["a combat ends and the next combat begins in the same turn", { turn: 3, steps: { BeginCombat: 2, DeclareAttackers: 1, DeclareBlockers: 1, CombatDamage: 1, EndCombat: 1 } }],
+    ["the first combat ends before another begins", { turn: 3, steps: { ...throughDamage, EndCombat: 1 } }],
+    ["a combat ends and the next combat begins in the same turn", { turn: 3, steps: { ...throughDamage, BeginCombat: 2, EndCombat: 1 } }],
     ["a turn begins", { turn: 4, steps: { Untap: 1 } }],
   ] satisfies [string, Moment][])("gives a seat left small back its full size when %s", async (_name, boundary) => {
     // The step shown never changes, no permanent leaves, nothing regroups and the pane keeps its size; no events arrive. Only the
@@ -392,7 +394,7 @@ describe("useFitSeatZoom", () => {
     await pass(5000);
     expect(zoom(), "something else gave the size back").not.toBe("");
     // Other steps beginning in the same combat leave it as it is.
-    act(() => useGameStore.setState({ gameState: state({ turn: 3, steps: { BeginCombat: 1, DeclareAttackers: 1, DeclareBlockers: 1 } }) }));
+    act(() => useGameStore.setState({ gameState: state({ turn: 3, steps: throughDamage }) }));
     await pass(5000);
     expect(zoom()).not.toBe("");
     act(() => useGameStore.setState({ gameState: state(boundary) }));
