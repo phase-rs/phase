@@ -145,10 +145,23 @@ describe("game column reservations", () => {
     const base = inputs(1440, 900);
     const held = resolveGameLayout({ ...base, heldReach: 334 });
     const rest = resolveGameLayout(base);
-    expect(held.hand.height).toBe(334);
+    expect(held.hand.height + held.localClearance).toBe(334);
     expect(rest.fanAnchor).toBe(held.fanAnchor);
-    expect(rest.battlefield.height).toBeGreaterThan(held.battlefield.height);
-    expect(rest.hand.height).toBeGreaterThan(150);
+    expect(rest.battlefield.height - rest.localClearance).toBeGreaterThan(held.battlefield.height - held.localClearance);
+    expect(rest.hand.height).toBe(150);
+    expect(rest.hand.height + rest.localClearance).toBe(rest.fanReach);
+  });
+
+  it("keeps the six-card hand composition and combat line with an open log and empty side piles", () => {
+    const base = { ...inputs(1366, 1024), width: 1046, viewportWidth: 1366, piles: { width: 85, height: 110 } };
+    const docked = resolveGameLayout(base);
+    expect(docked.fanLeft).toBeCloseTo(224.41);
+    expect(docked.profileWidth).toBeCloseTo(589.59);
+    expect(docked.battlefield.height).toBe(774);
+    const floating = resolveGameLayout({ ...base, railDocked: false, railOffset: { dx: -46, dy: -65 } });
+    expect(floating.fanLeft).toBeCloseTo(docked.fanLeft - 46);
+    expect(floating.profileWidth).toBe(docked.profileWidth);
+    expect(floating.battlefield).toEqual(docked.battlefield);
   });
 
   it("does not change wrapping inputs when a taller rail switches to a side track", () => {

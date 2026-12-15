@@ -284,7 +284,9 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div data-tap-through data-battlefield-clip={bounds ? "" : undefined} className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}>
+      <div data-tap-through data-battlefield-clip={bounds ? "" : undefined}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        style={bounds ? { clipPath: `inset(${is1v1 && !isMobile ? -bounds.y : 0}px 0 0)` } : undefined}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />

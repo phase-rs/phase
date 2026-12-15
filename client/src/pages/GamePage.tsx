@@ -1670,6 +1670,7 @@ function GamePageContent({
       ? isMobile ? "4.25rem" : "4.75rem"
       : "0.25rem",
     "--hand-fan-width-budget": `${plan.fanWidth}px`,
+    "--local-hand-clearance": `${plan.localClearance}px`,
     "--hand-profile-width": plan.profileWidth === undefined ? undefined : `${plan.profileWidth}px`,
     "--hand-fan-tightening": `${plan.fanTightening}px`,
     "--hand-piles-reserve": `${plan.pileWidth}px`,
@@ -2050,7 +2051,7 @@ function GamePageContent({
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
                 paddingLeft: plan.barLeft,
-                paddingRight: 8,
+                paddingRight: plan.railDocked ? 0 : 8,
                 zIndex: GAME_Z.slimBar,
               }}
             >

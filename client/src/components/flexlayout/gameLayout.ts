@@ -54,6 +54,7 @@ export interface LayoutPlan {
   fanAnchor: number;
   fanLift: number;
   fanReach: number;
+  localClearance: number;
   fanWidth: number;
   fanInset: number;
   fanLeft: number;
@@ -170,7 +171,15 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft, handWidth - centreMinimum)) : pileWidth;
   const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
-  const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
+  // Keep the combat line and the opponents on their saved tracks. Spend
+  // space inside the local seat first, leaving one creature and one support
+  // row. Only the excess needs to move the whole battlefield.
+  const reach = Math.max(fanReach, input.heldReach);
+  const localRoom = bar && !stackWidth
+    ? Math.max(0, (height - reach - (input.split ? 0 : bandPixels(input.bands.top, height, scale, compact)) - 10)
+      * (input.split ? 0.4 : 0.5) - 2 * MINI_CARD_H - ROW_GAP_PX)
+    : 0;
+  const handFloor = Math.max(bar, pileHeight, reach - localRoom);
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
   const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
@@ -223,7 +232,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Neither saved bands nor intrinsic chrome may eat the field. When the log
   // or toolbar leaves less than the functional minima, scroll the independent
   // outer viewport, not a zero-height field or a header-only stack.
-  const bottomMin = Math.max(handFloor, (sideDock && !stackAboveRail) || portrait ? 0 : railHeight);
+  const bottomMin = Math.max(handFloor, (sideDock && !stackAboveRail) || portrait || (bar && !stackWidth) ? 0 : railHeight);
   const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
   const available = frameHeight - railBelow - stackRow;
@@ -233,6 +242,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const bandHeight = portrait ? available + Math.max(0, stackRow - 160) : available;
   const bottomMax = available - fieldMinimum - topMin;
   const bottom = Math.min(bottomMax, Math.max(bottomMin, bandPixels(input.bands.bottom, bandHeight, scale, compact)));
+  const localClearance = Math.max(0, reach - bottom);
   const topMax = Math.max(topMin, available - fieldMinimum - bottom);
   // Banners already take their own space above the measured frame.
   const top = input.split ? 0 : Math.max(topMin, Math.min(bandPixels(input.bands.top, bandHeight, scale, compact), topMax));
@@ -251,7 +261,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanLift, fanReach, fanWidth, fanInset, fanLeft, fanRight, profileWidth, barLeft, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift, fanReach, localClearance, fanWidth, fanInset, fanLeft, fanRight, profileWidth, barLeft, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,

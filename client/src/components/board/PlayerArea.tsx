@@ -853,7 +853,7 @@ export function PlayerArea({
       : { kind: "opponentHud", tableSize: "oneVsOne" };
   const hudBand = hud ? (
     <div
-      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-0" : "bottom-0"}`}
+      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-0 lg:bottom-[130%] lg:top-auto lg:translate-y-full" : "bottom-0"}`}
       data-debug-label="HUD"
       {...(mode === "full" ? { "data-player-hud-anchor": "" } : {})}
       // The local plate is centred on the hand, which reserves the corner
@@ -922,6 +922,8 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
+        style={mode === "full" && !isCompactHeight
+          ? { paddingBottom: "max(4px, var(--local-hand-clearance, 0px))" } : undefined}
         data-fit-middle-row={fitSeat && isCompactHeight ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
