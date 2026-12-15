@@ -6320,7 +6320,11 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             redact_public_zone_change_record(record, hidden_ids);
         }
     }
-    if state.player_damage_history.iter().any(|entry| hidden_ids.contains(&entry.source_id)) {
+    if state
+        .player_damage_history
+        .iter()
+        .any(|entry| hidden_ids.contains(&entry.source_id))
+    {
         for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
             if hidden_ids.contains(&entry.source_id) {
                 entry.source_name = HIDDEN_CARD_NAME.to_owned();

@@ -26366,9 +26366,13 @@ impl PreparedPersistedGameState {
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
-        let checkpoint_missing = state.payment_transaction.as_deref_mut()
+        let checkpoint_missing = state
+            .payment_transaction
+            .as_deref_mut()
             .and_then(|tx| tx.recovered.as_deref_mut())
-            .is_some_and(|checkpoint| std::mem::take(&mut checkpoint.state.missing_player_damage_history));
+            .is_some_and(|checkpoint| {
+                std::mem::take(&mut checkpoint.state.missing_player_damage_history)
+            });
         if (missing || checkpoint_missing)
             && !crate::game::player_damage_history::lifetime_damage_predicates(&state).is_empty()
         {
@@ -73856,56 +73860,84 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!loop_states_equal(&fresh, &legacy));
     }
 
-        fn with_recovered_payment_board(mut state: GameState) -> GameState {
-            state.waiting_for = WaitingFor::Priority {
-                player: PlayerId(0),
-            };
-            let checkpoint = state.clone();
-            state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
-                wire_version: 1,
-                owner: PlayerId(0),
-                root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
-                    Effect::NoOp,
-                    vec![],
-                    ObjectId(1),
-                    PlayerId(0),
-                ))),
-                transcript: vec![],
-                base_waiting_for: state.waiting_for.clone(),
-                resolving_trigger_context: None,
-                recovered: Some(Box::new(PaymentRecoveryCheckpoint {
-                    state: Box::new(checkpoint),
-                    events: vec![],
-                    log_entries: vec![],
-                    consumed: 0,
-                })),
-            }));
-            state
-        }
+    fn with_recovered_payment_board(mut state: GameState) -> GameState {
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let checkpoint = state.clone();
+        state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+            wire_version: 1,
+            owner: PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            ))),
+            transcript: vec![],
+            base_waiting_for: state.waiting_for.clone(),
+            resolving_trigger_context: None,
+            recovered: Some(Box::new(PaymentRecoveryCheckpoint {
+                state: Box::new(checkpoint),
+                events: vec![],
+                log_entries: vec![],
+                consumed: 0,
+            })),
+        }));
+        state
+    }
 
     #[test]
     fn missing_player_damage_history_on_recovered_board_is_checked_after_refresh() {
         use crate::game::scenario::{GameScenario, P0};
         use crate::game::scenario_db::GameScenarioDbExt;
         let db = crate::database::CardDatabase::from_mtgjson(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/player_damage/gollum.json")
-        ).unwrap();
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/player_damage/gollum.json"),
+        )
+        .unwrap();
         let mut scenario = GameScenario::new();
         scenario.add_real_card(P0, "Gollum, Obsessed Stalker", Zone::Library, &db);
         let mut state = with_recovered_payment_board(GameState::new_two_player(42));
-        let checkpoint = state.payment_transaction.as_mut().unwrap().recovered.as_mut().unwrap();
+        let checkpoint = state
+            .payment_transaction
+            .as_mut()
+            .unwrap()
+            .recovered
+            .as_mut()
+            .unwrap();
         *checkpoint.state = scenario.build().state().clone();
         checkpoint.state.waiting_for = state.waiting_for.clone();
         let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        wire["state"]["payment_transaction"]["recovered"]["state"].as_object_mut().unwrap()
-            .remove("player_damage_history").unwrap();
+        wire["state"]["payment_transaction"]["recovered"]["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
         let saved: PersistedGameState = serde_json::from_value(wire).unwrap();
-        let prepared = saved.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated).unwrap();
-        assert_eq!(prepared.finalize_after_rehydration(|state| {
-            assert!(!state.missing_player_damage_history);
-            assert!(state.payment_transaction.as_ref().unwrap().recovered.as_ref().unwrap().state.missing_player_damage_history);
-            Ok(())
-        }).unwrap_err(), PersistedRestoreError::MissingPlayerDamageHistory);
+        let prepared = saved
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap();
+        assert_eq!(
+            prepared
+                .finalize_after_rehydration(|state| {
+                    assert!(!state.missing_player_damage_history);
+                    assert!(
+                        state
+                            .payment_transaction
+                            .as_ref()
+                            .unwrap()
+                            .recovered
+                            .as_ref()
+                            .unwrap()
+                            .state
+                            .missing_player_damage_history
+                    );
+                    Ok(())
+                })
+                .unwrap_err(),
+            PersistedRestoreError::MissingPlayerDamageHistory
+        );
     }
 
     #[test]

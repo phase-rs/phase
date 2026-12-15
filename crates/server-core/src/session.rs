@@ -5542,9 +5542,17 @@ mod tests {
         };
         let mut legacy = serde_json::to_value(&original).unwrap();
         legacy["state"] = serde_json::from_str(damage_restore::LEGACY).unwrap();
-        let error = restore(&serde_json::to_vec(&legacy).unwrap()).err().expect("incomplete history");
-        assert!(error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"), "{error}");
-        assert_eq!(mgr.try_session(&code).unwrap().state_revision, original.state_revision);
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("incomplete history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert_eq!(
+            mgr.try_session(&code).unwrap().state_revision,
+            original.state_revision
+        );
 
         for hit in [true, false] {
             let mut current = original.clone();
@@ -5554,8 +5562,16 @@ mod tests {
         }
 
         let mut no_reader = serde_json::to_value(&original).unwrap();
-        no_reader["state"]["state"].as_object_mut().unwrap().remove("player_damage_history").unwrap();
-        assert!(restore(&serde_json::to_vec(&no_reader).unwrap()).unwrap().state.player_damage_history.is_empty());
+        no_reader["state"]["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
+        assert!(restore(&serde_json::to_vec(&no_reader).unwrap())
+            .unwrap()
+            .state
+            .player_damage_history
+            .is_empty());
     }
 
     #[test]

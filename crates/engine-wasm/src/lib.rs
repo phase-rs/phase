@@ -5629,7 +5629,10 @@ mod restored_card_db_requirements_tests {
         set_multiplayer_mode(false);
         CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
         let error = restore_game_state_inner(damage_restore::LEGACY).unwrap_err();
-        assert!(error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"), "{error}");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
         assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
 
         for hit in [true, false] {
@@ -5641,8 +5644,15 @@ mod restored_card_db_requirements_tests {
         }
 
         // An unrelated installed database entry is not a reachable reader.
-        let mut old = serde_json::to_value(TrustedGameStateEnvelope::capture(GameState::new_two_player(17))).unwrap();
-        old["state"].as_object_mut().unwrap().remove("player_damage_history").unwrap();
+        let mut old = serde_json::to_value(TrustedGameStateEnvelope::capture(
+            GameState::new_two_player(17),
+        ))
+        .unwrap();
+        old["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
         restore_game_state_inner(&old.to_string()).unwrap();
         assert!(with_state(|state| state.player_damage_history.is_empty()).unwrap());
         clear_game_state();

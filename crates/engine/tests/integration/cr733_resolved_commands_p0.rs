@@ -47,12 +47,12 @@ fn authority_matrix() -> Value {
             "excluded_clone_site_ids": [
                 "crates/engine/src/analysis/repetition_delta.rs:785:compare:destructure",
                 "crates/engine/src/analysis/resource.rs:9833:project_out_resources:assign",
-                "crates/engine/src/game/visibility.rs:6324:redact_hidden_identity_side_tables:borrow",
-                "crates/engine/src/types/game_state.rs:52296:collect_reference:borrow"
+                "crates/engine/src/game/visibility.rs:6328:redact_hidden_identity_side_tables:borrow",
+                "crates/engine/src/types/game_state.rs:52300:collect_reference:borrow"
             ],
             "excluded_non_gamestate_site_ids": [
-                "crates/engine/src/types/game_state.rs:52530:_loop_incarnation_carriers_are_classified:destructure",
-                "crates/engine/src/types/game_state.rs:54275:_gamestate_partition_is_total:destructure"
+                "crates/engine/src/types/game_state.rs:52534:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:54279:_gamestate_partition_is_total:destructure"
             ]
         }));
     matrix["fields"]

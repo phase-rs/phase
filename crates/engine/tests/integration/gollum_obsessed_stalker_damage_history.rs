@@ -407,13 +407,13 @@ fn l1_repeat_hit_with_different_amount_keeps_the_first_record() {
     assert_eq!(runner.life(P1), before - 4);
 }
 
-    fn row(state: &GameState, source: ObjectId) -> &PlayerDamageHistoryEntry {
-        state
-            .player_damage_history
-            .iter()
-            .find(|row| lifetime_hit(row, source, P1))
-            .expect("combat hit recorded")
-    }
+fn row(state: &GameState, source: ObjectId) -> &PlayerDamageHistoryEntry {
+    state
+        .player_damage_history
+        .iter()
+        .find(|row| lifetime_hit(row, source, P1))
+        .expect("combat hit recorded")
+}
 
 #[test]
 fn equal_damage_sources_redact_independently_on_the_wire() {
@@ -423,10 +423,21 @@ fn equal_damage_sources_redact_independently_on_the_wire() {
     let hidden = board.add_creature_from_oracle(P0, BEARS, 2, 2, "").id();
     let public = board.add_creature_from_oracle(P0, BEARS, 2, 2, "").id();
     lands(&mut board, P0, ManaColor::Blue, 1);
-    let bounce = spell(&mut board, P0, "Unsummon", "{U}", true, "Return target creature to its owner's hand.");
+    let bounce = spell(
+        &mut board,
+        P0,
+        "Unsummon",
+        "{U}",
+        true,
+        "Return target creature to its owner's hand.",
+    );
     let mut runner = board.build();
     attack(&mut runner, &[(hidden, P1), (public, P1)]);
-    runner.cast(bounce).target_object(hidden).resolve().assert_zone(&[hidden], Zone::Hand);
+    runner
+        .cast(bounce)
+        .target_object(hidden)
+        .resolve()
+        .assert_zone(&[hidden], Zone::Hand);
     let state = runner.state();
     let before = state.player_damage_history.clone();
     assert_eq!(before.len(), 2);

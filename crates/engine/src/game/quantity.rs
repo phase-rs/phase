@@ -8390,7 +8390,10 @@ pub(crate) fn damage_record_matches_kind(
     damage_kind_matches(record.is_combat, damage_kind)
 }
 
-fn damage_kind_matches(is_combat: bool, damage_kind: crate::types::ability::DamageKindFilter) -> bool {
+fn damage_kind_matches(
+    is_combat: bool,
+    damage_kind: crate::types::ability::DamageKindFilter,
+) -> bool {
     use crate::types::ability::DamageKindFilter;
     match damage_kind {
         DamageKindFilter::Any => true,
