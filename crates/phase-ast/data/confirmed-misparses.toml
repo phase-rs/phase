@@ -361,6 +361,8 @@ face = [
   { key = "coils of the medusa", class = "dropped_qualifier", clauses = ["Sacrifice this Aura: Destroy all non-Wall creatures blocking enchanted creature."] },
   { key = "collected conjuring", class = "dropped_qualifier", clauses = ["Put the exiled cards not cast this way on the bottom of your library in a random order."] },
   { key = "comet storm", class = "wrong_count", clauses = ["then choose another target for each time this spell was kicked.", "Comet Storm deals X damage to each of them."] },
+  # Manual #12164: Command the Stage's graveyard upkeep trigger never returns after Yixlid Jailer leaves because Layer 6 RemoveAllAbilities clears off-battlefield abilities and the layer reset does not restore them; base layer defect queued separately.
+  { key = "command the stage", class = "other", clauses = ["At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand."] },
   { key = "common black removal", class = "missing_effect", clauses = ["Destroy target creature, then —", "That creature's controller mills cards equal to its power."] },
   { key = "complicate", class = "wrong_player", clauses = ["When you cycle this card, you may counter target spell unless its controller pays {1}."] },
   { key = "concealed weapon", class = "wrong_object", clauses = ["When this Equipment is turned face up, attach it to target creature you control."] },
