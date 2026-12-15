@@ -1,4 +1,7 @@
-phonePlanarSave.json: a two-player Planechase game with Susan Foreman on the battlefield and Akoum and Agyrem\nunder Cliffside Market in the planar deck, paused on her planar-deck choice after the planar controller planeswalked.\nThe generator checks that keeping either card makes that card the active plane.\n
+phonePlanarSave.json: a two-player Planechase game with Susan Foreman on the battlefield and Akoum and Agyrem
+under Cliffside Market in the planar deck, paused on her planar-deck choice, before the planeswalk it replaces
+completes. The generator checks that keeping either card makes that card the active plane.
+
 Written by the engine, not by hand. Cards come from crates/engine/tests/fixtures/integration_cards/.
 Engine: the crates of eca97f2a24 (this branch changes none). Generator: the test below, run as
 crates/engine/tests/zz_phone_export.rs with the output paths in the environment; it is not part of the test suite.

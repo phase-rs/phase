@@ -1,4 +1,7 @@
-phoneTargetSave.json: a four-seat Free-for-All in which seat 0 has cast Lightning Bolt, with a Mountain to pay for it,\nand is choosing its target. The generator checks that the engine accepts the first opponent and that the spell on the\nstack then names that player.\n
+phoneTargetSave.json: a four-seat Free-for-All in which seat 0 has cast Lightning Bolt, with a Mountain to pay for it,
+and is choosing its target. The generator checks that the engine accepts the first opponent as a target; that the
+spell then names that player is asserted by the browser case that loads this save.
+
 Written by the engine, not by hand. Cards come from crates/engine/tests/fixtures/integration_cards/.
 Engine: the crates of eca97f2a24 (this branch changes none). Generator: the test below, run as
 crates/engine/tests/zz_phone_export.rs with the output paths in the environment; it is not part of the test suite.

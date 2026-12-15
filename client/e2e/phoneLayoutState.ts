@@ -5,6 +5,7 @@
 // The one exception is Courser of Kruphix, taken whole from the engine's committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
+import { type GameState, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
 
 function readJson(path: string): Record<string, unknown> {
   const value: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -220,29 +221,23 @@ export async function openSave(page: Page, save: string, layout: "auto" | "split
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
 }
 
-type SavedGame = {
-  objects: Record<string, { name: string; face_down?: boolean; card_types: { core_types: string[] } }>;
-  command_zone: number[];
-  waiting_for: { type: string; data: { cards?: number[] } };
-  players: { hand: number[]; library: number[] }[];
-  stack: { kind: { data?: { ability?: { targets?: unknown[] } } } }[];
-};
-
 /** The loaded game as the app's autosave holds it, which is the engine's own state after each action. */
-export async function savedGame(page: Page): Promise<SavedGame> {
-  return page.evaluate(async () => {
+export async function savedGame(page: Page): Promise<GameState> {
+  const saved = await page.evaluate(async (): Promise<PersistedGameState | undefined> => {
     const meta = JSON.parse(localStorage.getItem("phase-active-game") ?? "null") as { id: string } | null;
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    if (!meta) return undefined;
+    const { promise, resolve, reject } = Promise.withResolvers<PersistedGameState | undefined>();
     const request = indexedDB.open("phase-game-state");
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
       const transaction = db.transaction("phase-game-state", "readonly");
-      const saved = transaction.objectStore("phase-game-state").get(`phase-game:${meta?.id}`);
-      transaction.oncomplete = () => { db.close(); resolve(saved.result); };
+      const record = transaction.objectStore("phase-game-state").get(`phase-game:${meta.id}`);
+      transaction.oncomplete = () => { db.close(); resolve(record.result); };
       transaction.onabort = () => { db.close(); reject(transaction.error); };
     };
-    const value = await promise as { state?: unknown };
-    return (value.state ?? value) as never;
+    return promise;
   });
+  if (!saved) throw new Error("the loaded game has no autosave");
+  return persistedGameStateView(saved);
 }

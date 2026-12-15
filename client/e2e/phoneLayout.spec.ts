@@ -373,11 +373,12 @@ for (const { width, height } of PHONES) {
       const { players: [before] } = await savedGame(page);
       await confirm.tap();
       await expect(confirm).toBeHidden();
-      // The engine took it: one card fewer in hand, one more in the library.
+      // The engine put that card, the third of the hand, on the bottom of the library.
+      const bottomed = before.hand[2];
       await expect.poll(async () => {
         const { players: [after] } = await savedGame(page);
-        return [after.hand.length - before.hand.length, after.library.length - before.library.length];
-      }).toEqual([-1, 1]);
+        return { hand: after.hand, library: after.library };
+      }).toEqual({ hand: before.hand.filter((id) => id !== bottomed), library: [...before.library, bottomed] });
     });
 
     for (const seats of SEATS) test(`long commander names stay on screen in the ${seats}-seat starting-player roll`, async ({ page }) => {
@@ -413,7 +414,8 @@ for (const { width, height } of PHONES) {
       expect(await seat.evaluate((element) => element.contains(document.elementFromPoint(24, 8)))).toBe(true);
       await page.touchscreen.tap(24, 8);
       // Lightning Bolt is on the stack and names that player.
-      await expect.poll(async () => (await savedGame(page)).stack.map((entry) => entry.kind.data?.ability?.targets))
+      await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
+        entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined))
         .toEqual([[{ Player: 1 }]]);
       await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
       await page.getByRole("button", { name: "Game menu", exact: true }).tap();
@@ -445,13 +447,14 @@ for (const { width, height } of PHONES) {
       const place = await groups.evaluateAll((cards) => cards.findIndex((card) =>
         Array.from(card.querySelectorAll("button")).some((button) => button.textContent === "Top")));
       const { objects, waiting_for: prompt } = await savedGame(page);
-      const kept = objects[prompt.data.cards![place]].name;
+      if (prompt.type !== "ArrangePlanarDeckTopChoice") throw new Error(`waiting on ${prompt.type}`);
+      const kept = objects[prompt.data.cards[place]].name;
       expect(kept).toBe("Akoum");
       await confirm.tap();
       await expect(dialog).toBeHidden();
       await expect.poll(async () => {
         const game = await savedGame(page);
-        return game.command_zone.map((id) => game.objects[id])
+        return (game.command_zone ?? []).map((id) => game.objects[id])
           .filter((card) => card.card_types.core_types.includes("Plane") && !card.face_down).map((card) => card.name);
       }).toEqual([kept]);
     });
