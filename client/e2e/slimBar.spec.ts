@@ -929,9 +929,19 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     return covered;
   }).toEqual([]);
   for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
-  const atRest = await row.boundingBox();
-  await page.waitForTimeout(500);
-  expect(await row.boundingBox()).toEqual(atRest);
+  // A change of priority can shorten the status label as the editor
+  // closes. Require a continuous half second of stable painted frames.
+  await expect.poll(() => row.evaluate(async (el) => {
+    const initial = el.getBoundingClientRect();
+    const start = performance.now();
+    do {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      const box = el.getBoundingClientRect();
+      if (box.x !== initial.x || box.y !== initial.y ||
+          box.width !== initial.width || box.height !== initial.height) return false;
+    } while (performance.now() - start < 500);
+    return true;
+  })).toBe(true);
   for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
 });
 

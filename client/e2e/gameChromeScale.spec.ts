@@ -1649,6 +1649,14 @@ for (const display of ["art_crop", "full_card"] as const) {
           // runFor delivers every scheduled frame; fastForward would skip the
           // very intermediate poses this regression must observe.
           await page.clock.runFor(1200);
+          // The snapshot attribute can commit before Motion starts the
+          // spring. Keep sampling through that handoff on busy runners.
+          for (let elapsed = 1200; elapsed < 2000; elapsed += 80) {
+            const settled = await sampler.evaluate(({ samples }, end) => samples.length >= 12 &&
+              samples.slice(-12).every(({ angle }) => Math.abs(angle - end) < 0.1), target);
+            if (settled) break;
+            await page.clock.runFor(80);
+          }
           const samples = await sampler.evaluate((sampler) => { sampler.stop(); return sampler.samples; });
           // This is the discriminating premise: observe multiple real in-flight
           // frames, including the clipping angle, on BOTH tap and untap.
