@@ -693,7 +693,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
       data-tap-through={stripTapThrough ? "" : undefined}
       className={`relative flex items-end justify-center overflow-visible px-4 py-1 ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
-      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none" : slimBar && !stripTapThrough ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
+      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none [--tap-through-events:none]" : slimBar && !stripTapThrough ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
       style={{
         // With the slim bar the container must not be a stacking context: a
         // `perspective` (or a z-index) here would trap every card's layer below
@@ -988,6 +988,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   );
 }
 
+
 interface HandCardProps {
   objectId: number;
   cardName: string;
@@ -1165,7 +1166,7 @@ const HandCard = memo(function HandCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  });
+  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
   useLayoutEffect(() => lifted ? registerLift?.() : undefined, [lifted, registerLift]);
 
@@ -1241,6 +1242,7 @@ const HandCard = memo(function HandCard({
       // opens the drawer or scrubs): no hover, drag, click or press of its own.
       data-card-hover={isMobile ? undefined : true}
       data-hand-card
+      data-carry-slot={carry.enabled || undefined}
       data-hand-rotation={rotation}
       data-object-id={objectId}
       layout={carry.enabled}
@@ -1257,9 +1259,9 @@ const HandCard = memo(function HandCard({
       {...layer.hoverHandlers}
       // The deal-in stagger must not hold back a card the pointer has visited.
       transition={carry.enabled ? {
-        delay: refanDelay,
-        duration: CARD_CARRY_REFAN_DURATION_S,
-        layout: { duration: 0.15, delay: 0 },
+        delay: refanDelay * carry.speed,
+        duration: CARD_CARRY_REFAN_DURATION_S * carry.speed,
+        layout: { duration: 0.15 * carry.speed, delay: 0 },
       } : { duration: 0 }}
       {...gesture.surface}
       onClick={isMobile ? undefined : (e) => {
@@ -1276,7 +1278,7 @@ const HandCard = memo(function HandCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={isMobile ? undefined : () => onMouseLeave(objectId)}
+      onMouseLeave={isMobile ? undefined : () => { if (!hover.holding.current) onMouseLeave(objectId); }}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
       className={`relative leading-[0] select-none ${
@@ -1294,7 +1296,7 @@ const HandCard = memo(function HandCard({
         onPointerEnter: hover.handlers.onPointerEnter,
         onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerDown(event);
-          hover.handlers.onPointerDown();
+          hover.handlers.onPointerDown(event);
         },
         onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerMove(event);
@@ -1302,7 +1304,7 @@ const HandCard = memo(function HandCard({
         },
         onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerLeave(event);
-          hover.handlers.onPointerLeave();
+          hover.handlers.onPointerLeave(event);
         },
       })}
     >
@@ -1457,7 +1459,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
     setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
     onMouseEnter(objectId);
-  });
+  }, slimBar ? { release: () => onMouseLeave(objectId), back: () => onMouseEnter(objectId) } : undefined);
   const lifted = slimBar && hover.resting;
   useLayoutEffect(() => lifted ? registerLift?.() : undefined, [lifted, registerLift]);
   // No reorder branch: a wing card can only be flung up to cast, and a short or
@@ -1506,6 +1508,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       // exactly like a hand card. It does NOT make the card reorderable: the
       // reorder sweeps select `[data-hand-card]`.
       data-card-hover
+      data-carry-slot={carry.enabled || undefined}
       layout={carry.enabled}
       initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
@@ -1518,7 +1521,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
       {...layer.hoverHandlers}
-      transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
+      transition={carry.enabled ? { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();
@@ -1534,7 +1537,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={() => onMouseLeave(objectId)}
+      onMouseLeave={() => { if (!hover.holding.current) onMouseLeave(objectId); }}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
         marginLeft,
@@ -1545,7 +1548,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onPointerEnter={hover.handlers.onPointerEnter}
       onPointerDown={(event) => {
         longPressHandlers.onPointerDown(event);
-        hover.handlers.onPointerDown();
+        hover.handlers.onPointerDown(event);
       }}
       onPointerMove={(event) => {
         longPressHandlers.onPointerMove(event);
@@ -1553,7 +1556,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       }}
       onPointerLeave={(event) => {
         longPressHandlers.onPointerLeave(event);
-        hover.handlers.onPointerLeave();
+        hover.handlers.onPointerLeave(event);
       }}
     >
       {lifted && skirt > 0 && (

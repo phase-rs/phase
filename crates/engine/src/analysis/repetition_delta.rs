@@ -4067,6 +4067,7 @@ impl AdvanceOperands for TriggerSourceContext {
             kickers_paid: _,
             additional_cost_payment_count: _,
             additional_cost_payments: _,
+            gift_recipient: _,
             cast_cost_paid_object,
             granting_object,
             subject_scope: _,
@@ -4268,6 +4269,8 @@ impl AdvanceOperands for SpellContext {
             announced_this_ability: _,
             linked_exile_reader,
             prior_player_choices: _,
+            table_quality_choice_seat: _,
+            table_quality_choice_team: _,
             object_player_assignment: _,
             pending_choice_member,
             trigger_bound_player: _,
@@ -4737,6 +4740,7 @@ impl AdvanceOperands for ReplacementDefinition {
             damage_target_filter: _,
             target_recipient_incarnation: _,
             combat_scope: _,
+            prevention_application_scope: _,
             draw_scope: _,
             die_ignore_rule: _,
             planeswalk_scope: _,
@@ -5330,6 +5334,9 @@ impl AdvanceOperands for WaitingFor {
             // CR 605.3b + CR 608.2d: a recipient prompt carries its paid mana ability as the
             // color prompt does; the rest of the prompt is compared whole.
             WaitingFor::NamedChoice {
+                purpose: _,
+                prior_quality_choices: _,
+                substituted_quality: _,
                 player: _,
                 choice_type: _,
                 options: _,

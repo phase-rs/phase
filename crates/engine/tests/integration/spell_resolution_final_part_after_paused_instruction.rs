@@ -3797,6 +3797,7 @@ fn markerless_rest(rest: TerminalRest, core_type: CoreType, zone: Zone) -> (Game
                 event_source: None,
                 event_target: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
@@ -3902,20 +3903,14 @@ fn a_terminal_rest_naming_a_spell_that_has_left_the_stack_still_settles() {
     }
 }
 
-const HARSH_MERCY: &str =
-    "Each player chooses a creature type. Destroy all creatures that aren't of \
-    a type chosen this way. They can't be regenerated.";
-
 /// Harsh Mercy cast by P0 in a three-player game, paused on a creature-type
-/// choice owned by `owner`. Returns the runner and the spell.
-fn harsh_mercy_paused_on_a_choice_of(owner: PlayerId) -> (GameRunner, ObjectId) {
+/// choice owned by `owner`. Returns the runner, the spell, and the Elf.
+fn harsh_mercy_paused_on_a_choice_of(owner: PlayerId) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let mercy = scenario
-        .add_spell_to_hand_from_oracle(P0, "Harsh Mercy", false, HARSH_MERCY)
-        .with_mana_cost(ManaCost::generic(1))
-        .id();
-    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    let mercy = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, db());
+    let elves = scenario.add_real_card(PlayerId(2), "Llanowar Elves", Zone::Battlefield, db());
+    scenario.with_mana_pool(P0, mana(ManaType::White, 3));
     let mut runner = scenario.build();
 
     runner.cast(mercy).commit();
@@ -3930,7 +3925,8 @@ fn harsh_mercy_paused_on_a_choice_of(owner: PlayerId) -> (GameRunner, ObjectId) 
             WaitingFor::NamedChoice {
                 player, options, ..
             } if *player != owner => {
-                let choice = options.first().expect("a creature type is offered").clone();
+                let choice = "Goblin".to_string();
+                assert!(options.contains(&choice));
                 runner
                     .act(GameAction::ChooseOption { choice })
                     .expect("the earlier player names a creature type");
@@ -3960,20 +3956,38 @@ fn harsh_mercy_paused_on_a_choice_of(owner: PlayerId) -> (GameRunner, ObjectId) 
         Zone::Stack,
         "reach guard: the paused sorcery is still on the stack"
     );
-    (runner, mercy)
+    (runner, mercy, elves)
 }
 
 /// CR 608.2n + CR 800.4a: the sorcery's controller is not the player who
 /// leaves. P1, who owns one of Harsh Mercy's creature-type choices, concedes;
-/// the choice is abandoned with its resolution, and the spell, which is
-/// P0's and stays in the game, is put into its owner's graveyard as its final
-/// part, exactly once, instead of being stranded in the stack zone.
+/// CR 800.4g: P0 designates P2 to answer P1's outstanding choice. Once P2
+/// also makes their own choice, the spell finishes into P0's graveyard once.
 #[test]
 fn a_spell_whose_non_controller_prompt_owner_leaves_finishes_into_its_owners_graveyard() {
-    let (mut runner, mercy) = harsh_mercy_paused_on_a_choice_of(P1);
+    const P2: PlayerId = PlayerId(2);
+    let (mut runner, mercy, _) = harsh_mercy_paused_on_a_choice_of(P1);
 
     let mut events = concede(&mut runner, P1);
-    events.extend(run_until_settled(&mut runner, |_| None));
+    events.extend(run_until_settled(&mut runner, |state| {
+        match &state.waiting_for {
+            WaitingFor::NamedChoice {
+                substituted_quality: Some(_),
+                player: P0,
+                ..
+            } => Some(GameAction::ChooseOption {
+                choice: P2.0.to_string(),
+            }),
+            WaitingFor::NamedChoice {
+                player: P2,
+                options,
+                ..
+            } => Some(GameAction::ChooseOption {
+                choice: options[0].clone(),
+            }),
+            _ => None,
+        }
+    }));
 
     let state = runner.state();
     assert_eq!(
@@ -3990,14 +4004,37 @@ fn a_spell_whose_non_controller_prompt_owner_leaves_finishes_into_its_owners_gra
     assert_settled(state);
 }
 
-/// Control: the leaver is the sorcery's controller (and owner), the existing
-/// CR 800.4a path. The spell leaves the game with them and is never reported
-/// resolved; nothing is stranded.
+/// CR 608.2m + CR 800.4a + CR 800.4g: after its owner leaves, the spell
+/// continues resolving with a substitute for the owner's outstanding answer.
 #[test]
 fn a_spell_whose_controller_owns_the_prompt_and_leaves_goes_with_them() {
-    let (mut runner, mercy) = harsh_mercy_paused_on_a_choice_of(P0);
+    let (mut runner, mercy, elves) = harsh_mercy_paused_on_a_choice_of(P0);
+    const P2: PlayerId = PlayerId(2);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
 
     let mut events = concede(&mut runner, P0);
+    for (chooser, seat, answer) in [
+        (P1, P0, P2.0.to_string()),
+        (P2, P0, "Goblin".to_string()),
+        (P1, P1, "Merfolk".to_string()),
+        (P2, P2, "Wizard".to_string()),
+    ] {
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::NamedChoice { player, persist_player: Some(bound_seat), .. }
+                    if (*player, *bound_seat) == (chooser, seat)
+            ),
+            "expected {chooser:?} to answer for {seat:?}, got {:?}",
+            runner.state().waiting_for
+        );
+        events.extend(
+            runner
+                .act(GameAction::ChooseOption { choice: answer })
+                .unwrap()
+                .events,
+        );
+    }
     events.extend(run_until_settled(&mut runner, |_| None));
 
     let state = runner.state();
@@ -4007,21 +4044,26 @@ fn a_spell_whose_controller_owns_the_prompt_and_leaves_goes_with_them() {
         "CR 800.4a: the departed player's spell leaves the game with them"
     );
     assert!(graveyard(state, P0).is_empty());
-    assert_eq!(stack_resolved_count(&events, mercy), 0);
+    assert_eq!(state.objects[&elves].zone, Zone::Graveyard);
+    // CR 608.2m: the instructions finish after the card leaves the game
+    // under CR 800.4a, so the engine reports a completed resolution once.
+    assert_eq!(
+        stack_resolved_count(&events, mercy),
+        1,
+        "the completed instructions are reported once even after the card left the stack"
+    );
     assert_settled(state);
 }
 
 /// Harsh Mercy cast by P0 and stolen with Commandeer by P1 in a three-player
 /// game, paused on P2's creature-type choice while P1 controls the spell.
-fn commandeered_harsh_mercy_paused_on_p2s_choice() -> (GameRunner, ObjectId) {
+fn commandeered_harsh_mercy_paused_on_p2s_choice() -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let mercy = scenario
-        .add_spell_to_hand_from_oracle(P0, "Harsh Mercy", false, HARSH_MERCY)
-        .with_mana_cost(ManaCost::generic(1))
-        .id();
+    let mercy = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, db());
+    let elves = scenario.add_real_card(PlayerId(2), "Llanowar Elves", Zone::Battlefield, db());
     let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db());
-    scenario.with_mana_pool(P0, mana(ManaType::White, 1));
+    scenario.with_mana_pool(P0, mana(ManaType::White, 3));
     scenario.with_mana_pool(P1, mana(ManaType::Blue, 7));
     let mut runner = scenario.build();
 
@@ -4046,7 +4088,8 @@ fn commandeered_harsh_mercy_paused_on_p2s_choice() -> (GameRunner, ObjectId) {
             WaitingFor::NamedChoice {
                 player, options, ..
             } if *player != PlayerId(2) => {
-                let choice = options.first().expect("a creature type is offered").clone();
+                let choice = "Goblin".to_string();
+                assert!(options.contains(&choice));
                 runner
                     .act(GameAction::ChooseOption { choice })
                     .expect("the earlier player names a creature type");
@@ -4077,7 +4120,7 @@ fn commandeered_harsh_mercy_paused_on_p2s_choice() -> (GameRunner, ObjectId) {
         "reach guard: the paused sorcery owes its final part"
     );
     assert_eq!(runner.state().objects[&mercy].zone, Zone::Stack);
-    (runner, mercy)
+    (runner, mercy, elves)
 }
 
 /// CR 800.4a: the thief of a paused spell leaves while another player is
@@ -4086,9 +4129,32 @@ fn commandeered_harsh_mercy_paused_on_p2s_choice() -> (GameRunner, ObjectId) {
 /// owner's graveyard, reported resolved once.
 #[test]
 fn a_commandeered_paused_spell_whose_thief_leaves_reverts_to_its_owner_and_finishes() {
-    let (mut runner, mercy) = commandeered_harsh_mercy_paused_on_p2s_choice();
+    let (mut runner, mercy, elves) = commandeered_harsh_mercy_paused_on_p2s_choice();
+    const P2: PlayerId = PlayerId(2);
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
 
     let mut events = concede(&mut runner, P1);
+    assert_eq!(runner.state().objects[&mercy].controller, P0);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player: P2,
+                persist_player: Some(P2),
+                ..
+            }
+        ),
+        "P2 still owes an answer, got {:?}",
+        runner.state().waiting_for
+    );
+    events.extend(
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Wizard".into(),
+            })
+            .unwrap()
+            .events,
+    );
     events.extend(run_until_settled(&mut runner, |_| None));
 
     let state = runner.state();
@@ -4098,6 +4164,7 @@ fn a_commandeered_paused_spell_whose_thief_leaves_reverts_to_its_owner_and_finis
         "CR 800.4a: the reverted spell is not exiled; it finishes into its owner's graveyard"
     );
     assert_eq!(graveyard(state, P0), vec![mercy]);
+    assert_eq!(state.objects[&elves].zone, Zone::Graveyard);
     assert_eq!(stack_resolved_count(&events, mercy), 1);
     assert_settled(state);
 }

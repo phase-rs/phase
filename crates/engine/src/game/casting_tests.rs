@@ -3650,7 +3650,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: Some(icon_id),
         });
@@ -3671,7 +3671,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: None,
         });
@@ -13269,7 +13269,7 @@ fn morophon_reduces_colored_mana_for_chosen_creature_type() {
                     ],
                 },
                 spell_filter: Some(TargetFilter::Typed(
-                    TypedFilter::card().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::card().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 )),
                 dynamic_count: None,
                 // CR 118.7b/c/d: the printed card carries "This effect reduces
@@ -28067,7 +28067,7 @@ fn cost_type_auto_cast_remains_offered_and_reaches_cost_type_choice() {
             filter: TargetFilter::Typed(
                 TypedFilter::default()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::IsChosenCreatureType]),
+                    .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             ),
             action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
             type_choice: Some(crate::types::ability::ChoiceType::CreatureType {

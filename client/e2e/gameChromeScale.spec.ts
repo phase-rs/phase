@@ -1144,6 +1144,36 @@ test("a blocked commander paints over the chevrons while carried", async ({ page
   await page.mouse.up();
 });
 
+test("a carried commander paints over the leader beside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = boardState(2, false, "commanders");
+  for (const [id, card] of [[900, "progenitus"], [901, "baylen, the haymaker"]] as const) {
+    const commander = boardObject(card, id, 0, "Command", { is_commander: true });
+    state.objects[commander.id] = commander;
+    state.command_zone.push(commander.id);
+  }
+  state.next_object_id = 902;
+  await loadBoard(page, {
+    seats: 2, scene: "commanders", commandZoneDisplay: "inline", motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
+  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  const first = frames.first().locator("[data-command-card]");
+  await first.hover();
+  const from = (await first.boundingBox())!;
+  const to = (await frames.nth(1).boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  await expect.poll(() => frames.first().evaluate((frame, point) => {
+    const face = frame.querySelector("[data-command-card]")!;
+    const top = document.elementFromPoint(point.x, point.y);
+    return top !== null && face.contains(top);
+  }, { x: to.x + to.width / 2, y: to.y + to.height / 2 })).toBe(true);
+  await page.mouse.up();
+});
+
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });

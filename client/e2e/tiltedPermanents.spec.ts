@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { PERMANENT_SPRING, springPeakMultiplier } from "../src/components/board/permanentSpring.ts";
+
 // Tapped (tilted) permanents must stay inside their own row: no painted overlap with a neighbour, nothing outside the window, and every
 // land of a seat on one line (tapped or not). The stated exceptions wrap: two lines at phone-portrait widths, and the crowded split views listed at crowdedSplitLandLines, where a pane is too narrow for the lands side by side. Before the fix a row reserved nothing for the tilt: a 17-degree card paints about a tenth of
 // its width past its layout slot, past the 8px gap, into the next card and past the window's left edge (the viewer's own first land).
@@ -66,6 +68,7 @@ const database = {
     "When this creature enters, you may search your library for an Equipment card, reveal it, put it into your hand, then shuffle.\n{1}{W}, {T}: You may put an Equipment card from your hand onto the battlefield."),
   "noble hierarch": creature("Noble Hierarch", 0, ["Green"], ["Human", "Druid"], 0, 1, "Exalted\n{T}: Add {G}, {W}, or {U}."),
   "wall of blossoms": creature("Wall of Blossoms", 1, ["Green"], ["Plant", "Wall"], 0, 4, "Defender\nWhen this creature enters, draw a card."),
+  "yargle": creature("Yargle, Glutton of Urborg", 4, ["Black"], ["Frog", "Spirit"], 9, 3, null, ["Legendary"]),
   "sol ring": {
     name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] },
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
@@ -95,6 +98,8 @@ type Setup = {
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
   creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
+  /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
+  /** A card of the list to stand last on each seat; the list's last one takes its place, so no card appears twice and stacks. */ lastCreature?: Key;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -114,7 +119,7 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
@@ -145,7 +150,10 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
           card_types: thopterTypes, base_card_types: thopterTypes, keywords: ["Flying"], base_keywords: ["Flying"],
         }));
       } else {
-        objects.push(boardObject(creatureKeys[index % creatureKeys.length], nextId++, seat, { tapped }));
+        let key = creatureKeys[index % creatureKeys.length];
+        if (lastCreature && index === creatures - 1) key = lastCreature;
+        else if (lastCreature && key === lastCreature) key = creatureKeys[(creatures - 1) % creatureKeys.length];
+        objects.push(boardObject(key, nextId++, seat, { tapped }));
       }
     }
     if (equipment > 0) {
@@ -183,11 +191,19 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
       combat: {
-        attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+        // These attackers target a player: seat 1 when seat 0 attacks, otherwise seat 0.
+        attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: attackingSeat === 0 ? 1 : 0, attack_target: { type: "Player", data: attackingSeat === 0 ? 1 : 0 }, band_id: null })),
         blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
         damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
       },
     }),
+    ...(declare ? {
+      active_player: 0, phase: "DeclareAttackers",
+      waiting_for: { type: "DeclareAttackers", data: {
+        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature")).map((object) => object.id),
+        valid_attack_targets: [{ type: "Player", data: 1 }],
+      } },
+    } : {}),
   };
 }
 
@@ -1058,13 +1074,37 @@ const cardSizes = (page: Page) => page.evaluate(() => Array.from(document.queryS
     let zoom = 1;
     for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
     const css = getComputedStyle(card);
-    return [(card.textContent ?? "").slice(0, 8), parseFloat(css.width) * zoom, parseFloat(css.height) * zoom] as const;
+    return [(card.textContent ?? "").slice(0, 8), parseFloat(css.width) * zoom, parseFloat(css.height) * zoom, card.closest('[data-battlefield-row="creatures"]') !== null] as const;
   }),
 })));
 const tableViewports: Record<string, { width: number; height: number }> = { p390: { width: 390, height: 844 }, p768: { width: 768, height: 1024 }, p1440: { width: 1440, height: 900 }, p2560: { width: 2560, height: 1440 } };
 const mainSizes = JSON.parse(readFileSync(new URL("./mainCardSizes.json", import.meta.url), "utf8")) as Record<string, { seat: string; cards: [string, number, number][] }[]>;
+// Boards that give up a little size so a creature row can keep a turned card's corner on its own side of the line: the share of main's
+// size each creature card keeps at least. Every other card, and every other board, keeps main's size.
+const ACCEPTED_SHRINK: Record<string, number> = {
+  "p1440-2p-full_card-1c-none": 0.955,
+  "p1440-2p-full_card-1c-none-split": 0.955,
+  "p1440-2p-full_card-4c-none": 0.955,
+  "p1440-2p-full_card-4c-none-split": 0.955,
+  "p1440-2p-full_card-8c-none": 0.955,
+  "p1440-2p-full_card-8c-none-split": 0.955,
+  "p1440-3p-art_crop-1c-none-split": 0.918,
+  "p1440-3p-art_crop-4c-none-split": 0.918,
+  "p1440-4p-art_crop-1c-none-split": 0.918,
+  "p1440-4p-art_crop-4c-none-split": 0.918,
+  "p1440-3p-full_card-1c-none-split": 0.955,
+  "p1440-3p-full_card-4c-none-split": 0.955,
+  "p1440-3p-full_card-8c-none-split": 0.955,
+  "p1440-4p-full_card-1c-none-split": 0.955,
+  "p1440-4p-full_card-4c-none-split": 0.955,
+  "p1440-4p-full_card-8c-none-split": 0.955,
+  "p1440-4p-art_crop-8c-none-split": 0.97,
+  "p390-2p-art_crop-1c-none": 0.918,
+  "p1440-3p-art_crop-8c-none-split": 0.99,
+  "p390-4p-full_card-1c-none": 0.99,
+};
 for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => entry[0], ["p1440-2p-art_crop-8c-none", "p1440-4p-art_crop-4c-none-split"])) {
-  test(`${name}: a board main already fits keeps cards at least main's size`, async ({ page }) => {
+  test(`${name}: a board main already fits keeps main's card size, or the accepted share of it`, async ({ page }) => {
     const [viewportName, seats, display, creatures, tapped, layout = "focused"] = name.split("-");
     await page.setViewportSize(tableViewports[viewportName]);
     await loadBoard(page, { seats: parseInt(seats, 10), layout: layout as Layout, display: display as Setup["display"], tapRotation: "mtga", creatures: parseInt(creatures, 10), tapped: tapped as "none" | "alternate" });
@@ -1073,8 +1113,9 @@ for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => ent
     for (const [index, seat] of expected.entries()) {
       expect(actual[index].cards.map((card) => card[0]), `${seat.seat} cards`).toEqual(seat.cards.map((card) => card[0]));
       for (const [position, [label, width, height]] of seat.cards.entries()) {
-        expect(width - actual[index].cards[position][1], `${seat.seat} ${label} narrower than main`).toBeLessThanOrEqual(0.5);
-        expect(height - actual[index].cards[position][2], `${seat.seat} ${label} shorter than main`).toBeLessThanOrEqual(0.5);
+        const keep = actual[index].cards[position][3] ? ACCEPTED_SHRINK[name] ?? 1 : 1;
+        expect(width * keep - actual[index].cards[position][1], `${seat.seat} ${label} narrower than main`).toBeLessThanOrEqual(0.5);
+        expect(height * keep - actual[index].cards[position][2], `${seat.seat} ${label} shorter than main`).toBeLessThanOrEqual(0.5);
       }
     }
   });
@@ -1508,4 +1549,405 @@ test.describe("narrow split board", () => {
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
     expect(await seen(), "the mouse's press reached the seat, and the drawer opens once").toEqual(["second mouse", "click"]);
   });
+});
+
+// Attackers step toward the table's middle, and the middle is the edge of their own seat: three declared attackers step as far as that
+// edge allows and never paint a pixel past it, at any seat of the table. (A board loaded already attacking plays no lunge: the lunge's
+// limits are unit-tested in attackSlide.test.ts.)
+// Red proofs: the area edge in freeAttackRoom (attackSlide.ts), removed or kept for the viewer's seat only.
+for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "focused", 1180, 820], [3, "split", 1920, 1080], [3, "split", 1180, 820], [3, "split", 1440, 900], [4, "split", 1920, 1080], [4, "split", 1180, 820], [4, "split", 1440, 900], [2, "focused", 375, 812], [2, "focused", 390, 844], [2, "focused", 812, 375], [2, "focused", 568, 320]] as const) {
+  test.describe(`attackers on ${seats} seats ${width}x${height}`, () => {
+    // Phones are touch screens: the sizes under 500 px on a side run with touch.
+    test.use({ hasTouch: Math.min(width, height) < 500 });
+  for (let attackingSeat = 0; attackingSeat < seats; attackingSeat++) {
+    test(`${seats} seats ${layout} ${width}x${height}: three attackers of seat ${attackingSeat} stay inside their own seat`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loadBoard(page, { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat });
+      await expect(page.getByTestId(`player-area-${attackingSeat}`)).toBeVisible();
+      // The board settles as it mounts (rows measure, springs run): the seat is judged from the first settled frame.
+      await page.waitForTimeout(2000);
+      const attackerIds = [...Array(3).keys()].map((index) => String(boardState({ seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", attackingSeat }).combat!.attackers[index].object_id));
+      const seen = await page.evaluate(async ({ seat, attackerIds, peak }) => {
+        const area = document.querySelector<HTMLElement>(`[data-testid="player-area-${seat}"]`)!;
+        const crossings: string[] = [];
+        const strays: string[] = [];
+        let arrows = 0;
+        let corner = 0;
+        let turned = 0;
+        let slid = 0;
+        for (let frame = 0; frame < 240; frame++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const edge = area.getBoundingClientRect();
+          // The viewer's seat is at the bottom and steps up: its edge is the top; every other seat steps down to its bottom.
+          const up = seat === 0;
+          let tilted = 0;
+          for (const card of Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"))) {
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+            if (Math.abs(matrix.b) > 0.01) tilted++;
+            if (matrix.f > 1) slid = Math.max(slid, matrix.f);
+            const painted = card.getBoundingClientRect();
+            if (!painted.width) continue;
+            // The step is the card's own: its box without the tilt (a card turns about its centre) never passes the seat's edge.
+            let zoom = 1;
+            for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+            const centre = (painted.top + painted.bottom) / 2;
+            const rest = up ? edge.top - (centre - card.offsetHeight * zoom / 2) : centre + card.offsetHeight * zoom / 2 - edge.bottom;
+            if (rest > 0.5) crossings.push(`frame ${frame} card ${card.dataset.permanentCard}: ${rest.toFixed(1)}px past the seat`);
+            // The painted box includes the turned corners: it stays inside the seat too.
+            const past = up ? edge.top - painted.top : painted.bottom - edge.bottom;
+            if (past > 0.5) crossings.push(`frame ${frame} card ${card.dataset.permanentCard}: corner ${past.toFixed(1)}px past the seat`);
+            corner = Math.max(corner, past);
+            // The turn is always 8 degrees, on every card.
+            const angle = Math.abs(Math.atan2(matrix.b, matrix.a) * 180 / Math.PI);
+            if (angle > 0.01 && Math.abs(angle - 8) > 0.1) crossings.push(`card ${card.dataset.permanentCard}: turned ${angle.toFixed(2)} degrees, not 8`);
+          }
+          turned = Math.max(turned, tilted);
+        }
+        // The attack chevrons are part of their card: none reaches past it, so none reaches into another seat.
+        for (const arrow of Array.from(area.querySelectorAll<HTMLElement>("[data-attack-arrow]"))) {
+          const own = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
+          const at = arrow.getBoundingClientRect();
+          if (!at.width) continue;
+          arrows++;
+          const seatBox = area.getBoundingClientRect();
+          const past = Math.max(own.left - at.left, own.top - at.top, at.right - own.right, at.bottom - own.bottom, seatBox.top - at.top, at.bottom - seatBox.bottom);
+          if (past > 0.5) strays.push(`${arrow.dataset.attackArrow} chevrons: ${past.toFixed(1)}px past their card or seat`);
+          // At the leading edge: their centre stands well over a quarter of the card's height from its middle, on the side they point.
+          const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+          let zoom = 1;
+          for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+          const lead = ((own.top + own.bottom) / 2 - (at.top + at.bottom) / 2) * (arrow.dataset.attackArrow === "up" ? 1 : -1);
+          // Upward ones start under the title bar, so they lead by less.
+          const up = arrow.dataset.attackArrow === "up";
+          const title = card.querySelector<HTMLElement>("span.truncate");
+          // In the card's own layout, so the card's tilt is not mistaken for overlap.
+          const downFrom = (element: HTMLElement) => {
+            let y = 0;
+            for (let node: HTMLElement | null = element; node; node = node.offsetParent as HTMLElement | null) y += node.offsetTop;
+            return y;
+          };
+          const over = up && title ? downFrom(title) + title.offsetHeight - downFrom(arrow) : 0;
+          if (over > 1) strays.push(`up chevrons: ${over}px over the card's name`);
+          if (lead < (up ? 0 : 0.3) * card.offsetHeight * zoom) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${(card.offsetHeight * zoom).toFixed(0)}px card`);
+        }
+        // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
+        const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
+        const overlaps: string[] = [];
+        for (const a of cards) {
+          if (Math.abs(new DOMMatrixReadOnly(getComputedStyle(a).transform).f) < 0.5) continue;
+          const ra = a.getBoundingClientRect();
+          for (const b of cards) {
+            if (a === b || a.contains(b) || b.contains(a)) continue;
+            const rb = b.getBoundingClientRect();
+            const across = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const down = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (across > 1 && down > 1) overlaps.push(`${a.dataset.permanentCard} over ${b.dataset.permanentCard}: ${across.toFixed(0)}x${down.toFixed(0)}px`);
+          }
+        }
+        // Each attacker takes the usual step, or what its seat's edge leaves (measured turned, short of the spring's overshoot).
+        const full = window.innerHeight < 500 ? 12 : 30;
+        const short: string[] = [];
+        const edge = area.getBoundingClientRect();
+        const toward = seat === 0 ? -1 : 1;
+        for (const id of attackerIds) {
+          const card = cards.find((entry) => entry.dataset.permanentCard === id);
+          if (!card) {
+            short.push(`card ${id}: not on the board`);
+            continue;
+          }
+          let zoom = 1;
+          for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+          const step = new DOMMatrixReadOnly(getComputedStyle(card).transform).f;
+          const box = card.getBoundingClientRect();
+          const half = (card.offsetWidth * Math.sin(8 * Math.PI / 180) + card.offsetHeight * Math.cos(8 * Math.PI / 180)) * zoom / 2;
+          const front = box.top + box.height / 2 - step * zoom + toward * half;
+          const room = Math.max(0, toward > 0 ? edge.bottom - front : front - edge.top) / zoom;
+          const expected = Math.min(full, Math.floor(Math.floor(room + 0.01) / peak));
+          // A card in a line in front limits the step further, so only the unobstructed ones are held to it.
+          const blocked = cards.some((other) => {
+            const at = other.getBoundingClientRect();
+            return other !== card && Math.min(at.right, box.right) - Math.max(at.left, box.left) >= 1 && toward * (at.top + at.height / 2 - (box.top + box.height / 2)) > half;
+          });
+          if (!blocked && Math.abs(step * toward - expected) > 1.5) short.push(`card ${id}: stepped ${(step * toward).toFixed(1)}px of ${expected}px (room ${room.toFixed(1)})`);
+        }
+        return { crossings, turned, slid, corner, overlaps, short, strays, arrows };
+      }, { seat: attackingSeat, attackerIds, peak: springPeakMultiplier(PERMANENT_SPRING) });
+      expect(seen.arrows, "each attacker shows its chevrons").toBeGreaterThanOrEqual(3);
+      expect(seen.strays, "the chevrons stay on their own card").toEqual([]);
+      // Serra Angel has vigilance and stays upright: the other two attackers turn.
+      expect(seen.turned, "the tapped attackers are turned").toBeGreaterThanOrEqual(2);
+      expect(seen.crossings.slice(0, 5)).toEqual([]);
+      expect(seen.overlaps.slice(0, 5), "an attacker that stepped never lands on another card of its seat").toEqual([]);
+      expect(seen.short, "each attacker steps as far as its seat allows").toEqual([]);
+    });
+  }
+  });
+}
+
+// A card tapped on a board already on screen: the row's reserve on the line side is still there once the tap has added its own padding.
+for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const) {
+  test(`${width}x${height}: cards tapped live stay inside their own seat`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadSandbox(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true });
+    const card = page.getByTestId("player-area-0").locator(`[data-permanent-card="${viewerCreature(0)}"]`);
+    const past = () => card.evaluate((el) => el.closest('[data-testid="player-area-0"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    const before = await past();
+    expect(before, "the untapped card is inside its seat").toBeLessThanOrEqual(0.5);
+    await tapThroughMenu(page, viewerCreature(0), "Tap");
+    await expect(card).toHaveAttribute("data-tap-angle", "8");
+    await page.waitForTimeout(1500);
+    expect(await past(), "the turned corner stays on its own side of the line").toBeLessThanOrEqual(0.5);
+  });
+}
+
+/** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 40 ms at a time, on a controlled
+ * clock. `pick` names which creature: one with nothing in front of it, one with a card of the next line over it, or the last one in
+ * the row. `during` acts on the board while it winds up. Each frame says how far the leading edge has come toward the line (`reach`,
+ * from the card's own transform, so a reflow does not count as motion), how far the box passes the seat's edge (`seat`) and how far
+ * it reaches into a card in front (`obstacle`, -Infinity when none is). `headroom` pads the viewer's area from the line first: a front
+ * row sits a few pixels from it, too few for a lunge that has to shorten mid-run to be told from one that does not. */
+async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0, every = 40) {
+  await page.clock.install();
+  await page.clock.resume();
+  await loadBoard(page, { ...setup, declare: true });
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  if (headroom) await page.addStyleTag({ content: `[data-testid="player-area-0"] { padding-top: ${headroom}px !important; }` });
+  await page.waitForTimeout(3500);
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 2000));
+  const id = await page.evaluate((pick) => {
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-battlefield-row="creatures"] [data-permanent-card]')).filter((card) => card.getBoundingClientRect().width > 0);
+    const inFront = (card: HTMLElement) => {
+      const box = card.getBoundingClientRect();
+      return cards.some((other) => {
+        const at = other.getBoundingClientRect();
+        return other !== card && Math.min(at.right, box.right) - Math.max(at.left, box.left) >= 1 && box.top + box.height / 2 - (at.top + at.height / 2) > box.height / 2;
+      });
+    };
+    const card = pick === "last" ? cards.at(-1) : cards.find((entry) => inFront(entry) === (pick === "rear"));
+    return card?.dataset.permanentCard ?? null;
+  }, pick);
+  expect(id, `a ${pick} creature is on the board`).not.toBeNull();
+  const card = page.locator(`[data-testid="player-area-0"] [data-permanent-card="${id}"]`);
+  // Where the card sits before it is picked: its slot.
+  const rest = await card.evaluate((el) => {
+    const { left, top, width } = el.getBoundingClientRect();
+    return { left, top, width };
+  });
+  await card.evaluate((el) => (el as HTMLElement).click());
+  const frames: { seat: number; obstacle: number; reach: number }[] = [];
+  // 960 ms in frames of `every`; `during` acts 160 ms after the pick.
+  for (let step = 0; step < 960 / every; step++) {
+    await page.clock.runFor(every);
+    if (step === 160 / every - 1) await during?.(id!, rest);
+    frames.push(await page.evaluate((id) => {
+      const area = document.querySelector('[data-testid="player-area-0"]')!;
+      const self = area.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+      const box = self.getBoundingClientRect();
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(self).transform);
+      // "In front" is judged from the card's slot, so a card struck straight through still counts.
+      const slot = box.top + box.height / 2 - matrix.m42;
+      // So is its column: the card's own width. At its peak a lunge grows a few pixels past it on each side, beside a neighbour.
+      const scale = Math.hypot(matrix.a, matrix.b);
+      const middle = box.left + box.width / 2;
+      const [left, right] = [middle - box.width / scale / 2, middle + box.width / scale / 2];
+      const obstacle = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
+        const next = Element.prototype.getBoundingClientRect.call(other);
+        const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
+          && Math.min(next.right, right) - Math.max(next.left, left) >= 1 && next.top + next.height / 2 < slot - box.height / 2;
+        return ahead ? next.bottom - box.top : -Infinity;
+      }));
+      const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach };
+    }, id!));
+  }
+  return frames;
+}
+
+type Box = { left: number; top: number; width: number };
+
+/** A card-sized box `gap` in front of the attacker's slot, as a redraw would put a card there. */
+async function intrude(page: Page, slot: Box, gap: number) {
+  const placed = await page.evaluate(({ slot, gap }) => {
+    const area = document.querySelector<HTMLElement>('[data-testid="player-area-0"]')!;
+    const rest = document.createElement("div");
+    rest.dataset.permanentCard = "intruder";
+    // Fixed, so it moves nothing.
+    Object.assign(rest.style, { position: "fixed", left: "0px", top: "0px", width: `${slot.width}px`, height: "40px", pointerEvents: "none" });
+    area.append(rest);
+    // A zoomed or transformed ancestor moves and scales a fixed box: read where its origin landed and place it from there.
+    const origin = rest.getBoundingClientRect();
+    const zoom = origin.width / slot.width;
+    Object.assign(rest.style, { left: `${(slot.left - origin.left) / zoom}px`, top: `${(slot.top - gap - origin.top) / zoom - 40}px`, width: `${slot.width / zoom}px` });
+    return rest.getBoundingClientRect().bottom;
+  }, { slot, gap });
+  expect(Math.abs(placed - (slot.top - gap)), "the box stands where it was meant to").toBeLessThan(1);
+}
+
+const worst = (frames: { seat: number; obstacle: number }[], key: "seat" | "obstacle") => Math.max(...frames.map((frame) => frame[key]));
+const settled = (frames: { reach: number }[]) => frames.slice(-4).reduce((sum, frame) => sum + frame.reach, 0) / 4;
+/** The order of a lunge: pulled back, then (never dipping back again) past where it comes to rest, then at rest. */
+function expectStrike(frames: { reach: number }[]) {
+  const rest = settled(frames);
+  const back = frames.findIndex((frame) => frame.reach < -3);
+  expect(back, "it pulls back").toBeGreaterThanOrEqual(0);
+  const out = frames.findIndex((frame, index) => index > back && frame.reach > rest - 3);
+  expect(out, "it comes forward again").toBeGreaterThan(back);
+  expect(Math.max(...frames.slice(out).map((frame) => frame.reach)), "it strikes past where it comes to rest").toBeGreaterThan(rest + 1);
+  expect(Math.min(...frames.slice(out).map((frame) => frame.reach)), "it does not wind up a second time").toBeGreaterThan(rest - 3);
+  expect(Math.abs(frames.at(-1)!.reach - rest), "it has come to rest").toBeLessThan(1);
+}
+const lungeBoard = { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", tapped: "none", motion: true } as const;
+
+// The lunge itself: it pulls back, strikes toward the line, and at no frame paints past the seat.
+for (const [width, height] of [[1920, 1080], [1180, 820]] as const) {
+  test(`${width}x${height}: a picked attacker's lunge strikes and stays inside their own seat`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front");
+    expect(Math.min(...frames.map((frame) => frame.reach)), "it pulls back first").toBeLessThan(-3);
+    expect(Math.max(...frames.map((frame) => frame.reach)), "it strikes toward the line").toBeGreaterThan(0.5);
+    expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+  });
+}
+
+test("375x812: a rear-line attacker's lunge stops at the card in front of it and stays inside their own seat", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "rear");
+  expect(frames.every((frame) => Number.isFinite(frame.obstacle)), "a card of the next line stays in front throughout").toBe(true);
+  expect(Math.min(...frames.map((frame) => frame.reach)), "it pulls back").toBeLessThan(-3);
+  expect(worst(frames, "obstacle"), "the live lunge never paints over the card in front").toBeLessThanOrEqual(0.5);
+  expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+});
+
+// One reading of the seat per change of its layout, and the attack's own animation is no change.
+test("1920x1080: a running lunge and its chevrons leave the other cards unread", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (id) => page.evaluate((id) => {
+    const seen = window as unknown as { reads: string[] };
+    seen.reads = [];
+    for (const card of Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]'))) {
+      if (card.dataset.permanentCard === id) continue;
+      card.getBoundingClientRect = () => {
+        // framer-motion measures a card for its own layout animation when the card re-renders; the app's readings are what count.
+        const stack = new Error().stack!;
+        if (!stack.includes("ViewportBox")) seen.reads.push(stack.split("\n").slice(2, 5).join(" | "));
+        return Element.prototype.getBoundingClientRect.call(card);
+      };
+    }
+  }, id));
+  const reads = await page.evaluate(() => (window as unknown as { reads: string[] }).reads);
+  expect(reads.slice(0, 3), `${reads.length} reads of other cards from 160 ms to 960 ms`).toEqual([]);
+});
+
+// A full card without art names itself in its own heading, lower than a printed title bar: the upward chevrons start under it.
+// Above 1080p the heading grows with the screen while a crowded board holds its cards small.
+for (const [width, height, creatures] of [[1920, 1080, 6], [1366, 1024, 6], [390, 844, 6], [3840, 2160, 13]] as const) {
+  test(`${width}x${height}: upward chevrons on full cards without art leave the name readable`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures, tapped: "none", motion: true, attackingSeat: 0 });
+    const area = page.getByTestId("player-area-0");
+    await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+    await page.waitForTimeout(2000);
+    // Stood upright, so painted boxes compare directly, whatever each part's own zoom.
+    await page.addStyleTag({ content: "[data-permanent-card] { transform: none !important; }" });
+    const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => {
+      const card = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
+      const name = arrow.closest("[data-permanent-card]")!.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
+      const at = arrow.getBoundingClientRect();
+      return { over: Math.max(0, name.bottom - at.top - 1), past: Math.max(0, at.bottom - card.bottom - 1) };
+    }));
+    expect(seen).toEqual(Array.from({ length: 3 }, () => ({ over: 0, past: 0 })));
+  });
+}
+
+// With art the printed title bar is higher than that heading: the chevrons keep their usual place, clear of the middle of the card.
+test("390x844: upward chevrons on full cards with art stay just under the title bar", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 0, extras: { art: true } });
+  const area = page.getByTestId("player-area-0");
+  await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+  await page.waitForTimeout(2000);
+  const off = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]")).flatMap((arrow) => {
+    const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+    // The token has no art: it is the case above.
+    if (card.querySelector('[data-testid="card-art-fallback"]')) return [];
+    const face = arrow.offsetParent as HTMLElement;
+    return [Math.round(Math.abs(arrow.offsetTop - Math.max(0.23 * face.offsetHeight, 12)))];
+  }));
+  expect(off.length, "attackers with art").toBeGreaterThanOrEqual(2);
+  expect(Math.max(...off), "px off the usual place").toBeLessThanOrEqual(1);
+});
+
+// An opponent's chevrons point down, over the corner their power and toughness sit in: the numbers are painted on top.
+for (const [width, height] of [[1920, 1080], [390, 844]] as const) {
+  test(`${width}x${height}: an attacker's power and toughness are painted over its chevrons`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 1 });
+    const area = page.getByTestId("player-area-1");
+    await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+    await page.waitForTimeout(2000);
+    // The chevrons take no pointer, so a hit test would pass over them wherever they were painted.
+    await page.addStyleTag({ content: "[data-attack-arrow], [data-attack-arrow] * { pointer-events: auto !important; }" });
+    const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll("[data-attack-arrow]"), (arrow) => {
+      const badge = arrow.closest("[data-permanent-card]")!.querySelector<HTMLElement>('[class*="-right-[3px]"]')!;
+      const a = arrow.getBoundingClientRect();
+      const b = badge.getBoundingClientRect();
+      const left = Math.max(a.left, b.left), right = Math.min(a.right, b.right);
+      const top = Math.max(a.top, b.top), bottom = Math.min(a.bottom, b.bottom);
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return { overlaps: right - left >= 2 && bottom - top >= 2, badgeOnTop: badge.contains(hit) };
+    }));
+    expect(seen, "each chevron meets its card's numbers, which are on top").toEqual(Array.from({ length: 3 }, () => ({ overlaps: true, badgeOnTop: true })));
+  });
+}
+
+// The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room.
+test("1920x1080: a card appearing in front mid wind-up holds the running lunge, which stays inside their own seat", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // 90 px of clearance for a full strike, of which the card that appears leaves 50: the full resting step and a strike past it.
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (_id, slot) => intrude(page, slot, 50), 90);
+  const after = frames.slice(3);
+  expect(after.every((frame) => Number.isFinite(frame.obstacle)), "the new card is in front").toBe(true);
+  expectStrike(frames);
+  expect(worst(after, "obstacle"), "the live lunge never paints over the card that appeared").toBeLessThanOrEqual(0.5);
+  expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+});
+
+// A real reflow mid wind-up: the screen turns to a phone's width, the row wraps and the attacker ends up in a line behind another
+// card. The same run goes on: it finishes its wind-up, strikes on its own schedule and stays inside its new room. Every card
+// shrinks from 200 px to 59 px and slides to its new place, so bounds are judged from 440 ms, when the slide is over; a 9-power
+// attacker strikes after that. The card that appears above holds a running lunge to new room with no slide in the way.
+test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and strikes inside its new room", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // 120 px of clearance until the wrap, for the full strike a 9-power attacker asks for. After it the clearance goes (the phone's
+  // row would have no height left for its second line) and the front line's cards stand 40 px further ahead, so that behind them
+  // the attacker has room well past its resting step.
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "yargle" }, "last", async (id) => {
+    await page.addStyleTag({ content: `[data-testid="player-area-0"] { padding-top: 0px !important; }
+      [data-testid="player-area-0"] [data-battlefield-row="creatures"] { overflow: visible !important; }
+      [data-testid="player-area-0"] [data-battlefield-row="creatures"] [data-permanent-card]:not([data-permanent-card="${id}"]) { translate: 0 -40px; }` });
+    await page.setViewportSize({ width: 375, height: 812 });
+    // The board measures its rows and the card its room over the next frames.
+    await page.clock.runFor(80);
+  }, 120, 20);
+  await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Yargle" }), "the attacker is on the board").toHaveCount(1);
+  // Frame `index` is taken (index + 1) * 20 ms after the pick, and 80 ms later still from the resize (index 7) on.
+  const index = (ms: number) => (ms - 80) / 20 - 1;
+  const reach = (from: number, to: number) => frames.slice(index(from), index(to) + 1).map((frame) => frame.reach);
+  const rest = settled(frames);
+  // A dropped lunge only slides to rest: it never pulls back again.
+  expect(Math.min(...reach(380, 460)), "it is still winding up after the wrap").toBeLessThan(rest - 10);
+  // A restarted lunge is still pulled back when the strike is due.
+  expect(Math.max(...reach(500, 560)), "it comes forward on schedule").toBeGreaterThan(rest - 1);
+  // A lunge that only returns from its wind-up to rest has not struck: with this much room ahead the strike shows past rest.
+  expect(await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Yargle" }).evaluate((card) => {
+    const box = card.getBoundingClientRect();
+    return card.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), "the wrapped attacker can be seen").toBe(true);
+  expect(rest - frames.at(-1)!.obstacle, "there is room ahead well past the resting step").toBeGreaterThan(rest + 10);
+  expect(Math.max(...reach(500, 660)), "it strikes past its resting step on schedule").toBeGreaterThan(rest + 5);
+  expect(Math.min(...frames.slice(index(560)).map((frame) => frame.reach)), "it does not wind up a second time").toBeGreaterThan(rest - 3);
+  const landed = frames.slice(index(440));
+  expect(landed.every((frame) => Number.isFinite(frame.obstacle)), "a card is in front after the wrap").toBe(true);
+  expect(worst(landed, "obstacle"), "the lunge never paints over the card now in front").toBeLessThanOrEqual(0.5);
+  expect(worst(landed, "seat"), "the lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });

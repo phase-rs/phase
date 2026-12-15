@@ -1240,6 +1240,8 @@ pub(crate) fn eliminate_players(
             tracing::error!(%refusal, "per-player zone choice was not reconciled after a departure");
         }
 
+        reconcile_table_quality_choice(state);
+
         // CR 800.4a + CR 101.4 + CR 401.4: an open owner library arrangement is
         // reconciled with the players and objects still in the game — a departed
         // owner's cards left with them, and a member exiled with its departed
@@ -1775,6 +1777,22 @@ pub(crate) fn eliminate_players(
                     _ => None,
                 };
                 state.set_waiting_for(owed.unwrap_or(WaitingFor::Priority { player: next }));
+            }
+        }
+
+        // CR 800.4a + CR 118.3 + CR 608.2d: losing objects or changing control
+        // can change which costs the surviving payer can pay. An open optional
+        // choice still allows declining even if no payment remains.
+        if let WaitingFor::ResolutionOptionalPaymentChoice {
+            player, source_id, ..
+        } = state.waiting_for
+        {
+            if let Some(costs) = state.live_optional_payment_options(player, source_id) {
+                state.set_waiting_for(WaitingFor::ResolutionOptionalPaymentChoice {
+                    player,
+                    source_id,
+                    costs,
+                });
             }
         }
 
@@ -4271,6 +4289,87 @@ fn retire_suppressors_of_controlled_sources_that_left(
     }
 }
 
+/// CR 800.4g: keep the pending seat's choice and let the spell controller
+/// designate another player to answer it, another opponent if possible.
+/// Later seats keep their own prompts.
+pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
+    use crate::types::ability::ChoiceType;
+    use crate::types::game_state::SubstitutedQualityChoice;
+
+    if matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice {
+            choice_type: ChoiceType::Player { .. },
+            source: None,
+            persist_player: None,
+            ..
+        }
+    ) {
+        if let Some(prompt) = state.active_ability_continuation().and_then(|pending| {
+            super::effects::choose::table_quality_team_order_prompt(
+                state,
+                &pending.chain.context.table_quality_choice_team,
+            )
+        }) {
+            super::public_state::sync_waiting_for(state, &prompt);
+            return;
+        }
+    }
+
+    let Some(entry) = state.resolving_stack_entry.as_ref() else {
+        return;
+    };
+    let WaitingFor::NamedChoice {
+        player,
+        choice_type,
+        options,
+        source,
+        persist_player: Some(seat),
+        decision_subject_id,
+        prior_quality_choices,
+        substituted_quality,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let original = match (choice_type, substituted_quality) {
+        (_, Some(original)) => original.clone(),
+        (ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }, None)
+            if !players::is_alive(state, *player) =>
+        {
+            SubstitutedQualityChoice {
+                choice_type: choice_type.clone(),
+                options: options.clone(),
+            }
+        }
+        _ => return,
+    };
+    let election = players::substitute_chooser_election_with_preference(
+        state,
+        entry,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original: *seat },
+    );
+    let options = election
+        .candidates
+        .into_iter()
+        .map(|pid| pid.0.to_string())
+        .collect();
+    let prompt = WaitingFor::NamedChoice {
+        player: election.elector,
+        choice_type: ChoiceType::player(),
+        options,
+        source: source.clone(),
+        persist_player: Some(*seat),
+        free_entry: None,
+        decision_subject_id: *decision_subject_id,
+        purpose: None,
+        prior_quality_choices: prior_quality_choices.clone(),
+        substituted_quality: Some(original),
+    };
+    super::public_state::sync_waiting_for(state, &prompt);
+}
+
 /// CR 800.4a: A response prompt owned by a player who left cannot retain a
 /// resolution context for a later same-ID object. The prompt, its deferred
 /// continuation, and the resolution-scoped re-latch form one atomic family.
@@ -4344,6 +4443,28 @@ fn abandon_source_bound_resolution_prompt(
             {
                 false
             }
+            // CR 608.2m + CR 800.4a: the table choice and its consumer
+            // survive even if the resolving spell leaves the stack. CR 800.4g:
+            // reconcile the outstanding answer after the sweep settles control.
+            WaitingFor::NamedChoice {
+                persist_player: Some(_),
+                choice_type:
+                    crate::types::ability::ChoiceType::Color { .. }
+                    | crate::types::ability::ChoiceType::CreatureType { .. },
+                ..
+            }
+            | WaitingFor::NamedChoice {
+                substituted_quality: Some(_),
+                ..
+            } if state.resolving_stack_entry.is_some() => false,
+            // CR 805.6: preserve the queued team decisions so reconciliation can
+            // reissue the order prompt after the representative leaves.
+            WaitingFor::NamedChoice {
+                choice_type: crate::types::ability::ChoiceType::Player { .. },
+                source: None,
+                persist_player: None,
+                ..
+            } if super::effects::choose::awaits_table_quality_team_order(state) => false,
             WaitingFor::NamedChoice {
                 free_entry: None,
                 player: chooser,
@@ -5821,6 +5942,9 @@ mod tests {
         );
         let context = source_context(&state, source);
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -5959,6 +6083,9 @@ mod tests {
     fn leaving_persisted_named_choice_player_abandons_the_whole_family() {
         let mut state = setup_three_player();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
