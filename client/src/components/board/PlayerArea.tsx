@@ -519,10 +519,21 @@ export function PlayerArea({
       // scrollWidth. Shrinking cards cannot make those fit. Measure again
       // when editing ends and only the actual row remains.
       if (flexEditMode) return;
-      const fit = measureMiddleRowFit(middle.clientWidth, (value) => {
+      const supportCell = support.parentElement!;
+      // A wrapped support row takes height away from the creature lane.
+      // Prefer a single line if it fits at a readable size next to the
+      // lands and commander. Otherwise allow normal wrapping and scrolling.
+      const besideRail = mode === "full" && !isCompactHeight && !!middle.closest("[data-rail-padded]");
+      supportCell.style.removeProperty("min-width");
+      const measureWidth = (value: number) => {
         middle.style.setProperty("--middle-row-fit", String(value));
         return middle.scrollWidth;
-      });
+      };
+      if (besideRail) {
+        supportCell.style.minWidth = "max-content";
+        if (measureWidth(MIN_WRAPPED_ROW_ZOOM) > middle.clientWidth + 1) supportCell.style.removeProperty("min-width");
+      }
+      const fit = measureMiddleRowFit(middle.clientWidth, measureWidth);
       middle.style.setProperty("--middle-row-fit", String(fit));
       middle.dataset.middleRowFit = String(fit);
     };
@@ -542,7 +553,7 @@ export function PlayerArea({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, isPhone, isCompactHeight]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.

@@ -1150,13 +1150,18 @@ async function dragActionRail(page: Page, dx: number, dy: number) {
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   // The toolbar can change the grid size and the grip's position after
   // its first paint. Start only after the outline is stable and hittable.
-  await rail.hover({ trial: true });
+  await expect.poll(() => rail.evaluate(async el => {
+    const before = el.getBoundingClientRect();
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const after = el.getBoundingClientRect();
+    return before.x === after.x && before.y === after.y && before.height === after.height;
+  })).toBe(true);
   // The horizontal hand splitter can cross the rail's upper edge after
   // detachment. Press an exposed point on the outline, then verify travel.
   const { x, y } = await rail.evaluate((el) => {
     const box = el.getBoundingClientRect();
     const x = box.right - 4;
-    for (const y of [box.top + 3, box.bottom - 4, box.top + box.height / 2]) {
+    for (const y of [box.top + 3, box.top + box.height / 2, box.bottom - 4]) {
       if (el.contains(document.elementFromPoint(x, y))) return { x, y };
     }
     throw new Error("No exposed drag point on the rail");
