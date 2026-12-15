@@ -273,8 +273,8 @@ export function handHoldPatchGeometry(
     // the shared edge. Keep each row ordered even at a sharp corner.
     const join = Math.min(height, HOLD_PATCH_ABOVE_PX + 1);
     const row = (dy: number, keepPoint: boolean) => {
-      const start = edgeAt(top + dy, 0);
-      const end = Math.max(start, edgeAt(top + dy, 1));
+      const end = edgeAt(top + dy, 1);
+      const start = Math.min(end, edgeAt(top + dy, 0));
       return keepPoint ? [Math.min(start, x - 1), Math.max(end, x + 1)] : [start, end];
     };
     const [a, b] = row(0, true);
