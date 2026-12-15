@@ -61,21 +61,26 @@ export const PEEK_SQUARE_TOUCH_AREA =
 /** Below `lg` the open game log takes the bottom half of the screen, and on a narrow one the board above
  * it has no free spot: cards and chips fill it and the player strip crosses its top. There the square
  * tab stands on the log itself, at the right end of its view row, past the view buttons. The row's
- * centre is below the header (3.75rem), two borders (2px) and half a view row (28px).
+ * centre is below the header (60px), two borders (2px) and half a view row (28px).
  * Keep the square and its slot on the same 4px spacing scale as the fixed-size labels. */
 export const PEEK_SQUARE_LOG_OPEN = [
   "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
   "max-lg:[body:has([data-log-open])_&]:left-auto",
   "max-lg:[body:has([data-log-open])_&]:right-[calc(12px_+_env(safe-area-inset-right,0px))]",
-  "max-lg:[body:has([data-log-open])_&]:top-[calc(100dvh_-_min(50dvh,28rem)_+_3.75rem_+_30px)]",
+  "max-lg:[body:has([data-log-open])_&]:top-[calc(100dvh_-_min(50dvh,28rem)_+_90px)]",
+].join(" ");
+/** Keep the log controls on the same spacing scale as Restore. The moved-aside
+ * dialog still paints its top 64px at the foot of the viewport (DialogHost). */
+export const PEEK_LOG_PANEL = [
+  "max-lg:[body:has([data-peek-tab=square])_&]:[--spacing:4px]",
+  "max-lg:[body:has([data-peek-tab=square])_&]:pb-[max(64px,env(safe-area-inset-bottom,0px))]",
 ].join(" ");
 /** Reserve 12px inset + 36px square + 4px touch extension + 4px gap. Scaling the gaps and
- * padding with the root font squeezed out the 10px labels. Keep one line or the controls below leave a
- * short log: the entry count gives up its width first (onto two lines), then the view labels shorten. */
+ * padding with the root font squeezed out the 10px labels. Let translated labels wrap
+ * inside their buttons rather than pushing the count into the Restore slot. */
 export const PEEK_LOG_ROW_SLOT = [
-  "max-lg:[body:has([data-peek-tab=square])_&]:[--spacing:4px]",
-  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:min-w-0",
-  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:truncate",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:min-w-11",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[&>button]:[overflow-wrap:anywhere]",
   "max-lg:[body:has([data-peek-tab=square])_&]:[&>span]:shrink-[99]",
   "max-lg:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]",
 ].join(" ");

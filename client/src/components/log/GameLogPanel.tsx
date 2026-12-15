@@ -21,7 +21,7 @@ import {
 } from "../../viewmodel/logSearch.ts";
 import { LogEntry } from "./LogEntry.tsx";
 import { copyText } from "../../services/copyText";
-import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
+import { PEEK_LOG_PANEL, PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
 const VIEWS: LogView[] = ["timeline", "details", "diagnostics"];
@@ -245,14 +245,14 @@ export function GameLogPanel() {
         <aside
           role="region"
           aria-label={t("log.panelLabel")}
-          className="relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0"
+          className={`relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0 ${PEEK_LOG_PANEL}`}
         >
           <div className="flex items-center justify-between border-b border-gray-700 px-3 py-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-300">{t("log.title")}</h3>
+            <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300">{t("log.title")}</h3>
             <div className="flex items-center gap-1">
               <button type="button" onClick={() => void handleCopy()} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
               <button type="button" onClick={handleExport} className="min-h-11 rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>
-              <button type="button" onClick={() => setLogPanelOpenByUser(false)} className="min-h-11 min-w-11 rounded text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.closeLog")}>×</button>
+              <button type="button" onClick={() => setLogPanelOpenByUser(false)} className="min-h-11 min-w-11 rounded leading-none text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.closeLog")}>×</button>
             </div>
           </div>
 
@@ -264,7 +264,7 @@ export function GameLogPanel() {
           </div>
           {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
-          <div className="border-b border-gray-800 px-3 py-2">
+          <div className="overflow-y-auto border-b border-gray-800 px-3 py-2">
             <button type="button" onClick={() => setFiltersOpen((open) => !open)} aria-expanded={filtersOpen} className="min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.filters", { count: categoryFilter.size + (turnFilter == null ? 0 : 1) + (searchQuery ? 1 : 0) })}</button>
             {filtersOpen && (
               <div className="space-y-2 pt-2">
