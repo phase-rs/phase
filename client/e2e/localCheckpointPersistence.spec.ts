@@ -397,7 +397,7 @@ test("a resume queued before concession never sends the discarded checkpoint to 
   }
   await expect(other.getByRole("button", { name: "Load Game State", exact: true })).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toBeUndefined();
-  expect(await readSave(holder, key)).toBeUndefined();
+  await expect.poll(() => readSave(holder, key)).toBeUndefined();
 });
 
 test("a sibling autosave queued behind concession cannot recreate the game", async ({ page, context }) => {
@@ -424,5 +424,5 @@ test("a sibling autosave queued behind concession cannot recreate the game", asy
     await holder.evaluate(() => window.dispatchEvent(new Event("release-reader")));
   }
   await expect.poll(writers).toBe(0);
-  expect(await readSave(holder, key)).toBeUndefined();
+  await expect.poll(() => readSave(holder, key)).toBeUndefined();
 });
