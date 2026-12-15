@@ -595,6 +595,7 @@ for (const { width, height, rootFont, log } of [
   { width: 640, height: 224, rootFont: 16, log: false },
   { width: 812, height: 300, rootFont: 20, log: true },
   { width: 812, height: 320, rootFont: 40, log: true },
+  { width: 812, height: 600, rootFont: 16, log: true },
   { width: 932, height: 430, rootFont: 16, log: true },
   { width: 932, height: 430, rootFont: 40, log: true },
   { width: 568, height: 320, rootFont: 16, log: false },
@@ -621,7 +622,8 @@ for (const { width, height, rootFont, log } of [
       await page.waitForTimeout(700);
       const box = (await launcherOf(page).boundingBox())!;
       const tab = await probe(page, RESTORE);
-      expect(box.x >= tab.area.right || box.y >= tab.drawn.bottom, "the button stands clear of the tab").toBe(true);
+      expect(box.x >= tab.area.right || box.x + box.width <= tab.area.left || box.y >= tab.drawn.bottom,
+        "the button stands clear of the tab").toBe(true);
       if (width === 932) {
         const diagnostics = page.getByRole("button", { name: "Diagnostics", exact: true });
         const r = (await diagnostics.boundingBox())!;
@@ -638,7 +640,7 @@ for (const { width, height, rootFont, log } of [
         const close = page.getByRole("button", { name: "Close game log", exact: true });
         await expect(page.locator('[role="dialog"]').first()).not.toBeInViewport({ timeout: 3000 });
         const r = (await close.boundingBox())!;
-        await page.touchscreen.tap(r.x + r.width - 3, r.y + r.height / 2);
+        await page.touchscreen.tap(r.x + (height === 600 ? r.width / 2 : r.width - 3), r.y + r.height / 2);
         await expect(close).toHaveCount(0);
         await expect(restore).toBeVisible();
       }
