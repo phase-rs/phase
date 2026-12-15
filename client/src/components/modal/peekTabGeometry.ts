@@ -6,11 +6,9 @@
  *
  * Both tabs are drawn 36px wide and stay that way. On a coarse pointer an
  * invisible `::before` box widens what a touch reaches to 44px, the width of a
- * tap target; a mouse gets exactly the drawn box. Two cases fall short of that:
- * the 36x36 square open tab a narrow screen draws has no added area (it sits over
- * the dialog's Close button, so it has to move first), and a tab the screen edge
- * clips (the mulligan panel's, on a narrow screen) reaches only what is on
- * screen. The square restore tab stands alone and grows 4px on every side. The
+ * tap target; a mouse gets exactly the drawn box. DialogShell owns the phone's
+ * square Open target and its clearance from Close. The square Restore tab uses
+ * the stacked log's view row when it fits, growing 4px on every side. The
  * added area is small and sits where it takes least:
  *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog, just inside the 24-32px of it
  * the drawn tab already covers (the placement below sets how far it hangs); its
@@ -178,10 +176,8 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
-  // A viewport tab otherwise straddles the log header at half-screen.
-  // The picker is already centered within the board column.
+  // The picker stays inside the board column when the log is stacked.
   "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
-  "max-lg:[body:has([data-log-open])_&[data-peek-restore]]:[@media(min-height:500px)]:top-[calc((100dvh_-_min(50dvh,28rem))/2)]",
   `[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,

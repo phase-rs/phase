@@ -7,7 +7,7 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
-// reaches to 44px (not yet on the square open tab a narrow screen draws); a mouse gets the drawn box.
+// reaches to 44px. A mouse gets the drawn box.
 // On a screen 499px tall or less the restore tab is on the left edge, 44px tall.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
@@ -1320,7 +1320,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
     const panics = await load(page, scene);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
 
-    for (const [state, label, square, bare] of [["open", PEEK, openSquare, openSquare], ["peeked", RESTORE, restoreSquare, false]] as const) {
+    for (const [state, label, square] of [["open", PEEK, openSquare], ["peeked", RESTORE, restoreSquare]] as const) {
       if (state === "peeked") {
         await page.getByLabel(PEEK).click();
         await expect(page.getByLabel(RESTORE)).toBeVisible();
@@ -1350,7 +1350,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
           }
         }
       }
-      if (touch && !bare) {
+      if (touch) {
         // 44px reach, wholly on screen, with nothing else under the added area.
         expect(m.reach.w, `${at} reach`).toBeGreaterThanOrEqual(43.5);
         // The box's exact width, from layout, is 44px. The sampled span below is read in whole
@@ -1381,9 +1381,8 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         // on it. (The shared `expectReach44` helper rejected a box that ends at the screen edge, though
         // its layout width is 44px: sampled hit columns come out a column left of the layout box.)
         expect(m.gaps, `${at} columns inside the reach that do not land on the tab; measured ${JSON.stringify(m)}`).toEqual([]);
-      } else if (!touch) {
-        // A mouse: the reach is the drawn box. (On touch the square open tab is not asserted: it sits
-        // over the Close button, and its 44px comes with moving it clear.)
+      } else {
+        // A mouse gets the drawn box.
         expect(m.pseudo, `${at} has no invisible area`).toBe("none");
         expect(m.reach.w, `${at} reach is the drawn width`).toBeLessThanOrEqual(m.drawn.w + 1);
       }

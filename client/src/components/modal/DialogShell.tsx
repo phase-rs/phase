@@ -354,8 +354,9 @@ export function PeekTab({
 }: {
   onClick: () => void;
   direction?: "right" | "bottom";
-  /** The gutter the tab hangs into beside its dialog; see `peekTabGeometry`. */
+  /** The phone's square tab can move clear of Close. */
   className?: string;
+  /** The gutter the side tab hangs into beside its dialog. */
   placement?: PeekTabPlacement;
 }) {
   const { t } = useTranslation("game");
