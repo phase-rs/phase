@@ -21623,11 +21623,24 @@ mod tests {
         }
         add_real_hand(&mut scenario, "Baleful Strix");
         add_real_hand(&mut scenario, "Baleful Strix");
-        add_real_library(&mut scenario, "Lotus Vale");
+        let lotus_vale = add_real_library(&mut scenario, "Lotus Vale");
         let cave_state = live_declare_state(scenario, 0, true, |_| {});
         assert!(
             !live_keeps(&cave_state),
             "Urza's Cave cannot fetch Lotus Vale without paying its entry cost"
+        );
+        let hand: Vec<ObjectId> = cave_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            !crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &cave_state,
+                &hand,
+                lotus_vale,
+            ),
+            "the production forecast must reject Lotus Vale's unpayable entry cost"
         );
 
         // A Swamp fetched by Urza's Cave on turn three enters tapped and
@@ -21643,11 +21656,24 @@ mod tests {
         for _ in 0..3 {
             add_real_library(&mut scenario, "Island");
         }
-        add_real_library(&mut scenario, "Swamp");
+        let swamp = add_real_library(&mut scenario, "Swamp");
         let swamp_state = live_declare_state(scenario, 0, true, |_| {});
         assert!(
             !live_keeps(&swamp_state),
             "a Swamp fetched by Urza's Cave on turn three is tapped for the Strix cutoff"
+        );
+        let hand: Vec<ObjectId> = swamp_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &swamp_state,
+                &hand,
+                swamp,
+            ),
+            "the payable Swamp fetch must be admitted by the production forecast"
         );
 
         // Control: Evolving Wilds into Island still supplies blue for Ponder.

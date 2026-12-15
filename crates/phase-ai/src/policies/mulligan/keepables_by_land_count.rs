@@ -109,6 +109,30 @@ fn land_cards(hand: &[ObjectId], state: &GameState) -> Vec<ObjectId> {
         .collect()
 }
 
+/// Test-only view of whether the production forecast admits a specific
+/// fetched land onto the projected battlefield.
+#[cfg(test)]
+pub(crate) fn forecast_includes_fetched(
+    state: &GameState,
+    hand: &[ObjectId],
+    fetched_id: ObjectId,
+) -> bool {
+    let Some(player) = hand_player(hand, state) else {
+        return false;
+    };
+    land_forecast(state, player, hand)
+        .assignments
+        .iter()
+        .any(|assignment| {
+            assignment
+                .lands
+                .state()
+                .objects
+                .get(&fetched_id)
+                .is_some_and(|object| object.zone == engine::types::zones::Zone::Battlefield)
+        })
+}
+
 /// The land floor the mulligan policy applied to a drawn hand of `hand_size`.
 pub(crate) fn open_hand_land_floor(hand_size: usize) -> i64 {
     min_land_sources(hand_size)
