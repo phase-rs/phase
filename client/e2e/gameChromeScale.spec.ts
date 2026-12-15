@@ -2021,6 +2021,8 @@ test("a scaled scrolling rail opens phase stops in the viewport", async ({ page 
   await loadBoard(page, { seats: 2, display: "art_crop", scene: "stack", railScale: 2, logPanelLastChoice: "open" });
   const dock = page.locator("[data-action-dock]");
   await expect(dock).toHaveCSS("overflow-y", "auto");
+  // Empty dock space must not become a pointer target over the battlefield.
+  await expect(dock).toHaveCSS("pointer-events", "none");
   const chip = dock.getByRole("button", { name: /open phase stop settings/i });
   await chip.scrollIntoViewIfNeeded();
   await chip.click();
@@ -2030,6 +2032,19 @@ test("a scaled scrolling rail opens phase stops in the viewport", async ({ page 
   await sheet.locator("button[aria-pressed]").last().click({ trial: true });
   await sheet.getByRole("button", { name: /close/i }).click();
   await expect(sheet).toBeHidden();
+});
+
+test("a narrow landscape stack keeps its header accessible without sideways board scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 320 });
+  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "open" });
+  const viewport = page.locator("[data-board-scrollport]");
+  const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
+  await expect(viewport).toBeVisible();
+  await expect.poll(() => page.locator("[data-stack-dock]").evaluate((dock) => dock.clientWidth)).toBeGreaterThanOrEqual(200);
+  await page.getByRole("button", { name: /Dock stack on the/ }).click({ trial: true });
+  await collapse.click();
+  await expect(viewport).toHaveCSS("overflow-x", "hidden");
+  await expect.poll(() => viewport.evaluate((frame) => frame.scrollLeft)).toBe(0);
 });
 
 test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {

@@ -1,5 +1,5 @@
 const ARROW_SCROLLPORTS =
-  "[data-stack-pile-scroller], [data-seat-rows-scroller], [data-opponent-rows-scroller], [data-card-swing-clip], [data-split-seats]";
+  "[data-stack-pile-scroller], [data-seat-rows-scroller], [data-opponent-rows-scroller], [data-card-swing-clip], [data-split-seats], [data-board-scrollport]";
 
 /** The painted client box, excluding borders and scrollbar gutters. */
 export function scrollportRect(element: Element): DOMRect {
@@ -27,7 +27,7 @@ export function visibleRect(element: Element): DOMRect {
     const bottom = Math.max(Math.min(rect.bottom, band.bottom), band.top);
     // Split seats can also scroll sideways, including behind a docked log.
     // The other row scrollers only constrain the vertical axis.
-    const horizontal = scroller.hasAttribute("data-split-seats");
+    const horizontal = scroller.hasAttribute("data-split-seats") || scroller.hasAttribute("data-board-scrollport");
     const left = horizontal ? Math.min(Math.max(rect.left, band.left), band.right) : rect.left;
     const right = horizontal ? Math.max(Math.min(rect.right, band.right), band.left) : rect.right;
     rect = new DOMRect(left, top, right - left, bottom - top);

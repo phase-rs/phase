@@ -1875,7 +1875,8 @@ function GamePageContent({
           Only its allocated tracks, never its children, size the board. */}
       <div
         ref={layout.root}
-        className={`relative min-h-0 min-w-0 flex-1${plan.frameScroll ? " overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
+        data-board-scrollport={plan.frameScroll ? "" : undefined}
+        className={`relative min-h-0 min-w-0 flex-1${plan.frameScroll ? " overflow-x-hidden overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
       >
       <div
         data-board-grid=""
@@ -2074,7 +2075,7 @@ function GamePageContent({
         <div
           data-action-dock=""
           inert={isReconnecting}
-          className={`absolute z-[34] flex items-center ${plan.railScroll ? "flex-col-reverse overflow-y-auto overscroll-contain thin-scrollbar" : "pointer-events-none flex-col justify-end"}`}
+          className={`pointer-events-none absolute z-[34] flex items-center ${plan.railScroll ? "flex-col-reverse overflow-y-auto overscroll-contain thin-scrollbar" : "flex-col justify-end"}`}
           style={{
             left: rail.x, width: rail.width, bottom: 0, height: rail.height + plan.railRunway,
             paddingBlock: railGap,

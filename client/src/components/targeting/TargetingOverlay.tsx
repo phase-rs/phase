@@ -10,6 +10,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import {
   boardChoiceSelectedPower,
   buildBoardChoiceAction,
@@ -146,8 +147,8 @@ function useBoardChoiceAnchor(
     let right = -1;
     let clearance = -1;
     const measure = () => {
-      const board = column.getBoundingClientRect();
-      const hud = plate?.getBoundingClientRect();
+      const board = visibleRect(column);
+      const hud = plate && visibleRect(plate);
       const nextLeft = board.width ? Math.round(board.left) : 0;
       const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
       // A plate dragged to the top edge must not push the choices off screen

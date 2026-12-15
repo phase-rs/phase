@@ -141,11 +141,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const cards = row.querySelectorAll(`${CARD_SURFACES}, [data-cell-align], [data-flex-splitter="lands-support"]`);
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
+        const scroller = row.querySelector<HTMLElement>("[data-seat-rows-scroller]");
         const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a
         // padded row is decided again only when the rail, the row, its columns or its cards have changed.
         const question = [
-          zoom, ...[box.left, box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
+          zoom, scroller?.scrollTop, scroller?.scrollLeft,
+          ...[box.left, box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
           ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
             (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
@@ -269,11 +271,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 
     resized.observe(area);
+    area.addEventListener("scroll", schedule, true);
     reserve();
     // The rail mounts after the board on a fresh load.
     schedule();
     return () => {
       resized.disconnect();
+      area.removeEventListener("scroll", schedule, true);
       changed.disconnect();
       dock?.removeEventListener("scroll", schedule);
       arrived.disconnect();

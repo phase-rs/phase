@@ -160,11 +160,13 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // the narrow-stack fallback below must still be able to engage (Astra
   // R3-F1, 2026-12-14: with this left gated on sideDock alone, a detached
   // rail kept forcing stackBelow off and could collapse stackRoom to 0).
-  const stackSharesRail = stackOnRight && sideDock && railDocked;
+  const stackMinimum = Math.min(200, stackWidth);
+  const stackSharesRail = stackOnRight && sideDock && railDocked &&
+    Math.max(rightDock, width - 320) >= stackMinimum;
   // A short landscape phone can put the stack directly above the rail
   // without losing another column, even when the field is narrower than 320.
   const stackBelow = stackWidth > 0 && !stackSharesRail
-    && (width - rightDock < 320 + Math.min(200, stackWidth) || (!stackOnRight && height - handFloor < STACK_MIN_DOCK_PX + 60));
+    && (width - rightDock < 320 + stackMinimum || (!stackOnRight && height - handFloor < STACK_MIN_DOCK_PX + 60));
   // Keep the compact row before spending spare portrait height on the pile.
   // Beyond that, reserve a creature, support and HUD with gaps in each seat,
   // plus the focused opponent's top band. Only the hard floor forces scroll.
