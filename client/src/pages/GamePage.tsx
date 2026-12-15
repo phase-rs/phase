@@ -1556,7 +1556,9 @@ function GamePageContent({
     // The viewer paints above every prompt, so leaving it up after its choice is
     // answered hides the next step (e.g. the sacrifice cost that follows
     // Slimefoot and Squee's graveyard target). A pile that never offered a
-    // choice is one the player is just browsing, so it stays open.
+    // choice is one the player is just browsing, and a viewer opened for
+    // browsing stays open through prompts that do not auto-open a different
+    // pile.
     setViewingZone((current) => {
       if (!current) return current;
       const key = `${current.zone}:${current.playerId}`;
