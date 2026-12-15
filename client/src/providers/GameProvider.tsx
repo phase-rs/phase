@@ -11,6 +11,7 @@ import {
   type PlayerId,
   type TokenImageRef,
   persistedGameStateView,
+  type PersistedGameState,
 } from "../adapter/types";
 import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
@@ -1914,7 +1915,7 @@ export function GameProvider({
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
     const localSetup: LocalGameSetup = {};
-    const setupLocal = async (preparedDeckList?: DeckListPayload) => {
+    const setupLocal = async (preparedDeckList?: DeckListPayload, verifiedSave?: PersistedGameState) => {
       if (cancelled) return;
       const adapter = getSharedAdapter();
       const soloDraft = source === "draft" && !!draftId;
@@ -2011,7 +2012,7 @@ export function GameProvider({
       let draftDeckRaw: string | null = null;
       let savedState;
       try {
-        savedState = await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId));
+        savedState = verifiedSave ?? await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId));
       } catch (error) {
         if (cancelled) return;
         reportDraftError(error);
@@ -2320,19 +2321,32 @@ export function GameProvider({
         const activePointer = loadActiveGame();
         const nativeResume =
           activePointer?.id === gameId ? activePointer.nativeSession : undefined;
+        // A storage refusal is not a native startup failure. Retry one strict
+        // probe before deciding that this ID has no local checkpoint. Reuse
+        // the verified save so a second lookup cannot turn a resume into init.
+        if (!nativeResume) {
+          let saved: PersistedGameState | null;
+          try {
+            saved = await loadGameStrict(gameId);
+          } catch {
+            if (cancelled) return;
+            try {
+              saved = await loadGameStrict(gameId);
+            } catch (error) {
+              if (!cancelled) onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
+              return;
+            }
+          }
+          if (cancelled) return;
+          if (saved) {
+            setEngineMode("wasm");
+            await setupLocal(undefined, saved);
+            return;
+          }
+        }
         // Populated only for a fresh game; a reconnect ignores the deck entirely.
         let deckList: DeckListPayload | undefined;
         try {
-          // A local snapshot belongs to the established WASM path — but only for
-          // a fresh game. A native resume has no local snapshot (state lives in
-          // the phase-server), so a stray one must never hijack the reconnect.
-          if (!nativeResume && (await loadGame(gameId))) {
-            setEngineMode("wasm");
-            await setupLocal();
-            return;
-          }
-          if (cancelled) return;
-
           if (!nativeResume) {
             if (!localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
               onNoDeckRef.current?.();
