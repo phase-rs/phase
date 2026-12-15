@@ -73,6 +73,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     if (!enabled || !area) return;
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
     let rail: HTMLElement | null = null;
+    let dock: Element | null = null;
     let frame = 0;
     const schedule = () => {
       frame ||= window.requestAnimationFrame(() => {
@@ -100,7 +101,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
         changed.disconnect();
+        dock?.removeEventListener("scroll", schedule);
         rail = current;
+        dock = rail?.closest("[data-action-dock]") ?? null;
+        // Scrolling a tall rail moves its controls without resizing them.
+        dock?.addEventListener("scroll", schedule, { passive: true });
         if (rail) {
           resized.observe(rail);
           changed.observe(rail, { attributes: true, attributeFilter: ["style", "class"] });
@@ -258,6 +263,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     return () => {
       resized.disconnect();
       changed.disconnect();
+      dock?.removeEventListener("scroll", schedule);
       arrived.disconnect();
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);

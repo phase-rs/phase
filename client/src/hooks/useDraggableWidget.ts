@@ -180,8 +180,20 @@ export function useDraggableWidget(
     if (!el || offsetBounds || (!dragging && !offset?.dx && !offset?.dy)) return;
     const observer = new ResizeObserver(refit);
     observer.observe(el);
-    const side = el.querySelector(SIDE_CONTROLS);
-    if (side) observer.observe(side);
+    let side: Element | null = null;
+    const followSideControls = () => {
+      const next = el.querySelector(SIDE_CONTROLS);
+      if (next === side) return;
+      if (side) observer.unobserve(side);
+      side = next;
+      if (side) observer.observe(side);
+      refit();
+    };
+    const moved = el.dataset.flexZone === "playerHud" ? new MutationObserver(followSideControls) : null;
+    if (moved) {
+      moved.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-placement"] });
+      followSideControls();
+    }
     const area = el.closest(PLACEMENT_AREA);
     if (area) observer.observe(area);
     if (el.parentElement) observer.observe(el.parentElement);
@@ -189,6 +201,7 @@ export function useDraggableWidget(
     const frame = requestAnimationFrame(refit);
     return () => {
       cancelAnimationFrame(frame);
+      moved?.disconnect();
       observer.disconnect();
     };
   }, [dragging, offset, offsetBounds, refit, scale]);

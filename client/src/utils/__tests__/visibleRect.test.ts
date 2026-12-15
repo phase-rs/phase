@@ -10,6 +10,19 @@ function stubRect(el: Element, r: DOMRect) {
 }
 
 describe("visibleRect", () => {
+  it("follows a split seat across both horizontal edges as the band scrolls", () => {
+    const band = document.createElement("div");
+    band.dataset.splitSeats = "";
+    const card = document.createElement("div");
+    band.append(card);
+    stubRect(band, rect(0, 300, 0, 704));
+    card.getBoundingClientRect = () => rect(40, 140, 880 - band.scrollLeft, 960 - band.scrollLeft);
+    for (const [scroll, left, width] of [[0, 704, 0], [200, 680, 24], [320, 560, 80], [910, 0, 50], [980, 0, 0]]) {
+      band.scrollLeft = scroll;
+      expect(visibleRect(card)).toMatchObject({ left, width, top: 40, height: 100 });
+    }
+  });
+
   it("clips to the nearest matching scrollport ancestor", () => {
     const scroller = document.createElement("div");
     scroller.setAttribute("data-opponent-rows-scroller", "");
