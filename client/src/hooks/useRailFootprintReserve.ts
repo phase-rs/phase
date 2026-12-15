@@ -130,16 +130,18 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (row.dataset.railPadded === question) continue;
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
-        const command = row.querySelector<HTMLElement>("[data-command-dock='player']");
-        command?.style.removeProperty("translate");
+        const cell = row.querySelector<HTMLElement>("[data-command-cell]");
+        cell?.style.removeProperty("translate");
+        const command = cell?.querySelector<HTMLElement>("[data-command-dock='player']");
         const boxes = Array.from(cards, painted);
         const underRail = (card: Footprint) => footprints.some((part) =>
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top);
         const under = boxes.some(underRail);
         // Then make room for every part level with the row, wherever its cards move to: on whichever
         // side of the row that takes less of it (the right, unless the player dragged the rail left).
+        const top = Math.min(box.top, ...boxes.map((card) => card.top));
         const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
-        const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
+        const level = under ? footprints.filter((part) => bottom > part.top && top < part.bottom) : [];
         const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
         const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
         const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
@@ -147,7 +149,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // The command dock is outside the lands/support split. If it alone
         // reaches the rail, use the free end of the row without moving the
         // divider. Fall back to padding when another surface needs that gap.
-        if (command?.closest("[data-command-cell]:last-child") && side === "paddingRight" && reach > RAIL_GAP_PX && zoom > 0) {
+        if (command && cell?.matches(":last-child") && side === "paddingRight" && reach > RAIL_GAP_PX && zoom > 0) {
           const shift = Math.ceil(reach / zoom);
           const dock = painted(command);
           const left = dock.left - shift * zoom;
@@ -155,7 +157,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           if (left >= box.left && boxes.every((card, i) =>
             command.contains(cards[i]) || (!underRail(card) &&
               (card.right + RAIL_GAP_PX <= left || card.left >= right + RAIL_GAP_PX)))) {
-            command.style.translate = `-${shift}px`;
+            // The compact launcher has its own chrome zoom. Move the cell
+            // in the row's coordinate space, keeping its label attached.
+            cell.style.translate = `-${shift}px`;
             delete row.dataset.railPadded;
             delete row.dataset.railLeft;
             delete row.dataset.railCrowded;
@@ -257,7 +261,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         delete row.dataset.railPadded;
         delete row.dataset.railLeft;
         delete row.dataset.railCrowded;
-        row.querySelector<HTMLElement>("[data-command-dock='player']")?.style.removeProperty("translate");
+        row.querySelector<HTMLElement>("[data-command-cell]")?.style.removeProperty("translate");
       }
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
       plate?.style.removeProperty("--rail-shift");

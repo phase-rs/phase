@@ -500,6 +500,15 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           continue;
         }
         const now = (record.target as Element).getAttribute(record.attributeName!);
+        if (record.attributeName === "data-rail-padded") {
+          // The cache key includes zoom itself. Only entering/leaving the
+          // padded state changes the compact viewer's fit requirement.
+          if (content.hasAttribute("data-fit-middle-row") && (now === null) !== (record.oldValue === null)
+            && (record.target as Element).querySelector("[data-debug-label='Middle Row']")) {
+            kind = now === null ? "relax" : kind ?? "tighten";
+          }
+          continue;
+        }
         const regrouped = record.attributeName === "data-expanded-groups" && now !== record.oldValue;
         const fanClosed = record.attributeName === "data-fan-reserve" && Number(now ?? 0) < Number(record.oldValue ?? 0);
         if (regrouped || fanClosed) kind = "relax";
@@ -509,7 +518,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     });
     changed.observe(content, {
       childList: true, subtree: true, attributeOldValue: true,
-      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups"],
+      attributeFilter: ["data-fan-reserve", "data-tap-angle", "data-expanded-groups", "data-rail-padded"],
     });
 
     let pane = "";

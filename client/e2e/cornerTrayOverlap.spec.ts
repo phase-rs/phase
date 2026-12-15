@@ -171,10 +171,14 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       if (!(CLIPS.has(style.overflowY) || CLIPS.has(style.overflowX))) continue;
       if (node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1) continue;
       const frame = node.getBoundingClientRect();
-      const left = frame.left + node.clientLeft, top = frame.top + node.clientTop;
+      const sx = node.offsetWidth ? frame.width / node.offsetWidth : 1;
+      const sy = node.offsetHeight ? frame.height / node.offsetHeight : 1;
+      const left = frame.left + node.clientLeft * sx, top = frame.top + node.clientTop * sy;
       box = {
-        left: Math.max(box.left, left), top: Math.max(box.top, top),
-        right: Math.min(box.right, left + node.clientWidth), bottom: Math.min(box.bottom, top + node.clientHeight),
+        left: CLIPS.has(style.overflowX) ? Math.max(box.left, left) : box.left,
+        top: CLIPS.has(style.overflowY) ? Math.max(box.top, top) : box.top,
+        right: CLIPS.has(style.overflowX) ? Math.min(box.right, left + node.clientWidth * sx) : box.right,
+        bottom: CLIPS.has(style.overflowY) ? Math.min(box.bottom, top + node.clientHeight * sy) : box.bottom,
       };
     }
     return { x: box.left, y: box.top, width: Math.max(0, box.right - box.left), height: Math.max(0, box.bottom - box.top) };
@@ -305,6 +309,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   return {
     boardWidth: board.width,
     boardHeight: board.height,
+    fitting: document.querySelector("[data-seat-held], [data-seat-hold]") !== null,
+    visibleIds: allCards.flatMap((card) => card.group?.split(" ") ?? [card.name]),
     trays, controls, cards, hand,
     localCards: cards.flatMap((card) => {
       if (creatureLauncher && overviewIds.includes(card.name ?? null)) return [];
@@ -1036,11 +1042,18 @@ const settledGeometry = async (page: Page) => {
     const next = await geometry(page);
     streak = prev && JSON.stringify(prev) === JSON.stringify(next) ? streak + 1 : 0;
     prev = next;
-    if (streak >= 3) return next;
+    if (!next.fitting && streak >= 3) return next;
     await page.waitForTimeout(300);
   }
-  return prev!;
+  throw new Error("Board geometry did not settle after 20 samples");
 };
+
+function checkBoardInventory(layout: Awaited<ReturnType<typeof geometry>>, seats: number) {
+  const fixture = boardState(seats);
+  for (const id of [...fixture.battlefield, ...fixture.command_zone]) {
+    expect(layout.visibleIds, `card ${id} or its drawer should be visible`).toContain(String(id));
+  }
+}
 
 // Tablet and desktop rail placement. Compact touch cases run separately above.
 for (const [width, height] of [
@@ -1054,6 +1067,7 @@ for (const [width, height] of [
         await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
         const check = async (label: string) => {
           const layout = await settledGeometry(page);
+          checkBoardInventory(layout, seats);
           expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
           for (const hit of layout.railHandCoverage) {
@@ -1081,6 +1095,7 @@ for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
       await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
       await openLog(page);
       const layout = await settledGeometry(page);
+      checkBoardInventory(layout, 6);
       expect(layout.cardOverlaps, "card-on-card overlap (the Middle Row containment fix should remove this pattern entirely)").toEqual([]);
     });
   });

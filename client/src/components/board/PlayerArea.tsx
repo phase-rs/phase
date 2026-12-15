@@ -398,8 +398,6 @@ interface PlayerAreaProps {
   splitOverview?: boolean;
   /** Zoom this area to fit when a many-seat split board leaves it too little room. */
   fitSeat?: boolean;
-  /** The local player below the split opponent panes. */
-  splitViewer?: boolean;
 }
 
 export function PlayerArea({
@@ -412,7 +410,6 @@ export function PlayerArea({
   hud,
   splitOverview = false,
   fitSeat = false,
-  splitViewer = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -520,11 +517,11 @@ export function PlayerArea({
         // summary with a selector would be taller than the single card.
         // A focused opponent's paint row fits wrapped faces down to its
         // readable floor. Budgeting unzoomed faces hides cards before the
-        // fitter ever gets to measure them. The viewer's seat also fits:
-        // its measured cell width already reflects seat zoom, but the
-        // parent area's height is always in screen pixels.
+        // fitter ever gets to measure them. The viewer has a scrolling
+        // middle row, so allow a second page of faces before using the
+        // drawer. Its measured width already excludes the rail.
         const zoom = mode === "focused" && !splitOverview ? MIN_WRAPPED_ROW_ZOOM : 1;
-        const heightZoom = fitSeat && mode === "full" ? MIN_WRAPPED_ROW_ZOOM : zoom;
+        const heightZoom = mode === "full" ? MIN_WRAPPED_ROW_ZOOM : zoom;
         return Math.max(1, inlineGroupCapacity(width / zoom, area.clientHeight * middleFraction / heightZoom,
           probe.offsetWidth, probe.offsetHeight, ROW_GAP_PX));
       };
@@ -555,7 +552,7 @@ export function PlayerArea({
     const observer = new ResizeObserver(measure);
     for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
     return () => observer.disconnect();
-  }, [hasSeat, flexEditMode, mode, fitSeat, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.
@@ -933,7 +930,7 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
-        data-fit-middle-row={splitViewer && isCompactHeight ? "" : undefined}
+        data-fit-middle-row={fitSeat && isCompactHeight ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
       >

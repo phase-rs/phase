@@ -39,6 +39,7 @@ interface Measured {
   bottomSize: number;
   topBoundary: number | null;
   bottomBoundary: number | null;
+  handTop: number | null;
   zones: ZoneRect[];
 }
 
@@ -46,6 +47,7 @@ const EMPTY: Measured = {
   left: 0, width: 0, topSize: 0, bottomSize: 0,
   topBoundary: null,
   bottomBoundary: null,
+  handTop: null,
   zones: [],
 };
 
@@ -70,6 +72,7 @@ function measure(): Measured {
     bottomSize: hand?.height ?? 0,
     topBoundary: battlefield?.top ?? null,
     bottomBoundary: battlefield?.bottom ?? null,
+    handTop: hand?.top ?? null,
     zones,
   };
 }
@@ -148,8 +151,10 @@ function FlexEditOverlayInner({ bandHeight, bandLimits }: FlexEditOverlayProps) 
       {m.topBoundary != null && m.topSize > 0 && (
         <ZoneSplitter side="top" top={m.topBoundary} left={m.left} width={m.width} size={m.topSize} bandHeight={bandHeight} limits={bandLimits.top} />
       )}
-      {m.bottomBoundary != null && (
-        <ZoneSplitter side="bottom" top={m.bottomBoundary} left={m.left} width={m.width} size={m.bottomSize} bandHeight={bandHeight} limits={bandLimits.bottom} />
+      {/* A portrait stack can grow between the field and the hand. The
+          bottom grip follows the band it actually resizes. */}
+      {m.handTop != null && (
+        <ZoneSplitter side="bottom" top={m.handTop} left={m.left} width={m.width} size={m.bottomSize} bandHeight={bandHeight} limits={bandLimits.bottom} />
       )}
 
       {/* Toolbar. */}

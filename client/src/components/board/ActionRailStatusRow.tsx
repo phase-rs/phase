@@ -28,6 +28,7 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
     const hud = playerHud?.closest<HTMLElement>('[data-flex-zone="playerHud"]');
     if (!compact || !row || !rail || !hud || !playerHud) return;
     let side: Element | null = null;
+    let lift = 0;
     const measure = () => {
       const column = playerHud.querySelector("[data-player-hud-side-controls][data-placement='side']");
       if (column !== side) {
@@ -39,10 +40,17 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       const controls = side?.getBoundingClientRect();
       const box = row.getBoundingClientRect();
       const scale = rail.getBoundingClientRect().width / rail.offsetWidth;
+      if (!(scale > 0)) return;
       const bounds = controls?.width && controls.height ? [plate, controls] : [plate];
-      const room = (box.right - Math.max(...bounds.map((part) => part.right)) - 6) / scale;
-      const level = bounds.some((part) => box.bottom > part.top && box.top < part.bottom);
-      const limit = level && room > 0 ? `min(100%, ${Math.floor(room)}px)` : "";
+      // Test the unshifted position, or the lift would undo its own cause.
+      const bottom = box.bottom + lift * scale;
+      const level = bounds.filter((part) => bottom > part.top && bottom - box.height < part.bottom && box.right > part.left);
+      const room = (box.right - Math.max(...level.map((part) => part.right)) - 6) / scale;
+      const widestChip = Math.max(1, ...Array.from(row.children, (child) => child.getBoundingClientRect().width / scale));
+      const limit = level.length && room >= widestChip ? `min(100%, ${Math.floor(room)}px)` : "";
+      lift = room < widestChip ? Math.ceil((bottom - Math.min(...bounds.map((part) => part.top)) + 6) / scale) : 0;
+      const offset = lift ? `${lift}px` : "";
+      if (row.style.bottom !== offset) row.style.bottom = offset;
       if (row.style.maxWidth !== limit) row.style.maxWidth = limit;
     };
     const moves = new MutationObserver(measure);
@@ -62,6 +70,7 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       moves.disconnect();
       sizes.disconnect();
       row.style.removeProperty("max-width");
+      row.style.removeProperty("bottom");
     };
   }, [compact, playerHud]);
 
@@ -72,7 +81,7 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden max-w-full flex-row items-center justify-end gap-1.5 max-lg:landscape:flex lg:flex ${compact ? "flex-wrap-reverse [&>*]:shrink-0" : "flex-wrap"}`}
+      className={`relative hidden max-w-full flex-row items-center justify-end gap-1.5 max-lg:landscape:flex lg:flex ${compact ? "flex-wrap-reverse [&>*]:shrink-0" : "flex-wrap"}`}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
           PlayerHud, which are hidden on mobile. On short landscape the phase
