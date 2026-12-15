@@ -366,6 +366,10 @@ export function useHandScrubPreview(
     const onWindowPointerDown = (event: PointerEvent) => {
       if (pointerIdRef.current === null) return;
       if (event.pointerId === pointerIdRef.current) return;
+      // A wing or companion card has its own drag: a mouse working one is not
+      // a second finger, and leaves the held card shown.
+      if (event.pointerType === "mouse" && event.target instanceof Element
+        && event.target.closest("[data-zone-fan-card], [data-companion-fan-card]")) return;
       finishScrub("cancel");
     };
     // Capture is best-effort. An up/cancel routed outside the hand must

@@ -549,6 +549,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       // Motion frames. Do not re-arm a click already handled in capture.
       const moved = movedRef.current || movedPastPanStart(info.offset);
       optionsRef.current.onRelease?.();
+      // A long press on another card can also fire after the lift.
+      gesture.heldElsewhere ||= useUiStore.getState().touchHoldObjectId != null;
       // The pointer crossed cards while dragging; a drag leaves nothing to
       // inspect. (A click keeps whatever it is inspecting.) With a finger on
       // another card at the lift, what shows is that player's, whenever they lift it.
