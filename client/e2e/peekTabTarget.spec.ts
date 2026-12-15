@@ -1327,7 +1327,7 @@ for (const side of [0, 44]) {
 
 // A narrow screen draws the square restore tab, and the open log takes its bottom half.
 for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 16 }, { width: 375, height: 667, rootFont: 16 }, { width: 320, height: 700, rootFont: 20 }, { width: 320, height: 700, rootFont: 32 }]) {
-  for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats`, () => {
+  for (const scene of [aura, fullBoard(4)]) test.describe(`coarse ${width}x${height} square restore tab over the game log, ${scene.seats} seats, ${rootFont}px font`, () => {
     test.use({ viewport: { width, height }, hasTouch: true });
 
     test("the tab stands on the log's view row past its buttons, and a touch on Timeline selects it", async ({ page }) => {
