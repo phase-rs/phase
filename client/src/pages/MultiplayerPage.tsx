@@ -711,7 +711,7 @@ function MultiplayerPageContent({
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
           navigate(
             `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
-            { state: { launchDeck } },
+            { state: { launchDeck, freshAiGameId: gameId } },
           );
           return true;
         }

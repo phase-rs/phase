@@ -2032,8 +2032,7 @@ export function GameProvider({
       let draftDeckRaw: string | null = null;
       let savedState;
       try {
-        const newAiGame = fresh && source !== "multiplayer";
-        savedState = verifiedSave ?? (newAiGame ? null : await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId)));
+        savedState = verifiedSave ?? (fresh ? null : await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId)));
       } catch (error) {
         if (cancelled) return;
         reportLocalSetupError(error);
