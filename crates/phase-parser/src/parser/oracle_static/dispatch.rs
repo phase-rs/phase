@@ -9,9 +9,9 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::Designation;
+use crate::types::ability::{CombatDamageScope, Designation};
 use crate::types::statics::ProhibitionScope;
-use nom::combinator::peek;
+use nom::combinator::{all_consuming, peek};
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
 /// `normalize_card_name_refs` for "text that refers to the object it's on by
@@ -1044,6 +1044,32 @@ fn cant_be_targeted_gap(subject: Option<TargetFilter>, original: &str) -> Static
     }
 }
 
+/// CR 615.12: An ongoing prohibition can qualify damage by kind and source.
+pub(crate) fn parse_damage_prevention_disabled_static(
+    input: &str,
+) -> OracleResult<'_, (Option<CombatDamageScope>, Option<TargetFilter>)> {
+    use crate::parser::oracle_nom::target::{parse_self_reference, parse_type_phrase};
+
+    all_consuming(terminated(
+        (
+            opt(value(CombatDamageScope::CombatOnly, tag("combat "))),
+            preceded(
+                tag("damage"),
+                opt(preceded(
+                    tag(" that would be dealt by "),
+                    alt((parse_self_reference, parse_type_phrase)),
+                )),
+            ),
+        ),
+        (
+            alt((tag(" can't"), tag(" cannot"))),
+            tag(" be prevented"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 pub(crate) fn parse_static_line_inner(
     text: &str,
     inverted: InvertedAsLongAs,
@@ -1067,6 +1093,18 @@ pub(crate) fn parse_static_line_inner(
     }
     let lower = text.to_lowercase();
     let tp = TextPair::new(&text, &lower);
+
+    if let Ok((_, (combat_scope, source_filter))) =
+        parse_damage_prevention_disabled_static(lower.trim())
+    {
+        let mut definition =
+            StaticDefinition::new(StaticMode::DamagePreventionDisabled { combat_scope })
+                .description(text);
+        if let Some(filter) = source_filter {
+            definition = definition.affected(filter);
+        }
+        return Some(definition);
+    }
 
     if let Some(def) = parse_same_is_true_type_static(&text, &lower) {
         return Some(def);

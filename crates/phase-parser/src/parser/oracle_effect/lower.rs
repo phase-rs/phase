@@ -1900,7 +1900,7 @@ mod linked_exile_cleanup_tests {
 /// True for a `TargetFilter` carrying the `IsChosenCreatureType` discriminator.
 fn filter_has_chosen_creature_type(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::Typed(f)
-        if f.properties.contains(&FilterProp::IsChosenCreatureType))
+        if f.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE))
 }
 
 /// The destination gate for "put onto the battlefield instead of putting it into

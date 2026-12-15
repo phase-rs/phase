@@ -57,7 +57,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const objectId = gesture?.objectId;
   const refused = returning && gesture.refused === true;
   const animatedRefusal = refused && carry.enabled && gesture.completeReturn !== undefined;
-  const { begin, sample, release } = carry;
+  const { begin, sample, release, reset } = carry;
 
   useLayoutEffect(() => {
     if (!held || !origin || objectId == null) return;
@@ -78,8 +78,11 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   }, [dragging, gesture, held, overlayRef, sample]);
 
   useLayoutEffect(() => {
-    if (!held && !animatedRefusal) release();
-  }, [animatedRefusal, held, release]);
+    if (held || animatedRefusal) return;
+    // Only a return draws the card after it is let go.
+    if (returning) release();
+    else reset();
+  }, [animatedRefusal, held, release, reset, returning]);
 
   useLayoutEffect(() => {
     if (gesture?.phase !== "return") return;
