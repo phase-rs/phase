@@ -3322,7 +3322,7 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
   vi.spyOn(connection, "hostRoom").mockResolvedValue({
     peer, peerId: peer.id, roomCode: "ABCDE", onGuestConnected: () => () => {}, destroy() {},
   });
-  const initialize = vi.spyOn(P2PDraftHost.prototype, "initialize");
+  const initialize = vi.spyOn(P2PDraftHost.prototype, "prepareInstallation");
 
   const store = useMultiplayerDraftStore.getState();
   const preferences = usePreferencesStore.getState();

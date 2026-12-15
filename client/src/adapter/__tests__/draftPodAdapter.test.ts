@@ -13,7 +13,12 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { DraftPodHostAdapter } from "../draftPodHostAdapter";
-import type { DraftPodHostConfig, DraftPodHostEvent, DraftPodListing } from "../draftPodHostAdapter";
+import type {
+  DraftPodHostConfig,
+  DraftPodHostEvent,
+  DraftPodHostInstallation,
+  DraftPodListing,
+} from "../draftPodHostAdapter";
 import { DraftPodGuestAdapter } from "../draftPodGuestAdapter";
 import type { DraftPodGuestEvent } from "../draftPodGuestAdapter";
 import type { DraftPlayerView, RestorableDraftSessionVerdict } from "../draft-adapter";
@@ -42,6 +47,15 @@ vi.mock("../draft-adapter", async (importOriginal) => ({
       checkRestorableSession: mockCheckRestorableSession,
     };
   }),
+  withDraftEngineOperation: vi.fn(async <T,>(run: (lease: unknown) => Promise<T> | T): Promise<T> => run({
+    currentOwner: () => null,
+    beginInstallation: () => ({
+      assertReady: () => {},
+      commit: () => {},
+      restore: () => null,
+      block: () => {},
+    }),
+  })),
 }));
 
 // Mock the connection module
@@ -54,7 +68,35 @@ vi.mock("../../network/connection", () => ({
 vi.mock("../../services/draftPersistence", () => ({
   loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
   loadDraftGuestSession: vi.fn(async () => null),
+  reserveDraftHostSession: vi.fn((id: string) => ({ id })),
+  prepareDraftHostSessionTransfer: vi.fn(async (reservation: { id: string }) => {
+    const checkpointResult = await loadDraftHostSession(reservation.id);
+    return {
+      checkpoint: () => checkpointResult,
+      save: vi.fn(async () => {}),
+      assertReady: () => {},
+      commit: () => ({ id: reservation.id }),
+      prepareRollback: async () => ({ commit: () => null, block: () => {} }),
+    };
+  }),
+  releaseDraftHostSession: vi.fn(),
+  publishDraftHostLocator: vi.fn(),
+  restoreDraftHostLocator: vi.fn(),
 }));
+
+function makeTestInstallation(
+  overrides: Partial<DraftPodHostInstallation> = {},
+): DraftPodHostInstallation {
+  return {
+    predecessor: null,
+    isPreparingCurrent: () => true,
+    enter: async () => () => {},
+    prepare: () => ({ locator: null, commit: () => () => {} }),
+    isPublishedCurrent: () => true,
+    block: () => {},
+    ...overrides,
+  };
+}
 
 const mockCheckRestorableSession = vi.fn(
   async (_json: string): Promise<RestorableDraftSessionVerdict> => ({ type: "Admitted" }),
@@ -63,6 +105,7 @@ const mockCheckRestorableSession = vi.fn(
 // Mock P2PDraftHost
 const mockHostOnEvent = vi.fn((_handler: (event: Record<string, unknown>) => void) => vi.fn());
 const mockHostInitialize = vi.fn(async () => {});
+const mockHostPublishInstallation = vi.fn();
 const mockHostStartDraft = vi.fn(async () => {});
 const mockHostSubmitHostPick = vi.fn(async () => mockView("Drafting"));
 const mockHostSubmitHostPickWithDraftEffect = vi.fn(async () => mockView("Drafting"));
@@ -73,7 +116,9 @@ const mockHostRequestPause = vi.fn();
 const mockHostRequestResume = vi.fn();
 const mockHostDispose = vi.fn();
 const mockHostTerminateDraft = vi.fn(async () => {});
-const mockHostRestoreFromPersisted = vi.fn(async (): Promise<DraftPlayerView | null> => null);
+const mockHostRestoreFromPersisted = vi.fn(
+  async (_session?: PersistedDraftHostSession): Promise<DraftPlayerView | null> => null,
+);
 const mockHostUpdateWorkspace = vi.fn(async () => {});
 const mockHostGetWorkspaceState = vi.fn((): DraftWorkspaceState | null => null);
 
@@ -81,6 +126,26 @@ vi.mock("../p2p-draft-host", () => ({
   P2PDraftHost: vi.fn().mockImplementation(function () {
     return {
       onEvent: mockHostOnEvent,
+      prepareProcedure: vi.fn(async () => {}),
+      quiesceInstallation: vi.fn(async () => {}),
+      captureInstallation: vi.fn(async () => {}),
+      prepareInstallation: vi.fn(async (_lease: unknown, _transfer: unknown, session: PersistedDraftHostSession | null) => {
+        const disposeBefore = mockHostDispose.mock.calls.length;
+        const view = session ? await mockHostRestoreFromPersisted(session) : null;
+        if (mockHostDispose.mock.calls.length > disposeBefore) {
+          return null;
+        }
+        await mockHostInitialize();
+        return view;
+      }),
+      activateInstallation: vi.fn(),
+      publishInstallation: mockHostPublishInstallation,
+      resumeInstallation: vi.fn(),
+      retireInstallation: vi.fn(),
+      blockInstallation: vi.fn(),
+      installedStorageOwner: null,
+      storageId: null,
+      canResumeInstallation: true,
       initialize: mockHostInitialize,
       startDraft: mockHostStartDraft,
       submitHostPick: mockHostSubmitHostPick,
@@ -310,7 +375,7 @@ describe("DraftPodHostAdapter", () => {
       podPolicy: session.podPolicy,
       persistenceId: session.persistenceId,
       recovery: { session },
-    })).rejects.toMatchObject({ name: "Draft27IncompatibilityError" });
+    }, makeTestInstallation())).rejects.toMatchObject({ name: "Draft27IncompatibilityError" });
 
     expect(hostRoom).not.toHaveBeenCalled();
     expect(mockHostOnEvent).not.toHaveBeenCalled();
@@ -345,7 +410,7 @@ describe("DraftPodHostAdapter", () => {
       podPolicy: session.podPolicy,
       persistenceId: session.persistenceId,
       recovery: { session, isCurrent: () => false },
-    })).rejects.toThrow("initialization aborted");
+    }, makeTestInstallation())).rejects.toThrow("initialization aborted");
 
     expect(hostRoom).not.toHaveBeenCalled();
     expect(mockHostOnEvent).not.toHaveBeenCalled();
@@ -387,7 +452,7 @@ describe("DraftPodHostAdapter", () => {
       expect(classifyDraft27Compatibility(session).ok).toBe(true);
       mockCheckRestorableSession.mockResolvedValueOnce({ type: "Incompatible" });
 
-      await expect(adapter.initialize(recovering())).rejects.toMatchObject({
+      await expect(adapter.initialize(recovering(), makeTestInstallation())).rejects.toMatchObject({
         name: "Draft27IncompatibilityError",
         code: "engine_refusal",
       });
@@ -404,7 +469,7 @@ describe("DraftPodHostAdapter", () => {
       expect(classifyDraft27Compatibility(session).ok).toBe(true);
       mockCheckRestorableSession.mockRejectedValueOnce(new Error("draft engine unavailable"));
 
-      await expect(adapter.initialize(recovering())).rejects.toThrow("draft engine unavailable");
+      await expect(adapter.initialize(recovering(), makeTestInstallation())).rejects.toThrow("draft engine unavailable");
 
       expect(adapter.status).toBe("error");
       expect(hostRoom).not.toHaveBeenCalled();
@@ -418,7 +483,7 @@ describe("DraftPodHostAdapter", () => {
         answer = resolve;
       }));
       const controller = new AbortController();
-      const initializing = adapter.initialize(recovering(controller.signal));
+      const initializing = adapter.initialize(recovering(controller.signal), makeTestInstallation());
       // Reach: initialization began.
       expect(events).toContainEqual({ type: "statusChanged", status: "connecting" });
 
@@ -440,7 +505,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     expect(adapter.status).toBe("lobby");
     expect(adapter.roomCode).toBe("ABCDE");
@@ -460,7 +525,7 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       backupEndpoint: "https://phase.example",
-    });
+    }, makeTestInstallation());
 
     const { P2PDraftHost } = await import("../p2p-draft-host");
     expect(P2PDraftHost).toHaveBeenCalledWith(
@@ -487,7 +552,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     await adapter.dispose({ preserveSession: true });
 
@@ -507,7 +572,7 @@ describe("DraftPodHostAdapter", () => {
         hostDisplayName: "Host",
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
-      }),
+      }, makeTestInstallation()),
     ).rejects.toThrow("signaling down");
 
     expect(adapter.status).toBe("error");
@@ -522,7 +587,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     await adapter.startDraft();
     expect(mockHostStartDraft).toHaveBeenCalledOnce();
@@ -557,7 +622,7 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       persistenceId: "draft-1",
-    });
+    }, makeTestInstallation());
 
     expect(adapter.status).toBe("matchInProgress");
     expect(events).toContainEqual({
@@ -572,7 +637,7 @@ describe("DraftPodHostAdapter", () => {
   it.each([
     ["non-null", restoredWorkspace],
     ["null", null],
-  ] as const)("emits %s restoration before view and host initialization resolves", async (_label, state) => {
+  ] as const)("emits %s restoration before view after commit and host initialization resolves", async (_label, state) => {
     vi.mocked(loadDraftHostSession).mockResolvedValue(admittedHostSession({
       persistenceId: "draft-1",
       roomCode: "ABCDE",
@@ -594,20 +659,18 @@ describe("DraftPodHostAdapter", () => {
     mockHostRestoreFromPersisted.mockResolvedValue(restoredView);
     mockHostGetWorkspaceState.mockReturnValue(state);
     let resolveInitialize!: () => void;
+    let initEntered!: () => void;
+    const initWaiting = new Promise<void>((resolve) => {
+      initEntered = resolve;
+    });
     mockHostInitialize.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      initEntered();
       resolveInitialize = resolve;
     }));
     const observed: string[] = [];
-    // The listener runs synchronously inside `initialize()`, so the rejection
-    // assertion is started there (attaching its handler immediately) and
-    // awaited in the test body once the restoration events have been seen.
-    const prematureUpdates: Promise<void>[] = [];
     adapter.onEvent((event) => {
       if (event.type === "workspaceRestored") {
         observed.push(`workspace:${event.workspaceState === null ? "null" : "state"}`);
-        prematureUpdates.push(
-          expect(adapter.updateWorkspace(restoredWorkspace)).rejects.toThrow("Host not initialized"),
-        );
       }
       if (event.type === "viewUpdated") observed.push("view");
     });
@@ -620,17 +683,19 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       persistenceId: "draft-1",
-    });
-    await vi.waitFor(() => expect(observed).toEqual([
-      `workspace:${state === null ? "null" : "state"}`,
-      "view",
-    ]));
-    expect(prematureUpdates).toHaveLength(1);
-    await Promise.all(prematureUpdates);
+    }, makeTestInstallation());
+    await initWaiting;
+    expect(observed).toEqual([]);
+    await expect(adapter.updateWorkspace(restoredWorkspace)).rejects.toThrow("Host not initialized");
     expect(mockHostInitialize).toHaveBeenCalledOnce();
     expect(mockHostUpdateWorkspace).not.toHaveBeenCalled();
+
     resolveInitialize();
     await initialization;
+    expect(observed).toEqual([
+      `workspace:${state === null ? "null" : "state"}`,
+      "view",
+    ]);
     await adapter.updateWorkspace(restoredWorkspace);
     expect(mockHostUpdateWorkspace).toHaveBeenCalledWith(restoredWorkspace);
   });
@@ -644,7 +709,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
     mockHostUpdateWorkspace.mockRejectedValueOnce(new Error("host update failed"));
     await expect(adapter.updateWorkspace(restoredWorkspace)).rejects.toThrow("host update failed");
   });
@@ -683,7 +748,7 @@ describe("DraftPodHostAdapter", () => {
       podPolicy: "Competitive",
       persistenceId: "draft-1",
       signal: controller.signal,
-    });
+    }, makeTestInstallation());
 
     for (let turn = 0; turn < 50 && resolveRestore === undefined; turn++) await Promise.resolve();
     controller.abort();
@@ -712,10 +777,9 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       persistenceId: "draft-1",
-    });
+    }, makeTestInstallation());
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(resolveSession).toBeTypeOf("function"));
     const disposing = adapter.dispose({ preserveSession: true });
     resolveSession({ type: "absent" });
 
@@ -743,7 +807,7 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       preferredRoomCode: "ABCDE",
-    });
+    }, makeTestInstallation());
 
     await Promise.resolve();
     const disposing = adapter.dispose({ preserveSession: true });
@@ -764,7 +828,7 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       preferredRoomCode: "ABCDE",
-    });
+    }, makeTestInstallation());
 
     expect(replacement.roomCode).toBe("ABCDE");
     await replacement.dispose({ preserveSession: true });
@@ -784,10 +848,9 @@ describe("DraftPodHostAdapter", () => {
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
       signal: controller.signal,
-    });
+    }, makeTestInstallation());
 
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(resolveInitialize).toBeTypeOf("function"));
     controller.abort();
     resolveInitialize();
 
@@ -804,7 +867,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     const view = await adapter.submitPick(["card-123"]);
     expect(mockHostSubmitHostPick).toHaveBeenCalledWith(["card-123"]);
@@ -819,7 +882,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     const view = await adapter.submitPickWithDraftEffect("cogwork-1", ["card-1", "card-2"]);
     expect(mockHostSubmitHostPickWithDraftEffect).toHaveBeenCalledWith("cogwork-1", ["card-1", "card-2"]);
@@ -834,7 +897,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     // The designation is deliberately NOT derivable from the deck: a
     // passthrough that forwarded the deck, or dropped the argument, reds here.
@@ -854,7 +917,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     adapter.kickPlayer(3, "AFK");
     expect(mockHostKickPlayer).toHaveBeenCalledWith(3, "AFK");
@@ -880,7 +943,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     // Extract the event handler registered on P2PDraftHost
     const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
@@ -949,7 +1012,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
     const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
     const statuses: string[] = [];
     adapter.onEvent((e) => {
@@ -980,7 +1043,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
     const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
 
     hostEventHandler({ type: "roundAdvanced" });
@@ -1000,7 +1063,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
     const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
 
     hostEventHandler({ type: "pairingsGenerated", round: 1, pairings: [] });
@@ -1036,7 +1099,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
     const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
     // Captured, never hardcoded: the assertion is "unchanged across the call",
     // not "equal to whatever status `initialize` happens to leave".
@@ -1063,7 +1126,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     await adapter.dispose();
     expect(mockHostTerminateDraft).toHaveBeenCalledOnce();
@@ -1082,7 +1145,7 @@ describe("DraftPodHostAdapter", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     unsub();
     // Simulate more events — the unsubscribed listener should not receive them
@@ -1143,7 +1206,7 @@ describe("DraftPodHostAdapter", () => {
       const broker = makeBroker();
       const request = listingRequest();
 
-      await adapter.initialize(listingCfg(broker, request));
+      await adapter.initialize(listingCfg(broker, request), makeTestInstallation());
 
       expect(broker.registerHost).toHaveBeenCalledTimes(1);
       expect(broker.registerHost).toHaveBeenCalledWith({
@@ -1156,7 +1219,7 @@ describe("DraftPodHostAdapter", () => {
 
     it("keeps the listing's occupancy in step with the pod", async () => {
       const broker = makeBroker();
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
       const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
 
       hostEventHandler({ type: "lobbyUpdate", seats: [], joined: 3, total: 6 });
@@ -1169,19 +1232,19 @@ describe("DraftPodHostAdapter", () => {
 
     it("forwards the occupancy the host publishes while it starts accepting guests", async () => {
       const broker = makeBroker();
-      mockHostInitialize.mockImplementationOnce(async () => {
+      mockHostPublishInstallation.mockImplementationOnce(() => {
         const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
         hostEventHandler({ type: "lobbyUpdate", seats: [], joined: 1, total: 6 });
       });
 
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
 
       expect(vi.mocked(broker.updateMetadata)).toHaveBeenCalledWith("GAME01", 1, 6);
     });
 
     it("withdraws the listing when the draft starts and sends nothing to it afterwards", async () => {
       const broker = makeBroker();
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
       const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
 
       hostEventHandler({ type: "draftStarted", view: mockView("Drafting") });
@@ -1207,7 +1270,7 @@ describe("DraftPodHostAdapter", () => {
       ["while preserving the session", { preserveSession: true }],
     ])("withdraws the listing when the pod is disposed, %s", async (_label, options) => {
       const broker = makeBroker();
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
 
       await adapter.dispose(options);
 
@@ -1223,7 +1286,7 @@ describe("DraftPodHostAdapter", () => {
       const broker = makeBroker();
       mockHostInitialize.mockRejectedValueOnce(new Error("draft host failed to start"));
 
-      await expect(adapter.initialize(listingCfg(broker))).rejects.toThrow(
+      await expect(adapter.initialize(listingCfg(broker), makeTestInstallation())).rejects.toThrow(
         "draft host failed to start",
       );
 
@@ -1242,7 +1305,7 @@ describe("DraftPodHostAdapter", () => {
       });
       const controller = new AbortController();
 
-      const init = adapter.initialize({ ...listingCfg(broker), signal: controller.signal });
+      const init = adapter.initialize({ ...listingCfg(broker), signal: controller.signal }, makeTestInstallation());
       const initSettled = expect(init).rejects.toThrow("initialization aborted");
       await Promise.resolve();
       await Promise.resolve();
@@ -1264,7 +1327,7 @@ describe("DraftPodHostAdapter", () => {
         }),
       });
 
-      await expect(adapter.initialize(listingCfg(broker))).rejects.toThrow(
+      await expect(adapter.initialize(listingCfg(broker), makeTestInstallation())).rejects.toThrow(
         "Room name too long",
       );
 
@@ -1284,7 +1347,7 @@ describe("DraftPodHostAdapter", () => {
         hostDisplayName: "Host",
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
-      });
+      }, makeTestInstallation());
       const hostEventHandler = mockHostOnEvent.mock.calls[0][0];
 
       hostEventHandler({ type: "lobbyUpdate", seats: [], joined: 2, total: 6 });
@@ -1299,7 +1362,7 @@ describe("DraftPodHostAdapter", () => {
       (hostRoom as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("signaling down"));
       const broker = makeBroker();
 
-      await expect(adapter.initialize(listingCfg(broker))).rejects.toThrow("signaling down");
+      await expect(adapter.initialize(listingCfg(broker), makeTestInstallation())).rejects.toThrow("signaling down");
 
       expect(broker.registerHost).not.toHaveBeenCalled();
       expect(broker.close).toHaveBeenCalledTimes(1);
@@ -1308,7 +1371,7 @@ describe("DraftPodHostAdapter", () => {
 
     it("withdraws the listing even when tearing down the pod fails", async () => {
       const broker = makeBroker();
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
       mockHostTerminateDraft.mockRejectedValueOnce(new Error("idb down"));
 
       await expect(adapter.dispose()).rejects.toThrow("idb down");
@@ -1326,7 +1389,7 @@ describe("DraftPodHostAdapter", () => {
       );
       const broker = makeBroker();
 
-      const init = adapter.initialize(listingCfg(broker));
+      const init = adapter.initialize(listingCfg(broker), makeTestInstallation());
       const initSettled = expect(init).rejects.toThrow("initialization aborted");
       await Promise.resolve();
       const disposing = adapter.dispose();
@@ -1350,7 +1413,7 @@ describe("DraftPodHostAdapter", () => {
         }
       });
 
-      await adapter.initialize(listingCfg(broker));
+      await adapter.initialize(listingCfg(broker), makeTestInstallation());
       unsub();
       await reentrantDispose;
 
@@ -1415,7 +1478,7 @@ describe("DraftPodHostAdapter", () => {
       });
 
       const controller = new AbortController();
-      const init = adapter.initialize({ ...baseConfig, signal: controller.signal });
+      const init = adapter.initialize({ ...baseConfig, signal: controller.signal }, makeTestInstallation());
       const initSettled = expect(init).rejects.toThrow("initialization aborted");
       await hostInitEntered;
 
@@ -1461,7 +1524,7 @@ describe("DraftPodHostAdapter", () => {
       mockHostDispose.mockImplementationOnce(() => undefined);
 
       const controller = new AbortController();
-      const init = adapter.initialize({ ...baseConfig, signal: controller.signal });
+      const init = adapter.initialize({ ...baseConfig, signal: controller.signal }, makeTestInstallation());
       const initSettled = expect(init).rejects.toThrow("initialization aborted");
       await hostInitEntered;
 
@@ -1495,8 +1558,9 @@ describe("DraftPodHostAdapter", () => {
       onTestFinished(() => { releaseHostDispose?.(); });
 
       let initSettled = false;
-      const init = adapter.initialize(baseConfig).finally(() => { initSettled = true; });
-      const expectedInit = expect(init).rejects.toThrow("peer destroy boom");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const init = adapter.initialize(baseConfig, makeTestInstallation()).finally(() => { initSettled = true; });
+      const expectedInit = expect(init).rejects.toThrow("first write failed");
       await disposeEntered;
       await Promise.resolve();
       expect(initSettled).toBe(false);
@@ -1504,6 +1568,7 @@ describe("DraftPodHostAdapter", () => {
 
       releaseHostDispose!();
       await expectedInit;
+      warn.mockRestore();
       expect(adapter.roomCode).toBeNull();
       expect(result.destroy).toHaveBeenCalledOnce();
 
@@ -1511,84 +1576,69 @@ describe("DraftPodHostAdapter", () => {
       expect(result.destroy).toHaveBeenCalledOnce();
     });
 
-    it("detaches config.signal across recovery handover and binds ownerSignal on return", async () => {
+    it("aborts a provisional recovery on config.signal before commit and detaches config.signal after commit", async () => {
       const { hostRoom } = await import("../../network/connection");
+      vi.mocked(loadDraftHostSession).mockResolvedValue(admittedHostSession(recoveredSession));
+
+      // Post-commit detachment: aborting config.signal synchronously inside commit does not dispose the committed host.
       const resultA = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(resultA);
       mockHostRestoreFromPersisted.mockResolvedValueOnce(mockView("Drafting"));
-
       const attemptA = new AbortController();
-      const ownerA = new AbortController();
-      let markHandoverEntered!: () => void;
-      const handoverEntered = new Promise<void>((resolve) => { markHandoverEntered = resolve; });
-      let resolveHandover: ((signal: AbortSignal) => void) | undefined;
-      let releaseInit: (() => void) | undefined;
-      onTestFinished(() => {
-        resolveHandover?.(ownerA.signal);
-        releaseInit?.();
-      });
-
-      const initA = adapter.initialize({
-        ...baseConfig,
-        persistenceId: recoveredSession.persistenceId,
-        signal: attemptA.signal,
-        recovery: {
-          session: recoveredSession,
-          handover: () => new Promise<AbortSignal>((resolve) => {
-            markHandoverEntered();
-            resolveHandover = resolve;
-          }),
+      await adapter.initialize(
+        {
+          ...baseConfig,
+          persistenceId: recoveredSession.persistenceId,
+          signal: attemptA.signal,
+          recovery: { session: recoveredSession },
         },
-      });
-      await handoverEntered;
-
-      attemptA.abort();
-      await Promise.resolve();
-      expect(mockHostDispose).not.toHaveBeenCalled();
-      expect(resultA.destroy).not.toHaveBeenCalled();
-
-      resolveHandover!(ownerA.signal);
-      await initA;
+        makeTestInstallation({
+          prepare: () => ({
+            locator: null,
+            commit: () => {
+              attemptA.abort();
+              return () => {};
+            },
+          }),
+        }),
+      );
       expect(adapter.status).toBe("drafting");
       expect(mockHostDispose).not.toHaveBeenCalled();
       expect(resultA.destroy).not.toHaveBeenCalled();
       await adapter.dispose({ preserveSession: true });
 
-      // After handover resolves, only ownerSignal closes the pending host during held host.initialize().
+      // Pre-commit abort: aborting config.signal during held host.initialize disposes the provisional host and peer.
       vi.clearAllMocks();
+      vi.mocked(loadDraftHostSession).mockResolvedValue(admittedHostSession(recoveredSession));
       const adapterB = new DraftPodHostAdapter();
       const resultB = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(resultB);
       mockHostRestoreFromPersisted.mockResolvedValueOnce(mockView("Drafting"));
       let markInitEntered!: () => void;
       const initEntered = new Promise<void>((resolve) => { markInitEntered = resolve; });
+      let releaseInit: (() => void) | undefined;
       mockHostInitialize.mockImplementationOnce(
         () => new Promise<void>((resolve) => {
           markInitEntered();
           releaseInit = resolve;
         }),
       );
+      onTestFinished(() => { releaseInit?.(); });
 
       const attemptB = new AbortController();
-      const ownerB = new AbortController();
-      const initB = adapterB.initialize({
-        ...baseConfig,
-        persistenceId: recoveredSession.persistenceId,
-        signal: attemptB.signal,
-        recovery: {
-          session: recoveredSession,
-          handover: async () => ownerB.signal,
+      const initB = adapterB.initialize(
+        {
+          ...baseConfig,
+          persistenceId: recoveredSession.persistenceId,
+          signal: attemptB.signal,
+          recovery: { session: recoveredSession },
         },
-      });
+        makeTestInstallation(),
+      );
       const initBSettled = expect(initB).rejects.toThrow("initialization aborted");
       await initEntered;
 
       attemptB.abort();
-      await Promise.resolve();
-      expect(mockHostDispose).not.toHaveBeenCalled();
-      expect(resultB.destroy).not.toHaveBeenCalled();
-
-      ownerB.abort();
       expect(mockHostDispose).toHaveBeenCalledOnce();
       expect(resultB.destroy).toHaveBeenCalledOnce();
 
@@ -1608,7 +1658,7 @@ describe("DraftPodHostAdapter", () => {
       // false + false
       const res1 = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(res1);
-      await adapter.initialize(baseConfig);
+      await adapter.initialize(baseConfig, makeTestInstallation());
       let markTerm1!: () => void;
       const term1Entered = new Promise<void>((resolve) => { markTerm1 = resolve; });
       let releaseTerm1!: () => void;
@@ -1633,7 +1683,7 @@ describe("DraftPodHostAdapter", () => {
       vi.clearAllMocks();
       const res2 = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(res2);
-      await adapter.initialize(baseConfig);
+      await adapter.initialize(baseConfig, makeTestInstallation());
       let markDisp2!: () => void;
       const disp2Entered = new Promise<void>((resolve) => { markDisp2 = resolve; });
       let releaseDisp2!: () => void;
@@ -1658,7 +1708,7 @@ describe("DraftPodHostAdapter", () => {
       vi.clearAllMocks();
       const res3 = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(res3);
-      await adapter.initialize(baseConfig);
+      await adapter.initialize(baseConfig, makeTestInstallation());
       let markTerm3!: () => void;
       const term3Entered = new Promise<void>((resolve) => { markTerm3 = resolve; });
       let releaseTerm3!: () => void;
@@ -1684,7 +1734,7 @@ describe("DraftPodHostAdapter", () => {
       vi.clearAllMocks();
       const res4 = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(res4);
-      await adapter.initialize(baseConfig);
+      await adapter.initialize(baseConfig, makeTestInstallation());
       let markDisp4!: () => void;
       const disp4Entered = new Promise<void>((resolve) => { markDisp4 = resolve; });
       let releaseDisp4!: () => void;
@@ -1733,7 +1783,7 @@ describe("DraftPodHostAdapter", () => {
         const { hostRoom } = await import("../../network/connection");
         const result = mockHostResult();
         (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(result);
-        await adapter.initialize(baseConfig);
+        await adapter.initialize(baseConfig, makeTestInstallation());
 
         if (order === "concurrent-false-first") {
           let markTermEntered!: () => void;
@@ -1814,7 +1864,7 @@ describe("DraftPodHostAdapter", () => {
       const { hostRoom } = await import("../../network/connection");
       const result = mockHostResult();
       (hostRoom as ReturnType<typeof vi.fn>).mockResolvedValueOnce(result);
-      await adapter.initialize(baseConfig);
+      await adapter.initialize(baseConfig, makeTestInstallation());
 
       mockHostDispose
         .mockRejectedValueOnce(new Error("dispose failed"))

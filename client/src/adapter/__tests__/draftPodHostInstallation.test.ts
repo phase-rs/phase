@@ -265,7 +265,7 @@ import {
 } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
-import type { P2PDraftHost } from "../p2p-draft-host";
+import { P2PDraftHost } from "../p2p-draft-host";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -688,15 +688,22 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     await expect(hostA.terminateDraft()).rejects.toThrow("Persistent draft host lacks storage rights");
     expect(idbState.store.has("phase-draft-host:pod-key-1")).toBe(true);
 
-    // Hostile fixture (c-2): retired standalone predecessor calling terminateDraft() also rejects without deleting successor IDB
-    const standalonePred = new DraftPodHostAdapter();
-    await standalonePred.initialize(makeConfig({ persistenceId: "standalone-key", preferredRoomCode: "STND2" }));
-    const standaloneHost = internalHost(standalonePred);
-    const replacementC = new DraftPodHostAdapter();
-    await replacementC.initialize(
-      makeConfig({ persistenceId: "standalone-key", preferredRoomCode: "STND3" }),
-      makeInstallation({ predecessor: standalonePred, persistenceId: "standalone-key" }).installation,
+    // Hostile fixture (c-2): retired standalone P2PDraftHost calling terminateDraft() also rejects without deleting IDB
+    const standaloneHost = new P2PDraftHost(
+      { id: "standalone-peer", destroy: vi.fn() } as never,
+      vi.fn(() => vi.fn()),
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      "Premier",
+      2,
+      "Host",
+      "Swiss",
+      "Competitive",
+      undefined,
+      "standalone-key",
+      "STND2",
     );
+    await standaloneHost.initialize();
+    standaloneHost.retireInstallation();
     await expect(standaloneHost.terminateDraft()).rejects.toThrow("Persistent draft host lacks storage rights");
     expect(idbState.store.has("phase-draft-host:standalone-key")).toBe(true);
 
@@ -709,7 +716,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       }
     });
     const instD = makeInstallation({
-      predecessor: replacementC,
+      predecessor: adapterB,
       persistenceId: "pod-key-cross",
       onCommit() {
         // Synchronously abort config.signal inside prepared.commit()
@@ -735,7 +742,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     expect(adapterD.status).toBe("lobby");
     expect(roomState.results.get("CRSS2")?.destroy).not.toHaveBeenCalled();
     await expect(adapterD.getHostView()).resolves.toMatchObject({ status: "Lobby" });
-    await expect(replacementC.getHostView()).rejects.toThrow("Stale");
+    await expect(adapterB.getHostView()).rejects.toThrow("Stale");
 
     // Hostile fixture (d): failed terminateDraft() followed by dispose({ preserveSession: true }) and retry
     // still clears IDB via terminalOwner and releases the storage lane

@@ -67,6 +67,8 @@
  * on BOTH trees, which would collapse (1) onto (2) the same way.
  */
 
+import "fake-indexeddb/auto";
+import { clear as idbClear } from "idb-keyval";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
@@ -137,10 +139,9 @@ const ROOM_CODE = "PDABC";
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../adapter/draft-adapter")>();
-  return {
-    ...original,
+  const MockDraftAdapter = Object.assign(
     // `function`, not an arrow: production calls `new DraftAdapter()`.
-    DraftAdapter: vi.fn().mockImplementation(function () {
+    vi.fn().mockImplementation(function () {
       // Per-instance clocks. See the header: clock (a) is the accumulating
       // submitted-seat set (draft-core session.rs:895), clock (b) is the
       // pairingsGenerated boolean (session.rs:903 then :254).
@@ -248,6 +249,15 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         }),
       };
     }),
+    {
+      forLease(_lease: unknown, binding: unknown) {
+        return binding;
+      },
+    },
+  );
+  return {
+    ...original,
+    DraftAdapter: MockDraftAdapter,
   };
 });
 
@@ -378,10 +388,12 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     clearActiveDraftPod();
     localStorage.clear();
+    const { getDraftStore } = await import("../../services/draftPersistence");
+    await idbClear(getDraftStore());
     vi.unstubAllGlobals();
   });
 

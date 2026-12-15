@@ -45,6 +45,9 @@ vi.mock("../../adapter/p2p-draft-host", async (importOriginal) => {
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
   DraftAdapter: class {
+    static forLease(_lease: unknown, binding: unknown) {
+      return binding;
+    }
     async loadCardDatabase() {}
     async draftProcedure() {
       return {

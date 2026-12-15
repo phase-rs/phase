@@ -335,17 +335,47 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
   }),
 }));
 
-type HostInitializeConfig = { recovery?: { handover?: () => Promise<AbortSignal> } };
+import type { DraftPodHostConfig, DraftPodHostInstallation } from "../../adapter/draftPodHostAdapter";
+
+async function driveHostInstallation(
+  config: DraftPodHostConfig,
+  installation: DraftPodHostInstallation,
+): Promise<void> {
+  const release = await installation.enter();
+  try {
+    if (!installation.isPreparingCurrent()) throw new Error("Draft host installation superseded");
+    const prepared = installation.prepare({
+      roomCode: config.preferredRoomCode ?? "HOSTD",
+      status: "lobby",
+      view: null,
+      workspaceState: null,
+    });
+    if (prepared.locator) {
+      const { publishDraftHostLocator, restoreDraftHostLocator } = await import("../../services/draftPersistence");
+      publishDraftHostLocator(prepared.locator);
+      if (!installation.isPublishedCurrent(prepared.locator)) {
+        restoreDraftHostLocator(prepared.locator);
+        throw new Error("Draft host installation publication superseded");
+      }
+    } else if (!installation.isPublishedCurrent(null)) {
+      throw new Error("Draft host installation publication superseded");
+    }
+    prepared.commit()();
+  } finally {
+    release();
+  }
+}
+
 const hosts = vi.hoisted(() => ({
   instances: [] as Array<{ dispose: ReturnType<typeof vi.fn> }>,
-  nextInitialize: [] as Array<(config: HostInitializeConfig) => Promise<void>>,
+  nextInitialize: [] as Array<(config: DraftPodHostConfig, installation: DraftPodHostInstallation) => Promise<void>>,
   nextDispose: [] as Array<() => Promise<void>>,
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
   preflightDraftPodHostRecovery: async () => ({ type: "admitted" }),
   UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
-    const init = hosts.nextInitialize.shift() ?? (async () => {});
+    const init = hosts.nextInitialize.shift() ?? driveHostInstallation;
     const instance = {
       onEvent: () => () => {},
       initialize: vi.fn(init),
@@ -1395,10 +1425,10 @@ describe("the native draft owner", () => {
       switch (by) {
         case "recovery": {
           let initializing = false;
-          hosts.nextInitialize.push(async (config) => {
+          hosts.nextInitialize.push(async (config, installation) => {
             initializing = true;
             await restoreC.promise;
-            await config.recovery!.handover!();
+            await driveHostInstallation(config, installation);
           });
           recovering = store().resumeHostedDraft(recoveryOf("C-POD"));
           // Reach: C's provisional host began initializing before A's release.
