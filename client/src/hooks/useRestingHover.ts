@@ -60,9 +60,12 @@ export function useRestingHover(onRest: (element: Element) => void, onRelease?: 
   const track = (event: ReactPointerEvent) => {
     if (event.pointerType === "touch") return;
     element.current = event.currentTarget;
+    const returned = unhold.current !== null;
     unhold.current?.();
     pointing.current = true;
     visited.current = true;
+    // Anything that closed while the pointer was off the face opens again.
+    if (returned) onRest(event.currentTarget);
     if (restingRef.current) return;
     window.clearTimeout(timer.current);
     if (event.buttons !== 0) return;
@@ -87,28 +90,32 @@ export function useRestingHover(onRest: (element: Element) => void, onRelease?: 
   };
 
   const hold = (card: Element) => {
-    const move = (event: PointerEvent) => {
-      const onCard = event.target instanceof Node && card.contains(event.target);
-      if (onCard || inFootCorner(card, event.clientX, event.clientY)) return;
-      unhold.current?.();
-      reset();
-      onRelease?.();
-    };
-    window.addEventListener("pointermove", move);
-    cornerHolder = card;
-    holding.current = true;
-    unhold.current = () => {
-      window.removeEventListener("pointermove", move);
+    unhold.current?.();
+    const end = () => {
+      window.removeEventListener("pointermove", move, true);
       if (cornerHolder === card) cornerHolder = null;
       holding.current = false;
       unhold.current = null;
     };
+    const move = (event: PointerEvent) => {
+      const onCard = event.target instanceof Node && card.contains(event.target);
+      if (onCard || inFootCorner(card, event.clientX, event.clientY)) return;
+      end();
+      reset();
+      onRelease?.();
+    };
+    // Capture, so this card lets go before the card now under the pointer asks to rest.
+    window.addEventListener("pointermove", move, true);
+    cornerHolder = card;
+    holding.current = true;
+    unhold.current = end;
   };
 
   const leave = (event?: ReactPointerEvent) => {
     window.clearTimeout(timer.current);
     const card = element.current;
-    if (event && onRelease && restingRef.current && card && inFootCorner(card, event.clientX, event.clientY)) {
+    if (event && event.pointerType !== "touch" && onRelease && restingRef.current && card
+      && inFootCorner(card, event.clientX, event.clientY)) {
       hold(card);
       return;
     }

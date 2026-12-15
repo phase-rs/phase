@@ -47,4 +47,25 @@ describe("useRestingHover", () => {
     wait();
     expect(onRest).not.toHaveBeenCalled();
   });
+
+  it("drops its window listener when a touch leaves a card the mouse is holding", () => {
+    vi.useFakeTimers();
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const moves = (spy: typeof added) => spy.mock.calls.filter(([type]) => type === "pointermove").length;
+    const onRelease = vi.fn();
+    const Held = () => <div data-testid="held" {...useRestingHover(() => {}, onRelease).handlers} />;
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const corner = { clientX: 4, clientY: 136 };
+    fireEvent.pointerEnter(held, { pointerType: "mouse", buttons: 0 });
+    act(() => vi.advanceTimersByTime(200));
+    fireEvent.pointerLeave(held, { pointerType: "mouse", ...corner });
+    expect(moves(added)).toBe(1);
+    fireEvent.pointerLeave(held, { pointerType: "touch", ...corner });
+    fireEvent.pointerMove(window, { pointerType: "mouse", clientX: 400, clientY: 400 });
+    expect(moves(removed)).toBe(moves(added));
+    added.mockRestore();
+    removed.mockRestore();
+  });
 });

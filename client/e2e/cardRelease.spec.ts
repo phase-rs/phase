@@ -640,7 +640,8 @@ test.describe("short landscape with the game log stacked under the board", () =>
         const sample = () => {
           if (document.querySelector("[data-card-carried]")) {
             // Where a resting card's bounds pass the board's lower edge, the board clips
-            // its face there and the log owns the hit.
+            // its face there and the log owns the hit. The held card is a page-level
+            // layer above the log by design, so it is not among these.
             const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
             const top = panel.getBoundingClientRect().top;
             for (const face of Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]:not([data-hand-held-source]) [data-card-carry]"))) {
@@ -803,15 +804,43 @@ test.describe("desktop fan hit areas", () => {
     const lifted = await restingBox(page, shown[6]);
     // The raised lower corner of a clockwise-tilted card: inside its slot, below its face.
     const corner = { x: lifted.x + lifted.width * 0.04, y: lifted.y + lifted.height - lifted.width * 0.04 };
+    // Whatever shows at the corner is outside the lifted card and takes the press.
+    const under = () => page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y)!;
+      return { card: hit.closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none", tag: hit.tagName };
+    }, corner);
     await page.mouse.move(corner.x, corner.y);
-    await page.waitForTimeout(400);
-    await expect(skirt).toHaveCount(1);
+    const shows = await under();
+    expect(shows.card).not.toBe(String(shown[6]));
+    // Every frame of a dwell longer than the preview's dismissal poll keeps the lift.
+    expect(await slot.evaluate((el) => new Promise<number>((done) => {
+      let dropped = 0;
+      const until = performance.now() + 800;
+      const sample = () => {
+        if (!el.querySelector("[data-hover-skirt]")) dropped++;
+        if (performance.now() < until) requestAnimationFrame(sample);
+        else done(dropped);
+      };
+      requestAnimationFrame(sample);
+    }))).toBe(0);
+    // Back on the face, its preview is open.
+    await page.mouse.move(face.x, lifted.y + lifted.height * 0.4);
+    await expect(page.locator("[data-card-preview]")).toBeVisible();
+    await page.mouse.move(corner.x, corner.y);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
       document.body.dataset.pressed = (event.target as Element).closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
     }, { capture: true, once: true }));
     await page.mouse.down();
     await page.mouse.up();
-    expect(await page.evaluate(() => document.body.dataset.pressed)).not.toBe(String(shown[6]));
+    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(shows.card);
+
+    // Slowly on to the neighbour's face: it takes the hover and this card gives it up.
+    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
+    const near = (await neighbour.boundingBox())!;
+    await page.mouse.move(corner.x, corner.y);
+    await page.mouse.move(near.x + near.width * 0.3, near.y + near.height * 0.5, { steps: 40 });
+    await expect(neighbour.locator("[data-hover-skirt]")).toHaveCount(1);
+    await expect(skirt).toHaveCount(0);
 
     // Away from the card altogether, it lets go.
     await page.mouse.move(720, 200);
