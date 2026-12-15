@@ -1,6 +1,6 @@
 import type { ParseKeys } from "i18next";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameAction, GameObject, ObjectId } from "../../adapter/types.ts";
@@ -127,6 +127,15 @@ function ZoneViewerPanel({
     playableIds,
     sort: { value: graveyardSort, onChange: setGraveyardSort },
   });
+  // A filter is for browsing: a prompt that arrives while one is set starts
+  // unfiltered, so it never hides a card the prompt offers. One set during a
+  // prompt lasts through its later steps (a second target).
+  const promptType = canActForWaitingState && !hasPriority ? waitingFor?.type ?? null : null;
+  const [lastPromptType, setLastPromptType] = useState(promptType);
+  if (promptType !== lastPromptType) {
+    setLastPromptType(promptType);
+    if (promptType !== null) organizer.setFilter("none");
+  }
   const shownCards = useMemo(
     () => canOrganize
       ? organizer.ordered.map((id) => objects?.[id]).filter((obj) => obj !== undefined)

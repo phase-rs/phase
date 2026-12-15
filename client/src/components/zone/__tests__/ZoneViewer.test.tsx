@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameObject } from "../../../adapter/types.ts";
+import type { GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -23,8 +23,12 @@ import {
 import {
   buildGameState,
   buildManaPaymentWaitingFor,
+  buildPendingCast,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildTargetSelectionProgress,
+  buildTargetSelectionSlot,
+  buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { ZoneViewer } from "../ZoneViewer.tsx";
 
@@ -500,6 +504,49 @@ describe("ZoneViewer", () => {
 
       rerender(<ZoneViewer zone="graveyard" playerId={1} onClose={vi.fn()} />);
       expect(shownNames()).toEqual(["Grizzly Bears"]);
+    });
+
+    it("shows every card again when a prompt arrives, and keeps a filter set during it until the next", () => {
+      const prompt = (waitingFor: WaitingFor) =>
+        act(() => useGameStore.setState({ waitingFor, legalActions: [], legalActionsByObject: {} }));
+      // Faerie Macabre, "Exile up to two target cards from graveyards."
+      const slots = [0, 1].map(() =>
+        buildTargetSelectionSlot({
+          legal_targets: ids.map((id) => ({ Object: id })),
+          optional: true,
+        }),
+      );
+      const targetPrompt = (chosen: number[]) =>
+        buildTargetSelectionWaitingFor({
+          data: {
+            player: 0,
+            pending_cast: buildPendingCast(),
+            target_slots: slots,
+            selection: buildTargetSelectionProgress({
+              current_slot: chosen.length,
+              selected_slots: chosen.map((id) => ({ Object: id })),
+              current_legal_targets: ids
+                .filter((id) => !chosen.includes(id))
+                .map((id) => ({ Object: id })),
+            }),
+          },
+        });
+      usePreferencesStore.setState({ graveyardSort: "name" });
+      seed("graveyard");
+      render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+      openOrganizer();
+      choose(/^Show/, "lands");
+      expect(shownNames()).toEqual(["Forest"]);
+
+      prompt(targetPrompt([]));
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+
+      choose(/^Show/, "nonland");
+      prompt(targetPrompt([creature.id]));
+      expect(shownNames()).toEqual(["Flame Jab", "Grizzly Bears"]);
+
+      prompt(buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }));
+      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
     });
 
     it("never organizes exile, where the order could identify a face-down card", () => {
