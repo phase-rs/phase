@@ -7569,7 +7569,7 @@ impl DamageOffer<'_> {
     /// CR 615.7 + CR 400.7: prevention stays local to its occurrence.
     /// Only a distinct live dealer on this same shield and recipient
     /// makes the next application a one-point choice.
-    fn contested_prevention(&self, offers: &[Self]) -> Option<u32> {
+    fn contested_prevention(&self, offers: &[DamageOffer<'_>]) -> Option<u32> {
         let capacity = self.prevention_capacity?;
         let leg = self.members[0].leg;
         let dealer = |leg: &DeferredDamageChoice| {
@@ -7592,6 +7592,40 @@ impl DamageOffer<'_> {
                     && dealer(leg) != dealer(other.members[0].leg)
             })
             .then_some(capacity)
+    }
+
+    /// CR 614.9 + CR 615.7 + CR 616.2: the redirect can introduce a new
+    /// dealer to a shield at its destination. This affects ordering only.
+    /// Only a committed child can make prevention a one-point operation.
+    fn feeds_prevention(&self, state: &GameState, others: &[DamageOffer<'_>]) -> bool {
+        let (Some(destination), Some(capacity)) = (&self.operation.destination, self.capacity())
+        else {
+            return false;
+        };
+        if !others.iter().any(|other| {
+            other.player == self.player
+                && other.prevention_capacity.is_some()
+                && other.members[0].leg.target == *destination
+        }) {
+            return false;
+        }
+        self.members.iter().any(|&member| {
+            // CR 614.5 + CR 615.12: try the largest feasible share with
+            // inherited history and the normal gate. The child is inspected
+            // alone, so reuse the parent's id without reserving a real slot.
+            let share = member.leg.amount.min(capacity);
+            let Ok(child) =
+                redirect_child(state, member, &self.operation, share, member.occurrence.id)
+            else {
+                return false;
+            };
+            child.chooser == self.player
+                && damage_offers(state, std::slice::from_ref(&child)).is_ok_and(|offers| {
+                    offers
+                        .iter()
+                        .any(|offer| offer.contested_prevention(others).is_some())
+                })
+        })
     }
 
     fn capacity(&self) -> Option<u32> {
@@ -7780,7 +7814,8 @@ pub(crate) fn damage_decision(
                     .operation
                     .definition
                     .as_deref()
-                    .is_some_and(is_shared_redirect))
+                    .is_some_and(is_shared_redirect)
+                || offer.feeds_prevention(state, &offers))
     });
     let mut at_seat = offers.into_iter().filter(|offer| offer.player == player);
     let first = at_seat.next().ok_or_else(invalid_damage_operation)?;
@@ -20558,6 +20593,17 @@ pub(crate) fn replace_combat_damage_batch(
     pass: &mut CombatDamageReplacementPass,
     resume: Option<CombatDamageReplacementResume>,
 ) -> CombatDamageReplacementOutcome {
+    run_combat_damage_pass(state, events, pass, resume, None).0
+}
+
+fn run_combat_damage_pass(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    pass: &mut CombatDamageReplacementPass,
+    resume: Option<CombatDamageReplacementResume>,
+    parked: Option<&[DamageOffer<'_>]>,
+) -> (CombatDamageReplacementOutcome, bool) {
+    let mut linked = false;
     pass.collect_redirects(state);
     // CR 510.2: Activate the batch tally so the applier aggregates per shield.
     // A parked pass carries its tally out (`pass.tally`) and the state field is
@@ -20866,6 +20912,18 @@ pub(crate) fn replace_combat_damage_batch(
         if let Some(consult) = pass.redirect.as_mut().filter(|_| !optional) {
             let orders = CombatOrders::project(&pass.entries, &pass.resolved)
                 .expect("every collected combat order has its original source and occurrence");
+            // CR 101.4c + CR 616.2: inspect both directions before even
+            // a forced operation or replay can erase the dependency.
+            if let Some(parked) = parked.filter(|_| !linked) {
+                let live =
+                    damage_offers(state, &orders.legs).expect("live combat replacement tiers");
+                linked = live
+                    .iter()
+                    .any(|offer| offer.feeds_prevention(state, parked))
+                    || parked
+                        .iter()
+                        .any(|offer| offer.feeds_prevention(state, &live));
+            }
             let decision = orders
                 .next(state, consult)
                 .expect("live combat replacement tiers");
@@ -20970,7 +21028,7 @@ pub(crate) fn replace_combat_damage_batch(
         pass.unpreventable_counter_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
     }
     state.damage_batch_ledger = restore_ledger;
-    outcome
+    (outcome, linked)
 }
 
 /// CR 616.1f + CR 800.4a + CR 800.4e: reconcile the first parked combat-damage
@@ -21198,7 +21256,24 @@ fn combat_group_starts(
         next_id: u32::try_from(entries.len()).expect("admitted sibling count"),
         ..Default::default()
     }));
-    let outcome = replace_combat_damage_batch(&mut probe, &mut Vec::new(), &mut pass, None);
+    let orders = CombatOrders::project(entries, resolved);
+    let parked = orders
+        .as_ref()
+        .and_then(|orders| damage_offers(state, &orders.legs).ok())
+        .map(|mut offers| {
+            offers.retain(|offer| order.get(waiting_rank) == Some(&offer.player));
+            offers
+        });
+    let (outcome, linked) = run_combat_damage_pass(
+        &mut probe,
+        &mut Vec::new(),
+        &mut pass,
+        None,
+        parked.as_deref(),
+    );
+    if linked {
+        return true;
+    }
     // CR 615.7 + CR 101.4c: the isolated dealer may have spent a sole
     // shield before finishing or pausing on unrelated work. Compare to
     // the opening tally so earlier picks cannot manufacture a dependency.

@@ -5719,6 +5719,325 @@ mod finite_allocation {
         }
     }
 
+    fn guard_orders(state: &GameState, count: usize) -> &[engine::types::ability::DamageOperation] {
+        let pass = state
+            .pending_combat_lifelink
+            .as_ref()
+            .unwrap()
+            .replacement
+            .as_ref()
+            .unwrap();
+        let Some(engine::types::ability::DamageDecision::Order {
+            player: P0,
+            options,
+        }) = pass.redirect.as_ref().unwrap().decision.as_ref()
+        else {
+            panic!("expected P0 to order simultaneous operations");
+        };
+        assert_eq!(options.len(), count);
+        assert!(matches!(&state.waiting_for, WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch, candidates, ..
+        } if candidates.len() == count));
+        options
+    }
+
+    fn original_operation(
+        state: &GameState,
+        dealer: ObjectId,
+        recipient: TargetRef,
+        destination: Option<TargetRef>,
+        incoming: u32,
+        max: u32,
+    ) -> usize {
+        operation_for(state, P0, |op| {
+            op.destination == destination
+                && matches!(op.rows.as_slice(), [row]
+                if row.source == Some(dealer) && row.origin == recipient
+                    && row.recipient == recipient && row.via.is_empty()
+                    && (row.incoming, row.max) == (incoming, max))
+        })
+    }
+
+    // CR 614.9 + CR 615.7. The floating spell has no display
+    // host. Check its exact replacement ID on the parked child.
+    fn redirected_faith(
+        state: &GameState,
+        guard: ObjectId,
+        bears: &[ObjectId],
+        hawk: ObjectId,
+        way_id: engine::types::proposed_event::ReplacementId,
+        incoming: u32,
+    ) -> usize {
+        let options = guard_orders(state, bears.len() + 1);
+        for &bear in bears {
+            original_operation(state, bear, Object(guard), None, 2, 1);
+        }
+        let index = operation_for(state, P0, |op| {
+            op.destination.is_none()
+                && matches!(op.rows.as_slice(), [row]
+                    if row.source == Some(hawk) && row.origin == Player(P0)
+                        && row.recipient == Object(guard)
+                        && (row.incoming, row.max) == (incoming, 1))
+        });
+        let pass = state
+            .pending_combat_lifelink
+            .as_ref()
+            .unwrap()
+            .replacement
+            .as_ref()
+            .unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for option in options {
+            assert!(ids.insert(option.occurrence));
+            let hit = pass
+                .entries
+                .iter()
+                .filter_map(|entry| entry.occurrence.as_ref())
+                .find(|hit| hit.id == option.occurrence)
+                .unwrap();
+            if option.occurrence == options[index].occurrence {
+                assert_eq!(hit.via, [way_id]);
+            } else {
+                assert!(hit.via.is_empty());
+            }
+        }
+        index
+    }
+
+    // CR 616.2. The remaining local prompt belongs to Nighthawk alone.
+    fn independent_way(
+        r: &GameRunner,
+        hawk: ObjectId,
+        guard: ObjectId,
+        handle: ReplacementContinuationId,
+    ) -> usize {
+        assert_redirect_damage_choice(
+            r,
+            P0,
+            hawk,
+            r.state().objects[&hawk].incarnation,
+            Player(P0),
+            2,
+        );
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                kind: ReplacementChoiceKind::Order,
+                ..
+            }
+        ));
+        assert_unspent_redirect(r.state(), Player(P1), hawk);
+        let state = r.state();
+        let pending = state.pending_replacement.as_ref().unwrap();
+        let [entry] = state
+            .pending_combat_lifelink
+            .as_ref()
+            .unwrap()
+            .prevention_tally
+            .as_slice()
+        else {
+            panic!("Faith must be fully spent before the local order");
+        };
+        assert_eq!(entry.recipient, Object(guard));
+        assert_eq!(entry.amount, 3);
+        assert_eq!(entry.runtime_execute, Some(handle));
+        let [first, second] = pending.candidates.as_slice() else {
+            panic!("expected Hands and Way");
+        };
+        let shields = [first, second].map(|rid| {
+            assert_eq!(rid.source, ObjectId(0));
+            &state.pending_damage_replacements[usize::try_from(rid.index).unwrap()].shield_kind
+        });
+        match shields {
+            [ShieldKind::Redirection { .. }, ShieldKind::Prevention { .. }] => 0,
+            [ShieldKind::Prevention { .. }, ShieldKind::Redirection { .. }] => 1,
+            _ => panic!("expected local Harm's Way and Mending Hands"),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum NighthawkRoute {
+        GuardWithHands,
+        GuardOnly,
+        PlayerWithHands,
+    }
+
+    // CR 510.1d + CR 510.2 + CR 101.4c. Create and declare the attackers
+    // in the same order. Only the Bears are blocked by Palace Guard.
+    fn nighthawk_duel<const N: usize>(hawk_slot: usize, route: NighthawkRoute) {
+        use NighthawkRoute::*;
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::End);
+        for seat in [P0, P1] {
+            s.with_library_top(seat, &["Plains"; 4]);
+        }
+        let attackers: [_; N] = std::array::from_fn(|slot| {
+            let name = if slot == hawk_slot {
+                "Vampire Nighthawk"
+            } else {
+                "Grizzly Bears"
+            };
+            card(&mut s, P1, name, Zone::Battlefield)
+        });
+        let hawk = attackers[hawk_slot];
+        let bears: Vec<_> = attackers.into_iter().filter(|&id| id != hawk).collect();
+        let guard = card(&mut s, P0, "Palace Guard", Zone::Battlefield);
+        let faith = card(&mut s, P0, "Test of Faith", Zone::Hand);
+        let hands = match route {
+            GuardOnly => None,
+            GuardWithHands | PlayerWithHands => Some(card(&mut s, P0, "Mending Hands", Zone::Hand)),
+        };
+        let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        let destination = match route {
+            GuardWithHands | GuardOnly => Object(guard),
+            PlayerWithHands => Player(P1),
+        };
+        for _ in 0..4 {
+            s.add_basic_land(P0, engine::types::mana::ManaColor::White);
+        }
+        let blocks: Vec<_> = bears.iter().map(|&id| (guard, id)).collect();
+        let mut r = declare_blocks(s, attackers, &blocks);
+        let returned_to = r.state().combat.as_ref().unwrap().blocker_to_attacker[&guard][0];
+        assert!(bears.contains(&returned_to));
+        passage(&mut r, P0, faith, guard);
+        let handle = faith_shield(&r, guard, 3);
+        if let Some(spell) = hands {
+            pass_to_redirect_seat(&mut r, P0);
+            r.cast(spell).target_player(P0).commit();
+            resolve_top(&mut r);
+            assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+        }
+        combat_shield(&mut r, way, destination.clone(), hawk);
+        let mut bodies = attackers.to_vec();
+        bodies.push(guard);
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            events.extend(r.act(GameAction::PassPriority).unwrap().events);
+        }
+        bind(&mut r);
+        combat_pause(&mut r, &events, &bodies, &[2]);
+        let capacity = if hands.is_some() { 4 } else { 0 };
+        hands_remaining(r.state(), capacity);
+        assert_unspent_redirect(r.state(), destination.clone(), hawk);
+        faith_tally(&r, guard, handle, 0);
+        let mut hits = vec![(guard, Object(returned_to), 1)];
+        let marks = match route {
+            GuardWithHands | GuardOnly => {
+                // CR 616.2. No redirected child exists yet. Only actual
+                // competition for Faith limits a Bear to one point.
+                let options = guard_orders(r.state(), N + usize::from(hands.is_some()));
+                for &bear in &bears {
+                    let max = if bears.len() == 1 { 2 } else { 1 };
+                    original_operation(r.state(), bear, Object(guard), None, 2, max);
+                }
+                if hands.is_some() {
+                    original_operation(r.state(), hawk, Player(P0), None, 2, 2);
+                }
+                let index =
+                    original_operation(r.state(), hawk, Player(P0), Some(destination), 2, 2);
+                let way_id = options[index].rid;
+                choose_and_pause(&mut r, &mut events, &bodies, &[], index);
+
+                for spent in 0..2 {
+                    faith_tally(&r, guard, handle, spent);
+                    hands_remaining(r.state(), capacity);
+                    let index = redirected_faith(r.state(), guard, &bears, hawk, way_id, 2 - spent);
+                    events.extend(answer_as(
+                        &mut r,
+                        P0,
+                        GameAction::ChooseReplacement { index },
+                    ));
+                    if spent == 0 || bears.len() == 2 {
+                        combat_pause(&mut r, &events, &bodies, &[]);
+                    }
+                }
+                hits.push((bears[0], Object(guard), 1));
+                if let [a, b] = bears[..] {
+                    faith_tally(&r, guard, handle, 2);
+                    hands_remaining(r.state(), capacity);
+                    guard_orders(r.state(), 2);
+                    let [index, _] = prevention_options(r.state(), Object(guard), [a, b], [2, 2]);
+                    events.extend(answer_as(
+                        &mut r,
+                        P0,
+                        GameAction::ChooseReplacement { index },
+                    ));
+                    hits.push((b, Object(guard), 2));
+                    3
+                } else {
+                    // The remaining Faith point is forced on the only Bear.
+                    1
+                }
+            }
+            PlayerWithHands => {
+                // CR 615.7 + CR 616.2. A redirect to P1 cannot feed Faith.
+                let [a, b] = bears[..] else {
+                    panic!("expected two Bears")
+                };
+                for spent in 0..2 {
+                    guard_orders(r.state(), 2);
+                    faith_tally(&r, guard, handle, spent);
+                    let [index, _] =
+                        prevention_options(r.state(), Object(guard), [a, b], [2 - spent, 2]);
+                    choose_and_pause(&mut r, &mut events, &bodies, &[2], index);
+                    hands_remaining(r.state(), 4);
+                }
+                let index = independent_way(&r, hawk, guard, handle);
+                events.extend(answer_as(
+                    &mut r,
+                    P0,
+                    GameAction::ChooseReplacement { index },
+                ));
+                hits.extend([(b, Object(guard), 1), (hawk, Player(P1), 2)]);
+                1
+            }
+        };
+        // CR 702.2b + CR 120.3f. Only damage actually dealt by Nighthawk
+        // can destroy Guard or gain life for P1.
+        combat_hits(&events, &hits, Some((Object(guard), 3)));
+        let mut changes: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id, amount, ..
+                } => Some((*player_id, *amount)),
+                _ => None,
+            })
+            .collect();
+        changes.sort_unstable();
+        match route {
+            PlayerWithHands => assert_eq!(changes, [(P1, -2), (P1, 2)]),
+            GuardWithHands | GuardOnly => assert!(changes.is_empty()),
+        }
+        assert_eq!(counters(&r, guard), 3);
+        let survivor = &r.state().objects[&guard];
+        assert_eq!((survivor.power, survivor.toughness), (Some(4), Some(7)));
+        assert!(budgets(r.state()).is_empty());
+        hands_remaining(r.state(), capacity);
+        combat_done(&r, returned_to, guard, [20, 20], Some(marks), 1);
+    }
+
+    #[test]
+    fn combat_pending_redirect_can_join_two_bears_before_faith_in_either_order() {
+        for slot in [0, 2] {
+            nighthawk_duel::<3>(slot, NighthawkRoute::GuardWithHands);
+        }
+    }
+
+    #[test]
+    fn combat_singleton_faith_and_redirect_are_ordered_before_either_is_spent() {
+        for slot in [0, 1] {
+            for route in [NighthawkRoute::GuardWithHands, NighthawkRoute::GuardOnly] {
+                nighthawk_duel::<2>(slot, route);
+            }
+        }
+    }
+
+    #[test]
+    fn combat_redirect_away_from_guard_keeps_the_local_order_independent() {
+        nighthawk_duel::<3>(2, NighthawkRoute::PlayerWithHands);
+    }
+
     // CR 510.2 + CR 614.9 + CR 615.7. Cadet spends the first point alone.
     // Only after both redirects do two sources compete for the remaining two.
     #[test]
@@ -5740,7 +6059,7 @@ mod finite_allocation {
         let bodies = [cadet, bears[0], bears[1], guard];
         let mut r = block_one(s, [cadet, bears[0], bears[1]], cadet, guard);
         passage(&mut r, P0, faith, guard);
-        faith_shield(&r, guard, 3);
+        let handle = faith_shield(&r, guard, 3);
         pass_to_redirect_seat(&mut r, P0);
         r.cast(hands).target_player(P0).commit();
         resolve_top(&mut r);
@@ -5754,6 +6073,19 @@ mod finite_allocation {
         }
         bind(&mut r);
         combat_pause(&mut r, &events, &bodies, &[2, 2]);
+        // CR 101.4c + CR 616.2. Choose the Cadet prefix while both Ways
+        // can still introduce another dealer to Guard's shield.
+        faith_tally(&r, guard, handle, 0);
+        hands_remaining(r.state(), 4);
+        guard_orders(r.state(), 5);
+        prevention_options(r.state(), Player(P0), bears, [2, 2]);
+        for bear in bears {
+            original_operation(r.state(), bear, Player(P0), Some(Object(guard)), 2, 2);
+        }
+        let index = original_operation(r.state(), cadet, Object(guard), None, 1, 1);
+        choose_and_pause(&mut r, &mut events, &bodies, &[2, 2], index);
+        faith_tally(&r, guard, handle, 1);
+        hands_remaining(r.state(), 4);
         prevention_options(r.state(), Player(P0), bears, [2, 2]);
         let batch = r.state().pending_combat_lifelink.as_ref().unwrap();
         assert!(matches!(batch.prevention_tally.as_slice(), [entry]
