@@ -200,19 +200,27 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // panel. Use the hand's existing vertical allowance when it clears
         // that line, instead of pushing the whole command row sideways too.
         // A deliberately moved rail still gets space at its chosen position.
-        if (under && fan && command && dock?.hasAttribute("data-rail-docked") && zoom > 0) {
+        if (under && fan && command && scroller && dock?.hasAttribute("data-rail-docked") && zoom > 0) {
           let lift = 0;
           for (const card of boxes) for (const part of footprints) {
             if (crosses(card, part)) lift = Math.max(lift, card.bottom - part.top + 4);
           }
           const needed = RESTING_ROW_GAP + Math.ceil(lift / zoom);
-          if (needed <= clearance && boxes.every(card =>
-            !underRail({ ...card, top: card.top - lift, bottom: card.bottom - lift }))) {
-            gap = needed;
-            delete row.dataset.railPadded;
-            delete row.dataset.railLeft;
-            delete row.dataset.railCrowded;
-            continue;
+          if (needed <= clearance && scroller.scrollHeight <= scroller.clientHeight + 1) {
+            // A capped row may shrink instead of moving. Check its actual
+            // paint at the proposed gap, then restore the baseline for the
+            // hand measurement. Clipping a card is not clearance.
+            area.style.setProperty("--local-hand-gap", `${needed}px`);
+            const clear = scroller.scrollHeight <= scroller.clientHeight + 1 &&
+              Array.from(cards).every(card => !underRail(painted(card)));
+            area.style.setProperty("--local-hand-gap", `${RESTING_ROW_GAP}px`);
+            if (clear) {
+              gap = needed;
+              delete row.dataset.railPadded;
+              delete row.dataset.railLeft;
+              delete row.dataset.railCrowded;
+              continue;
+            }
           }
         }
         // Then make room for every part level with the row, wherever its cards move to: on whichever
