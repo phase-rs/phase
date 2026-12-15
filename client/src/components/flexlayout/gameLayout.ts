@@ -167,12 +167,16 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Main centers the hand against the rail before automatic screen scaling.
   // Restore that center inside the actual slot. The extra chrome affects
   // spacing only if the fan reaches it, never the player's saved offset.
-  const growth = bar && railDocked && railScale === 1 ? Math.max(0, railWidth - preferredRight - 8) : 0;
+  const naturalGrowth = Math.ceil(railInline) - railInline / cornerZoom;
   // Move the intact fan left with a nearby detached rail before tightening
   // spacing. The painted rail starts one gap inside its track.
   const end = Math.max(preferredRight, dockedRailWidth + fanInset - gap + 4);
+  const extra = end - preferredRight;
+  const growth = bar && railDocked ? Math.min(naturalGrowth, extra) : 0;
   const fanRight = bar ? Math.min(end - dockedRailWidth, freeWidth - MIN_FAN_WIDTH) : fanInset;
-  const shift = growth > 0 ? growth : preferredRight - end;
+  // Balance automatic growth on the left. Only a manual extension past
+  // that allowance pushes the hand away from the rail.
+  const shift = growth - (extra - growth);
   const fanLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft + shift,
     handWidth - fanRight - MIN_FAN_WIDTH - FAN_GUTTER)) : pileWidth;
   const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft + growth, handWidth - centreMinimum)) : pileWidth;
