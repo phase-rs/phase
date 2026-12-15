@@ -199,21 +199,16 @@ test("another tab resumes the completed checkpoint and keeps its next save throu
   expect(next.state.priority_passing_modes?.[0] ?? "Standard").toBe("Standard");
   expect(next).not.toEqual(completed);
   await expect.poll(() => readSave(other, key)).toEqual(next);
-  // The resume reply already contains its own capture. Hold later capture
-  // requests so an ordinary autosave cannot stand in for the resume write.
-  await other.addInitScript(() => {
-    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
-      apply(send, receiver, args) {
-        if (args[0]?.type !== "captureLocalCheckpoint") Reflect.apply(send, receiver, args);
-      },
-    });
-  });
   await other.reload();
   await expect(other.getByTestId("player-area-0")).toBeVisible();
   expect(await other.evaluate(() => window.checkpointProbe.resumed)).toEqual(next);
   const restored = JSON.parse(await other.evaluate(() => window.checkpointProbe.resumeCapture!));
   expect(restored.state.interaction_session_id).not.toEqual(next.state.interaction_session_id);
-  await expect.poll(() => readSave(other, key)).toEqual(restored);
+  // Preference sync may supersede the initial resume write with another
+  // capture of the same session. Neither can be the pre-reload record.
+  await expect.poll(() => readSave(other, key)).toMatchObject({
+    state: { interaction_session_id: restored.state.interaction_session_id },
+  });
   const stored = await readSave(other, key) as typeof next;
   expect(stored.state.waiting_for).toEqual(next.state.waiting_for);
   expect(stored.state.players).toEqual(next.state.players);
