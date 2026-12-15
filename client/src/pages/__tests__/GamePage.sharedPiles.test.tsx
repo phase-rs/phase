@@ -171,21 +171,55 @@ function bothGraveyardsPrompt() {
   });
 }
 
-function ownGraveyardPrompt(currentSlot = 0) {
+function ownGraveyardPrompt() {
   return buildTargetSelectionWaitingFor({
     data: {
       player: 0,
       pending_cast: buildPendingCast(),
-      target_slots: [
-        buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] }),
-        buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] }),
-      ],
-      selection: buildTargetSelectionProgress({
-        current_slot: currentSlot,
-        current_legal_targets: [{ Object: 101 }],
-      }),
+      target_slots: [buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] })],
+      selection: buildTargetSelectionProgress({ current_legal_targets: [{ Object: 101 }] }),
     },
   });
+}
+
+/**
+ * Faerie Macabre, "Discard this card: Exile up to two target cards from
+ * graveyards.": seat 0 picks 101 for the first slot, so the second slot still
+ * offers a card in each graveyard.
+ */
+function twoGraveyardTargetsState(currentSlot: 0 | 1): GameState {
+  const firstSlot = [{ Object: 101 }, { Object: 103 }, { Object: 102 }];
+  const secondSlot = [{ Object: 103 }, { Object: 102 }];
+  const state = pileState({
+    shared: false,
+    waitingFor: buildTargetSelectionWaitingFor({
+      data: {
+        player: 0,
+        pending_cast: buildPendingCast(),
+        target_slots: [
+          buildTargetSelectionSlot({ legal_targets: firstSlot, optional: true }),
+          buildTargetSelectionSlot({ legal_targets: firstSlot, optional: true }),
+        ],
+        selection: buildTargetSelectionProgress({
+          current_slot: currentSlot,
+          current_legal_targets: currentSlot === 0 ? firstSlot : secondSlot,
+        }),
+      },
+    }),
+  });
+  const secondCard = buildGameObject({ id: 103, owner: 0, zone: "Graveyard" });
+  return {
+    ...state,
+    objects: { ...state.objects, ...buildObjectMap(secondCard) },
+    players: state.players.map((player) =>
+      player.id === 0 ? { ...player, graveyard: [101, 103] } : player,
+    ),
+  };
+}
+
+function openOwnGraveyard() {
+  const pile = document.querySelector('[data-graveyard-pile="0"]')!;
+  fireEvent.click(pile);
 }
 
 function sacrificeCostPrompt() {
@@ -263,21 +297,27 @@ describe("GamePage shared piles", () => {
     expect(screen.getByText("Sacrifice 1 permanent")).toBeInTheDocument();
   });
 
-  it("keeps the graveyard viewer open while the next target is in the same graveyard", async () => {
-    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt(0) }), 0);
+  it("keeps a graveyard opened by hand open while the next target may come from it", async () => {
+    // Both graveyards are offered, so nothing auto-opens: a viewer closed here
+    // would stay closed instead of being reopened by the single-pile auto-open.
+    seed(twoGraveyardTargetsState(0), 0);
     render(gamePageTree());
+    expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument();
+    openOwnGraveyard();
     expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
 
-    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt(1) }), 0);
+    seed(twoGraveyardTargetsState(1), 0);
 
-    expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+    // Reach-guard: the second slot is live, so 101 is no longer offered but 103 is.
+    const viewer = screen.getByRole("dialog", { name: /Graveyard/ });
+    expect(viewer.querySelector('button[data-object-id="101"]')).toBeNull();
+    expect(viewer.querySelector('button[data-object-id="103"]')).not.toBeNull();
   });
 
   it("leaves a graveyard the player is browsing open when an unrelated prompt arrives", async () => {
     seed(pileState({ shared: false }), 0);
     render(gamePageTree());
-    const pile = document.querySelector('[data-graveyard-pile="0"]')!;
-    fireEvent.click(pile.closest("button") ?? pile.querySelector("button") ?? pile);
+    openOwnGraveyard();
     expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
 
     seed(sacrificeCostState(), 0);
