@@ -50,25 +50,28 @@ impl DeckEntry {
     /// through here, so the split-card override can never be silently skipped by
     /// a call site that clones a face directly.
     ///
-    /// CR 712.8a + CR 710.2 + CR 715.4: a deck holds whole cards, and off the
-    /// battlefield and stack a double-faced, flip or adventurer card has only
-    /// its front face's characteristics, so the entry's card is the front face
-    /// the database records (`CardDatabase::off_stack_front_face`) whichever
-    /// face's name resolved it: a deck listing Bala Ged Sanctuary holds Bala
-    /// Ged Recovery // Bala Ged Sanctuary, a sorcery in the library.
+    /// CR 712.8a + CR 710.2 + CR 715.4 + CR 709.4: the entry keeps the face its
+    /// name resolved to as its identity and physical card, and caches the WHOLE
+    /// card's off-stack characteristics (mana value, mana costs, type line) from
+    /// the database's one off-stack authority (`off_stack_headers`): a
+    /// double-faced, flip or adventurer card's front face, a split card's two
+    /// halves combined. A deck listing Bala Ged Sanctuary is a mana-value-3
+    /// sorcery to every deck-level check; a deck listing Desist has an instant
+    /// and a sorcery.
     pub fn from_resolved_face(db: &CardDatabase, face: &CardFace, count: u32) -> Self {
-        let face = db.off_stack_front_face(face);
         let mut card = face.clone();
         let combined = db.off_stack_mana_value_for_face(face);
         if combined != face.mana_cost.mana_value() {
             card.metadata.off_stack_mana_value_override = Some(combined);
         }
-        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks.
-        let halves = db.off_stack_mana_costs_for_face(face);
-        if halves.len() > 1 {
-            card.metadata.off_stack_mana_costs = halves;
+        // CR 709.4b: a split card keeps each half's cost for symbol-reading checks;
+        // CR 712.8a: a card named by a back face reads its front face's cost.
+        let costs = db.off_stack_mana_costs_for_face(face);
+        if costs.as_slice() != std::slice::from_ref(&face.mana_cost) {
+            card.metadata.off_stack_mana_costs = costs;
         }
-        // CR 709.4c: a split card has the card types of both halves.
+        // CR 709.4c: a split card has the card types of both halves;
+        // CR 712.8a: a card named by a back face has its front face's types.
         let card_type = db.off_stack_card_type_for_face(face);
         if card_type != face.card_type {
             card.metadata.off_stack_card_type = Some(card_type);
@@ -77,9 +80,10 @@ impl DeckEntry {
     }
 
     /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
-    /// card types, supertypes and subtypes for a split card (cached on
-    /// `card.metadata.off_stack_card_type` by `from_resolved_face`), else the
-    /// face's own. The single accessor deck-level checks (companion conditions)
+    /// card types, supertypes and subtypes for a split card, the front face's for
+    /// a card named by another face (cached on `card.metadata.off_stack_card_type`
+    /// by `from_resolved_face`), else the face's own. The single accessor
+    /// deck-level checks (companion conditions, the draft workspace analysis)
     /// read for a card's types, as `off_stack_mana_value` is for mana value.
     pub fn off_stack_card_type(&self) -> &CardType {
         self.card
@@ -89,8 +93,9 @@ impl DeckEntry {
             .unwrap_or(&self.card.card_type)
     }
 
-    /// CR 709.4b: the mana costs whose symbols this entry exposes — one per half
-    /// for a split card (cached by `from_resolved_face`), else the face's own.
+    /// CR 709.4b + CR 712.8a: the mana costs whose symbols this entry exposes —
+    /// one per half for a split card, the front face's for a card named by
+    /// another face (cached by `from_resolved_face`), else the face's own.
     /// The single accessor for effects that refer specifically to the symbols in
     /// a mana cost (Jegantha), as `off_stack_mana_value` is for mana value.
     pub fn off_stack_mana_costs(&self) -> &[ManaCost] {
@@ -101,10 +106,11 @@ impl DeckEntry {
         }
     }
 
-    /// CR 202.3d + CR 709.4b: This entry's OFF-STACK mana value — the load-time
-    /// combined value of both halves for a split card (cached on
-    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`), else
-    /// the face's own mana value. The single accessor deck-legality / companion
+    /// CR 202.3d + CR 709.4b + CR 712.8a: This entry's OFF-STACK mana value — the
+    /// load-time combined value of both halves for a split card, the front face's
+    /// for a card named by another face (cached on
+    /// `card.metadata.off_stack_mana_value_override` by `from_resolved_face`),
+    /// else the face's own mana value. The single accessor deck-legality / companion
     /// checks read so they never depend on which half `card` is.
     pub fn off_stack_mana_value(&self) -> u32 {
         self.card
@@ -430,14 +436,9 @@ fn resolve_names(db: &CardDatabase, names: &[String]) -> Vec<DeckEntry> {
         let Some(face) = db.get_face_by_name(name) else {
             continue;
         };
-        // CR 712.8a: either face's name is one copy of the whole card, and a
-        // card is told apart by its face identity (printed name + oracle id), so
-        // a split card's front half never merges with a same-named card.
-        let face = db.off_stack_front_face(face);
-        let identity = deck_face_identity(face);
         if let Some(index) = entries
             .iter()
-            .position(|entry| deck_face_identity(&entry.card) == identity)
+            .position(|entry| entry.card.name.eq_ignore_ascii_case(&face.name))
         {
             entries[index].count += 1;
         } else {
@@ -508,9 +509,7 @@ impl<'a> LookupNames<'a> {
     fn canonical_row(self, mut row: DeckPrinting) -> Option<DeckPrinting> {
         match self {
             Self::Database(db) => {
-                // CR 712.8a: a row naming either face binds to the whole card's
-                // entry, which `DeckEntry::from_resolved_face` keys by its front face.
-                let face = db.off_stack_front_face(db.get_face_by_name(&row.name)?);
+                let face = db.get_face_by_name(&row.name)?;
                 row.name = round_trip_name(db, face);
                 Some(row)
             }

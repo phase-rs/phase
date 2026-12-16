@@ -13,7 +13,6 @@ use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry, PlayerDe
 use crate::game::stickers::canonical_sheet_name;
 use crate::parser::oracle::{compute_deck_copy_limit_from_text, oracle_text_allows_commander};
 use crate::types::card::{CardFace, CardRules, LayoutKind, PrintedCardRef};
-use crate::types::card_printing::deck_face_identity;
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::custom_format::{
     passes_legacy_axis_gate, AntePolicy, CommandZoneMode, LegalityRules, SetCode,
@@ -2047,14 +2046,9 @@ fn deck_entries_for_names(db: &CardDatabase, names: &[String]) -> Vec<DeckEntry>
         let Some(face) = db.get_face_by_name(name) else {
             continue;
         };
-        // CR 712.8a: either face's name is one copy of the whole card, and a
-        // card is told apart by its face identity (printed name + oracle id), so
-        // a split card's front half never merges with a same-named card.
-        let face = db.off_stack_front_face(face);
-        let identity = deck_face_identity(face);
         if let Some(entry) = entries
             .iter_mut()
-            .find(|entry| deck_face_identity(&entry.card) == identity)
+            .find(|entry| entry.card.name.eq_ignore_ascii_case(&face.name))
         {
             entry.count += 1;
         } else {

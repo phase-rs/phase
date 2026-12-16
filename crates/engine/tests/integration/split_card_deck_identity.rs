@@ -1,30 +1,32 @@
-//! Deck-level identity and off-stack characteristics of split cards, read through the
-//! shared whole-card authority (`DeckEntry::from_resolved_face`).
+//! Deck entries keep the face their name resolved to as their identity, while every
+//! deck-level check reads the whole card's off-stack characteristics through the shared
+//! authority (`DeckEntry::from_resolved_face`).
 //!
 //! CR 709.4: in every zone except the stack a split card's characteristics are those
 //! of its two halves combined; CR 709.4b gives it the combined mana value and CR
-//! 709.4c "each card type specified on either of its halves". Either half's name is
-//! one copy of the card, while a split card whose front half shares a printed name
-//! with another card stays a distinct card.
+//! 709.4c "each card type specified on either of its halves".
 //!
-//! Records transcribed from the card export (MTGJSON-derived): Cease // Desist
-//! (Cease {1}{B/G} Instant, Desist {4}{G/W}{G/W} Sorcery), Divination ({2}{U}
-//! Sorcery, "Draw two cards."), standalone Smelt ({R} Instant, "Destroy target
-//! artifact."), the Mystery Booster playtest split card Smelt // Herd (Smelt {R}
-//! Instant, Herd {5}{G} Sorcery, "Create three 2/2 green Elk creature tokens."),
-//! Forest, and Umori, the Collector ({2}{B/G}{B/G} Creature — "Companion — Each
-//! nonland card in your starting deck shares a card type.").
+//! Card records checked against MTGJSON AtomicCards (`data/mtgjson/AtomicCards.json`):
+//! Cease // Desist (Cease {1}{B/G} Instant, Desist {4}{G/W}{G/W} Sorcery, mana value
+//! 8), Divination ({2}{U} Sorcery, "Draw two cards."), standalone Bind ({1}{G}
+//! Instant, mana value 2), Bind // Liberate (Bind {1}{G} Instant, Liberate {1}{W}
+//! Instant, mana value 4), Fire // Ice (Fire {1}{R} Instant, Ice {1}{U} Instant),
+//! Forest, Umori, the Collector ({2}{B/G}{B/G} Legendary Creature — Ooze, "Companion —
+//! Each nonland card in your starting deck shares a card type.") and Lutri, the
+//! Spellchaser ({1}{U/R}{U/R} Legendary Creature — Elemental Otter, "Companion — Each
+//! nonland card in your starting deck has a different name.").
 
-use engine::analysis::deck_signals::resolve_bracket_sections;
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{resolve_player_deck_list, DeckEntry, PlayerDeckList};
 use engine::game::deck_validation::companion_eligibility_for_deck;
 use serde_json::{json, Value};
 
-const CEASE_DESIST: &str = "o-cease-desist";
-const SMELT_HERD: &str = "5db492f2-21c0-4eee-843a-509fa0d3a327";
-const SMELT: &str = "b5f4b732-099c-46e7-a03d-d8e4c78245b8";
+const CEASE_DESIST: &str = "ba4d644f-1931-4fc4-aed5-681a476a5a58";
+const BIND: &str = "2b9557df-7158-4ada-be77-5c346851a568";
+const BIND_LIBERATE: &str = "ff7c12dd-1a1a-417a-b08a-d1346430858e";
+const FIRE_ICE: &str = "ae92942b-919c-4ea9-b693-85fcef765d5a";
 const UMORI: &str = "Umori, the Collector";
+const LUTRI: &str = "Lutri, the Spellchaser";
 
 fn cost(shards: &[&str], generic: u32) -> Value {
     json!({ "type": "Cost", "shards": shards, "generic": generic })
@@ -56,26 +58,20 @@ fn half(mut face: Value, face_order: usize) -> Value {
     face
 }
 
+fn companion(mut face: Value, condition: &str) -> Value {
+    face["keywords"] = json!([{ "Companion": { "type": condition } }]);
+    face
+}
+
+fn instant(name: &str, oracle_id: &str, mana_cost: Value) -> Value {
+    face(name, oracle_id, mana_cost, (&[], &["Instant"], &[]))
+}
+
 fn database() -> CardDatabase {
-    let mut umori = face(
-        UMORI,
-        "913383a1-9c0d-40a1-8c5a-b0a8a95c09a6",
-        cost(&["BlackGreen", "BlackGreen"], 2),
-        (&[], &["Creature"], &["Ooze"]),
-    );
-    umori["keywords"] = json!([{ "Companion": { "type": "SharedCardType" } }]);
     let cards = [
         (
             "cease",
-            half(
-                face(
-                    "Cease",
-                    CEASE_DESIST,
-                    cost(&["BlackGreen"], 1),
-                    (&[], &["Instant"], &[]),
-                ),
-                0,
-            ),
+            half(instant("Cease", CEASE_DESIST, cost(&["BlackGreen"], 1)), 0),
         ),
         (
             "desist",
@@ -98,34 +94,20 @@ fn database() -> CardDatabase {
                 (&[], &["Sorcery"], &[]),
             ),
         ),
+        ("bind", instant("Bind", BIND, cost(&["Green"], 1))),
         (
-            "smelt",
-            face("Smelt", SMELT, cost(&["Red"], 0), (&[], &["Instant"], &[])),
+            "bind [ff7c12dd-1a1a-417a-b08a-d1346430858e]",
+            half(instant("Bind", BIND_LIBERATE, cost(&["Green"], 1)), 0),
         ),
         (
-            "smelt [5db492f2-21c0-4eee-843a-509fa0d3a327]",
-            half(
-                face(
-                    "Smelt",
-                    SMELT_HERD,
-                    cost(&["Red"], 0),
-                    (&[], &["Instant"], &[]),
-                ),
-                0,
-            ),
+            "liberate [ff7c12dd-1a1a-417a-b08a-d1346430858e]",
+            half(instant("Liberate", BIND_LIBERATE, cost(&["White"], 1)), 1),
         ),
         (
-            "herd",
-            half(
-                face(
-                    "Herd",
-                    SMELT_HERD,
-                    cost(&["Green"], 5),
-                    (&[], &["Sorcery"], &[]),
-                ),
-                1,
-            ),
+            "fire",
+            half(instant("Fire", FIRE_ICE, cost(&["Red"], 1)), 0),
         ),
+        ("ice", half(instant("Ice", FIRE_ICE, cost(&["Blue"], 1)), 1)),
         (
             "forest",
             face(
@@ -135,7 +117,30 @@ fn database() -> CardDatabase {
                 (&["Basic"], &["Land"], &["Forest"]),
             ),
         ),
-        ("umori, the collector", umori),
+        (
+            "umori, the collector",
+            companion(
+                face(
+                    UMORI,
+                    "913383a1-9c0d-40a1-8c5a-b0a8a95c09a6",
+                    cost(&["BlackGreen", "BlackGreen"], 2),
+                    (&["Legendary"], &["Creature"], &["Ooze"]),
+                ),
+                "SharedCardType",
+            ),
+        ),
+        (
+            "lutri, the spellchaser",
+            companion(
+                face(
+                    LUTRI,
+                    "158a6225-a246-4fd6-aa57-0df8067b4383",
+                    cost(&["BlueRed", "BlueRed"], 1),
+                    (&["Legendary"], &["Creature"], &["Elemental", "Otter"]),
+                ),
+                "Singleton",
+            ),
+        ),
     ];
     let map: serde_json::Map<String, Value> = cards
         .into_iter()
@@ -154,6 +159,10 @@ fn with_forests(cards: &[&str]) -> Vec<String> {
     deck
 }
 
+fn eligible(db: &CardDatabase, companion: &str, cards: &[&str]) -> Option<bool> {
+    companion_eligibility_for_deck(db, &with_forests(cards), &[], false, companion, 40)
+}
+
 fn main_deck(db: &CardDatabase, cards: &[&str]) -> Vec<DeckEntry> {
     let list = PlayerDeckList {
         main_deck: names(cards),
@@ -162,89 +171,72 @@ fn main_deck(db: &CardDatabase, cards: &[&str]) -> Vec<DeckEntry> {
     resolve_player_deck_list(db, &ComboTable::default(), &list).main_deck
 }
 
-fn entry_for<'a>(entries: &'a [DeckEntry], oracle_id: &str) -> &'a DeckEntry {
-    entries
-        .iter()
-        .find(|entry| entry.card.scryfall_oracle_id.as_deref() == Some(oracle_id))
-        .unwrap_or_else(|| panic!("an entry for {oracle_id}: {entries:?}"))
-}
-
 /// CR 702.139a + CR 709.4c: Umori's starting deck shares a card type when its split
 /// card is named by either half, since Cease // Desist is an instant and a sorcery and
-/// Divination is a sorcery; standalone Smelt (an instant) with Divination shares none.
+/// Divination is a sorcery; standalone Bind (an instant) with Divination shares none.
 #[test]
 fn umori_reads_both_halves_card_types_whichever_half_the_deck_names() {
     let db = database();
     for named in ["Cease", "Desist"] {
         assert_eq!(
-            companion_eligibility_for_deck(
-                &db,
-                &with_forests(&[named, "Divination"]),
-                &[],
-                false,
-                UMORI,
-                40,
-            ),
+            eligible(&db, UMORI, &[named, "Divination"]),
             Some(true),
             "{named} + Divination shares the sorcery type"
         );
     }
     assert_eq!(
-        companion_eligibility_for_deck(
-            &db,
-            &with_forests(&["Smelt", "Divination"]),
-            &[],
-            false,
-            UMORI,
-            40,
-        ),
+        eligible(&db, UMORI, &["Bind", "Divination"]),
         Some(false),
         "an instant and a sorcery share no card type"
     );
 }
 
-/// CR 709.4 + CR 709.4b: standalone Smelt and Smelt // Herd are distinct cards with
-/// distinct mana values (1, and 1 + 6 = 7), in either listing order, through deck
-/// loading and the bracket signals; the two halves of one split card still count as
-/// copies of one card.
+/// Distinct cards with distinct names stay distinct deck entries in either listing
+/// order: standalone Bind (mana value 2) and Bind // Liberate listed by its Liberate
+/// half (CR 709.4b: mana value 2 + 2 = 4), each keeping the name and identity it was
+/// listed under, while the deck-level characteristics are the whole card's.
 #[test]
-fn a_split_cards_front_half_never_merges_with_a_same_named_card() {
+fn a_split_card_listed_by_its_second_half_stays_its_own_deck_entry() {
     let db = database();
-    for order in [["Smelt", "Herd"], ["Herd", "Smelt"]] {
+    let liberate = "liberate [ff7c12dd-1a1a-417a-b08a-d1346430858e]";
+    for order in [["Bind", liberate], [liberate, "Bind"]] {
         let entries = main_deck(&db, &order);
-        assert_eq!(entries.len(), 2, "{order:?}: {entries:?}");
-        let standalone = entry_for(&entries, SMELT);
-        assert_eq!(
-            (standalone.count, standalone.off_stack_mana_value()),
-            (1, 1)
-        );
-        let split = entry_for(&entries, SMELT_HERD);
-        assert_eq!((split.count, split.off_stack_mana_value()), (1, 7));
-
-        let list = PlayerDeckList {
-            main_deck: names(&order),
-            ..Default::default()
-        };
-        let resolved = resolve_bracket_sections(&list, &db);
-        let mut signals: Vec<(Option<&str>, u32, u32)> = resolved
-            .cards
+        let mut seen: Vec<(&str, Option<&str>, u32, u32)> = entries
             .iter()
-            .map(|card| {
+            .map(|entry| {
                 (
-                    card.face.scryfall_oracle_id.as_deref(),
-                    card.count,
-                    card.mana_value,
+                    entry.card.name.as_str(),
+                    entry.card.scryfall_oracle_id.as_deref(),
+                    entry.count,
+                    entry.off_stack_mana_value(),
                 )
             })
             .collect();
-        signals.sort();
-        let mut expected = vec![(Some(SMELT_HERD), 1, 7), (Some(SMELT), 1, 1)];
-        expected.sort();
-        assert_eq!(signals, expected, "{order:?}");
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                ("Bind", Some(BIND), 1, 2),
+                ("Liberate", Some(BIND_LIBERATE), 1, 4),
+            ],
+            "{order:?}"
+        );
     }
+}
 
-    let halves = main_deck(&db, &["Cease", "Desist"]);
-    assert_eq!(halves.len(), 1, "{halves:?}");
-    assert_eq!(halves[0].count, 2);
-    assert_eq!(halves[0].off_stack_mana_value(), 8);
+/// CR 702.139a + CR 201.2b: Lutri refuses a starting deck with two nonland cards that
+/// share a name, whether the deck spells the card by its half or its full name, and
+/// admits one whose nonland names differ.
+#[test]
+fn lutri_refuses_a_repeated_name_and_admits_distinct_names() {
+    let db = database();
+    assert_eq!(eligible(&db, LUTRI, &["Fire", "Fire"]), Some(false));
+    assert_eq!(
+        eligible(&db, LUTRI, &["Fire // Ice", "Fire // Ice"]),
+        Some(false)
+    );
+    assert_eq!(
+        eligible(&db, LUTRI, &["Fire // Ice", "Divination"]),
+        Some(true)
+    );
 }

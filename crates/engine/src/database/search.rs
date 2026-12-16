@@ -260,21 +260,6 @@ impl CardDatabase {
             .map(String::as_str)
     }
 
-    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics the
-    /// whole card `face` belongs to has outside the battlefield and the stack,
-    /// whichever face a name lookup selected: the front face the database
-    /// records. A double-faced card there "has only the characteristics of its
-    /// front face"; a flip card and an adventurer card have only their normal
-    /// characteristics, the face the database orders first. A split card's
-    /// front is its first half, which the off-stack authorities then combine
-    /// with the other (CR 709.4). A face with no recorded front sibling -- a
-    /// single-faced card -- is its own front.
-    pub(crate) fn off_stack_front_face<'a>(&'a self, face: &'a CardFace) -> &'a CardFace {
-        self.front_face_key(face.scryfall_oracle_id.as_deref())
-            .and_then(|key| self.face_index.get(key))
-            .unwrap_or(face)
-    }
-
     /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
     /// OFF-STACK characteristic of the whole card `header` belongs to,
     /// whichever face `header` is. Off the battlefield and stack a
@@ -390,7 +375,7 @@ impl CardDatabase {
     /// `off_stack_headers` authority as the off-stack mana value and costs, so
     /// layout and face order are read from the database, never inferred from a
     /// `//` in a name.
-    pub fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
+    pub(crate) fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
         let mut card_type = CardType::default();
         for header in self.off_stack_headers(FaceHeaderView::of_face(face)) {
             push_missing(&mut card_type.supertypes, &header.card_type.supertypes);
@@ -1046,35 +1031,55 @@ mod tests {
                 ),
             ),
         ]);
+        let front_cost = db
+            .get_face_by_name("Bala Ged Recovery")
+            .expect("the front face resolves")
+            .mana_cost
+            .clone();
         for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
             let face = db.get_face_by_name(name).expect("either face resolves");
-            let front = db.off_stack_front_face(face);
-            assert_eq!(front.name, "Bala Ged Recovery", "{name}");
+            // The shared off-stack authority reads the front face: type line,
+            // mana value and mana symbols.
             assert_eq!(
                 db.off_stack_card_type_for_face(face).core_types,
                 vec![CoreType::Sorcery],
                 "{name} is a sorcery off the stack"
             );
-            // The shared off-stack authority itself reads the front face: mana
-            // value, mana symbols and the deck entry built through it.
             assert_eq!(db.off_stack_mana_value_for_face(face), 3, "{name}");
             assert_eq!(
                 db.off_stack_mana_costs_for_face(face),
-                vec![front.mana_cost.clone()],
+                vec![front_cost.clone()],
                 "{name}"
             );
+            // A deck entry keeps the named face as its identity and carries the
+            // whole card's off-stack characteristics.
             let entry = crate::game::deck_loading::DeckEntry::from_resolved_face(&db, face, 1);
-            assert_eq!(entry.card.name, "Bala Ged Recovery", "{name}");
+            assert_eq!(entry.card.name, name);
             assert_eq!(entry.off_stack_mana_value(), 3, "{name}");
+            assert_eq!(
+                entry.off_stack_card_type().core_types,
+                vec![CoreType::Sorcery]
+            );
+            assert_eq!(
+                entry.off_stack_mana_costs(),
+                std::slice::from_ref(&front_cost),
+                "{name}"
+            );
         }
     }
 
-    /// A face with no recorded front sibling is its own front face.
+    /// A face with no recorded front sibling is its own front face: its own
+    /// type line and mana value, nothing stamped on its deck entry.
     #[test]
     fn a_face_without_a_recorded_front_is_its_own_front() {
         let db = sample_db();
         let bears = db.get_face_by_name("Grizzly Bears").expect("resolves");
-        assert_eq!(db.off_stack_front_face(bears).name, "Grizzly Bears");
+        assert_eq!(
+            db.off_stack_card_type_for_face(bears),
+            bears.card_type.clone()
+        );
+        let entry = crate::game::deck_loading::DeckEntry::from_resolved_face(&db, bears, 1);
+        assert!(entry.card.metadata.is_empty());
     }
 
     #[test]

@@ -56,9 +56,11 @@ pub struct CardMetadata {
     /// `spellbook` so the `DraftFromSpellbook` resolver can present the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spellbook: Vec<String>,
-    /// CR 202.3d + CR 709.4b: The card's OFF-STACK mana value when it differs from
-    /// this face's own `mana_cost.mana_value()` — i.e. the COMBINED mana value of
-    /// both halves for a SPLIT card (Fire // Ice is MV 4, not one half's 2).
+    /// CR 202.3d + CR 709.4b + CR 712.8a: The card's OFF-STACK mana value when it
+    /// differs from this face's own `mana_cost.mana_value()` — the COMBINED mana
+    /// value of both halves for a SPLIT card (Fire // Ice is MV 4, not one half's
+    /// 2), or the front face's for a card named by another face (Bala Ged
+    /// Sanctuary is MV 3, its front Bala Ged Recovery's).
     /// Precomputed at deck-load time (`deck_loading::resolve_names`, where the
     /// `CardDatabase` is available) so runtime deck checks that have only a single
     /// `CardFace` — notably companion validation, which has no database — can read
@@ -67,19 +69,22 @@ pub struct CardMetadata {
     /// so no `CardFace`/`DeckEntry` construction site needs to change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_mana_value_override: Option<u32>,
-    /// CR 709.4b: Each half's own mana cost for a SPLIT card, in face order,
+    /// CR 709.4b + CR 712.8a: The card's OFF-STACK mana costs when they differ
+    /// from this face's own `mana_cost` — each half's own cost for a SPLIT card,
+    /// in face order, or the front face's cost for a card named by another face —
     /// stamped alongside `off_stack_mana_value_override` by
     /// `DeckEntry::from_resolved_face`. An effect that refers to the symbols in a
     /// split card's mana cost sees the separate symbols of every half rather than
     /// the whole mana cost (Jegantha sees {1} twice in Fire // Ice), and a
-    /// deck-level check has only one `CardFace`. Empty for every non-split card
-    /// (read the face's own `mana_cost`).
+    /// deck-level check has only one `CardFace`. Empty when this face's own
+    /// `mana_cost` is the off-stack one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_stack_mana_costs: Vec<crate::types::mana::ManaCost>,
-    /// CR 709.4c: The card's OFF-STACK type line when it differs from this
-    /// face's own `card_type` — a SPLIT card "has each card type specified on
-    /// either of its halves", so Cease // Desist is an instant and a sorcery
-    /// whichever half this face is. Stamped alongside
+    /// CR 709.4c + CR 712.8a: The card's OFF-STACK type line when it differs
+    /// from this face's own `card_type` — a SPLIT card "has each card type
+    /// specified on either of its halves", so Cease // Desist is an instant and a
+    /// sorcery whichever half this face is, and a card named by another face has
+    /// its front face's type line (Bala Ged Sanctuary is a sorcery). Stamped alongside
     /// `off_stack_mana_value_override` by `DeckEntry::from_resolved_face` for
     /// deck-level checks (companion conditions) that have only one `CardFace`.
     /// `None` means "use this face's own `card_type`".
