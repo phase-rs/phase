@@ -782,6 +782,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired,
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
+        player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn,
@@ -954,6 +955,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_cast,
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
+        missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
         ring_level,
@@ -1026,6 +1028,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
         payment_transaction_replay, payment_transaction_just_handled,
@@ -1116,6 +1119,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue,
+        missing_player_damage_history,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
@@ -16040,6 +16044,36 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    #[test]
+    fn damage_replay_changes_lifetime_history_only_for_new_facts() {
+        let (mut state, bear) = board();
+        let cause = state.current_or_begin_rules_execution_node();
+        let hit = |expected_len, amount| ResolvedLedgerEditCommand {
+            cause,
+            edit: ResolvedLedgerEdit::DamageDealt {
+                expected_len,
+                record: Box::new(DamageRecord {
+                    source_id: bear,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount,
+                    ..Default::default()
+                }),
+            },
+        };
+        crate::game::ledger::apply_resolved_ledger_edit(&mut state, &hit(0, 2)).unwrap();
+        let mut missing = state.clone();
+        missing.player_damage_history = Default::default();
+        assert_eq!(reported(&missing, &state), ["player_damage_history"]);
+        assert!(!repetition_states_equal(&missing, &state));
+
+        let first = state.clone();
+        crate::game::ledger::apply_resolved_ledger_edit(&mut state, &hit(1, 3)).unwrap();
+        assert_eq!(reported(&first, &state), ["damage_dealt_this_turn"]);
+        assert_eq!(state.damage_dealt_this_turn[0].amount, 2);
+        assert_eq!(state.damage_dealt_this_turn[1].amount, 3);
+        assert_eq!(state.player_damage_history, first.player_damage_history);
     }
 
     #[test]

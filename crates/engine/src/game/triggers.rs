@@ -38187,7 +38187,7 @@ pub mod tests {
 
     #[test]
     fn scoped_cycling_gate_uses_the_delayed_abilitys_player_binding() {
-        use crate::types::ability::{Comparator, CountScope, CyclingHistoryWindow};
+        use crate::types::ability::{Comparator, CountScope, HistoryWindow};
         use crate::types::game_state::CyclingRecord;
 
         let mut state = setup();
@@ -38231,7 +38231,7 @@ pub mod tests {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope,
-                        window: CyclingHistoryWindow::ThisTurn,
+                        window: HistoryWindow::ThisTurn,
                         name: None,
                     },
                 },

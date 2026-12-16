@@ -5137,7 +5137,7 @@ fn crossing_explains(first: &[GameState], second: &[GameState]) -> bool {
 /// fixed by the instance that produced it (CR 400.7) nor a count of distinct qualities (CR 201.2a,
 /// CR 205.2a, CR 700.8).
 fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
-    use crate::types::ability::{CyclingHistoryWindow, QuantityRef as Q, TurnWindow};
+    use crate::types::ability::{HistoryWindow, QuantityRef as Q, TurnWindow};
     match qty {
         Q::HandSize { .. }
         | Q::LifeTotal { .. }
@@ -5167,7 +5167,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         },
         // CR 702.29a: each cycling activation counts, this turn or this game.
         Q::CardsCycled { window, .. } => match window {
-            CyclingHistoryWindow::ThisTurn | CyclingHistoryWindow::ThisGame => true,
+            HistoryWindow::ThisTurn | HistoryWindow::ThisGame => true,
         },
         // CR 701.54c + CR 701.54d: each tempt counts.
         Q::RingTemptCount

@@ -1341,8 +1341,9 @@ fn damage_source_bounced_to_hand_blanks_damage_record_source() {
     let record = p1
         .damage_dealt_this_turn
         .iter()
-        .find(|r| r.source_id == mawcor)
-        .expect("the hidden record is kept");
+        .find(|r| r.source_id == ObjectId(0))
+        .expect("the hidden record is kept anonymously");
+    assert_eq!(record.source_incarnation, None);
     assert_eq!(record.source_name, HIDDEN);
     assert!(record.source_core_types.is_empty());
     assert_eq!(record.source_mana_value, 0);

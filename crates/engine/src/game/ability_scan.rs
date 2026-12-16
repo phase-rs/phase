@@ -4188,10 +4188,10 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             let acc = Axes::history_of(HistoryMember::CompletedCyclingHistory)
                 .or(scan_count_scope(scope));
             match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => {
+                crate::types::ability::HistoryWindow::ThisTurn => {
                     acc.or(Axes::history_of(HistoryMember::TurnNumber))
                 }
-                crate::types::ability::CyclingHistoryWindow::ThisGame => acc,
+                crate::types::ability::HistoryWindow::ThisGame => acc,
             }
         }
         QuantityRef::SpellsCastThisGame { scope, filter } => {
@@ -6913,6 +6913,9 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
         // event-context, sibling, or projected-growth resource — so it carries no
         // axis; only the optional `source` sub-filter contributes.
         PlayerFilter::OpponentDealtDamage {
+            // Resource projection retains each reachable lifetime predicate's
+            // answer per recipient. Only turn rows are projected away here.
+            window,
             kind: _,
             source,
             // A distinct-source-count threshold; carries no scan axis of its own
@@ -6926,7 +6929,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
-                projected: true,
+                projected: window.is_this_turn(),
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
@@ -17238,7 +17241,7 @@ mod comparator_query_tests {
 #[cfg(test)]
 mod cycling_quantity_scan_tests {
     use super::*;
-    use crate::types::ability::{Comparator, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, HistoryWindow};
     use crate::types::identifiers::ObjectId;
     use crate::types::player::PlayerId;
 
@@ -17269,8 +17272,8 @@ mod cycling_quantity_scan_tests {
         };
         let ability = |lhs| comparison_ability(lhs, fixed(4));
         let trigger = |lhs| comparison_trigger(lhs, fixed(2));
-        let named_cycles = quantity(CyclingHistoryWindow::ThisGame, Some(name));
-        let turn_cycles = quantity(CyclingHistoryWindow::ThisTurn, None);
+        let named_cycles = quantity(HistoryWindow::ThisGame, Some(name));
+        let turn_cycles = quantity(HistoryWindow::ThisTurn, None);
         // No printed card uses the synthetic comparison shapes below. The closest
         // printed cases are Yidaro's resolution instruction (CR 608.2c), "If you've cycled a card
         // named Yidaro, Wandering Monster four or more times this game", and Spellpyre Phoenix's
@@ -17305,8 +17308,8 @@ mod cycling_quantity_scan_tests {
         assert!(resolved_ability_history(&yidaro).reads(HistoryMember::CompletedCyclingHistory));
         assert!(trigger_condition_history(&phoenix).reads(HistoryMember::CompletedCyclingHistory));
         for (window, reads_turn) in [
-            (CyclingHistoryWindow::ThisTurn, true),
-            (CyclingHistoryWindow::ThisGame, false),
+            (HistoryWindow::ThisTurn, true),
+            (HistoryWindow::ThisGame, false),
         ] {
             let lhs = quantity(window, None);
             assert!(!ability_reads_projected_resource(&ability(lhs.clone())));
