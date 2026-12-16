@@ -70,6 +70,18 @@ const cancellablePrompts: Array<[string, WaitingFor]> = [
       },
     },
   ],
+  [
+    "CollectEvidenceChoice ManaAbility",
+    {
+      type: "CollectEvidenceChoice",
+      data: {
+        player: 0,
+        minimum_mana_value: 3,
+        cards: [],
+        resume: { type: "ManaAbility", data: {} },
+      },
+    },
+  ],
 ];
 
 function makeObject(id: number, name: string, zone: GameObject["zone"] = "Hand"): GameObject {
@@ -224,6 +236,28 @@ describe("Discard cost modal", () => {
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     },
   );
+
+  it("shows cancel for a mana-ability collect-evidence cost when the engine allows it", () => {
+    setWaitingFor(
+      {
+        type: "CollectEvidenceChoice",
+        data: {
+          player: 0,
+          minimum_mana_value: 3,
+          cards: [],
+          resume: { type: "ManaAbility", data: {} },
+        },
+      },
+      undefined,
+      null,
+      { allowsCancelCast: true },
+    );
+
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
 
   it("offers no cancel for evidence collected by a resolving ability", () => {
     setWaitingFor({

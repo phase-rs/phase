@@ -31898,6 +31898,13 @@ impl WaitingFor {
         if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
             return true;
         }
+        if matches!(
+            self,
+            WaitingFor::CollectEvidenceChoice { resume, .. }
+                if matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { .. })
+        ) {
+            return true;
+        }
         if self
             .pending_cast_ref()
             .is_some_and(|pending| pending.activation_cost_committed)
@@ -31916,6 +31923,19 @@ impl WaitingFor {
                     | WaitingFor::CrewVehicle { .. }
                     | WaitingFor::StationTarget { .. }
                     | WaitingFor::SaddleMount { .. }
+            )
+            // Phase's withdrawal policy: a spell-cast or legacy effect evidence
+            // prompt can be withdrawn; the engine accepts `CancelCast` for each
+            // and rejects it only for a resolving ability's mandatory choice
+            // (`handle_collect_evidence_cancel`).
+            || matches!(
+                self,
+                WaitingFor::CollectEvidenceChoice { resume, .. }
+                    if matches!(
+                        resume.as_ref(),
+                        CollectEvidenceResume::Casting { .. }
+                            | CollectEvidenceResume::Effect { .. }
+                    )
             )
     }
 
@@ -78097,6 +78117,75 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             "a nested mana-ability withdrawal resumes the enclosing payment"
         );
         assert!(mana_ability_payment.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_matches_collect_evidence_withdrawal() {
+        let mana_ability = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::ManaAbility {
+                pending_mana_ability: Box::new(
+                    super::announcement_in_flight_recipient_tests::mana_pending(
+                        ManaAbilityResume::Priority,
+                    ),
+                ),
+            }),
+        };
+        assert!(mana_ability.allows_cancel_cast(None));
+        let mut committed_outer = PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+            ManaCost::NoCost,
+        );
+        committed_outer.activation_cost_committed = true;
+        assert!(
+            mana_ability.allows_cancel_cast(Some(&committed_outer)),
+            "a nested mana-ability evidence prompt is independent of the enclosing activation's commitment"
+        );
+
+        let effect = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Effect {
+                pending_ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    Vec::new(),
+                    ObjectId(1),
+                    PlayerId(0),
+                )),
+            }),
+        };
+        assert!(effect.allows_cancel_cast(None));
+
+        let casting = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Casting {
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(1),
+                    CardId(1),
+                    ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                    ManaCost::NoCost,
+                )),
+                source: Default::default(),
+            }),
+        };
+        assert!(casting.allows_cancel_cast(None));
+
+        let resolution = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Resolution {
+                source_id: ObjectId(1),
+            }),
+        };
+        assert!(!resolution.allows_cancel_cast(None));
     }
 
     /// The broadening flips exactly the four keyword states: Priority,

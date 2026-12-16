@@ -16,7 +16,8 @@
 //!   - CR 605.2: a mana ability's cost is paid before it produces mana.
 //!   - CR 605.3b: mana abilities resolve immediately, not on the stack.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -24,6 +25,7 @@ use engine::types::game_state::{ManaChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const CRYPTEX_ORACLE: &str =
     "{T}, Collect evidence 3: Add one mana of any color. Put an unlock counter on this artifact.";
@@ -158,6 +160,59 @@ fn cryptex_collect_evidence_mana_ability_produces_mana_and_counter() {
         .copied()
         .unwrap_or(0);
     assert_eq!(unlock, 1, "exactly one unlock counter placed");
+}
+
+/// Phase's withdrawal policy: the engine publishes `allows_cancel_cast` and
+/// accepts `CancelCast` at Cryptex's unpaid collect-evidence prompt, returning
+/// to priority with Cryptex untapped and the evidence still in the graveyard.
+#[test]
+fn cryptex_collect_evidence_prompt_publishes_and_accepts_withdrawal() {
+    let db = crate::support::shared_card_db().expect("integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_card_to_library_top(P0, "Plains");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let cryptex = scenario.add_real_card(P0, "Cryptex", Zone::Battlefield, db);
+    let hill_giant = scenario.add_real_card(P0, "Hill Giant", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    let idx = collect_evidence_ability_index(runner.state(), cryptex);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: cryptex,
+            ability_index: idx,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("activation accepted");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CollectEvidenceChoice { .. }
+    ));
+    assert!(
+        runner.state().allows_cancel_cast,
+        "the engine must publish CancelCast for the unpaid mana-ability evidence prompt"
+    );
+
+    runner
+        .act(GameAction::CancelCast)
+        .expect("withdrawing the evidence prompt is accepted");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(!runner.state().objects[&cryptex].tapped, "Cryptex untapped");
+    assert_eq!(
+        runner.state().objects[&hill_giant].zone,
+        Zone::Graveyard,
+        "Hill Giant still in graveyard"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.units().count(),
+        0,
+        "no mana produced"
+    );
 }
 
 #[test]
