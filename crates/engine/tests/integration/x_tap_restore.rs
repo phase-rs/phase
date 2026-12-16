@@ -10,9 +10,11 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
 use engine::types::ability::TapCreaturesSelectionMode::{Fixed, VariableX};
 use engine::types::actions::GameAction;
+use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::game_state::{
-    CastPaymentMode, CostResume, ManaChoice, PayCostKind, PayableResource, PersistedGameState,
-    PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    ActivationResidual, CastPaymentMode, CostResume, ManaChoice, PayCostKind, PayableResource,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -629,4 +631,135 @@ fn chthonian_legacy_false_commitment_restores_uncommitted_and_cancellable() {
     assert_eq!(restored.state().objects[&nightmare].zone, Zone::Battlefield);
     assert_eq!(restored.state().objects[&sacrifice].zone, Zone::Battlefield);
     assert!(restored.state().stack.is_empty());
+}
+
+const MINSC_BELOVED_RANGER_ORACLE: &str = "When Minsc enters, create Boo, a legendary 1/1 red Hamster creature token with trample and haste.\n{X}: Until end of turn, target creature you control has base power and toughness X/X and becomes a Giant in addition to its other types. Activate only as a sorcery.";
+
+/// CR 601.2c + CR 601.2f + CR 602.2b: Minsc's `{X}` activation chooses X = 0
+/// before targets, so its target-settlement carrier is still Open and its live
+/// cost is concretized while `activation_residual` records the X detour. That
+/// pre-cost state is not payment evidence: restoring at the target prompt must
+/// leave the activation uncommitted and cancellable, exactly like the
+/// uninterrupted game.
+#[test]
+fn minsc_zero_x_target_settlement_restores_uncommitted_and_cancellable() {
+    let db = fixtures();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_card_to_library_top(P0, "Plains");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let minsc = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Minsc, Beloved Ranger",
+            3,
+            3,
+            MINSC_BELOVED_RANGER_ORACLE,
+        )
+        .id();
+    let _hojo = scenario.add_real_card(P0, "Professor Hojo", Zone::Battlefield, db);
+    let _bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let _bystander = scenario.add_creature(P0, "Bystander", 1, 1).id();
+    let mut uninterrupted = scenario.build();
+
+    let ability_index = uninterrupted.state().objects[&minsc]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Minsc activated ability");
+    uninterrupted
+        .act(GameAction::ActivateAbility {
+            source_id: minsc,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(matches!(
+        uninterrupted.state().waiting_for,
+        WaitingFor::ChooseXValue { player: P0, .. }
+    ));
+    uninterrupted.act(GameAction::ChooseX { value: 0 }).unwrap();
+
+    let WaitingFor::TargetSelection {
+        player: P0,
+        pending_cast,
+        target_slots,
+        ..
+    } = &uninterrupted.state().waiting_for
+    else {
+        panic!(
+            "expected TargetSelection, got {:?}",
+            uninterrupted.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert!(!pending_cast.activation_cost_committed);
+    assert_eq!(
+        pending_cast.activation_residual,
+        ActivationResidual::XMana,
+        "reach guard: the X detour recorded its residual marker"
+    );
+    let snapshot = pending_cast
+        .activation_cost_snapshot
+        .as_deref()
+        .expect("target-settlement cost snapshot");
+    assert!(matches!(
+        snapshot.lock,
+        ActivationCostLock::Open {
+            point: ActivationCostLockPoint::TargetSettlement
+        }
+    ));
+
+    let wire =
+        serde_json::to_value(PersistedGameState::capture(uninterrupted.state().clone())).unwrap();
+    let mut restored = restore(wire);
+    let restored_pending = restored
+        .state()
+        .waiting_for
+        .pending_cast_ref()
+        .expect("restored target prompt carries the pending activation");
+    assert!(
+        !restored_pending.activation_cost_committed,
+        "an open target-settlement snapshot is pre-cost state, not payment evidence"
+    );
+    assert!(matches!(
+        restored_pending.activation_cost_snapshot.as_deref(),
+        Some(snapshot)
+            if matches!(
+                snapshot.lock,
+                ActivationCostLock::Open {
+                    point: ActivationCostLockPoint::TargetSettlement
+                }
+            )
+    ));
+    assert!(matches!(
+        restored.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, .. }
+    ));
+    assert!(uninterrupted.state().stack.is_empty());
+    assert!(restored.state().stack.is_empty());
+
+    let uninterrupted_cancel = uninterrupted
+        .act(GameAction::CancelCast)
+        .expect("the uninterrupted target prompt is cancellable");
+    assert_eq!(
+        uninterrupted_cancel.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let restored_cancel = restored
+        .act(GameAction::CancelCast)
+        .expect("the restored target prompt is cancellable too");
+    assert_eq!(
+        restored_cancel.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        restored.state().waiting_for,
+        uninterrupted.state().waiting_for
+    );
+    assert_eq!(restored.state().stack, uninterrupted.state().stack);
+    assert!(restored.state().stack.is_empty());
+    assert_eq!(restored.state().objects[&minsc].zone, Zone::Battlefield);
 }

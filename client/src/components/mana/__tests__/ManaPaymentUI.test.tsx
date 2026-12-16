@@ -336,10 +336,12 @@ describe("ManaPaymentUI", () => {
       card_id: 101,
       name: "Solphim, Mayhem Dominus",
       zone: "Battlefield",
+      // Printed Solphim is {2}{R}{R}; the activation's locked cost below is
+      // {1}{R/P}{R/P}, so rendering the printed fallback is distinguishable.
       mana_cost: {
         type: "Cost",
-        shards: ["PhyrexianRed", "PhyrexianRed"],
-        generic: 1,
+        shards: ["Red", "Red"],
+        generic: 2,
       },
     });
     const solphimCost = {
@@ -413,10 +415,12 @@ describe("ManaPaymentUI", () => {
     render(<ManaPaymentUI />);
 
     // Activation branch: the locked activation cost and Solphim name are shown,
-    // not a stack-spell fallback.
+    // not the printed {2}{R}{R} stack-spell fallback.
     expect(screen.getByText(/Solphim, Mayhem Dominus/)).toBeInTheDocument();
     expect(screen.getByAltText("1")).toBeInTheDocument();
     expect(screen.getAllByAltText("R/P").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByAltText("2")).not.toBeInTheDocument();
+    expect(screen.queryByAltText("R")).not.toBeInTheDocument();
     expect(screen.queryByAltText("U/P")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();

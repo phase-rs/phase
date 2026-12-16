@@ -16457,14 +16457,6 @@ impl GameState {
             {
                 return Ok(());
             }
-            // Some paths preserve a prepaid spend counter or a hoisted-mana
-            // residual marker; root rebuilds drop the former, so the paid
-            // residual comparison below remains the main recovery evidence.
-            let payment_evidence = pending.prepaid_actual_mana_spent.is_some()
-                || matches!(
-                    pending.activation_residual,
-                    ActivationResidual::ManaLeg | ActivationResidual::XMana
-                );
             let Some(snapshot) = pending.activation_cost_snapshot.as_deref() else {
                 let free_loyalty_fast_path = pending
                     .activation_cost
@@ -16477,6 +16469,23 @@ impl GameState {
                 }
                 return Ok(());
             };
+            // An Open lock has not reached its fold: the snapshot still carries
+            // symbolic costs and a detour residual marker is pre-cost
+            // announcement state, not payment evidence. Leave it uncommitted.
+            if matches!(
+                snapshot.lock,
+                crate::types::casting_costs::ActivationCostLock::Open { .. }
+            ) {
+                return Ok(());
+            }
+            // Some paths preserve a prepaid spend counter or a hoisted-mana
+            // residual marker; root rebuilds drop the former, so the paid
+            // residual comparison below remains the main recovery evidence.
+            let payment_evidence = pending.prepaid_actual_mana_spent.is_some()
+                || matches!(
+                    pending.activation_residual,
+                    ActivationResidual::ManaLeg | ActivationResidual::XMana
+                );
             if !crate::game::casting::activation_locked_cost_has_positive_mana_leg(
                 snapshot, pending,
             ) {
