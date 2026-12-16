@@ -24,6 +24,7 @@ import { renderDescription } from "../../utils/description.ts";
 import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
 
 /** Ties the disclosure button to the panel it opens (`aria-controls`). */
 const DESCRIPTION_PANEL_ID = "targeting-description-panel";
@@ -778,11 +779,20 @@ export function TargetingOverlay({
                 )}
               </div>
             )}
+            {!!boardChoice?.priorChoices?.length && (
+              <div
+                role="region"
+                aria-label={t("priorZoneChoices.heading")}
+                tabIndex={0}
+                className="pointer-events-auto max-h-[min(8rem,20dvh)] max-w-full overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <PriorZoneChoices choices={boardChoice.priorChoices} />
+              </div>
+            )}
           </div>
           {enginePrompt && descriptionExpanded && (
-            // Its own scroll container, and the only part of the block besides
-            // the disclosure that takes pointer events, so the scrollbar is
-            // operable without the block eating board clicks around it.
+            // Only the scroll panels and disclosure take pointer events so
+            // board clicks around them still reach the cards.
             <div
               id={DESCRIPTION_PANEL_ID}
               className="pointer-events-auto max-h-24 max-w-md overflow-y-auto rounded-md bg-gray-800/90 px-4 py-1 text-center text-xs text-gray-300 shadow"

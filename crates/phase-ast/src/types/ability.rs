@@ -35,6 +35,7 @@ use super::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticM
 use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
+use super::un_actions::PhrasePace;
 use super::zones::{EtbTapState, Zone};
 use crate::types::object_data::{BackFaceData, DisplayIdentity};
 
@@ -20269,9 +20270,9 @@ impl StaticCondition {
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
-    /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
+    /// Short-circuiting projection of `walk_leaves`. Combinator nodes
     /// are never passed to `predicate`.
-    fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
         self.walk_leaves(&mut |leaf| {
             if predicate(leaf) {
                 ControlFlow::Break(())
@@ -21564,6 +21565,15 @@ pub enum AbilityCost {
     /// (`un_actions::player_can_say_phrases`).
     SayPhrase {
         phrase: String,
+        /// How the phrase must be delivered: at the payer's own pace, or (Toy
+        /// Boat's "Say \"Toy Boat\" quickly") within a fixed gap per repetition.
+        #[serde(default)]
+        pace: PhrasePace,
+        /// CR 702.24a: how many times the phrase must be said. `PerCounter`
+        /// expansion multiplies it by the age counters (Toy Boat: "say \"Toy
+        /// Boat\" once for each age counter on it").
+        #[serde(default = "default_say_repetitions")]
+        repetitions: u32,
     },
     Sacrifice(SacrificeCost),
     /// CR 119.4: Pay life as an activation or additional cost. `amount` is a
@@ -21819,6 +21829,23 @@ pub enum AbilityCost {
     Unimplemented {
         description: String,
     },
+}
+
+/// Un-card (no CR entry): a say-it cost is said once; `expand_per_counter`
+/// (CR 702.24a) raises the count for a per-age-counter upkeep.
+fn default_say_repetitions() -> u32 {
+    1
+}
+
+impl AbilityCost {
+    /// Un-card (no CR entry): a spoken payment said once, at the payer's pace.
+    pub fn say_phrase(phrase: impl Into<String>) -> Self {
+        Self::SayPhrase {
+            phrase: phrase.into(),
+            pace: PhrasePace::Said,
+            repetitions: 1,
+        }
+    }
 }
 
 /// CR 608.2d: choices made while applying an effect must be legal; CR 118.12:
@@ -22549,6 +22576,11 @@ impl AbilityCost {
             // folded by `expand_per_counter` and paid by the `remaining`
             // re-prompt loop in `handle_unless_payment` end-to-end.
             | AbilityCost::Discard { .. } => true,
+            // CR 702.24a + Un-card (no CR entry): Toy Boat's "Cumulative
+            // upkeep—Say \"Toy Boat\" quickly". The phrase costs no resource, so
+            // the per-counter expansion only raises the repetition count and the
+            // ordinary unless-payment prompt pays it for an opted-in player.
+            | AbilityCost::SayPhrase { .. } => true,
             // CR 702.24a: Thought Lash-style "exile the top card of your
             // library" is payable as a deterministic top-library cost. Other
             // exile costs still need interactive object selection and stay
@@ -48016,6 +48048,15 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// A permanent spell also covers the permanent it becomes on resolution.
+    /// Older shields have no recorded incarnation to recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_damage_source: Option<ObjectIncarnationRef>,
+    /// CR 614.9 + CR 400.7: the legal object destination at resolution.
+    /// A player destination is represented entirely by `redirect_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_destination: Option<ObjectIncarnationRef>,
     /// CR 700.1: how often the prevention's additional effect applies within
     /// a damage event. The source filter independently determines eligibility.
     #[serde(
@@ -48391,6 +48432,8 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            chosen_damage_source: None,
+            redirect_destination: None,
             prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
@@ -54640,6 +54683,22 @@ mod tests {
         let json = serde_json::to_string(&replacement).unwrap();
         let deserialized: ReplacementDefinition = serde_json::from_str(&json).unwrap();
         assert_eq!(replacement, deserialized);
+    }
+
+    #[test]
+    fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+        let legacy = serde_json::to_value(&definition).unwrap();
+        assert!(legacy.get("chosen_damage_source").is_none());
+        assert!(legacy.get("redirect_destination").is_none());
+        let restored: ReplacementDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, definition);
+
+        definition.chosen_damage_source = Some(ObjectIncarnationRef::of(ObjectId(3), 2));
+        definition.redirect_destination = Some(ObjectIncarnationRef::of(ObjectId(5), 4));
+        let json = serde_json::to_string(&definition).unwrap();
+        let restored: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, definition);
     }
 
     #[test]

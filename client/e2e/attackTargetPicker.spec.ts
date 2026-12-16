@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import * as fs from "node:fs";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import type { GameAction } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The Choose Attack Target dialog is opened from the action rail, which a player can drag or resize (Flex Layout). Wherever the
@@ -34,6 +35,12 @@ const database = {
   "jace beleren": card("Jace Beleren", "Planeswalker", 1, ["Blue", "Blue"]),
   "liliana vess": card("Liliana Vess", "Planeswalker", 3, ["Black", "Black"]),
   "chandra nalaar": card("Chandra Nalaar", "Planeswalker", 3, ["Red", "Red"]),
+  "dralnu, lich lord": card("Dralnu, Lich Lord", "Creature", 3, ["Blue", "Black"], [3, 3]),
+  mountain: card("Mountain", "Land", 0, []),
+  forest: card("Forest", "Land", 0, []),
+  swamp: card("Swamp", "Land", 0, []),
+  island: card("Island", "Land", 0, []),
+  plains: card("Plains", "Land", 0, []),
 };
 
 function boardObject(key: keyof typeof database, id: number, owner: number, overrides: Record<string, unknown> = {}) {
@@ -271,6 +278,19 @@ test.describe("touch assignment in the narrow picker", () => {
     }
     expect(await hittable(plus)).toBe(true);
     expect(await scrolled()).toBeGreaterThan(before);
+    // A fling can outlast the last pan. Tapping coordinates measured while the
+    // list is still moving lands on the wrong spot, so wait for it to stop.
+    let last = -1;
+    await expect
+      .poll(async () => {
+        const now = await scrolled();
+        const settled = now === last;
+        last = now;
+        await page.waitForTimeout(100);
+        return settled;
+      })
+      .toBe(true);
+    expect(await hittable(plus)).toBe(true);
 
     const count = plus.locator("xpath=..").getByRole("button", { name: /^Send all to / });
     await expect(count).toHaveText("0");
@@ -328,17 +348,36 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-// A real online join, so the connection-lost banner is the app's own surface
-// rather than a probe. The mock speaks the handshake and game frames the
-// adapter parses (see ws-adapter.ts:4142-4317 and services/openPhaseSocket.ts:430-575).
+// The browser joins through its real adapter. Playwright supplies the server frames.
 const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
 
-test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const state = attackState(4, 3);
+async function openOnlineFixture(page: Page, initialState: Record<string, unknown>, {
+  playerCount,
+  yourPlayer = 0,
+  resume = false,
+  afterSelectCards,
+}: {
+  playerCount: number;
+  yourPlayer?: number;
+  resume?: boolean;
+  afterSelectCards?: Record<string, unknown>;
+}) {
+  let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
+  const playerToken = "e2e-player-token";
   let stateRevision = 1;
   const sockets: WebSocketRoute[] = [];
+  const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
+  const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
+    type: "GameStarted",
+    data: {
+      state_revision: stateRevision,
+      state,
+      your_player: yourPlayer,
+      player_token: playerToken,
+      full_key: fullKey,
+    },
+  }));
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
     sockets.push(socket);
     // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
@@ -352,22 +391,15 @@ test("the real connection-lost banner stays above the open picker and its Return
       },
     }));
     socket.onMessage((raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string } };
+      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
         expect(message.data?.game_code).toBe("GAME01");
-        // GameStarted: ws-adapter.ts:4291-4317 (Full key from multiplayerSession.ts:30).
-        socket.send(JSON.stringify({
-          type: "GameStarted",
-          data: {
-            state_revision: stateRevision,
-            state,
-            your_player: 0,
-            player_token: "e2e-player-token",
-            full_key: fullKey,
-          },
-        }));
+        sendStarted(socket);
       } else if (message.type === "Action") {
+        const action = message.data?.action;
+        if (action) actions.push({ socket, action });
+        if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
         // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
         // submitAction; an uncorrelated StateUpdate settles the pending command
         // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
@@ -378,12 +410,15 @@ test("the real connection-lost banner stays above the open picker and its Return
           data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
         }));
       } else if (message.type === "Reconnect") {
-        // Error is the reconnect interval's refusal: setupConfirmation.ts:236-247,
-        // and ws-adapter.ts:4939-4952 fails the episode on it.
-        socket.send(JSON.stringify({
-          type: "Error",
-          data: { message: "The game session ended", code: "game_not_found" },
-        }));
+        expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
+        if (resume) {
+          sendStarted(socket);
+        } else {
+          socket.send(JSON.stringify({
+            type: "Error",
+            data: { message: "The game session ended", code: "game_not_found" },
+          }));
+        }
       }
     });
   });
@@ -402,8 +437,14 @@ test("the real connection-lost banner stays above the open picker and its Return
     }));
   });
   await page.goto(
-    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=4`,
+    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
+  return { sockets, actions };
+}
+
+test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { sockets } = await openOnlineFixture(page, attackState(4, 3), { playerCount: 4 });
   await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
@@ -426,6 +467,93 @@ test("the real connection-lost banner stays above the open picker and its Return
 
   await returnToMenu.click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
+});
+
+function sacrificeState(extraPriorChoices = 0) {
+  const p0Picks = (["mountain", "forest", "swamp", "island"] as const).map((name, index) =>
+    boardObject(name, 10 + index, 0),
+  );
+  for (let i = 0; i < extraPriorChoices; i++) p0Picks.push(boardObject("mountain", 30 + i, 0));
+  const p1Lands = (["island", "plains", "forest", "swamp"] as const).map((name, index) =>
+    boardObject(name, 20 + index, 1),
+  );
+  const p1Picks = p1Lands.map(({ id }) => id);
+  const objects = [...p0Picks, boardObject("dralnu, lich lord", 14, 0), ...p1Lands, boardObject("dralnu, lich lord", 24, 1)];
+  const state = {
+    ...attackState(2, 0),
+    phase: "PreCombatMain",
+    priority_player: 1,
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.map(({ id }) => id),
+    waiting_for: { type: "EffectZoneChoice", data: {
+      player: 1, cards: [...p1Picks, 24], count: 4, source_id: 24, effect_kind: "Sacrifice", zone: "Battlefield",
+      prior_choices: p0Picks.map(({ id, name }) => ({ player: 0, chosen: { id, public_name: name } })),
+    } },
+  };
+  return { state, p0Picks, p1Picks };
+}
+
+test("long sacrifice history scrolls by wheel and keyboard without blocking choices on a short screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 480 });
+  const { state, p1Picks } = sacrificeState(24);
+  await openOnlineFixture(page, state, { playerCount: 2, yourPlayer: 1 });
+  const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
+  const history = prompt.getByRole("region", { name: "Previous choices" });
+  const rows = history.getByRole("listitem");
+  await expect(rows).toHaveCount(28);
+  await expect(rows.last()).not.toBeInViewport();
+  await history.hover();
+  await page.mouse.wheel(0, 1000);
+  await expect(rows.last()).toBeInViewport({ ratio: 1 });
+  expect(await hittable(rows.last())).toBe(true);
+  await history.press("Home");
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+
+  for (const id of p1Picks) await page.locator(`[data-permanent-card="${id}"]`).click();
+  const confirm = prompt.getByRole("button", { name: "Sacrifice (4/4)" });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await confirm.click();
+});
+
+test("the battlefield sacrifice prompt preserves four prior choices across a WebSocket reconnect", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { state, p0Picks, p1Picks } = sacrificeState();
+  const { sockets, actions } = await openOnlineFixture(page, state, {
+    playerCount: 2,
+    yourPlayer: 1,
+    resume: true,
+    afterSelectCards: { ...state, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } },
+  });
+  const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
+  const rows = prompt.getByRole("list", { name: "Previous choices" }).getByRole("listitem");
+  const expected = [
+    "Seat 1 — Mountain · Object #10",
+    "Seat 1 — Forest · Object #11",
+    "Seat 1 — Swamp · Object #12",
+    "Seat 1 — Island · Object #13",
+  ];
+  const permanent = (id: number) => page.locator(`[data-permanent-card="${id}"]`);
+  await expect(rows).toHaveText(expected);
+  await permanent(p1Picks[0]).click();
+  await expect(prompt.getByRole("button", { name: "Sacrifice (1/4)" })).toBeDisabled();
+  expect(sockets).toHaveLength(1);
+
+  await sockets[0].close();
+  const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+  await expect(reconnecting).toBeVisible();
+  await expect.poll(() => sockets.length).toBe(2);
+  await expect(reconnecting).toBeHidden();
+  // The replacement snapshot clears the half-entered selection but carries the public rows.
+  await expect(prompt.getByRole("button", { name: "Sacrifice (0/4)" })).toBeDisabled();
+  await expect(rows).toHaveText(expected);
+  for (const { id } of p0Picks) await expect(permanent(id)).toBeVisible();
+  for (const id of p1Picks) await permanent(id).click();
+  await prompt.getByRole("button", { name: "Sacrifice (4/4)" }).click();
+  await expect.poll(() => actions.filter(({ action }) => action.type === "SelectCards")
+    .map(({ socket, action }) => ({ connection: sockets.indexOf(socket), action }))).toEqual([
+    { connection: 1, action: { type: "SelectCards", data: { cards: p1Picks } } },
+  ]);
+  await expect(prompt).toBeHidden();
 });
 
 for (const rail of ["docked", "dragged"] as const) {

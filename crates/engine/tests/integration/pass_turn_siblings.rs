@@ -766,7 +766,7 @@ fn pass_turn_controller_targets_the_holders_slot_not_the_first() {
         "the capability binds the reducer's seat, not the first authorized slot"
     );
 
-    let applied = submit_interaction_with_rejection(runner.state_mut(), P2, submission)
+    let applied = submit_interaction_with_rejection(runner.state_mut(), P2, submission, 0)
         .expect("the controller's captured capability admits");
     assert!(
         matches!(

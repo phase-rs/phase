@@ -892,6 +892,7 @@ fn direct_dig_action_preserves_own_target_and_binds_current_conditional_result()
             let state = runner.state_mut();
             state.park_ability_continuation(PendingContinuation::new(Box::new(head), state));
             state.waiting_for = WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
                 player: P0,
                 library_owner: P0,
                 cards: vec![chosen, rest],
@@ -1011,6 +1012,7 @@ fn paused_dig_action_preserves_own_target_and_binds_settled_result() {
             let state = runner.state_mut();
             state.park_ability_continuation(PendingContinuation::new(Box::new(head), state));
             state.waiting_for = WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
                 player: P0,
                 library_owner: P0,
                 cards: vec![image, rest],
