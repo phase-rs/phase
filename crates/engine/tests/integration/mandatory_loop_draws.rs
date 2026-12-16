@@ -5623,7 +5623,7 @@ fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
 }
 
 /// Asserts `board`'s loop replays a period, runs past P1 library 58, where the board without its
-/// additions is offered, and is never offered, every period it replays refused; the run.
+/// additions is offered, and is never offered, every period it replays refused; returns the run.
 fn assert_mill_loop_never_offered(board: Board, leg: &str) -> Option<Run> {
     let played = run(board, LoopDetectionMode::Interactive, Drive::Pass, 40)?;
     assert_eq!(played.terminal, Terminal::BeatsExhausted, "{leg}");
@@ -5953,6 +5953,18 @@ fn a_reader_of_what_a_counter_keyed_effect_grants_a_writer_is_refused_on_either_
         return;
     };
     let bolts = refused(SIXTY_BOLTS).expect("the board builds");
+    for library in [SIXTY_SWAMPS, SIXTY_BOLTS] {
+        assert_mill_loop_refused(
+            Board {
+                p1_cards: &["Slogurk, the Overslime", "Abzan Falconer"],
+                p1_from_oracle: &[],
+                p0_out: true,
+                p1_library: library,
+                ..ALTAR_MILL
+            },
+            &format!("Abzan Falconer without the Dragon on {library:?}"),
+        );
+    }
     for viewer in [P0, P1] {
         // The frame the beats end on follows the public milled cards; only the offer is compared.
         let offer = |run: &Run| match filter_state_for_viewer(run.state(), viewer).waiting_for {
