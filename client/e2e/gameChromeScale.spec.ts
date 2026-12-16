@@ -2593,6 +2593,42 @@ for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape
   await expect.poll(() => viewport.evaluate((frame) => frame.scrollLeft)).toBe(0);
 });
 
+test("an expanded stack can be moved up out of its minimum-height bottom dock", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 320 });
+  await loadBoard(page, {
+    seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed",
+    dismissedHints: ["flow", "sandbox", "report"],
+  });
+  await page.setViewportSize({ width: 320, height: 240 });
+  await page.keyboard.press("Control+Shift+L");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  const panel = page.locator('[data-flex-zone="stackPanel"]');
+  const dock = page.locator("[data-stack-dock]");
+  await panel.scrollIntoViewIfNeeded();
+  await expect.poll(async () => (await dock.boundingBox())!.height).toBe(98);
+  await panel.hover({ trial: true });
+  const start = (await panel.boundingBox())!;
+  const offset = async () => (await panel.boundingBox())!.y - (await dock.boundingBox())!.y;
+  const home = await offset();
+  expect(start.height).toBe(90);
+  const x = start.x + 60;
+  const y = start.y + 19;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 62, { steps: 12 });
+  await expect.poll(offset).toBeCloseTo(home - 62, 0);
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.stackPanel?.dy)).toBe(-62);
+  await page.keyboard.press("Escape");
+  const collapse = page.getByRole("button", { name: "Collapse stack panel" });
+  await collapse.click();
+  await page.getByTestId("stack-collapsed-tab").click();
+  await expect(collapse).toBeVisible();
+  await expect.poll(offset).toBeCloseTo(home - 62, 0);
+  await collapse.click({ trial: true });
+});
+
 for (const manual of [false, true]) {
   test(`a clipped stack keeps ${manual ? "manual scrolling" : "following the next entry"} when its end reaches the old target`, async ({ page }) => {
     await page.setViewportSize({ width: 844, height: 320 });

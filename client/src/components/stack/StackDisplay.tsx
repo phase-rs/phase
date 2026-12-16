@@ -101,6 +101,7 @@ type StackPanelAnchorStyle = CSSProperties & {
 interface StackBoardBounds {
   height: number;
   originTop: number;
+  dragTop: number;
   top: number;
   bottom: number;
   left: number;
@@ -140,16 +141,17 @@ function useStackBoardBounds(panel: HTMLElement | null, inBottomRow: boolean, on
     const panelRect = panel.getBoundingClientRect();
     const left = Number.parseFloat(style.left);
     const right = Number.parseFloat(style.right);
+    const topInset = Math.max(inset, safe("top"));
+    const menuFloor = menuRect && menuRect.left < panelRect.right && menuRect.right > panelRect.left
+      ? menuRect.bottom - originTop + TARGETING_PROMPT_GAP : -Infinity;
+    const top = Math.max((dock ? 0 : Math.max(0, -originTop)) + topInset, menuFloor);
     const next: StackBoardBounds = {
       height,
       originTop,
-      // Persistent chrome paints above the stack. A shortened board or saved
-      // horizontal offset must not put the header behind its menu/badge row.
-      top: Math.max(
-        (dock ? 0 : Math.max(0, -originTop)) + Math.max(inset, safe("top")),
-        menuRect && menuRect.left < panelRect.right && menuRect.right > panelRect.left
-          ? menuRect.bottom - originTop + TARGETING_PROMPT_GAP : 0,
-      ),
+      top,
+      // Size the automatic panel in its own row. A deliberate drag can
+      // use the board above that row, still clear of the fixed game menu.
+      dragTop: inBottomRow && grid ? Math.max(grid.top - originTop + topInset, menuFloor) : top,
       bottom: (dock ? height : Math.min(height, viewport.height - originTop)) - Math.max(inset, safe("bottom")),
       left: Math.max(0, grid?.left ?? originLeft) - originLeft + safe("left"),
       right: Math.min(grid?.right ?? originLeft + width, viewport.width) - originLeft - safe("right"),
@@ -723,12 +725,15 @@ export function StackDisplay({
   const scrollTarget = onDockWidth && bodyHeight < cardSize.height + panelPaddingY
     ? Math.max(0, panelPaddingY + gaps * fanStep + Math.min(fanStep, bodyHeight) - bodyHeight)
     : scrollEnd;
-  // Fit the saved translation to this same rectangle, not the viewport. These
-  // are render/drag bounds only: resizing must not rewrite the saved offset.
+  // Keep a header below a live prompt on the same side of that prompt.
+  // With no prompt, its zero coordinates must not create a floor.
+  const dragFloor = !headerClearsPrompt && targetingPromptBottomPx > 0
+    ? Math.max(boardBounds?.dragTop ?? boardTopInset, promptBottom + TARGETING_PROMPT_GAP)
+    : boardBounds?.dragTop ?? boardTopInset;
   const offsetBounds = boardBounds ? {
     left: boardBounds.left - boardBounds.anchorLeft,
     right: Math.max(boardBounds.left, boardBounds.right - panelWidth) - boardBounds.anchorLeft,
-    top: Math.min(headerFloor, panelTopPx) - panelTopPx,
+    top: Math.min(dragFloor, panelTopPx) - panelTopPx,
     bottom: Math.max(0, Math.min(
       panelBottomLimitPx - panelTopPx - panelHeight,
       headerClearsPrompt ? promptTop - TARGETING_PROMPT_GAP - PANEL_HEADER_HEIGHT - panelTopPx : Infinity,

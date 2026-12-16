@@ -205,6 +205,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       flexZone: element.closest<HTMLElement>("[data-flex-zone]")?.dataset.flexZone ?? null,
       seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
       overview: overviewOf(element),
+      enabled: !element.matches(":disabled") && !element.closest("[inert]"),
       exposed: width >= rect.width / 2 && height >= rect.height / 2,
       receivesPointer: sample.some((dx) => sample.some((dy) =>
         element.contains(document.elementFromPoint(x + width * dx, y + height * dy)))),
@@ -1268,6 +1269,9 @@ for (const { input, sizes } of [
           const docked = await page.locator("[data-action-dock]").evaluate((el) => el.hasAttribute("data-rail-docked"));
           expect(docked, label).toBe(!detached);
           expect(layout.hand, label).toHaveLength(6);
+          expect(layout.controls, label).toContainEqual(expect.objectContaining({
+            name: "Pass turn", enabled: true, exposed: true, receivesPointer: true,
+          }));
           await checkBoardInventory(page, layout, seats);
           expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
