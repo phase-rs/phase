@@ -7249,13 +7249,22 @@ fn resolution_division_distributions(
     if candidates.is_empty() || total == 0 {
         return Vec::new();
     }
-    let thresholds: HashMap<_, _> = candidates
-        .iter()
-        .filter_map(|target| {
-            let id = division_creature_id(state, target)?;
-            Some((id, damage.lethal_share(target, total)))
-        })
-        .collect();
+    let mut thresholds = HashMap::new();
+    for target in candidates {
+        let Some(id) = division_creature_id(state, target) else {
+            continue;
+        };
+        let threshold = damage.lethal_share(target, total);
+        if damage.probe_budget_spent() {
+            // CR 608.2d: any one candidate can receive the entire pool.
+            // Keep those legal options without guessing missing thresholds.
+            return candidates
+                .iter()
+                .map(|target| vec![(target.clone(), total)])
+                .collect();
+        }
+        thresholds.insert(id, threshold);
+    }
     let need = |target: &TargetRef| match target {
         TargetRef::Object(id) => thresholds.get(id).copied().flatten(),
         TargetRef::Player(_) => None,
@@ -7489,7 +7498,12 @@ fn lethal_first_distribution(
         };
         let needed = match &mut damage {
             Some(damage) => {
-                let Some(needed) = damage.lethal_share(target, remainder + 1) else {
+                let threshold = damage.lethal_share(target, remainder + 1);
+                if damage.probe_budget_spent() {
+                    // The even split is already available to the caller.
+                    return None;
+                }
+                let Some(needed) = threshold else {
                     continue;
                 };
                 needed
@@ -7829,6 +7843,83 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// CR 608.2d: even when the forecast budget runs out, the controller
+    /// must still be able to divide all the return damage among the Wolves.
+    #[test]
+    fn resolution_division_bounds_distinct_replacement_probes() {
+        use crate::game::ability_utils::{validate_distribution, DistributionCoverage};
+        use crate::game::replacement::measure_replacement_work;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::game_state::{DistributionScope, DistributionUnit};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let master = scenario.add_creature_from_oracle(
+            P0, "Master of the Wild Hunt", 3, 3,
+            "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+        ).id();
+        for _ in 0..40 {
+            scenario
+                .add_creature(P0, "Watchwolf", 3, 3)
+                .with_subtypes(vec!["Wolf"]);
+        }
+        let dealer = scenario.add_creature(P1, "Kalonian Tusker", 3, 3).id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Furnace of Rath",
+            "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+        );
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: master,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("activate Master");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(dealer)),
+            })
+            .expect("target the Tusker");
+        runner.resolve_top();
+        let state = runner.state();
+        let WaitingFor::DistributeAmong {
+            player: P1,
+            total: 3,
+            unit: DistributionUnit::Damage,
+            targets,
+            scope: DistributionScope::ResolutionCandidates { .. },
+        } = &state.waiting_for
+        else {
+            panic!("expected the Tusker's controller to divide its damage")
+        };
+        assert_eq!(targets.len(), 40);
+        let (actions, work) = measure_replacement_work(|| candidate_actions(state));
+        assert_eq!(
+            work.pipeline_entries,
+            crate::game::effects::deal_damage::MAX_DIVISION_PROBES as u64,
+            "{work:?}"
+        );
+        assert_eq!(work.index_rebuilds, 1);
+        assert!(!actions.is_empty());
+        for candidate in &actions {
+            let GameAction::DistributeAmong { distribution } = &candidate.action else {
+                panic!("expected a division")
+            };
+            validate_distribution(distribution, 3, targets, DistributionCoverage::AnySubset)
+                .expect("the offered division must remain legal");
+        }
+        runner
+            .act(actions[0].action.clone())
+            .expect("divide damage");
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     /// V5-AI: CR 608.2d — every candidate for a resolution-time division is a

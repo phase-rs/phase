@@ -726,11 +726,12 @@ fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
 /// Return the final recipient and amount, or no forecast for a choice or
 /// a substitute event whose results cannot be valued as damage.
 fn forecast_damage_delivery(
-    state: &GameState,
+    replacements: &mut replacement::PreparedDamageReplacements<'_>,
     source: &DamageContext,
     target: &TargetRef,
     amount: u32,
 ) -> Option<(TargetRef, u32)> {
+    let state = replacements.board();
     let DamageGateOutcome::Proposed(proposed) =
         pre_replacement_damage_gate(state, source, target, amount, false)
     else {
@@ -740,7 +741,7 @@ fn forecast_damage_delivery(
         return Some((target.clone(), amount));
     }
     let mut events = Vec::new();
-    match replacement::replace_event(&mut state.clone(), proposed, &mut events) {
+    match replacements.probe(proposed, &mut events) {
         ReplacementResult::Execute(ProposedEvent::Damage { target, amount, .. }) => {
             Some((target, amount))
         }
@@ -6247,12 +6248,17 @@ fn single_damage_source(
     }
 }
 
+/// Candidate generation and resolution-time ranking each own one prompt
+/// scope. Bound distinct probes independently of the pool and recipient count.
+pub(crate) const MAX_DIVISION_PROBES: usize = 32;
+
 /// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
 /// division. Bind once per prompt, using the same live or last-known source
 /// characteristics as resolution (CR 608.2h).
 pub struct DivisionDamage<'a> {
-    state: &'a GameState,
     source: Option<DamageContext>,
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probe_limit: Option<usize>,
     // The board and dealer are fixed for this scope. Cache even unresolved
     // hits so a follow-up certainty check never replays replacements.
     forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
@@ -6283,15 +6289,21 @@ pub struct DivisionDamageForecast {
 impl<'a> DivisionDamage<'a> {
     pub(crate) fn new(state: &'a GameState, source: Option<DamageContext>) -> Self {
         Self {
-            state,
             source,
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probe_limit: Some(MAX_DIVISION_PROBES),
             forecasts: HashMap::new(),
         }
     }
 
     /// Bind a live dealer while its spell or ability is selecting targets.
     pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
-        Self::new(state, DamageContext::from_source(state, source_id))
+        // Target selection prices already committed reserves as well as a
+        // prospective hit. It is separate from the server's division prompt.
+        Self {
+            probe_limit: None,
+            ..Self::new(state, DamageContext::from_source(state, source_id))
+        }
     }
 
     pub fn pending(state: &'a GameState, scope: &DistributionScope) -> Self {
@@ -6334,29 +6346,57 @@ impl<'a> DivisionDamage<'a> {
     /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
     /// each independent result. Credit only damage reaching this recipient.
     pub fn forecast(&mut self, target: &TargetRef, share: u32) -> DivisionDamageForecast {
+        self.try_forecast(target, share).unwrap_or_default()
+    }
+
+    pub(crate) fn probe_budget_spent(&self) -> bool {
+        self.probe_limit
+            .is_some_and(|limit| self.forecasts.len() >= limit)
+    }
+
+    /// A memo hit is free. A missing result after exhaustion must not be
+    /// interpreted as a nonlethal hit partway through a threshold search.
+    pub fn try_forecast(
+        &mut self,
+        target: &TargetRef,
+        share: u32,
+    ) -> Option<DivisionDamageForecast> {
         let Some(source) = &self.source else {
-            return DivisionDamageForecast::default();
+            return Some(DivisionDamageForecast::default());
         };
-        *self
-            .forecasts
-            .entry((target.clone(), share))
-            .or_insert_with(|| Self::forecast_uncached(self.state, source, target, share))
+        let key = (target.clone(), share);
+        if let Some(hit) = self.forecasts.get(&key) {
+            return Some(*hit);
+        }
+        if self.probe_budget_spent() {
+            return None;
+        }
+        // One-off targeting hits with no replacement need no scratch copy.
+        // Prepare before repeat discovery, even if the first hit was clear.
+        if !self.forecasts.is_empty() {
+            self.replacements.prepare();
+        }
+        let hit = Self::forecast_uncached(&mut self.replacements, source, target, share);
+        self.forecasts.insert(key, hit);
+        Some(hit)
     }
 
     fn forecast_uncached(
-        state: &GameState,
+        replacements: &mut replacement::PreparedDamageReplacements<'_>,
         source: &DamageContext,
         target: &TargetRef,
         share: u32,
     ) -> DivisionDamageForecast {
         let mut result = DivisionDamageForecast::default();
-        let Some((recipient, delivered)) = forecast_damage_delivery(state, source, target, share)
+        let Some((recipient, delivered)) =
+            forecast_damage_delivery(replacements, source, target, share)
         else {
             return result;
         };
         if recipient != *target {
             return result;
         }
+        let state = replacements.board();
         match target {
             TargetRef::Player(player) => {
                 // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
@@ -6479,19 +6519,19 @@ impl<'a> DivisionDamage<'a> {
         let TargetRef::Object(id) = target else {
             return None;
         };
-        let object = self.state.objects.get(id)?;
+        let object = self.replacements.board().objects.get(id)?;
         if !object.card_types.core_types.contains(&CoreType::Creature) {
             return None;
         }
         // Search the whole affordable range. Partial prevention can push the
         // lethal threshold above toughness, and amplification can lower it.
-        if !self.kills(target, budget) {
+        if !self.try_forecast(target, budget)?.kills_creature {
             return None;
         }
         let (mut low, mut high) = (1, budget);
         while low < high {
             let mid = low + (high - low) / 2;
-            if self.kills(target, mid) {
+            if self.try_forecast(target, mid)?.kills_creature {
                 high = mid;
             } else {
                 low = mid + 1;
@@ -8310,7 +8350,7 @@ mod tests {
             assert_eq!(entries, if substitute { 1 } else { 3 });
             for amount in [4, 2, 3, 4] {
                 let expected = DivisionDamage::forecast_uncached(
-                    state,
+                    &mut replacement::PreparedDamageReplacements::new(state),
                     damage.source.as_ref().unwrap(),
                     &recipient,
                     amount,

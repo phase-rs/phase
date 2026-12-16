@@ -19695,6 +19695,53 @@ pub fn replace_event(
     replace_event_on_entry_board(state, proposed, events, None)
 }
 
+/// The immutable starting board for independent damage probes. A replacement
+/// index belongs to one board and is intentionally reset by GameState::clone.
+/// Only this owner can seed a probe from its own pristine snapshot.
+pub(crate) struct PreparedDamageReplacements<'a> {
+    original: &'a GameState,
+    snapshot: Option<Box<GameState>>,
+}
+
+impl<'a> PreparedDamageReplacements<'a> {
+    pub(crate) fn new(original: &'a GameState) -> Self {
+        Self {
+            original,
+            snapshot: None,
+        }
+    }
+
+    pub(crate) fn prepare(&mut self) -> &GameState {
+        self.snapshot.get_or_insert_with(|| {
+            let mut snapshot = Box::new(self.original.clone());
+            snapshot.replacement_auto_choice_tail = None;
+            prepare_replacement_index_for_pipeline(&mut snapshot);
+            snapshot
+        })
+    }
+
+    pub(crate) fn board(&self) -> &GameState {
+        self.snapshot.as_deref().unwrap_or(self.original)
+    }
+
+    /// CR 120.4b + CR 616.1f: share initial discovery only. Each application
+    /// invalidates the probe's own index and rechecks the modified event.
+    pub(crate) fn probe(
+        &mut self,
+        proposed: ProposedEvent,
+        events: &mut Vec<GameEvent>,
+    ) -> ReplacementResult {
+        debug_assert!(matches!(proposed, ProposedEvent::Damage { .. }));
+        let snapshot = self.prepare();
+        let mut probe = snapshot.clone();
+        probe.replacement_index.by_event = snapshot.replacement_index.by_event.clone();
+        probe.replacement_index.initialized = true;
+        probe.replacement_index.dirty = false;
+        probe.replacement_index.pipeline_active = true;
+        run_prepared_replacement_pipeline(&mut probe, proposed, events, None)
+    }
+}
+
 pub(crate) fn replace_event_on_entry_board(
     state: &mut GameState,
     proposed: ProposedEvent,
@@ -19708,16 +19755,32 @@ pub(crate) fn replace_event_on_entry_board(
     }
     // A newly proposed (possibly nested) event cannot inherit another event's tail.
     state.replacement_auto_choice_tail = None;
-    let registry = replacement_registry();
     // CR 614.12: stage the back-face projection of a transformed battlefield
     // entry before the pipeline runs, and release it once the pipeline
     // settles — a pause (`NeedsChoice`) keeps it resident for
     // `continue_replacement` to resume.
     let staged = stage_transformed_entry_projection(state, &proposed);
     prepare_replacement_index_for_pipeline(state);
-    let result = pipeline_loop(state, proposed, 0, registry, events, entry_board);
-    clear_replacement_index_pipeline(state);
+    let result = run_prepared_replacement_pipeline(state, proposed, events, entry_board);
     release_transformed_entry_projection(state, staged, &result);
+    result
+}
+
+fn run_prepared_replacement_pipeline(
+    state: &mut GameState,
+    proposed: ProposedEvent,
+    events: &mut Vec<GameEvent>,
+    entry_board: Option<&GameState>,
+) -> ReplacementResult {
+    let result = pipeline_loop(
+        state,
+        proposed,
+        0,
+        replacement_registry(),
+        events,
+        entry_board,
+    );
+    clear_replacement_index_pipeline(state);
     result
 }
 

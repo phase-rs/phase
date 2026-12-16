@@ -5656,24 +5656,74 @@ fn validated_declare_attackers(
 /// in a different entry order may differ by an ulp, and must still tie.
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
-/// CR 601.2d + CR 608.2d: pick the offered damage division with the best results.
-/// Keep the earlier division on any remaining tie.
-///
-/// The kill score depends on the division's scope:
-/// - `AnnouncedTargets` (CR 601.2d): rank lethal player hits (CR 704.5a)
-///   above creature kills, then planeswalker kills, then life and loyalty lost.
-///   Opposing losses count positively and friendly losses negatively.
-///   A creature that also dies to loyalty loss is counted only once.
-/// - `ResolutionCandidates` (CR 608.2d): the recipients are whoever the effect
-///   names, so each destroyed creature scores its intrinsic value, positive
-///   when an opponent of the chooser controls it and negative otherwise. A
-///   division that destroys nothing (0) beats any that destroys a friendly
-///   body, and among opposed bodies the most valuable is preferred.
-///
-/// The engine forecasts the result of each share for the bound dealer
-/// (CR 120.4c), as it does for candidate generation.
-/// Only `DistributionUnit::Damage` has a lethality notion; counter and life
-/// divisions fall through to the ordinary scoring path.
+/// Cap both whole-board simulations and the total number of damage events
+/// considered by this chooser. A large X doesn't buy extra search work.
+const MAX_DIVISION_SIMULATIONS: usize = 16;
+const MAX_DIVISION_SHARES: usize = 128;
+
+/// CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5i: rank actual eliminations
+/// above creature losses, planeswalker losses, then net life and loyalty lost.
+/// Field order defines the tie-breaks, with friendly losses counting against us.
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+struct AnnouncedResults {
+    eliminated: i64,
+    creatures: i64,
+    planeswalkers: i64,
+    losses: i64,
+}
+
+fn announced_results(before: &GameState, after: &GameState, chooser: PlayerId) -> AnnouncedResults {
+    use engine::game::game_object::ObjectIdentityBindingExt;
+
+    let sign = |player| {
+        if engine::game::players::is_opponent(before, chooser, player) {
+            1i64
+        } else {
+            -1
+        }
+    };
+    let mut results = AnnouncedResults::default();
+    for (player, outcome) in before.players.iter().zip(after.players.iter()) {
+        let side = sign(player.id);
+        if !player.is_eliminated && outcome.is_eliminated {
+            results.eliminated += side;
+        }
+        results.losses += side * (i64::from(player.life) - i64::from(outcome.life));
+    }
+    // CR 400.7: a returned permanent isn't the original. Include redirected
+    // damage and collateral deaths anywhere on the battlefield.
+    for id in &before.battlefield {
+        let object = &before.objects[id];
+        let types = &object.card_types.core_types;
+        let creature = types.contains(&CoreType::Creature);
+        let planeswalker = types.contains(&CoreType::Planeswalker);
+        if !creature && !planeswalker {
+            continue;
+        }
+        let side = sign(object.controller);
+        let survived = ObjectIdentityBinding::from_object(object).is_current(after);
+        if !survived {
+            if creature {
+                results.creatures += side;
+            } else {
+                results.planeswalkers += side;
+            }
+        }
+        if planeswalker {
+            let remaining = if survived {
+                after.objects[id].loyalty.unwrap_or(0)
+            } else {
+                0
+            };
+            results.losses +=
+                side * (i64::from(object.loyalty.unwrap_or(0)) - i64::from(remaining));
+        }
+    }
+    results
+}
+
+/// CR 601.2d + CR 608.2d: break ties between offered damage divisions.
+/// Keep emission order on equal scores, unknown outcomes or excess work.
 fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option<GameAction> {
     let WaitingFor::DistributeAmong {
         player: chooser,
@@ -5684,91 +5734,77 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     else {
         return None;
     };
-    let divisions: Vec<&GameAction> = actions
-        .iter()
-        .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
-        .collect();
-    // Strictly additive: this arm exists to break the tie between the engine's
-    // OFFERED divisions. With a single division on the table the candidate set
-    // is whatever it was before the lethal-first split was added, so leave it to
-    // the ordinary pipeline (which may prefer `CancelCast` when a pending cast
-    // makes that an option).
-    if divisions.len() < 2 {
-        return None;
-    }
-    let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
-    #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-    struct AnnouncedResults {
-        lethal_players: i64,
-        creature_kills: i64,
-        planeswalker_kills: i64,
-        losses: i64,
-    }
-    let mut best: Option<(f64, AnnouncedResults, &GameAction)> = None;
-    for action in divisions {
-        let GameAction::DistributeAmong { distribution } = action else {
-            continue;
-        };
-        let mut score = 0.0;
-        let mut results = AnnouncedResults::default();
-        for (target, share) in distribution {
-            let hit = damage.forecast(target, *share);
-            match scope {
-                DistributionScope::AnnouncedTargets => {
-                    let controller = match target {
-                        TargetRef::Player(player) => *player,
-                        TargetRef::Object(id) => {
-                            let Some(object) = state.objects.get(id) else {
-                                continue;
-                            };
-                            object.controller
-                        }
-                    };
-                    let sign = if engine::game::players::is_opponent(state, *chooser, controller) {
-                        1
-                    } else {
-                        -1
-                    };
-                    if hit.lethal_to_player {
-                        results.lethal_players += sign;
-                    }
-                    if hit.kills_creature {
-                        results.creature_kills += sign;
-                    } else if hit.kills_planeswalker {
-                        results.planeswalker_kills += sign;
-                    }
-                    results.losses += sign * i64::from(hit.life_loss + hit.loyalty_loss);
+    let divisions = actions.iter().filter_map(|action| match action {
+        GameAction::DistributeAmong { distribution } => Some((action, distribution)),
+        _ => None,
+    });
+    // A single offer still competes with CancelCast in the ordinary pipeline.
+    let mut offers = divisions.clone();
+    let (first, _) = offers.next()?;
+    offers.next()?;
+    let mut shares_left = MAX_DIVISION_SHARES;
+    match scope {
+        DistributionScope::AnnouncedTargets => {
+            let mut best = None;
+            for (index, (action, distribution)) in divisions.enumerate() {
+                if index >= MAX_DIVISION_SIMULATIONS || distribution.len() > shares_left {
+                    return Some(first.clone());
                 }
-                DistributionScope::ResolutionCandidates { .. } => {
-                    if !hit.kills_creature {
-                        continue;
-                    }
+                shares_left -= distribution.len();
+                let Some(after) =
+                    engine::game::effects::preview_announced_damage_division(state, distribution)
+                else {
+                    continue;
+                };
+                let score = announced_results(state, &after, *chooser);
+                if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
+                    best = Some((score, action));
+                }
+            }
+            Some(best.map_or(first, |(_, action)| action).clone())
+        }
+        DistributionScope::ResolutionCandidates { .. } => {
+            // The chooser is already mid-effect. Value each destroyed body
+            // by its intrinsic value, preserving the source of the paused hit.
+            let mut damage =
+                engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+            let mut best = first;
+            let mut best_score = f64::NEG_INFINITY;
+            for (action, distribution) in divisions {
+                if distribution.len() > shares_left {
+                    return Some(first.clone());
+                }
+                shares_left -= distribution.len();
+                let mut score = 0.0;
+                for (target, share) in distribution {
                     let TargetRef::Object(id) = target else {
                         continue;
                     };
-                    let object = &state.objects[id];
+                    let Some(hit) = damage.try_forecast(target, *share) else {
+                        return Some(first.clone());
+                    };
+                    if !hit.kills_creature {
+                        continue;
+                    }
                     let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                    if engine::game::players::is_opponent(state, *chooser, object.controller) {
+                    if engine::game::players::is_opponent(
+                        state,
+                        *chooser,
+                        state.objects[id].controller,
+                    ) {
                         score += value;
                     } else {
                         score -= value;
                     }
                 }
+                if score > best_score + DIVISION_SCORE_EPSILON {
+                    best = action;
+                    best_score = score;
+                }
             }
-        }
-        let is_better = match best {
-            Some((best_score, best_results, _)) => {
-                score > best_score + DIVISION_SCORE_EPSILON
-                    || ((score - best_score).abs() <= DIVISION_SCORE_EPSILON
-                        && results > best_results)
-            }
-            None => true,
-        };
-        if is_better {
-            best = Some((score, results, action));
+            Some(best.clone())
         }
     }
-    best.map(|(_, _, action)| action.clone())
 }
 
 fn prefer_land_drop(
@@ -18540,6 +18576,82 @@ mod tests {
                 state.waiting_for,
                 WaitingFor::GameOver { winner: Some(P0) }
             ));
+        }
+    }
+
+    /// CR 608.2n + CR 704.3: the resolving sorcery grows Tarmogoyf before
+    /// the lethal damage check, so neither share can kill it.
+    #[test]
+    fn arc_lightning_accounts_for_tarmogoyf_growing_on_spell_exit() {
+        let (mut scenario, spell) = arc_lightning_scenario();
+        scenario.with_life(P1, 20);
+        scenario.add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2);
+        let goyf = scenario.add_creature_from_oracle(
+            P1, "Tarmogoyf", 0, 1,
+            "Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1.",
+        ).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let creature = &runner.state().objects[&goyf];
+        assert_eq!((creature.power, creature.toughness), (Some(1), Some(2)));
+        let chosen = choose_arc_lightning_split(
+            &mut runner,
+            spell,
+            goyf,
+            vec![TargetRef::Object(goyf), TargetRef::Player(P1)],
+            1,
+        );
+        runner.act(chosen).expect("submit the chosen division");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(state.players[1].life, 18);
+        let creature = &state.objects[&goyf];
+        assert_eq!(creature.zone, Zone::Battlefield);
+        assert_eq!((creature.power, creature.toughness), (Some(2), Some(3)));
+        assert_eq!(creature.damage_marked, 1);
+    }
+
+    /// CR 613.5 + CR 704.3: the player's life loss increases Shadow's
+    /// toughness before lethal marked damage is checked in either order.
+    #[test]
+    fn arc_lightning_accounts_for_deaths_shadow_growing_from_life_loss() {
+        for player_first in [false, true] {
+            let (mut scenario, spell) = arc_lightning_scenario();
+            scenario.with_life(P1, 12);
+            scenario.add_enchantment_from_oracle(
+                P0, "Furnace of Rath",
+                "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+            );
+            let shadow = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Death's Shadow",
+                    13,
+                    13,
+                    "This creature gets -X/-X, where X is your life total.",
+                )
+                .id();
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let creature = &runner.state().objects[&shadow];
+            assert_eq!((creature.power, creature.toughness), (Some(1), Some(1)));
+            let mut targets = vec![TargetRef::Object(shadow), TargetRef::Player(P1)];
+            if player_first {
+                targets.reverse();
+            }
+            let chosen = choose_arc_lightning_split(&mut runner, spell, shadow, targets, 2);
+            runner.act(chosen).expect("submit the chosen division");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(state.players[1].life, 10);
+            assert_eq!(state.objects[&shadow].zone, Zone::Graveyard);
         }
     }
 
