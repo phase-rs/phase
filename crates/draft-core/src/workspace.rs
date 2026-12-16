@@ -38,7 +38,11 @@ pub const MAX_MATERIALIZED_VIRTUAL_ADDITIONS: u32 = 1000;
 #[serde(rename_all = "snake_case")]
 pub enum DraftWorkspaceZone {
     Deck,
-    /// CR 100.4b: the player's sideboard -- pool cards outside the deck.
+    /// The workspace location for drafted cards outside the Deck and for
+    /// virtual additions the player has staged there. The rules sideboard
+    /// (CR 100.4b) is the registered submission's drafted copies outside the
+    /// main deck (`resolve_deck_registration`), which leaves staged additions
+    /// out.
     Pool,
     Unplaced,
 }
