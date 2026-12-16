@@ -544,6 +544,15 @@ fn finish_faun_with_no_reflexive(board: &mut Faun) {
     );
     assert!(state.deferred_triggers.is_empty(), "no deferred reflexive");
     assert!(state.pending_trigger.is_none(), "no pending reflexive");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the trigger finished, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        state.active_ability_continuation().is_none(),
+        "the continuation was consumed"
+    );
     drive(&mut board.runner, &mut answers, Stop::Settled);
     let state = board.runner.state();
     assert_eq!(state.objects[&board.forest].zone, Zone::Library);
