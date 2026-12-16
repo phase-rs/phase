@@ -1140,7 +1140,10 @@ pub fn candidate_actions_broad_with_probe(
                 selection.current_slot,
                 &selection.current_legal_targets,
             );
-            if state.waiting_for.allows_cancel_cast() {
+            if state
+                .waiting_for
+                .allows_cancel_cast(state.pending_cast.as_deref())
+            {
                 actions.push(candidate(
                     GameAction::CancelCast,
                     TacticalClass::Pass,
@@ -4379,14 +4382,19 @@ fn semantic_candidate_actions_with_probe(
         actions.extend(candidate_actions_broad_with_probe(state, probe));
     }
 
-    let allows_cancel_cast = state.waiting_for.allows_cancel_cast()
+    let allows_cancel_cast = state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
         || (matches!(
             state.waiting_for,
             WaitingFor::DistributeAmong {
                 scope: DistributionScope::AnnouncedTargets,
                 ..
             }
-        ) && state.pending_cast.is_some());
+        ) && state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| !pending.activation_cost_committed));
     // `allows ⟹ has` for every cast state, so a `has_pending_cast` conjunct
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their

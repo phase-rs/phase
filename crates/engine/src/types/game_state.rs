@@ -31783,7 +31783,14 @@ impl WaitingFor {
     /// `has_pending_cast`: a cast can be pending at a mandatory choice without
     /// granting a cancellation action. Keyword activations and turn-face-up
     /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
-    pub fn allows_cancel_cast(&self) -> bool {
+    pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
+        if self
+            .pending_cast_ref()
+            .is_some_and(|pending| pending.activation_cost_committed)
+            || external_pending.is_some_and(|pending| pending.activation_cost_committed)
+        {
+            return false;
+        }
         (self.has_pending_cast() && !matches!(self, WaitingFor::ManaSourceSelection { .. }))
             || self.is_turn_face_up_announcement()
             || matches!(
@@ -77683,7 +77690,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoke_mode: None,
         };
         assert!(source_selection.has_pending_cast());
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
     }
 
     #[test]
@@ -77891,7 +77898,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         };
         for state in [&equip, &crew, &station, &saddle] {
             assert!(
-                state.allows_cancel_cast(),
+                state.allows_cancel_cast(None),
                 "{state:?} must allow withdrawing the pre-cost announcement"
             );
             assert!(
@@ -77916,7 +77923,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 remaining_cost: None,
             },
         };
-        assert!(turn_face_up.allows_cancel_cast());
+        assert!(turn_face_up.allows_cancel_cast(None));
         assert!(!turn_face_up.has_pending_cast());
 
         let resolution = WaitingFor::PayCost {
@@ -77927,7 +77934,40 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             min_count: 1,
             resume: CostResume::Resolution,
         };
-        assert!(!resolution.allows_cancel_cast());
+        assert!(!resolution.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_refuses_committed_activation_root() {
+        let pending = |committed: bool| {
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            pending
+        };
+        let target_selection = |committed: bool| WaitingFor::TargetSelection {
+            player: PlayerId(0),
+            pending_cast: Box::new(pending(committed)),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            selection: TargetSelectionProgress::default(),
+        };
+        assert!(target_selection(false).allows_cancel_cast(None));
+        assert!(!target_selection(true).allows_cancel_cast(None));
+
+        let mana_payment = WaitingFor::ManaPayment {
+            player: PlayerId(0),
+            convoke_mode: None,
+        };
+        let uncommitted = pending(false);
+        let committed = pending(true);
+        assert!(mana_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(!mana_payment.allows_cancel_cast(Some(&committed)));
+        assert!(mana_payment.allows_cancel_cast(None));
     }
 
     /// The broadening flips exactly the four keyword states: Priority,
@@ -77938,14 +77978,14 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let priority = WaitingFor::Priority {
             player: PlayerId(0),
         };
-        assert!(!priority.allows_cancel_cast());
+        assert!(!priority.allows_cancel_cast(None));
 
         let source_selection = WaitingFor::ManaSourceSelection {
             player: PlayerId(0),
             options: Vec::new(),
             convoke_mode: None,
         };
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
 
         let ability_modes = WaitingFor::AbilityModeChoice {
             player: PlayerId(0),
@@ -77959,7 +77999,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             unavailable_modes: Vec::new(),
             activation_payment_mode: CastPaymentMode::Auto,
         };
-        assert!(!ability_modes.allows_cancel_cast());
+        assert!(!ability_modes.allows_cancel_cast(None));
 
         let modal_face = WaitingFor::ModalFaceChoice {
             player: PlayerId(0),
@@ -77968,7 +78008,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             payment_mode: CastPaymentMode::Auto,
             resolution_additional_cost: None,
         };
-        assert!(!modal_face.allows_cancel_cast());
+        assert!(!modal_face.allows_cancel_cast(None));
     }
 
     #[test]

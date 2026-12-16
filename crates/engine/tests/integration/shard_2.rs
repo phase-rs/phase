@@ -28,6 +28,7 @@ mod acorn_catapult_squirrel_token_7191;
 mod action_rejection;
 mod activate_only_restriction_list;
 mod activated_self_reference_new_object;
+mod activation_cost_committed_cancel;
 mod activation_cost_reduction_election;
 mod activation_cost_target_settlement;
 mod activation_manual_mana_payment;
