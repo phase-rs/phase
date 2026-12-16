@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4332
-- **Total card appearances across root causes:** 4363 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4331
+- **Total card appearances across root causes:** 4362 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -1369,7 +1369,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (384 cards)
+### 3. Anaphor bound to wrong referent  (383 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1686,7 +1686,6 @@ per-player target announcement.
 - Slimy Aquarium
 - Snaremaster Sprite
 - So Tiny
-- Solar Blaze
 - Soul Scourge
 - Soul Seizer
 - Spark of Creativity
