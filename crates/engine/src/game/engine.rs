@@ -8019,7 +8019,7 @@ pub(crate) fn period_sign_check(
     // and `driving_resources_non_decreasing` keep the relieved delta without the departure
     // added back. The CR 732.4 mandatory arms read the same relief, since a mandatory loop
     // whose library decline is an instructed mill loses no player and repeats once the library
-    // is empty (CR 701.17b, CR 121.4, CR 704.5b, CR 104.4b).
+    // is empty (CR 701.1b, CR 121.4, CR 704.5b, CR 104.4b).
     let (delta, sign_check_delta, certified_departure) =
         relieved_period_delta(s_n1, s_n2, delta, caster);
     if !delta.progress_for(caster) {
