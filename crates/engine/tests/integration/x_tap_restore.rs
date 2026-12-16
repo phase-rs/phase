@@ -7,11 +7,12 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::AbilityKind;
 use engine::types::ability::TapCreaturesSelectionMode::{Fixed, VariableX};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
     CastPaymentMode, CostResume, ManaChoice, PayCostKind, PayableResource, PersistedGameState,
-    PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -62,6 +63,50 @@ fn historical_face(name: &str, numeric: bool) -> Value {
 
 fn ingest(name: &str, face: Value) -> Result<CardDatabase, serde_json::Error> {
     CardDatabase::from_json_str(&json!({(name.to_lowercase()): face}).to_string())
+}
+
+/// Simulates the released v0.146 writer for activation commitment: every
+/// serialized `activation_cost_committed` marker is written as `false` even
+/// after a cost component was paid. Returns whether any `true` marker was
+/// rewritten.
+fn downgrade_activation_commitment_to_legacy_writer(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            if let Some(flag) = map.get_mut("activation_cost_committed") {
+                if *flag == json!(true) {
+                    *flag = json!(false);
+                    changed = true;
+                }
+            }
+            for child in map.values_mut() {
+                changed |= downgrade_activation_commitment_to_legacy_writer(child);
+            }
+            changed
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            downgrade_activation_commitment_to_legacy_writer(item) || changed
+        }),
+        _ => false,
+    }
+}
+
+/// Removes every serialized `activation_cost_snapshot` carrier, simulating a
+/// pre-snapshot legacy save. Returns whether any key was removed.
+fn remove_activation_cost_snapshots(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = map.remove("activation_cost_snapshot").is_some();
+            for child in map.values_mut() {
+                changed |= remove_activation_cost_snapshots(child);
+            }
+            changed
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            remove_activation_cost_snapshots(item) || changed
+        }),
+        _ => false,
+    }
 }
 
 fn recorded_prompt(state: &mut Value) -> &mut Value {
@@ -182,6 +227,61 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
             );
         }
 
+        let mut legacy_committed = snapshot.clone();
+        assert!(
+            downgrade_activation_commitment_to_legacy_writer(&mut legacy_committed),
+            "the current writer must persist at least one committed activation marker"
+        );
+        let mut legacy_without_snapshot = legacy_committed.clone();
+        assert!(
+            remove_activation_cost_snapshots(&mut legacy_without_snapshot),
+            "the current writer must persist the activation cost snapshot"
+        );
+        let restore_err = serde_json::from_value::<PersistedGameState>(legacy_without_snapshot)
+            .expect("legacy wire still decodes")
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .err()
+            .expect("an ambiguous legacy activation without its cost snapshot must refuse restore");
+        assert!(
+            matches!(
+                restore_err,
+                PersistedRestoreError::AmbiguousLegacyActivationCommitment { object_id }
+                    if object_id == source
+            ),
+            "{restore_err:?}"
+        );
+        let mut legacy_restored = restore(legacy_committed);
+        let before_legacy_cancel = legacy_restored.state().clone();
+        assert!(matches!(
+            legacy_restored.act(GameAction::CancelCast),
+            Err(EngineError::ActionNotAllowed(message))
+                if message == "Cannot cancel an activation after a cost is paid"
+        ));
+        assert_eq!(
+            legacy_restored.state().waiting_for,
+            before_legacy_cancel.waiting_for,
+            "a restored legacy save must refuse CancelCast once its paid mana leg is recovered"
+        );
+        assert!(matches!(
+            legacy_restored.state().waiting_for,
+            WaitingFor::PayCost {
+                player: P0,
+                kind: PayCostKind::TapCreatures { mode: Fixed },
+                count: 2,
+                min_count: 2,
+                ..
+            }
+        ));
+        assert!(
+            legacy_restored
+                .state()
+                .pending_cast
+                .as_deref()
+                .or_else(|| legacy_restored.state().waiting_for.pending_cast_ref())
+                .is_some_and(|pending| pending.activation_cost_committed),
+            "restore must recover the committed activation marker from the cost snapshot"
+        );
+
         let mut restored = restore(snapshot);
         assert_eq!(
             restored.state().waiting_for,
@@ -200,7 +300,7 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
                 before.objects[helper].tapped
             );
         }
-        for runner in [&mut uninterrupted, &mut restored] {
+        for runner in [&mut uninterrupted, &mut restored, &mut legacy_restored] {
             runner
                 .act(GameAction::SelectCards {
                     cards: helpers.clone(),
@@ -436,4 +536,88 @@ fn hazel_round_trips_the_announcement_and_the_bound_tap_cursor() {
             1
         );
     }
+}
+
+#[test]
+fn chthonian_legacy_false_commitment_restores_uncommitted_and_cancellable() {
+    let db = fixtures();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nightmare = scenario.add_real_card(P0, "Chthonian Nightmare", Zone::Battlefield, db);
+    let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let _returned = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    runner.state_mut().players[P0.0 as usize].energy = 3;
+    let ability_index = runner.state().objects[&nightmare]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, AbilityKind::Activated))
+        .expect("Chthonian Nightmare activated ability");
+
+    let mut waiting = runner
+        .act(GameAction::ActivateAbility {
+            source_id: nightmare,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .waiting_for;
+    for _ in 0..16 {
+        match waiting.clone() {
+            WaitingFor::ChooseXValue { .. } => {
+                waiting = runner
+                    .act(GameAction::ChooseX { value: 2 })
+                    .unwrap()
+                    .waiting_for;
+            }
+            WaitingFor::ManaPayment { .. } => {
+                waiting = runner.act(GameAction::PassPriority).unwrap().waiting_for;
+            }
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => break,
+            other => panic!("unexpected waiting state before sacrifice: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        waiting,
+        WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            ..
+        }
+    ));
+    let live_pending = runner
+        .state()
+        .pending_cast
+        .as_deref()
+        .or_else(|| runner.state().waiting_for.pending_cast_ref())
+        .expect("pending activation root");
+    assert!(live_pending.activation_cost_snapshot.is_some());
+    assert!(!live_pending.activation_cost_committed);
+
+    let mut snapshot =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    downgrade_activation_commitment_to_legacy_writer(&mut snapshot);
+    let mut restored = restore(snapshot);
+    assert_eq!(restored.state().waiting_for, waiting);
+    let restored_pending = restored
+        .state()
+        .pending_cast
+        .as_deref()
+        .or_else(|| restored.state().waiting_for.pending_cast_ref())
+        .expect("pending activation root after restore");
+    assert!(
+        !restored_pending.activation_cost_committed,
+        "a zero-obligation activation must not be over-committed on restore"
+    );
+
+    let next = restored
+        .act(GameAction::CancelCast)
+        .expect("an uncommitted zero-obligation activation remains cancellable");
+    assert!(matches!(next.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_eq!(restored.state().players[P0.0 as usize].energy, 3);
+    assert_eq!(restored.state().objects[&nightmare].zone, Zone::Battlefield);
+    assert_eq!(restored.state().objects[&sacrifice].zone, Zone::Battlefield);
+    assert!(restored.state().stack.is_empty());
 }

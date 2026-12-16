@@ -329,18 +329,50 @@ describe("ManaPaymentUI", () => {
     });
   });
 
-  it("hides Cancel for a committed PhyrexianPayment while keeping Pay", () => {
+  it("hides Cancel for a committed Solphim PhyrexianPayment activation while keeping Pay", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
-    const spellObj = stackSpellObject(
-      101,
-      "Gitaxian Probe",
-      { type: "Cost", shards: ["PhyrexianBlue"], generic: 0 },
-    );
+    const solphim = buildGameObjectWithCoreTypes(["Creature"], {
+      id: 101,
+      card_id: 101,
+      name: "Solphim, Mayhem Dominus",
+      zone: "Battlefield",
+      mana_cost: {
+        type: "Cost",
+        shards: ["PhyrexianRed", "PhyrexianRed"],
+        generic: 1,
+      },
+    });
+    const solphimCost = {
+      type: "Cost" as const,
+      shards: ["PhyrexianRed", "PhyrexianRed"],
+      generic: 1,
+    };
 
     const gameState = createGameState({
       allows_cancel_cast: false,
-      objects: buildObjectMap(spellObj),
-      stack: [spellStackEntry(101)],
+      objects: buildObjectMap(solphim),
+      pending_cast: buildPendingCast({
+        object_id: 101,
+        card_id: 101,
+        activation_ability_index: 0,
+        activation_residual: "ManaLeg",
+        cost: solphimCost,
+        activation_cost_snapshot: {
+          base_cost: {
+            type: "Composite",
+            costs: [
+              { type: "Mana", cost: solphimCost },
+              {
+                type: "Discard",
+                count: { type: "Fixed", value: 2 },
+                selection: "Chosen",
+                self_scope: "FromHand",
+              },
+            ],
+          },
+          lock: { type: "Locked", data: { point: "Announcement" } },
+        },
+      }),
       waiting_for: {
         type: "PhyrexianPayment",
         data: {
@@ -349,7 +381,12 @@ describe("ManaPaymentUI", () => {
           shards: [
             {
               shard_index: 0,
-              color: "Blue",
+              color: "Red",
+              options: { type: "ManaOrLife" },
+            },
+            {
+              shard_index: 1,
+              color: "Red",
               options: { type: "ManaOrLife" },
             },
           ],
@@ -365,7 +402,9 @@ describe("ManaPaymentUI", () => {
         legalActions: [
           {
             type: "SubmitPhyrexianChoices",
-            data: { choices: [{ type: "PayMana" }] },
+            data: {
+              choices: [{ type: "PayMana" }, { type: "PayMana" }],
+            },
           },
         ],
       });
@@ -373,8 +412,20 @@ describe("ManaPaymentUI", () => {
 
     render(<ManaPaymentUI />);
 
+    // Activation branch: the locked activation cost and Solphim name are shown,
+    // not a stack-spell fallback.
+    expect(screen.getByText(/Solphim, Mayhem Dominus/)).toBeInTheDocument();
+    expect(screen.getByAltText("1")).toBeInTheDocument();
+    expect(screen.getAllByAltText("R/P").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByAltText("U/P")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SubmitPhyrexianChoices",
+      data: { choices: [{ type: "PayMana" }, { type: "PayMana" }] },
+    });
   });
 
   it("hides Cancel for a committed ManaPayment while keeping Pay", () => {
