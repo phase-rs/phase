@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     additional_cost_instance_payment_count, additional_cost_instance_payment_count_for_ordinal,
     materialize_legacy_printed_trigger_entries, AbilityBlockEntry, AbilityDefinition,
@@ -2400,6 +2401,127 @@ impl GameObject {
         } = rules;
         self.loyalty_activations_this_turn = loyalty_activations_this_turn;
         self.extra_loyalty_activations_this_turn = extra_loyalty_activations_this_turn;
+    }
+}
+
+/// The typed read authority for a live object's power, toughness, loyalty,
+/// defense, marked damage and counters (`game::object_reads`).
+impl GameObject {
+    #[inline]
+    pub fn power(&self, _by: Reader) -> Option<i32> {
+        self.power
+    }
+
+    #[inline]
+    pub fn set_power(&mut self, power: Option<i32>) {
+        self.power = power;
+    }
+
+    #[inline]
+    pub fn toughness(&self, _by: Reader) -> Option<i32> {
+        self.toughness
+    }
+
+    #[inline]
+    pub fn set_toughness(&mut self, toughness: Option<i32>) {
+        self.toughness = toughness;
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_power(&self, _by: Reader) -> Option<i32> {
+        self.base_power
+    }
+
+    #[inline]
+    pub fn set_copiable_base_power(&mut self, power: Option<i32>) {
+        self.base_power = power;
+    }
+
+    /// CR 707.2: the copiable baseline each layer pass starts from.
+    #[inline]
+    pub fn copiable_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.base_toughness
+    }
+
+    #[inline]
+    pub fn set_copiable_base_toughness(&mut self, toughness: Option<i32>) {
+        self.base_toughness = toughness;
+    }
+
+    #[inline]
+    pub fn layer_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power
+    }
+
+    #[inline]
+    pub fn set_layer_base_power(&mut self, power: Option<i32>) {
+        self.layer_base_power = power;
+    }
+
+    #[inline]
+    pub fn layer_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness
+    }
+
+    #[inline]
+    pub fn set_layer_base_toughness(&mut self, toughness: Option<i32>) {
+        self.layer_base_toughness = toughness;
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base power is the value after layers
+    /// 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_power(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_power.or(self.base_power)
+    }
+
+    /// CR 208.4b + CR 613.4a + CR 613.4b: base toughness is the value after
+    /// layers 7a and 7b, which is the copiable baseline when no layer pass set it.
+    #[inline]
+    pub fn effective_base_toughness(&self, _by: Reader) -> Option<i32> {
+        self.layer_base_toughness.or(self.base_toughness)
+    }
+
+    #[inline]
+    pub fn loyalty(&self, _by: Reader) -> Option<u32> {
+        self.loyalty
+    }
+
+    #[inline]
+    pub fn set_loyalty(&mut self, loyalty: Option<u32>) {
+        self.loyalty = loyalty;
+    }
+
+    #[inline]
+    pub fn defense(&self, _by: Reader) -> Option<u32> {
+        self.defense
+    }
+
+    #[inline]
+    pub fn set_defense(&mut self, defense: Option<u32>) {
+        self.defense = defense;
+    }
+
+    #[inline]
+    pub fn damage_marked(&self, _by: Reader) -> u32 {
+        self.damage_marked
+    }
+
+    #[inline]
+    pub fn set_damage_marked(&mut self, damage: u32) {
+        self.damage_marked = damage;
+    }
+
+    #[inline]
+    pub fn counters(&self, _by: Reader) -> &HashMap<CounterType, u32> {
+        &self.counters
+    }
+
+    /// Tagged because the returned map can be read as well as written.
+    #[inline]
+    pub fn counters_mut(&mut self, _by: Reader) -> &mut HashMap<CounterType, u32> {
+        &mut self.counters
     }
 }
 
