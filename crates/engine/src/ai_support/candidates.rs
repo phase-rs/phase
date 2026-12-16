@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1944,7 +1945,13 @@ pub fn candidate_actions_broad_with_probe(
             // Offer a few valid kept-subsets within the cap: keep nothing
             // (sacrifice all) and a greedy subset that keeps the most creatures
             // (lowest power first while the running total fits the cap).
-            let power = |id: &ObjectId| state.objects.get(id).and_then(|o| o.power).unwrap_or(0);
+            let power = |id: &ObjectId| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|o| o.power(Reader::Outside))
+                    .unwrap_or(0)
+            };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
             let mut greedy = Vec::new();

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -127,7 +128,7 @@ fn evasion_score(
     target: &engine::game::game_object::GameObject,
     target_id: engine::types::identifiers::ObjectId,
 ) -> f64 {
-    let power = target.power.unwrap_or(0) as f64;
+    let power = target.power(Reader::Outside).unwrap_or(0) as f64;
     let mult = ctx.penalties().evasion_removal_bonus_mult;
 
     let has_flying = target.has_keyword(&Keyword::Flying);

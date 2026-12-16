@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::ai_support::{
@@ -2135,7 +2136,7 @@ fn pump_changes_combat_outcome(
         if !blocked {
             if let AttackTarget::Player(defending) = attacker.attack_target {
                 *unblocked_per_defender.entry(defending).or_insert(0) +=
-                    attacker_obj.power.unwrap_or(0);
+                    attacker_obj.power(Reader::Outside).unwrap_or(0);
             }
         }
     }
@@ -2222,11 +2223,12 @@ fn combat_trade_improves(
         return false;
     };
 
-    let my_power = my_creature.power.unwrap_or(0);
-    let my_toughness = my_creature.toughness.unwrap_or(0) - my_creature.damage_marked as i32;
-    let opposing_power = opposing_creature.power.unwrap_or(0);
-    let opposing_toughness =
-        opposing_creature.toughness.unwrap_or(0) - opposing_creature.damage_marked as i32;
+    let my_power = my_creature.power(Reader::Outside).unwrap_or(0);
+    let my_toughness = my_creature.toughness(Reader::Outside).unwrap_or(0)
+        - my_creature.damage_marked(Reader::Outside) as i32;
+    let opposing_power = opposing_creature.power(Reader::Outside).unwrap_or(0);
+    let opposing_toughness = opposing_creature.toughness(Reader::Outside).unwrap_or(0)
+        - opposing_creature.damage_marked(Reader::Outside) as i32;
 
     let dies_without_pump = my_toughness <= opposing_power;
     let survives_with_pump = my_toughness + toughness_bonus > opposing_power;

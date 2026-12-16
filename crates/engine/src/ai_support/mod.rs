@@ -13,6 +13,7 @@ mod prospective_mana;
 mod swarm;
 mod targeted_exchange;
 
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
@@ -1179,7 +1180,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 chosen
                     .iter()
                     .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
+                    .map(|object| object.power(Reader::Outside).unwrap_or(0))
                     .sum::<i32>()
                     < threshold
             })

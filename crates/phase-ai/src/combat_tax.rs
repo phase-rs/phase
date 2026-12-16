@@ -16,6 +16,7 @@
 //! could disagree with the posture which opened it would loop. Keeping the
 //! judgement in exactly one place is what makes the round trip terminate.
 
+use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::game::combat::{
@@ -90,7 +91,13 @@ pub(crate) fn plan_attack_tax(
         // An attacker's stake is the damage it threatens to deal.
         let damage_at_stake = per_creature
             .iter()
-            .map(|(id, _)| state.objects.get(id).and_then(|obj| obj.power).unwrap_or(0))
+            .map(|(id, _)| {
+                state
+                    .objects
+                    .get(id)
+                    .and_then(|obj| obj.power(Reader::Outside))
+                    .unwrap_or(0)
+            })
             .sum();
         let quote = TaxQuote {
             context: CombatTaxContext::Attacking,
@@ -111,7 +118,15 @@ pub(crate) fn plan_attack_tax(
             .iter()
             .map(|(id, _)| *id)
             // Tie-broken by id so the trim is deterministic across runs.
-            .min_by_key(|id| (state.objects.get(id).and_then(|obj| obj.power), id.0))
+            .min_by_key(|id| {
+                (
+                    state
+                        .objects
+                        .get(id)
+                        .and_then(|obj| obj.power(Reader::Outside)),
+                    id.0,
+                )
+            })
         else {
             break;
         };
@@ -181,7 +196,7 @@ fn block_tax_stake(
         state
             .objects
             .get(id)
-            .and_then(|obj| obj.power)
+            .and_then(|obj| obj.power(Reader::Outside))
             .unwrap_or(0)
             .max(0)
     };

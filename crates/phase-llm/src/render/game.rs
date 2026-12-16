@@ -7,6 +7,7 @@
 //! here means the no-cheating property is enforced by the engine's existing
 //! visibility authority, not by this module remembering to omit a field.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::database::CardDatabase;
@@ -742,16 +743,19 @@ fn permanent_facts(
     [
         (!type_line.is_empty()).then_some(type_line),
         object
-            .power
-            .zip(object.toughness)
+            .power(Reader::Outside)
+            .zip(object.toughness(Reader::Outside))
             .map(|(power, toughness)| format!("{power}/{toughness}")),
-        object.loyalty.map(|loyalty| format!("loyalty {loyalty}")),
+        object
+            .loyalty(Reader::Outside)
+            .map(|loyalty| format!("loyalty {loyalty}")),
         Some(if object.tapped { "tapped" } else { "untapped" }.to_string()),
         // CR 302.6: only matters for attacking and {T} abilities, but it is the
         // single most common reason a plausible play is illegal.
         object.summoning_sick.then(|| "summoning sick".to_string()),
         object.face_down.then(|| "face down".to_string()),
-        (object.damage_marked > 0).then(|| format!("{} damage marked", object.damage_marked)),
+        (object.damage_marked(Reader::Outside) > 0)
+            .then(|| format!("{} damage marked", object.damage_marked(Reader::Outside))),
         (!counters.is_empty()).then_some(counters),
         (!attached.is_empty()).then(|| format!("attached: {}", attached.join(", "))),
         (!keywords.is_empty()).then(|| keywords.join(", ")),
@@ -912,7 +916,10 @@ fn card_facts(object: &GameObject) -> Vec<String> {
     if !type_line.is_empty() {
         parts.push(type_line);
     }
-    if let (Some(power), Some(toughness)) = (object.power, object.toughness) {
+    if let (Some(power), Some(toughness)) = (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    ) {
         parts.push(format!("{power}/{toughness}"));
     }
     parts
@@ -928,7 +935,7 @@ fn counter_text(object: &GameObject) -> String {
     // `BTreeMap` for a deterministic order: `counters` is a `HashMap`, and an
     // unordered render would make the decision fingerprint unstable.
     let mut by_name: BTreeMap<String, u32> = BTreeMap::new();
-    for (kind, count) in &object.counters {
+    for (kind, count) in object.counters(Reader::Outside) {
         if *count > 0 {
             // A generic counter's name is card data and may carry a line break.
             *by_name.entry(one_line(&kind.display_phrase())).or_default() += *count;

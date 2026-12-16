@@ -8,6 +8,7 @@
 //! re-interprets game state. Anything the engine does not supply is recorded in
 //! [`unsupported_protocol_capabilities`] rather than inferred here.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::ai_support::legal_actions_for_viewer;
@@ -3522,14 +3523,20 @@ fn build_card_dto<L: CardTextLookup>(
             Vec::new()
         },
         power: board_state_visible
-            .then(|| object.power.map(|value| value.to_string()))
+            .then(|| object.power(Reader::Outside).map(|value| value.to_string()))
             .flatten(),
         toughness: board_state_visible
-            .then(|| object.toughness.map(|value| value.to_string()))
+            .then(|| {
+                object
+                    .toughness(Reader::Outside)
+                    .map(|value| value.to_string())
+            })
             .flatten(),
-        base_power: board_state_visible.then_some(object.base_power).flatten(),
+        base_power: board_state_visible
+            .then_some(object.copiable_base_power(Reader::Outside))
+            .flatten(),
         base_toughness: board_state_visible
-            .then_some(object.base_toughness)
+            .then_some(object.copiable_base_toughness(Reader::Outside))
             .flatten(),
         // The engine derives this from the Saga's own trigger definitions.
         final_chapter: identity_visible
@@ -3559,7 +3566,7 @@ fn build_card_dto<L: CardTextLookup>(
         },
         counters: if board_state_visible {
             object
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(kind, count)| (kind.as_str().into_owned(), *count))
                 .collect()
@@ -3567,7 +3574,7 @@ fn build_card_dto<L: CardTextLookup>(
             BTreeMap::new()
         },
         damage: if board_state_visible {
-            object.damage_marked as i32
+            object.damage_marked(Reader::Outside) as i32
         } else {
             0
         },

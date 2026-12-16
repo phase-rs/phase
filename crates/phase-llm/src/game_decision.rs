@@ -12,6 +12,7 @@
 use engine::ai_support::{ai_decision_state, AiDecisionContract};
 use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
+use engine::game::object_reads::Reader;
 use engine::game::turn_control;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
@@ -412,7 +413,7 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
     for obj_id in &visible.battlefield {
         if let Some(obj) = visible.objects.get(obj_id) {
             let mut counters_summary: Vec<String> = obj
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(k, v)| format!("{k:?}={v}"))
                 .collect();
@@ -423,9 +424,9 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
                 obj.card_id.0,
                 obj.controller.0,
                 obj.tapped,
-                obj.damage_marked,
-                obj.power,
-                obj.toughness,
+                obj.damage_marked(Reader::Outside),
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
                 counters_summary,
                 obj.attached_to
             ));

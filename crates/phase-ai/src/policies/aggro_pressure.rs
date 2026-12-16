@@ -7,6 +7,7 @@
 //! CR 508.1: declaring attackers. CR 120.3: damage to players.
 //! CR 202.3: mana value. CR 702.10: haste.
 
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
@@ -85,7 +86,7 @@ fn score_declare_attackers(
         let total_power: f64 = attacks
             .iter()
             .filter_map(|(id, _)| ctx.state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0).max(0) as f64)
+            .map(|obj| obj.power(Reader::Outside).unwrap_or(0).max(0) as f64)
             .sum();
 
         // Bonus: 0.5 per attacker + 0.3 per total power, capped at 5.0.

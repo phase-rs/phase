@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -494,17 +495,18 @@ pub fn quick_state_hash(state: &GameState) -> u64 {
     for &obj_id in &state.battlefield {
         if let Some(obj) = state.objects.get(&obj_id) {
             obj.tapped.hash(&mut hasher);
-            obj.power.hash(&mut hasher);
-            obj.toughness.hash(&mut hasher);
-            obj.damage_marked.hash(&mut hasher);
+            obj.power(Reader::Outside).hash(&mut hasher);
+            obj.toughness(Reader::Outside).hash(&mut hasher);
+            obj.damage_marked(Reader::Outside).hash(&mut hasher);
             obj.controller.hash(&mut hasher);
             // Counters: HashMap iteration order is non-deterministic, so hash
             // count + sorted positive-count entries for stability. Internal
             // zero-count map keys are absent markers under the engine's counter
             // model and must not perturb AI cache keys.
             // Sort by as_str() to break ties between Generic variants.
-            if has_positive_counters(&obj.counters) {
-                let mut counter_entries: Vec<_> = positive_counter_entries(&obj.counters).collect();
+            if has_positive_counters(obj.counters(Reader::Outside)) {
+                let mut counter_entries: Vec<_> =
+                    positive_counter_entries(obj.counters(Reader::Outside)).collect();
                 counter_entries.sort_by_key(|(counter_type, _)| counter_type.as_str());
                 counter_entries.len().hash(&mut hasher);
                 for (counter_type, count) in counter_entries {

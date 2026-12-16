@@ -10,6 +10,7 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords;
 use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafety};
 use engine::game::mana_abilities;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 #[cfg(test)]
 use engine::game::scenario::GameScenario;
@@ -618,7 +619,7 @@ fn copy_source_whiff_penalty(
     if !facts.is_creature()
         || !facts
             .object
-            .base_toughness
+            .copiable_base_toughness(Reader::Outside)
             .is_some_and(|toughness| toughness <= 0)
     {
         return 0.0;
@@ -1420,8 +1421,8 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                     damage,
                 );
 
-                if let Some(toughness) = object.toughness {
-                    let remaining = toughness - object.damage_marked as i32;
+                if let Some(toughness) = object.toughness(Reader::Outside) {
+                    let remaining = toughness - object.damage_marked(Reader::Outside) as i32;
                     // Graduated non-lethal penalty: almost-lethal burn (leaves 1
                     // toughness) is less wasteful than burn that barely scratches a
                     // large creature.
@@ -1474,8 +1475,10 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                 && matches!(ctx.state.phase, Phase::PreCombatMain)
             {
                 let is_lethal_burn = extract_damage_amount(&effects)
-                    .zip(object.toughness)
-                    .is_some_and(|(dmg, t)| dmg >= t - object.damage_marked as i32);
+                    .zip(object.toughness(Reader::Outside))
+                    .is_some_and(|(dmg, t)| {
+                        dmg >= t - object.damage_marked(Reader::Outside) as i32
+                    });
                 let is_destroy = effects.iter().any(|e| matches!(e, Effect::Destroy { .. }));
                 if !is_lethal_burn && !is_destroy {
                     score += ctx.penalties().tapped_removal_no_urgency_penalty;
@@ -1548,7 +1551,7 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                 WardCost::Mana(cost) => (cost.mana_value() as f64 / 2.0).min(2.0),
                 WardCost::PayLife(amount) => (*amount as f64 / 3.0).min(2.0),
                 WardCost::PayLifeEqualToPower => {
-                    (object.power.unwrap_or(0).max(0) as f64 / 3.0).min(2.0)
+                    (object.power(Reader::Outside).unwrap_or(0).max(0) as f64 / 3.0).min(2.0)
                 }
                 WardCost::Discard { count, .. } => *count as f64 * 1.5,
                 WardCost::Blight(count) => f64::from(*count),
@@ -1592,7 +1595,8 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                         WardCost::Mana(cost) => (cost.mana_value() as f64 / 2.0).min(2.0),
                         WardCost::PayLife(amount) => (*amount as f64 / 3.0).min(2.0),
                         WardCost::PayLifeEqualToPower => {
-                            (object.power.unwrap_or(0).max(0) as f64 / 3.0).min(2.0)
+                            (object.power(Reader::Outside).unwrap_or(0).max(0) as f64 / 3.0)
+                                .min(2.0)
                         }
                         WardCost::Discard { count, .. } => *count as f64 * 1.5,
                         WardCost::Blight(count) => f64::from(*count),

@@ -9,6 +9,7 @@
 //! fire naturally because the engine does the work — no reimplementation
 //! of trigger effects in the AI layer.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashMap;
 
 use engine::ai_support::{
@@ -893,10 +894,10 @@ pub fn threat_velocity(
             continue;
         }
         base_seen.insert(id);
-        let base_power = base_obj.power.unwrap_or(0);
+        let base_power = base_obj.power(Reader::Outside).unwrap_or(0);
         match projected.objects.get(&id) {
             Some(proj_obj) if projected.battlefield.contains(&id) => {
-                let proj_power = proj_obj.power.unwrap_or(0);
+                let proj_power = proj_obj.power(Reader::Outside).unwrap_or(0);
                 samples.insert(
                     id,
                     VelocitySample::Changed {
@@ -926,7 +927,7 @@ pub fn threat_velocity(
         samples.insert(
             id,
             VelocitySample::Appeared {
-                projected_power: proj_obj.power.unwrap_or(0),
+                projected_power: proj_obj.power(Reader::Outside).unwrap_or(0),
             },
         );
     }

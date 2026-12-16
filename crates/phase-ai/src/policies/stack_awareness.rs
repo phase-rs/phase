@@ -2,6 +2,7 @@ use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::protection_prevents_from;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -572,9 +573,11 @@ pub(crate) fn damage_kills(
         return outcome_is_lethal(object, &total);
     }
     let mut pumped = object.clone();
-    pumped.toughness = object
-        .toughness
-        .map(|toughness| toughness.saturating_add(toughness_bonus));
+    pumped.set_toughness(
+        object
+            .toughness(Reader::Outside)
+            .map(|toughness| toughness.saturating_add(toughness_bonus)),
+    );
     outcome_is_lethal(&pumped, &total)
 }
 

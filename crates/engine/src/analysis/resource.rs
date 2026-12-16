@@ -13,6 +13,7 @@
 //! the **complement** of `loop_states_equal`: board/zones/tap-state identical, monotone
 //! resources allowed to differ. [`loop_states_equal_modulo_resources`] is that comparison.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -816,7 +817,8 @@ impl PeriodObjects {
             if !(same(b) && same(a)) {
                 continue;
             }
-            let damage = i64::from(a.damage_marked) - i64::from(b.damage_marked);
+            let damage = i64::from(a.damage_marked(Reader::Outside))
+                - i64::from(b.damage_marked(Reader::Outside));
             if damage != 0 {
                 changes.push(PeriodObjectChange {
                     object: id,
@@ -2776,7 +2778,7 @@ impl ResourceVector {
                 continue;
             };
             let class = object_class(object.card_types.core_types.as_slice());
-            for (ct, count) in &object.counters {
+            for (ct, count) in object.counters(Reader::Outside) {
                 let key = (CounterClass::from_counter_type(ct), class);
                 *v.counters.entry(key).or_insert(0) += *count as i64;
             }
@@ -7212,13 +7214,17 @@ fn classify_generic_counter_growth(
         let Some(co) = current.objects.get(id) else {
             continue;
         };
-        for ct in po.counters.keys().chain(co.counters.keys()) {
+        for ct in po
+            .counters(Reader::Outside)
+            .keys()
+            .chain(co.counters(Reader::Outside).keys())
+        {
             if !generic_counter_is_growable(ct) {
                 continue;
             }
             let (b, a) = (
-                po.counters.get(ct).copied().unwrap_or(0),
-                co.counters.get(ct).copied().unwrap_or(0),
+                po.counters(Reader::Outside).get(ct).copied().unwrap_or(0),
+                co.counters(Reader::Outside).get(ct).copied().unwrap_or(0),
             );
             if a < b {
                 return CounterGrowthDisposition::Consumed;
@@ -7302,16 +7308,25 @@ pub(crate) fn grown_beneficial_counter_deltas(
 /// difference, in `CounterType` order.
 pub(crate) fn counter_changes(before: &GameObject, after: &GameObject) -> Vec<(CounterType, i64)> {
     let count = |object: &GameObject, ct: &CounterType| {
-        i64::from(object.counters.get(ct).copied().unwrap_or(0))
+        i64::from(
+            object
+                .counters(Reader::Outside)
+                .get(ct)
+                .copied()
+                .unwrap_or(0),
+        )
     };
-    (before.counters.keys().chain(after.counters.keys()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|ct| {
-            let change = count(after, ct) - count(before, ct);
-            (change != 0).then(|| (ct.clone(), change))
-        })
-        .collect()
+    (before
+        .counters(Reader::Outside)
+        .keys()
+        .chain(after.counters(Reader::Outside).keys()))
+    .collect::<BTreeSet<_>>()
+    .into_iter()
+    .filter_map(|ct| {
+        let change = count(after, ct) - count(before, ct);
+        (change != 0).then(|| (ct.clone(), change))
+    })
+    .collect()
 }
 
 /// CR 122.1: return a clone of `current` with every SHARED object's `Generic`
@@ -7326,14 +7341,14 @@ fn equalize_generic_counters(prior: &GameState, current: &GameState) -> GameStat
     let mut eq = current.clone();
     for (id, co) in eq.objects.iter_mut() {
         if let Some(po) = prior.objects.get(id) {
-            co.counters
+            co.counters_mut(Reader::Bookkeeping)
                 .retain(|ct, _| !matches!(ct, CounterType::Generic(_)));
             for (ct, n) in po
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .filter(|(ct, _)| matches!(ct, CounterType::Generic(_)))
             {
-                co.counters.insert(ct.clone(), *n);
+                co.counters_mut(Reader::Bookkeeping).insert(ct.clone(), *n);
             }
         }
     }
@@ -7420,7 +7435,7 @@ fn object_is_inert_except_triggers(o: &GameObject) -> bool {
             .any(|a| a.kind == crate::types::ability::AbilityKind::Activated)
         // allow-raw-authority: enumerates the battlefield object's whole keyword list, which no presence helper expresses
         && o.keywords.iter().all(keyword_is_inert_on_the_battlefield)
-        && o.counters.is_empty()
+        && o.counters(Reader::Outside).is_empty()
         && !o.card_types.supertypes.contains(&Supertype::Legendary)
         && !o.card_types.supertypes.contains(&Supertype::World)
 }
@@ -8649,10 +8664,10 @@ fn additional_cost_references_growing_class(a: &crate::types::ability::Additiona
 /// because gate (1)'s `loop_states_equal` already requires identical object sets.
 fn object_resource_axes_match(prior: &GameState, current: &GameState) -> bool {
     prior.objects.iter().all(|(id, oa)| {
-        current
-            .objects
-            .get(id)
-            .is_none_or(|ob| oa.damage_marked == ob.damage_marked && oa.counters == ob.counters)
+        current.objects.get(id).is_none_or(|ob| {
+            oa.damage_marked(Reader::Outside) == ob.damage_marked(Reader::Outside)
+                && oa.counters(Reader::Outside) == ob.counters(Reader::Outside)
+        })
     })
 }
 
@@ -9653,7 +9668,7 @@ fn project_out_player_consumables(p: &mut Player) {
 /// `fodder_content_eq` against the P/T-zeroed frame and be mis-partitioned as stable-engine).
 pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::GameObject) {
     // CR 120: marked damage is a monotone resource (lifelink/ping loops).
-    object.damage_marked = 0;
+    object.set_damage_marked(0);
     // CR 122.1: project out only *monotone* counters (CR 122.1a/613.4c +1/+1, -1/-1,
     // P/T; CR 306.5b loyalty; CR 310.4c defense) — these are the pumped resource of a
     // +1/+1 or loyalty loop, so two cycles compare as the same board. PRESERVE
@@ -9662,7 +9677,7 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // consuming one of these is a real board change, not a monotone pump, so it must
     // remain visible to `objects_content_eq` (game_state.rs counter comparison).
     object
-        .counters
+        .counters_mut(Reader::Bookkeeping)
         .retain(|ct, _| !ct.is_monotone_loop_resource());
     // This family is ERASED, not derived from the counters above. For the P/T pair the writer
     // class is the one `game::layers::modification_characteristic_writes` already enumerates as
@@ -9692,10 +9707,10 @@ pub(crate) fn project_object_for_loop(object: &mut crate::game::game_object::Gam
     // its single calling function reaches the object by id through one lookup its add and remove
     // arms share, with no zone predicate — so an object the counter path touched carries the
     // counter-derived value wherever it sits.
-    object.power = None;
-    object.toughness = None;
-    object.loyalty = None;
-    object.defense = None;
+    object.set_power(None);
+    object.set_toughness(None);
+    object.set_loyalty(None);
+    object.set_defense(None);
 }
 
 #[cfg(test)]
@@ -10450,7 +10465,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
                 if o.controller != controller {
                     continue;
                 }
-                for (ct, n) in &o.counters {
+                for (ct, n) in o.counters(Reader::Outside) {
                     if ct.is_monotone_loop_resource() {
                         *m.entry(ct.clone()).or_insert(0) += *n as u64;
                     }
@@ -10481,7 +10496,7 @@ pub(crate) fn driving_resources_non_decreasing_carried(
             .filter_map(|id| s.objects.get(id))
             .filter(|o| o.controller == controller)
             .filter(|o| !o.has_keyword(&crate::types::keywords::Keyword::Indestructible))
-            .map(|o| o.damage_marked as u64)
+            .map(|o| o.damage_marked(Reader::Outside) as u64)
             .sum()
     };
     damage_total(current) <= damage_total(prior)

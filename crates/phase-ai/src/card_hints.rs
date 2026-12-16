@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -179,8 +180,8 @@ fn creature_keyword_bonus(obj: &engine::game::game_object::GameObject) -> f64 {
 }
 
 fn creature_stat_bonus(obj: &engine::game::game_object::GameObject) -> f64 {
-    let power = obj.power.unwrap_or(0).max(0) as f64;
-    let toughness = obj.toughness.unwrap_or(0).max(0) as f64;
+    let power = obj.power(Reader::Outside).unwrap_or(0).max(0) as f64;
+    let toughness = obj.toughness(Reader::Outside).unwrap_or(0).max(0) as f64;
     ((power + toughness) / 20.0).min(0.1)
 }
 

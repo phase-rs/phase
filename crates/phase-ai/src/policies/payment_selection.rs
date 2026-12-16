@@ -1,5 +1,6 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::engine::apply_as_current_for_simulation;
+use engine::game::object_reads::Reader;
 use engine::game::static_abilities::object_crew_power_contribution;
 use engine::types::ability::{ActivationRestriction, StaticCondition, TriggerCondition};
 use engine::types::actions::GameAction;
@@ -315,7 +316,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
 fn next_station_threshold_remaining(state: &GameState, spacecraft_id: ObjectId) -> Option<u32> {
     let spacecraft = state.objects.get(&spacecraft_id)?;
     let current = spacecraft
-        .counters
+        .counters(Reader::Outside)
         .get(&station_counter())
         .copied()
         .unwrap_or(0);

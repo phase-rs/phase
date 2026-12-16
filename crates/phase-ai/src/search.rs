@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -2893,7 +2894,7 @@ pub fn fallback_action(
         // non-trivial fallback that minimises self-sacrifice.
         WaitingFor::KeepWithinTotalPowerChoice { eligible, cap, .. } => {
             let power = |id: &engine::types::identifiers::ObjectId| {
-                state.objects.get(id).and_then(|o| o.power).unwrap_or(0)
+                state.objects.get(id).and_then(|o| o.power(Reader::Outside)).unwrap_or(0)
             };
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
@@ -5701,7 +5702,7 @@ fn share_is_lethal(
     };
     state.objects.get(id).is_some_and(|object| {
         object.card_types.core_types.contains(&CoreType::Creature)
-            && object.toughness.unwrap_or(0) > 0
+            && object.toughness(Reader::Outside).unwrap_or(0) > 0
             && !object.has_keyword(&Keyword::Indestructible)
             // The threshold comes from `combat_damage::lethal_damage_needed`,
             // the documented single authority for how much a body absorbs; it

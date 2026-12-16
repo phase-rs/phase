@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::game_object::GameObject;
@@ -286,8 +287,8 @@ fn castability_score(mana_value: u32, available_mana: u32) -> f64 {
 
 fn type_value_for_object(object: &GameObject, mana_constrained: bool) -> f64 {
     if object.card_types.core_types.contains(&CoreType::Creature) {
-        let power = object.power.unwrap_or(0);
-        let toughness = object.toughness.unwrap_or(0);
+        let power = object.power(Reader::Outside).unwrap_or(0);
+        let toughness = object.toughness(Reader::Outside).unwrap_or(0);
         ((power + toughness) as f64 / 10.0).min(0.35) + keyword_score(&object.keywords)
     } else if object
         .card_types
@@ -370,7 +371,7 @@ fn materially_mana_constrained_state(state: &GameState, ai_player: PlayerId) -> 
 
 fn is_stabilizer_object(object: &GameObject) -> bool {
     object.card_types.core_types.contains(&CoreType::Creature)
-        && (object.toughness.unwrap_or(0) >= 4
+        && (object.toughness(Reader::Outside).unwrap_or(0) >= 4
             || object.abilities.iter().any(|ability| {
                 matches!(
                     *ability.effect,
@@ -383,7 +384,7 @@ fn is_stabilizer_object(object: &GameObject) -> bool {
 
 fn is_push_object(object: &GameObject) -> bool {
     (object.card_types.core_types.contains(&CoreType::Creature)
-        && (object.power.unwrap_or(0) >= 4
+        && (object.power(Reader::Outside).unwrap_or(0) >= 4
             || object.keywords.iter().any(|keyword| {
                 matches!(keyword, Keyword::Flying | Keyword::Haste | Keyword::Trample)
             })))

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -113,8 +114,8 @@ fn score_defensive_play(
     let mut score = 0.0;
 
     if obj.card_types.core_types.contains(&CoreType::Creature) {
-        let power = obj.power.unwrap_or(0);
-        let toughness = obj.toughness.unwrap_or(0);
+        let power = obj.power(Reader::Outside).unwrap_or(0);
+        let toughness = obj.toughness(Reader::Outside).unwrap_or(0);
 
         if toughness >= power {
             // Defensive body — can block effectively

@@ -47,6 +47,7 @@
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
 use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets_slice};
 use engine::game::targeting::find_legal_targets;
@@ -342,7 +343,7 @@ pub(crate) fn pending_damage_to_object(
 /// A creature already at 0 or less toughness is dying to its own CR 704.5f
 /// state-based action, not to this spell, so it does not count as killed here.
 pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) -> bool {
-    if target.toughness.unwrap_or(0) <= 0 {
+    if target.toughness(Reader::Outside).unwrap_or(0) <= 0 {
         return false;
     }
     let reduced = reduced_toughness(target, outcome);
@@ -354,7 +355,9 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
     if target.has_keyword(&Keyword::Indestructible) {
         return false;
     }
-    let marked = target.damage_marked.saturating_add(outcome.marked);
+    let marked = target
+        .damage_marked(Reader::Outside)
+        .saturating_add(outcome.marked);
     // CR 704.5h + CR 702.2b: deathtouch damage is lethal regardless of amount.
     if outcome.deathtouch {
         return true;
@@ -369,7 +372,10 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
 /// body a non-lethal spell failed to kill.
 fn reduced_toughness(target: &GameObject, outcome: &DamageOutcome) -> i32 {
     let counters = i32::try_from(outcome.minus_counters).unwrap_or(i32::MAX);
-    target.toughness.unwrap_or(0).saturating_sub(counters)
+    target
+        .toughness(Reader::Outside)
+        .unwrap_or(0)
+        .saturating_sub(counters)
 }
 
 /// Lethality contribution for pointing a damage removal spell at `target`.
@@ -524,7 +530,7 @@ fn divided_lethal_requirement(
     target: &GameObject,
     budget: u32,
 ) -> Option<u32> {
-    let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
+    let toughness = u32::try_from(target.toughness(Reader::Outside).unwrap_or(0)).unwrap_or(0);
     (1..=budget.min(toughness))
         .find(|&dealt| outcome_is_lethal(target, &divided_outcome(facts, target, dealt)))
 }

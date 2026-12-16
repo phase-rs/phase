@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -35,7 +36,7 @@ fn blight_cost(
         return 0.0;
     };
     let base = sacrifice_cost(state, obj_id, penalties);
-    let toughness = obj.toughness.unwrap_or(0);
+    let toughness = obj.toughness(Reader::Outside).unwrap_or(0);
     if toughness.max(0) as u32 <= counters {
         // CR 704.5f: the counters kill the creature, so this
         // really is a surrender and `sacrifice_cost` is right; above that the

@@ -9,6 +9,7 @@
 //!
 //! A repetition's delta is the journal slice it appended ([`slice_between`]).
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::rc::Rc;
@@ -1750,7 +1751,14 @@ impl Balance {
                 .objects
                 .get(id)
                 .filter(|obj| incarnation.is_none_or(|incarnation| obj.incarnation == incarnation))
-                .map(|obj| i128::from(obj.counters.get(kind).copied().unwrap_or(0))),
+                .map(|obj| {
+                    i128::from(
+                        obj.counters(Reader::Outside)
+                            .get(kind)
+                            .copied()
+                            .unwrap_or(0),
+                    )
+                }),
         }
     }
 }
@@ -1902,12 +1910,18 @@ impl Count {
             Self::Characteristic(id, characteristic) => {
                 let obj = state.objects.get(id)?;
                 match characteristic {
-                    Characteristic::Power => obj.power.map(i128::from),
-                    Characteristic::Toughness => obj.toughness.map(i128::from),
-                    Characteristic::BasePower => obj.base_power.map(i128::from),
-                    Characteristic::BaseToughness => obj.base_toughness.map(i128::from),
+                    Characteristic::Power => obj.power(Reader::Outside).map(i128::from),
+                    Characteristic::Toughness => obj.toughness(Reader::Outside).map(i128::from),
+                    Characteristic::BasePower => {
+                        obj.copiable_base_power(Reader::Outside).map(i128::from)
+                    }
+                    Characteristic::BaseToughness => {
+                        obj.copiable_base_toughness(Reader::Outside).map(i128::from)
+                    }
                     Characteristic::Intensity => Some(i128::from(obj.intensity)),
-                    Characteristic::MarkedDamage => Some(i128::from(obj.damage_marked)),
+                    Characteristic::MarkedDamage => {
+                        Some(i128::from(obj.damage_marked(Reader::Outside)))
+                    }
                     Characteristic::Transformations => Some(i128::from(obj.transformation_count)),
                 }
             }
@@ -12203,10 +12217,14 @@ impl Watch {
                 .sides(state)
                 .map(|(lhs, rhs)| i64::from(lhs) - i64::from(rhs)),
             WatchKey::Survival(id) => survival_margin(state, *id),
-            WatchKey::Pool(Pool::Counters(id, kind)) => state
-                .objects
-                .get(id)
-                .map(|obj| i64::from(obj.counters.get(kind).copied().unwrap_or(0))),
+            WatchKey::Pool(Pool::Counters(id, kind)) => state.objects.get(id).map(|obj| {
+                i64::from(
+                    obj.counters(Reader::Outside)
+                        .get(kind)
+                        .copied()
+                        .unwrap_or(0),
+                )
+            }),
             WatchKey::Pool(Pool::Energy(player)) => state
                 .players
                 .iter()
@@ -12234,7 +12252,7 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
     let is = |kind: CoreType| obj.card_types.core_types.contains(&kind);
     [
         is(CoreType::Creature)
-            .then_some(obj.toughness)
+            .then_some(obj.toughness(Reader::Outside))
             .flatten()
             .map(|t| {
                 // CR 704.5g + CR 702.12b: lethal damage by its authority's threshold (power under Zilortha), at least 1 marked; indestructible ignores it.
@@ -12243,15 +12261,15 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
                     t
                 } else {
                     let lethal = lethal_damage::lethal_damage_threshold(state, obj).max(1);
-                    t.min(i64::from(lethal) - i64::from(obj.damage_marked))
+                    t.min(i64::from(lethal) - i64::from(obj.damage_marked(Reader::Outside)))
                 }
             }),
         is(CoreType::Planeswalker)
-            .then_some(obj.loyalty)
+            .then_some(obj.loyalty(Reader::Outside))
             .flatten()
             .map(i64::from),
         is(CoreType::Battle)
-            .then_some(obj.defense)
+            .then_some(obj.defense(Reader::Outside))
             .flatten()
             .map(i64::from),
     ]

@@ -2,6 +2,7 @@
 //! Boros Reckoner, Spiteful Sliver, Spitemare, etc.).
 
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     ControllerRef, Effect, QuantityExpr, QuantityRef, TargetFilter, TriggerDefinition, TypeFilter,
 };
@@ -131,8 +132,8 @@ pub fn opponent_creature_reflection_penalty(
         return 0.0;
     }
     let remaining = object
-        .toughness
-        .map(|t| t - object.damage_marked as i32)
+        .toughness(Reader::Outside)
+        .map(|t| t - object.damage_marked(Reader::Outside) as i32)
         .unwrap_or(0);
     if damage >= remaining.max(0) {
         // Lethal — killing the creature stops future triggers.
