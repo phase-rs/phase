@@ -13,10 +13,13 @@ import type {
   InteractionResponse,
   InteractionResponseSpec,
   InteractionShortcutDecision,
+  InteractionShortcutObjectChangeKind,
   InteractionShortcutOutcomeKind,
+  InteractionShortcutPeriod,
   InteractionShortcutPin,
   InteractionShortcutPoint,
   InteractionShortcutPreview,
+  InteractionShortcutPreviewEntry,
   InteractionSubmission,
   PreviewRequestId,
   ViewerInteraction,
@@ -26,8 +29,10 @@ import { dispatchInteraction, previewInteractionResponse } from "../../game/disp
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
+import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { familyOf, UNBOUNDED_FAMILY_LABEL_KEY, UnboundedBadge } from "../hud/HudBadges.tsx";
 import { AmountInput, parseAmount } from "../mana/AmountInput.tsx";
+import { ManaSymbol } from "../mana/ManaSymbol.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 
 /**
@@ -276,25 +281,124 @@ function PreviewLines({ preview }: { preview: InteractionShortcutPreview }) {
         {t("comboShortcut.previewTitle", { count: preview.count })}
       </p>
       {preview.entries.map((entry, index) => (
-        <p
-          key={`${entry.family}-${entry.player ?? "all"}-${index}`}
-          className="text-sm text-slate-200 tabular-nums"
-        >
-          {entry.player === null
-            ? t("comboShortcut.previewEntry", {
-                amount: entry.amount,
-                resource: t(UNBOUNDED_FAMILY_LABEL_KEY[entry.family]),
-              })
-            : t("comboShortcut.previewEntryPlayer", {
-                amount: entry.amount,
-                resource: t(UNBOUNDED_FAMILY_LABEL_KEY[entry.family]),
-                // Seat display numbering, the same +1 formatting `LifeTotal` uses on the engine's
-                // seat id. Formatting, not derivation.
-                player: t("lifeTotal.playerLabel", { seat: entry.player + 1 }),
-              })}
-        </p>
+        <EntryLine key={`${entry.family}-${entry.player ?? "all"}-${index}`} entry={entry} />
       ))}
     </div>
+  );
+}
+
+/** One engine-published magnitude, signed and already multiplied. */
+function EntryLine({ entry }: { entry: InteractionShortcutPreviewEntry }) {
+  const { t } = useTranslation("game");
+  return (
+    <p className="text-sm text-slate-200 tabular-nums">
+      {entry.player === null
+        ? t("comboShortcut.previewEntry", {
+            amount: entry.amount,
+            resource: t(UNBOUNDED_FAMILY_LABEL_KEY[entry.family]),
+          })
+        : t("comboShortcut.previewEntryPlayer", {
+            amount: entry.amount,
+            resource: t(UNBOUNDED_FAMILY_LABEL_KEY[entry.family]),
+            // Seat display numbering, the same +1 formatting `LifeTotal` uses on the engine's
+            // seat id. Formatting, not derivation.
+            player: t("lifeTotal.playerLabel", { seat: entry.player + 1 }),
+          })}
+    </p>
+  );
+}
+
+/** An object surface's label: its card name raw, else its published reference. */
+function objectLabel(surface: InteractionPresentationSurface): string {
+  return surface.type === "object" ? (surface.data.name ?? surface.data.reference) : "";
+}
+
+/**
+ * CR 732.2a: what one repetition does, as the engine states it — its net change (absent when the
+ * offer states no per-repetition signature), the objects it changes and the cards whose abilities
+ * make it up.
+ */
+type PeriodTitle =
+  | "comboShortcut.periodTitle"
+  | "comboShortcut.periodTitleSuggested"
+  | "comboShortcut.periodTitleSuggestedDefender";
+
+function PeriodLines({ period, title }: { period: InteractionShortcutPeriod; title: PeriodTitle }) {
+  const { t } = useTranslation("game");
+  return (
+    <div className="flex flex-col gap-1 rounded-lg bg-white/5 px-3 py-2">
+      <p className="text-xs font-semibold tracking-wide text-slate-400 uppercase">{t(title)}</p>
+      {period.entries?.map((entry, index) => (
+        <EntryLine key={`${entry.family}-${entry.player ?? "all"}-${index}`} entry={entry} />
+      ))}
+      {period.entries?.length === 0 && period.changes.length === 0 && (
+        <p className="text-sm text-slate-200">{t("comboShortcut.periodNoChange")}</p>
+      )}
+      {period.changes.map((changed, index) => (
+        <p key={index} className="text-sm text-slate-200 tabular-nums">
+          {changeText(t, objectLabel(changed.object), changed.change)}
+        </p>
+      ))}
+      {period.sources.length > 0 && (
+        <p className="flex flex-wrap gap-x-2 text-sm text-slate-300">
+          <span>{t("comboShortcut.periodSources")}</span>
+          {period.sources.map((source, index) => (
+            <span key={index}>{objectLabel(source)}</span>
+          ))}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function changeText(
+  t: TFunction<"game">,
+  name: string,
+  change: InteractionShortcutObjectChangeKind,
+): string {
+  switch (change.type) {
+    case "damageMarked":
+      return t("comboShortcut.periodDamageMarked", { name, amount: change.data.amount });
+    case "counters":
+      return t("comboShortcut.periodCounters", {
+        name,
+        count: change.data.amount,
+        counter: formatCounterType(change.data.counterType),
+      });
+    case "remade":
+      return t("comboShortcut.periodRemade", { name });
+    default:
+      return assertNever(change);
+  }
+}
+
+/** CR 732.2a: the recorded mana color each read-only color point repeats. */
+function ManaColorLines({
+  points,
+  candidates,
+}: {
+  points: InteractionShortcutPoint[];
+  candidates: InteractionChoice[];
+}) {
+  const { t } = useTranslation("game");
+  const colorPoints = points.filter((p) => p.readOnly && p.kind === "manaColor");
+  return (
+    <>
+      {colorPoints.map((point) => (
+        <p key={point.group} className="flex items-center gap-1 text-sm text-slate-300">
+          <span>{t("comboShortcut.manaColor")}</span>
+          {point.candidateIds.flatMap((id) =>
+            (candidates.find((c) => c.id === id)?.surfaces ?? []).flatMap((surface) =>
+              surface.type === "mana"
+                ? surface.data.symbols.map((symbol, index) => (
+                    <ManaSymbol key={`${id}-${index}`} shard={symbol} size="sm" />
+                  ))
+                : [],
+            ),
+          )}
+        </p>
+      ))}
+    </>
   );
 }
 
@@ -592,6 +696,15 @@ function DeclareShortcutOffer({
     previewed === undefined &&
     authored?.count !== chosen;
 
+  // The offer's statement is its suggested allocation's, so a split the player authored away
+  // from it is labelled.
+  const authoredSplit = custom && !unsampled;
+  const periodTitle: PeriodTitle = !authoredSplit
+    ? "comboShortcut.periodTitle"
+    : targetsControl?.point.kind === "defender"
+      ? "comboShortcut.periodTitleSuggestedDefender"
+      : "comboShortcut.periodTitleSuggested";
+
   // The player's OWN entries at the chosen count. NOT the effective split: the rows now derive
   // that from the answer, so a key reading it would move the moment an answer landed and issue a
   // second request for the same settled state.
@@ -648,7 +761,7 @@ function DeclareShortcutOffer({
   const convokeTappable = schema.convoke_tappable_count;
 
   const footer = (
-    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+    <div className="dialog-actions flex flex-col gap-3 sm:flex-row sm:justify-end">
       <button
         onClick={handleConfirm}
         disabled={confirmDisabled}
@@ -781,8 +894,14 @@ function DeclareShortcutOffer({
           (authoredPreview?.entries.length ? (
             <PreviewLines preview={authoredPreview} />
           ) : (
-            <p className="text-sm text-slate-300">{t("comboShortcut.customDistribution")}</p>
+            authoredSplit && (
+              <p className="text-sm text-slate-300">{t("comboShortcut.customDistribution")}</p>
+            )
           ))}
+        {/* Outside the `showPreviewLines` and `custom` gates: these state one repetition, not the
+            picked count. */}
+        {spec?.period && <PeriodLines period={spec.period} title={periodTitle} />}
+        <ManaColorLines points={points} candidates={candidates} />
         {/* Outside the `showPreviewLines` gate deliberately: the invariant families state a family
             and no magnitude, so they survive a custom distribution. */}
         <FamilyBadges axes={certificate.unbounded} />
@@ -910,7 +1029,7 @@ function RespondToShortcut({
     mayRows.length > 0;
 
   const footer = (
-    <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+    <div className="dialog-actions flex flex-col gap-3 sm:flex-row sm:justify-end">
       <button
         onClick={handleAccept}
         className="min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400"

@@ -922,7 +922,7 @@ impl EventObjectSnapshot {
             | FilterProp::DifferentNameFrom { .. }
             | FilterProp::NameMatchesAnyPermanent { .. }
             | FilterProp::SharesQuality { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::IsChosenCardType => Supported,
 
             // ---- composites ----
@@ -996,7 +996,7 @@ impl EventObjectSnapshot {
             | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::DistinctFrom { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell

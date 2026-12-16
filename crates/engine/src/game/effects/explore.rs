@@ -454,6 +454,7 @@ pub(crate) fn resolve_explore_effect(
             //   - keep 0 -> rest_destination (graveyard)
             // The card must NEVER go to hand for a nonland explore.
             state.set_waiting_for(WaitingFor::DigChoice {
+                mode: crate::types::game_state::DigChoiceMode::Select,
                 player: controller,
                 library_owner: controller,
                 selectable_cards: vec![top_card_id],

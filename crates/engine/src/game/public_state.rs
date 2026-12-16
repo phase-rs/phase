@@ -171,7 +171,7 @@ fn normalize_legacy_attach_waiting_for(state: &mut GameState) {
     });
 }
 
-fn sync_priority_player_from_waiting_for(state: &mut GameState) {
+pub(crate) fn sync_priority_player_from_waiting_for(state: &mut GameState) {
     // Resolve All temporarily presents consent slots without transferring the
     // underlying priority window. Its run snapshot owns that priority until a
     // decline restores it or the Ready consumer materializes its passes.
@@ -714,6 +714,7 @@ mod tests {
                 blocker_constraints: Default::default(),
                 must_be_blocked_targets: Default::default(),
                 block_capacities: Default::default(),
+                block_draft_rooms: Default::default(),
             }),
             Some(Phase::DeclareBlockers),
         );
@@ -904,6 +905,7 @@ mod tests {
         ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
         state.park_ability_continuation(PendingContinuation::new(Box::new(ability), &state));
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             enters_modified_if: None,
             player: PlayerId(0),

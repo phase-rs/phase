@@ -3275,7 +3275,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
 /// casting Arcbond at `WaitingFor::TargetSelection` carry the unrecovered
 /// `CreateDelayedTrigger` payload inside `PendingCast::ability` (while the
 /// stack entry still holds `ability: None`). Restoring through
-/// `TrustedGameStateEnvelope` must recover `DamageSource::EventTarget` inside
+/// both persisted forms must recover `DamageSource::EventTarget` inside
 /// `PendingCast::ability` so completing the cast and hitting Vampire Nighthawk
 /// with Shock leaves Nighthawk alive at 2 marked damage and grants P0 +6 life.
 #[test]
@@ -3319,23 +3319,51 @@ fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
         runner.state().waiting_for
     );
 
-    // 2. Capture via `TrustedGameStateEnvelope` and strip `damage_source` from
-    // `waiting_for.pending_cast` and the Arcbond card object to reproduce the
-    // v0.138.0 mid-cast save shape.
     let envelope = TrustedGameStateEnvelope::capture(runner.state().clone());
-    let mut raw = serde_json::to_value(&envelope).expect("mid-cast trusted envelope serializes");
+    for save in [
+        serde_json::to_value(runner.state()).unwrap(),
+        serde_json::to_value(&envelope).unwrap(),
+    ] {
+        let restored = restore_legacy_arcbond_cast(save, arcbond);
+        finish_restored_arcbond_cast(GameRunner::from_state(restored), nighthawk, bears, shock);
+    }
+}
 
-    let pending_delayed_effect = raw["state"]["waiting_for"]["data"]["pending_cast"]["ability"]
+fn restore_legacy_arcbond_cast(
+    mut save: serde_json::Value,
+    arcbond: ObjectId,
+) -> engine::types::game_state::GameState {
+    use engine::types::ability::DamageSource;
+    use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError};
+    use engine::types::resolved_commands::{
+        ResolvedRulesJournalError::{CommandOrdinalOverflow, SettlementNodeOrdinalOverflow},
+        RESTORE_ORDINAL_RESERVE,
+    };
+    let bare = save.get("state").is_none();
+    let at = |save: &serde_json::Value, allocator: &str, ordinal: u64| {
+        let mut save = save.clone();
+        let state = if bare { &mut save } else { &mut save["state"] };
+        state["resolved_rules_journal"][allocator] = ordinal.into();
+        save
+    };
+    let pristine = save.clone();
+    let state = if bare { &mut save } else { &mut save["state"] };
+
+    // Strip both sources to reproduce the v0.138.0 mid-cast save shape.
+    let pending_delayed_effect = state["waiting_for"]["data"]["pending_cast"]["ability"]
         ["sub_ability"]["effect"]["effect"]["effect"]
         .as_object_mut()
         .expect("PendingCast Arcbond CreateDelayedTrigger inner DamageAll must be a JSON object");
-    assert!(
-        pending_delayed_effect.remove("damage_source").is_some(),
-        "reach-guard: live PendingCast Arcbond carried damage_source before stripping"
+    let source = pending_delayed_effect
+        .remove("damage_source")
+        .expect("live cast has a source");
+    assert_eq!(
+        source,
+        serde_json::to_value(DamageSource::EventTarget).unwrap()
     );
 
     let arcbond_key = arcbond.0.to_string();
-    let card_delayed_effect = raw["state"]["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
+    let card_delayed_effect = state["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
         ["effect"]["effect"]["effect"]
         .as_object_mut()
         .expect("Arcbond card object ability definition must be a JSON object");
@@ -3344,11 +3372,66 @@ fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
         "reach-guard: live Arcbond card definition carried damage_source before stripping"
     );
 
-    // 3. Restore, select Vampire Nighthawk as Arcbond's target, resolve Arcbond,
-    // and cast & resolve Shock on Nighthawk.
-    let restored: TrustedGameStateEnvelope =
-        serde_json::from_value(raw).expect("v0.138.0 mid-cast Arcbond save must restore cleanly");
-    let mut restored_runner = GameRunner::from_state(restored.into_game_state());
+    for (allocator, ordinal, error) in [
+        ("next_command_ordinal", u64::MAX, CommandOrdinalOverflow),
+        ("next_command_ordinal", u64::MAX - 1, CommandOrdinalOverflow),
+        (
+            "next_settlement_node_ordinal",
+            u64::MAX,
+            SettlementNodeOrdinalOverflow,
+        ),
+    ] {
+        let expected = PersistedRestoreError::ExhaustedRulesJournal(error);
+        let clean = at(&pristine, allocator, ordinal);
+        let dirty = at(&save, allocator, ordinal);
+        if bare {
+            serde_json::from_value::<GameState>(clean.clone())
+                .expect("unchanged transport decodes");
+            let error = serde_json::from_value::<GameState>(dirty.clone()).unwrap_err();
+            assert!(error.to_string().contains(&expected.to_string()), "{error}");
+        }
+        let decoded = serde_json::from_value::<PersistedGameState>(clean)
+            .expect("the live source needs no repair");
+        assert_eq!(decoded.into_game_state().err(), Some(expected.clone()));
+        let error = serde_json::from_value::<PersistedGameState>(dirty).unwrap_err();
+        assert!(error.to_string().contains(&expected.to_string()), "{error}");
+    }
+
+    let limit = u64::MAX - RESTORE_ORDINAL_RESERVE;
+    let repaired =
+        serde_json::from_value::<PersistedGameState>(at(&save, "next_command_ordinal", limit))
+            .expect("the legacy repair is admitted");
+    assert_eq!(
+        repaired.into_game_state().err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            CommandOrdinalOverflow
+        ))
+    );
+    let check_source = |state: &GameState| {
+        let prompt = serde_json::to_value(&state.waiting_for).unwrap();
+        assert_eq!(
+            prompt["data"]["pending_cast"]["ability"]["sub_ability"]["effect"]["effect"]["effect"]
+                ["damage_source"],
+            source
+        );
+    };
+    if bare {
+        check_source(&serde_json::from_value::<GameState>(save.clone()).unwrap());
+    }
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state()
+        .expect("v0.138.0 mid-cast Arcbond save restores");
+    check_source(&restored);
+    restored
+}
+
+fn finish_restored_arcbond_cast(
+    mut restored_runner: GameRunner,
+    nighthawk: ObjectId,
+    bears: ObjectId,
+    shock: ObjectId,
+) {
     restored_runner
         .act(GameAction::SelectTargets {
             targets: vec![TargetRef::Object(nighthawk)],

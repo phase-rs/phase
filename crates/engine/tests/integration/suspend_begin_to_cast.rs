@@ -867,7 +867,7 @@ fn mana_ability(r: &GameRunner, object: ObjectId) -> GameAction {
         .into_iter()
         .find(|action| match action {
             GameAction::ActivateAbility { source_id, .. } => *source_id == object,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => selection.source.object_id == object,
             _ => false,
         })

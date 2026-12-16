@@ -812,6 +812,20 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
     assert_eq!(zone(&runner, mercy), Zone::Exile);
     assert_eq!(zone(&runner, borrowed), Zone::Exile);
 
+    // CR 608.2m + CR 800.4g + CR 800.4h: the started resolution finishes. The
+    // next player in turn order elects a substitute for P0's creature-type
+    // choice, and the remaining seats answer before triggers are put on the
+    // stack.
+    let mut answered = 0;
+    while let WaitingFor::NamedChoice { options, .. } = &runner.state().waiting_for {
+        let choice = options[0].clone();
+        runner
+            .act(GameAction::ChooseOption { choice })
+            .expect("answer the owed table choice");
+        answered += 1;
+        assert!(answered <= 8, "the table choices did not finish");
+    }
+    assert!(answered > 0, "the owed table choices are answered");
     drive_trigger_prompts(&mut runner);
     assert_eq!(
         triggers_from(&runner, watcher),

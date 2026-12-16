@@ -246,7 +246,7 @@ impl PrivateFifoHarness {
             .expect("an accepted FIFO operation");
         if staged == FifoStaged::Pending {
             self.manager
-                .commit_fifo_result(&self.draft_code)
+                .commit_pending_result(&self.draft_code)
                 .expect("a staged result");
         }
         staged

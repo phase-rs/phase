@@ -8079,7 +8079,7 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors a ManaSourceSelection for L at the payment prompt");
@@ -8091,7 +8091,10 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
     );
 
     let tapped = runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine-authored land tap is submitted as its own action");
 
     assert!(runner.state().objects[&land_l].tapped, "L is tapped");
@@ -14994,6 +14997,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
     ] {
         let mut runner = GameRunner::from_state(base_state.clone());
         runner.state_mut().waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: P0,
             cards: vec![hand_first, library_first, hand_second, library_second],

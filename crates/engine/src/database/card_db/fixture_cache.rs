@@ -383,6 +383,7 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         creature_type_vocabulary,
         valid_subtypes: _,
         card_names: _,
+        damage_readers: _,
     } = db;
     // An export load leaves these three at these values; decode restores them.
     if !cards.is_empty() || !errors.is_empty() || *bracket_lists != BracketLists::bundled_revision()
@@ -403,6 +404,7 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
             record,
             header,
             face: _,
+            may_read_damage: _,
         } = &**raw;
         let FaceHeader {
             name,
@@ -634,6 +636,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
                     scryfall_oracle_id,
                     rarities,
                 },
+                may_read_damage: true,
                 face: OnceLock::new(),
             })),
         );
@@ -716,6 +719,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         creature_type_vocabulary,
         valid_subtypes: OnceLock::new(),
         card_names: OnceLock::new(),
+        damage_readers: Default::default(),
     })
 }
 
