@@ -24,6 +24,14 @@ fn bears_with_counter(s: &mut GameScenario) -> ObjectId {
         .id()
 }
 
+fn ballista_with_counter(s: &mut GameScenario) -> ObjectId {
+    s.add_creature_from_oracle(P0, "Walking Ballista", 0, 0,
+        "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.")
+        .as_artifact_creature()
+        .with_plus_counters(1)
+        .id()
+}
+
 fn select(ids: &[ObjectId]) -> GameAction {
     GameAction::SelectTargets {
         targets: ids.iter().copied().map(TargetRef::Object).collect(),
@@ -115,6 +123,81 @@ fn first_proliferate_prompt_replays_with_its_result_set() {
     }
     assert_eq!(replay.waiting_for, live.waiting_for);
     assert_eq!(replay.resolution_stack, live.resolution_stack);
+}
+
+#[test]
+fn rebased_proliferate_frame_owns_the_recast_spells_result_set() {
+    use engine::analysis::repetition_delta::grouped_rebase_for_tests;
+    use engine::types::zones::Zone;
+
+    let mut s = GameScenario::new();
+    let spell = ripples(&mut s);
+    let ballista = ballista_with_counter(&mut s);
+    let regrowth = s
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Regrowth",
+            false,
+            "Return target card from your graveyard to your hand.",
+        )
+        .id();
+    let mut r = s.build();
+    let before_first = r.state().clone();
+    let cast = r.cast(spell).commit();
+    let committed_first = cast.state().clone();
+    cast.resolve();
+    let first_prompt = r.state().clone();
+    let first = first_prompt
+        .active_proliferate_frame()
+        .unwrap()
+        .referent_set
+        .unwrap();
+    proliferate(&mut r, &[ballista]);
+    pool(&r, &[ballista]);
+    finish(&mut r, &[], &[ballista]);
+    assert_eq!(plus(&r, ballista), 2);
+
+    r.cast(regrowth)
+        .target_object(spell)
+        .resolve()
+        .assert_zone(&[spell], Zone::Hand);
+    let before_second = r.state().clone();
+    let cast = r.cast(spell).commit();
+    let mut replay = cast.state().clone();
+    cast.resolve();
+    let live = r.state();
+    let second = live
+        .active_proliferate_frame()
+        .unwrap()
+        .referent_set
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(!replay.tracked_object_sets.contains_key(&second));
+    let advanced = grouped_rebase_for_tests(
+        [&before_first, &committed_first, &first_prompt],
+        [&before_second, &replay],
+    )
+    .expect("rebase the first resolution onto the second cast");
+    for command in advanced
+        .entries
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+    {
+        crate::support::try_apply_resolved_command(&mut replay, command)
+            .unwrap_or_else(|error| panic!("{command:?} refused: {error}"));
+    }
+    assert_eq!(
+        replay.tracked_object_sets[&second],
+        live.tracked_object_sets[&second]
+    );
+    assert_eq!(
+        replay.active_proliferate_frame().unwrap().referent_set,
+        Some(second)
+    );
+    proliferate(&mut r, &[ballista]);
+    pool(&r, &[ballista]);
+    finish(&mut r, &[ballista], &[]);
+    assert_eq!(plus(&r, ballista), 3);
 }
 
 #[test]
@@ -335,13 +418,7 @@ fn resumed_replacement_orders_exclude_zero_counter_placements() {
     let season = doubling_season(&mut s);
     let vorinclex = s.add_creature_from_oracle(P1, "Vorinclex, Monstrous Raider", 6, 6,
         "Trample, haste\nIf you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.").id();
-    let [halved, doubled] = [(); 2].map(|()| {
-        s.add_creature_from_oracle(P0, "Walking Ballista", 0, 0,
-            "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.")
-            .as_artifact_creature()
-            .with_plus_counters(1)
-            .id()
-    });
+    let [halved, doubled] = [(); 2].map(|()| ballista_with_counter(&mut s));
     let mut r = s.build();
     r.cast(spell).resolve();
     assert_eq!([plus(&r, halved), plus(&r, doubled)], [1, 1]);

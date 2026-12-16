@@ -35765,18 +35765,7 @@ fn lift_tracked_population_choices(clauses: &mut [ClauseIr]) {
         else {
             continue;
         };
-        let lower = fragment.to_ascii_lowercase();
-        let Ok((phrase, _)) =
-            tag::<_, _, OracleError<'_>>("choose any number of ").parse(lower.as_str())
-        else {
-            continue;
-        };
-        if !imperative::is_battlefield_object_class_filter(inner)
-            || nom_primitives::scan_contains(phrase, "target ")
-            || !imperative::terminal_punctuation_only(
-                crate::parser::oracle_target::parse_target(phrase).1,
-            )
-        {
+        if !imperative::is_battlefield_object_choice_clause(fragment, Some(inner)) {
             continue;
         }
         clause.parsed.effect = Effect::ChooseObjectsIntoTrackedSet {

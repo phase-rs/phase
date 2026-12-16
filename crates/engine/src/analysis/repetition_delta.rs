@@ -59,8 +59,9 @@ use crate::types::game_state::{
 use crate::types::game_state::{
     CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    PendingCast, PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
-    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    PendingCast, PendingCounterPostAction, PendingManaAbility, PendingTriggerSummary,
+    ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
+    TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -75,7 +76,7 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{
     CapturedDeclarationPayload, OptionalEffectFrame, ParkedOpponentMayPoll, PendingDieRoll,
-    ResolutionFrame,
+    PendingProliferateActions, ResolutionFrame,
 };
 use crate::types::resolved_commands::{
     CastStamp, DrawnResult, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit,
@@ -3688,6 +3689,18 @@ impl AdvanceOperands for ResolutionFrame {
             // CR 706.3b + CR 608.2h: a parked roll keeps its source and the resolving trigger's
             // context, which name the repetition's objects.
             Self::DieRoll(frame) => frame.operands(f),
+            Self::Proliferate(frame) => frame.operands(f),
+            Self::CounterAdditions(queue) => {
+                if let Some(completion) = &mut queue.completion {
+                    for action in &mut completion.post_actions {
+                        if let PendingCounterPostAction::ContinueProliferateActions { pending } =
+                            action
+                        {
+                            pending.operands(f);
+                        }
+                    }
+                }
+            }
             Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
@@ -3696,7 +3709,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::BatchDelivery(_)
             | Self::CounterMoves(_)
             | Self::CounterRemovals(_)
-            | Self::CounterAdditions(_)
             | Self::CopyToken(_)
             | Self::DebugCardEntries(_)
             | Self::EachPlayerCopyChosen(_)
@@ -3705,7 +3717,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PerPlayerZoneChoice(_)
             | Self::PerCategoryZoneChoice(_)
             | Self::CoinFlip(_)
-            | Self::Proliferate(_)
             | Self::MultiDraw(_)
             | Self::Discard(_)
             | Self::ConniveReentry(_)
@@ -3717,6 +3728,19 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PostReplacement(_)
             | Self::UnlessCompletion(_) => {}
         }
+    }
+}
+
+impl AdvanceOperands for PendingProliferateActions {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            actor: _,
+            source_id,
+            referent_set,
+            remaining: _,
+        } = self;
+        source_id.operands(f);
+        referent_set.operands(f);
     }
 }
 

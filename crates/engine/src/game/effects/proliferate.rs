@@ -215,7 +215,7 @@ pub(crate) fn continue_proliferate_actions(
     true
 }
 
-/// CR 614.6 + CR 614.11: Single authority for propose → replace → apply.
+/// CR 614.6 + CR 614.1a: Single authority for propose → replace → apply.
 pub(crate) fn proliferate_through_replacement(
     state: &mut GameState,
     actor: PlayerId,
