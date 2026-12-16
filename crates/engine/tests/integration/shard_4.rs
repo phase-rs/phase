@@ -248,6 +248,7 @@ mod keen_duelist;
 mod keeper_up_to_cardinality;
 mod kellan_daring_traveler_mana_value_gate;
 mod ketramose_exile_trigger_gate_4952;
+mod keyword_action_source;
 mod keyword_activation_cancel;
 mod kicked_instead_target;
 mod kicker_enters_with_keyword_rider;

@@ -26422,9 +26422,11 @@ impl GameState {
     }
 
     /// Validate entries that can still resolve. Historical stack entries in the
-    /// rules journal can be decoded without either Equip incarnation.
+    /// rules journal may still contain bare keyword-action ids.
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
+        const MISSING_SOURCE: &str =
+            "pending Crew, Saddle or Station is missing its source incarnation";
 
         for entry in self
             .stack
@@ -26436,22 +26438,66 @@ impl GameState {
                 StackEntryKind::CombatDamage { .. } => {
                     "combat damage on the stack is not resolvable in this build"
                 }
-                StackEntryKind::KeywordAction {
-                    action:
-                        KeywordAction::Equip {
-                            equipment,
-                            target_creature,
-                        },
-                } if equipment.incarnation == LEGACY_INCARNATION
-                    || target_creature.incarnation == LEGACY_INCARNATION =>
-                {
-                    "pending Equip is missing the Equipment or target creature incarnation"
-                }
-                _ => continue,
+                StackEntryKind::KeywordAction { action } => match action {
+                    KeywordAction::Equip {
+                        equipment,
+                        target_creature,
+                    } => {
+                        if equipment.incarnation != LEGACY_INCARNATION
+                            && target_creature.incarnation != LEGACY_INCARNATION
+                        {
+                            continue;
+                        }
+                        "pending Equip is missing the Equipment or target creature incarnation"
+                    }
+                    KeywordAction::Crew { source, .. }
+                    | KeywordAction::Saddle { source, .. }
+                    | KeywordAction::Station { source, .. } => {
+                        if source.incarnation != LEGACY_INCARNATION {
+                            continue;
+                        }
+                        MISSING_SOURCE
+                    }
+                },
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::ActivatedAbility { .. }
+                | StackEntryKind::TriggeredAbility { .. } => continue,
             };
             return Err(PersistedRestoreError::UnsupportedStackObject(reason));
         }
 
+        // Older saves can have a parked Station counter choice without its
+        // resolving entry. Only that entry's action identifies the source.
+        for frame in self.resolution_stack.iter() {
+            let ResolutionFrame::CounterAdditions(queue) = frame else {
+                continue;
+            };
+            let Some(completion) = &queue.completion else {
+                continue;
+            };
+            let mut station = completion.kind == EffectKind::Station;
+            for action in &completion.post_actions {
+                if let PendingCounterPostAction::RecordStationed { spacecraft_id, .. } = action {
+                    station = true;
+                    if *spacecraft_id != completion.source_id {
+                        return Err(PersistedRestoreError::UnsupportedStackObject(
+                            MISSING_SOURCE,
+                        ));
+                    }
+                }
+            }
+            if station
+                && !matches!(
+                    self.resolving_stack_entry.as_ref().map(|entry| &entry.kind),
+                    Some(StackEntryKind::KeywordAction { action: KeywordAction::Station { source, .. } })
+                        if source.object_id == completion.source_id
+                )
+            {
+                return Err(PersistedRestoreError::UnsupportedStackObject(
+                    MISSING_SOURCE,
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -34413,12 +34459,8 @@ pub enum StackEntryKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provenance: Option<SyntheticTriggerProvenance>,
     },
-    /// CR 113.3b: Activated keyword abilities (Equip / Crew / Saddle / Station)
-    /// enter the stack after cost-payment + target selection and resolve with
-    /// last-known information per CR 113.7a. The source permanent id lives on
-    /// the enclosing `StackEntry.source_id` — each `KeywordAction` variant
-    /// additionally carries its own typed object ids (equipment_id, vehicle_id,
-    /// mount_id, spacecraft_id) needed at resolution.
+    /// CR 113.7 + CR 400.7: the action pins the original source. A copy's
+    /// enclosing stack entry may carry the copy's own id.
     KeywordAction { action: KeywordAction },
     /// Pre-M10 combat damage on the stack: one object per combat damage step,
     /// holding every assignment made in that step.
@@ -51968,33 +52010,41 @@ impl GameState {
         }
     }
 
-    /// Equip checks both announced incarnations. Only the source can supply
-    /// last-known characteristics when rechecking protection on the target.
-    fn visit_loop_equip_pins_mut(
+    /// Rank each keyword source with the live object. Only Equip also checks
+    /// a target and can read its source's last-known characteristics.
+    fn visit_loop_keyword_pins_mut(
         &mut self,
         mut source_lki: impl FnMut(ObjectIncarnationRef),
         mut visit_pin: impl FnMut(&mut ObjectIncarnationRef),
     ) {
+        use super::identifiers::LEGACY_INCARNATION;
         for entry in self
             .stack
             .iter_mut()
             .chain(self.resolving_stack_entry.iter_mut())
         {
-            if let StackEntryKind::KeywordAction {
-                action:
-                    KeywordAction::Equip {
-                        equipment,
-                        target_creature,
-                    },
-            } = &mut entry.kind
-            {
-                if equipment.incarnation != crate::types::identifiers::LEGACY_INCARNATION {
-                    source_lki(*equipment);
-                    visit_pin(equipment);
+            let StackEntryKind::KeywordAction { action } = &mut entry.kind else {
+                continue;
+            };
+            let source = match action {
+                KeywordAction::Equip {
+                    equipment,
+                    target_creature,
+                } => {
+                    if equipment.incarnation != LEGACY_INCARNATION {
+                        source_lki(*equipment);
+                    }
+                    if target_creature.incarnation != LEGACY_INCARNATION {
+                        visit_pin(target_creature);
+                    }
+                    equipment
                 }
-                if target_creature.incarnation != crate::types::identifiers::LEGACY_INCARNATION {
-                    visit_pin(target_creature);
-                }
+                KeywordAction::Crew { source, .. }
+                | KeywordAction::Saddle { source, .. }
+                | KeywordAction::Station { source, .. } => source,
+            };
+            if source.incarnation != LEGACY_INCARNATION {
+                visit_pin(source);
             }
         }
     }
@@ -52083,7 +52133,7 @@ impl GameState {
                 referenced_lki.insert(ObjectIncarnationRef::of(object_id, *incarnation));
             });
         });
-        self.visit_loop_equip_pins_mut(
+        self.visit_loop_keyword_pins_mut(
             |source| {
                 referenced_lki.insert(source);
             },
@@ -53560,7 +53610,7 @@ impl GameState {
                 });
             });
         });
-        self.visit_loop_equip_pins_mut(
+        self.visit_loop_keyword_pins_mut(
             |source| {
                 carrier_read.insert(source);
             },
@@ -54000,7 +54050,7 @@ impl GameState {
         let rank_incarnation = |reference: &mut ObjectIncarnationRef| {
             reference.incarnation = canonical(reference.object_id, reference.incarnation);
         };
-        self.visit_loop_equip_pins_mut(|_| {}, rank_incarnation);
+        self.visit_loop_keyword_pins_mut(|_| {}, rank_incarnation);
         if let Some(combat) = self.combat.as_mut() {
             combat.attacking_incarnations_this_combat = rank_hash_set(
                 std::mem::take(&mut combat.attacking_incarnations_this_combat),
@@ -70124,6 +70174,88 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         loop_states_equal(&a.normalize_for_loop(), &b.normalize_for_loop())
     }
 
+    // Structural fixtures for the three source-only keyword actions. The
+    // integration tests exercise announcement and resolution with printed cards.
+    fn keyword_entries(source: ObjectIncarnationRef) -> [StackEntry; 3] {
+        let payer = ObjectId(2);
+        [
+            KeywordAction::Crew {
+                source,
+                paid_creature_ids: vec![payer],
+            },
+            KeywordAction::Saddle {
+                source,
+                paid_creature_ids: vec![payer],
+            },
+            KeywordAction::Station {
+                source,
+                paid_creature_id: payer,
+                snapshot_power: 2,
+            },
+        ]
+        .map(|action| StackEntry {
+            id: ObjectId(3),
+            source_id: source.object_id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::KeywordAction { action },
+        })
+    }
+
+    // CR 104.4b + CR 400.7: renumbering epochs preserves the position,
+    // but changing the relation between the source and the permanent does not.
+    #[test]
+    fn loop_keyword_sources() {
+        fn position(epoch: u64) -> (GameState, ObjectId) {
+            let mut state = GameState::new_two_player(7);
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Source".into(),
+                Zone::Battlefield,
+            );
+            state.objects.get_mut(&id).unwrap().incarnation = epoch;
+            (state, id)
+        }
+
+        let (initial, id) = position(3);
+        let (later, _) = position(71);
+        let actions = |state: &GameState| {
+            keyword_entries(ObjectIncarnationRef::from_object(&state.objects[&id]))
+        };
+        for (entry, shifted) in actions(&initial).into_iter().zip(actions(&later)) {
+            let mut live = initial.clone();
+            let mut renumbered = later.clone();
+            live.stack.push_back(entry);
+            renumbered.stack.push_back(shifted);
+            let mut returned = live.clone();
+            returned.objects.get_mut(&id).unwrap().incarnation += 2;
+            assert!(normalized_equal(&live, &renumbered));
+            assert!(!normalized_equal(&live, &returned));
+
+            // Equality omits the resolving slot. Inspect its ranked pin directly.
+            let resolving = |mut state: GameState| {
+                state.resolving_stack_entry = state.stack.pop_back();
+                let ranked = state.normalize_for_loop();
+                let entry = ranked.resolving_stack_entry.as_ref().unwrap();
+                let StackEntryKind::KeywordAction { action } = &entry.kind else {
+                    panic!("expected keyword")
+                };
+                let source = match action {
+                    KeywordAction::Crew { source, .. }
+                    | KeywordAction::Saddle { source, .. }
+                    | KeywordAction::Station { source, .. } => *source,
+                    KeywordAction::Equip { .. } => panic!("unexpected equip"),
+                };
+                (source, source.is_current(&ranked))
+            };
+            let current = resolving(live);
+            assert!(current.1);
+            assert_eq!(current, resolving(renumbered));
+            assert!(!resolving(returned).1);
+        }
+    }
+
     #[test]
     fn loop_equip_keeps_source_and_target_incarnation_relations() {
         fn position(resolving: bool, epoch: u64) -> (GameState, ObjectId, ObjectId) {
@@ -75810,6 +75942,118 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             })),
         }));
         state
+    }
+
+    #[test]
+    fn persisted_keyword_sources_in_resolving_staged_and_recovered_entries() {
+        let missing = PersistedRestoreError::UnsupportedStackObject(
+            "pending Crew, Saddle or Station is missing its source incarnation",
+        );
+        let recovery_error = PersistedRestoreError::InvalidPaymentTransaction(format!(
+            "recovery checkpoint: {missing}"
+        ));
+        let mut base = GameState::new_two_player(7);
+        base.next_object_id = 4;
+        let recovered = with_recovered_payment_board(base.clone());
+        assert!(PersistedGameState::capture(recovered.clone())
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .is_ok());
+        let checkpoint = |edit: &dyn Fn(&mut GameState)| {
+            let mut state = recovered.clone();
+            edit(
+                &mut state
+                    .payment_transaction
+                    .as_mut()
+                    .unwrap()
+                    .recovered
+                    .as_mut()
+                    .unwrap()
+                    .state,
+            );
+            assert_eq!(
+                PersistedGameState::capture(state)
+                    .into_game_state()
+                    .unwrap_err(),
+                recovery_error
+            );
+        };
+
+        for entry in keyword_entries(ObjectIncarnationRef::of(ObjectId(1), LEGACY_INCARNATION)) {
+            let mut resolving = base.clone();
+            resolving.resolving_stack_entry = Some(entry.clone());
+            assert_eq!(
+                PersistedGameState::capture(resolving)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+
+            let mut staged = base.clone();
+            staged.push_repeat_for(PendingRepeatIteration {
+                ability: Box::new(draw_one(ObjectId(1))),
+                tracked_members: vec![ObjectId(2)],
+                iterated_counter_kinds: vec![],
+                next_iteration: 1,
+                total_iterations: 1,
+                order_fixed: None,
+                staged_copies: Some(vec![StagedSpellCopy {
+                    entry: entry.clone(),
+                    original_id: ObjectId(2),
+                    object: None,
+                    copied_trigger_firing: None,
+                    trigger_event_batch: None,
+                }]),
+                spell_copy_sources: vec![],
+                spell_copy_base_counts: None,
+                created_tokens: None,
+            });
+            assert_eq!(
+                PersistedGameState::capture(staged)
+                    .into_game_state()
+                    .unwrap_err(),
+                missing
+            );
+            checkpoint(&|nested| nested.stack.push_back(entry.clone()));
+        }
+
+        let archive: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal_stack_v17.json"))
+                .unwrap();
+        let data = &archive["station"]["state"]["resolution_frames"]["frames"][0]["data"];
+        let queue: PendingCounterAdditionQueue = serde_json::from_value(data.clone()).unwrap();
+        checkpoint(&|nested| nested.push_counter_additions(queue.clone()));
+
+        // The completion and all its post-actions must agree with the
+        // resolving action, even when the enclosing entry has a different id.
+        let mut wrong_source = base.clone();
+        let [_, _, mut station] = keyword_entries(ObjectIncarnationRef::of(ObjectId(2), 0));
+        station.source_id = ObjectId(1);
+        wrong_source.resolving_stack_entry = Some(station);
+        wrong_source.push_counter_additions(queue.clone());
+        assert_eq!(
+            PersistedGameState::capture(wrong_source)
+                .into_game_state()
+                .unwrap_err(),
+            missing
+        );
+
+        let [_, _, station] = keyword_entries(ObjectIncarnationRef::of(ObjectId(1), 0));
+        let mut inconsistent = queue;
+        inconsistent.completion.as_mut().unwrap().post_actions.push(
+            PendingCounterPostAction::RecordStationed {
+                spacecraft_id: ObjectId(2),
+                creature_id: ObjectId(1),
+                counters_added: 2,
+            },
+        );
+        base.resolving_stack_entry = Some(station);
+        base.push_counter_additions(inconsistent);
+        assert_eq!(
+            PersistedGameState::capture(base)
+                .into_game_state()
+                .unwrap_err(),
+            missing
+        );
     }
 
     #[test]
@@ -88839,7 +89083,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
                 24,
                 StackEntryKind::KeywordAction {
                     action: KeywordAction::Crew {
-                        vehicle_id: source,
+                        source: ObjectIncarnationRef::of(source, 0),
                         paid_creature_ids: vec![ObjectId(9)],
                     },
                 },
@@ -88883,7 +89127,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
                 | StackEntryKind::TriggeredAbility { source_id, .. } => *source_id = ObjectId(97),
                 StackEntryKind::KeywordAction { action } => {
                     *action = KeywordAction::Crew {
-                        vehicle_id: ObjectId(7),
+                        source: ObjectIncarnationRef::of(ObjectId(7), 0),
                         paid_creature_ids: Vec::new(),
                     }
                 }

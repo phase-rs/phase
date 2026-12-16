@@ -4753,18 +4753,19 @@ pub(super) fn report_mutate_merge(
 
 /// CR 113.3b + CR 113.7a: Resolve an activated keyword ability from the stack.
 ///
-/// The cost has already been paid at announcement. Resolution applies the
-/// keyword's effect against last-known information — if a participating
-/// object has left its expected zone between announcement and resolution,
-/// the effect is either skipped or applied using the snapshot carried on
-/// the `KeywordAction` payload (e.g. `Station::snapshot_power`). An equip
-/// whose one target is illegal doesn't resolve at all (CR 608.2b).
+/// CR 400.7 + CR 702.26b + CR 609.3: a missing or phased-out source
+/// cannot receive its own effect. Only Equip checks a target (CR 608.2b).
 fn resolve_keyword_action(
     state: &mut GameState,
     controller: PlayerId,
     action: KeywordAction,
     events: &mut Vec<GameEvent>,
 ) -> Option<StackResolutionOutcome> {
+    let source_controller = |source: ObjectIncarnationRef| {
+        let object = state.objects.get(&source.object_id)?;
+        (object.is_phased_in_permanent() && ObjectIncarnationRef::from_object(object) == source)
+            .then_some(object.controller)
+    };
     match action {
         // CR 608.2b + CR 702.6a + CR 400.7: equip's one target is the creature chosen
         // at activation, rechecked as "target creature you control". One that left the
@@ -4815,37 +4816,28 @@ fn resolve_keyword_action(
         }
         // CR 702.122a: This permanent becomes an artifact creature UEOT.
         KeywordAction::Crew {
-            vehicle_id,
+            source,
             paid_creature_ids,
         } => {
-            if let Some(v) = state.objects.get(&vehicle_id) {
-                if v.zone == Zone::Battlefield {
-                    let controller = v.controller;
-                    state.add_transient_continuous_effect(
-                        vehicle_id,
-                        controller,
-                        Duration::UntilEndOfTurn,
-                        TargetFilter::SpecificObject { id: vehicle_id },
-                        vec![ContinuousModification::AddType {
-                            core_type: CoreType::Creature,
-                        }],
-                        None,
-                    );
-                    // CR 702.122a: the crew RESOLVED — the payoff is now in
-                    // force. Record the resolved-crew marker exactly here (single
-                    // write authority: `engine::record_crew_resolution`) so the
-                    // AI crew-repeat guard's payoff-in-force predicate keys on
-                    // explicit successful-Crew provenance rather than a
-                    // transient-effect shape match. Only installed payoffs and
-                    // only battlefield Vehicles record; a countered or otherwise
-                    // unresolved entry never reaches this arm.
-                    crate::game::engine::record_crew_resolution(state, vehicle_id);
-                }
+            let vehicle_id = source.object_id;
+            if let Some(controller) = source_controller(source) {
+                state.add_transient_continuous_effect(
+                    vehicle_id,
+                    controller,
+                    Duration::UntilEndOfTurn,
+                    TargetFilter::SpecificObject { id: vehicle_id },
+                    vec![ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    }],
+                    None,
+                );
+                // CR 702.122e: only this Vehicle becomes crewed.
+                crate::game::engine::record_crew_resolution(state, vehicle_id);
+                events.push(GameEvent::VehicleCrewed {
+                    vehicle_id,
+                    creatures: paid_creature_ids,
+                });
             }
-            events.push(GameEvent::VehicleCrewed {
-                vehicle_id,
-                creatures: paid_creature_ids,
-            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Crew,
                 source_id: vehicle_id,
@@ -4856,13 +4848,18 @@ fn resolve_keyword_action(
         // CR 702.171b: The saddled designation is stored on the GameObject and
         // cleared at end of turn or when it leaves the battlefield.
         KeywordAction::Saddle {
-            mount_id,
+            source,
             paid_creature_ids,
         } => {
-            // CR 702.171b + CR 702.171c: single authority shared with the
-            // effect-level `BecomeSaddled` path — set the designation, record the
-            // saddling creatures, and emit `GameEvent::Saddled`.
-            crate::game::effects::saddle::mark_saddled(state, mount_id, paid_creature_ids, events);
+            let mount_id = source.object_id;
+            if source_controller(source).is_some() {
+                crate::game::effects::saddle::mark_saddled(
+                    state,
+                    mount_id,
+                    paid_creature_ids,
+                    events,
+                );
+            }
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Saddle,
                 source_id: mount_id,
@@ -4876,28 +4873,26 @@ fn resolve_keyword_action(
         // known information. Engine limitation: the engine places the value
         // captured at announcement instead of reading it here.
         KeywordAction::Station {
-            spacecraft_id,
+            source,
             paid_creature_id,
             snapshot_power,
         } => {
-            let counters_added = snapshot_power;
-            let spacecraft_controller = state
-                .objects
-                .get(&spacecraft_id)
-                .filter(|sc| sc.zone == Zone::Battlefield)
-                .map(|sc| sc.controller);
-            if let (Some(controller), true) = (spacecraft_controller, counters_added > 0) {
-                if !effects::counters::add_counter_with_replacement(
-                    state,
-                    controller,
-                    spacecraft_id,
-                    CounterType::Generic("charge".to_string()),
-                    counters_added,
-                    // CR 614.16: station's charge counters are placed by a
-                    // resolving keyword action.
-                    crate::types::proposed_event::CounterCause::ResolvingEffect,
-                    events,
-                ) {
+            let spacecraft_id = source.object_id;
+            if let Some(controller) = source_controller(source) {
+                let counters_added = snapshot_power;
+                if counters_added > 0
+                    && !effects::counters::add_counter_with_replacement(
+                        state,
+                        controller,
+                        spacecraft_id,
+                        CounterType::Generic("charge".to_string()),
+                        counters_added,
+                        // CR 614.16: station's charge counters are placed by a
+                        // resolving keyword action.
+                        crate::types::proposed_event::CounterCause::ResolvingEffect,
+                        events,
+                    )
+                {
                     effects::counters::stash_pending_counter_completion_with_actions(
                         state,
                         EffectKind::Station,
@@ -4910,12 +4905,12 @@ fn resolve_keyword_action(
                     );
                     return None;
                 }
+                events.push(GameEvent::Stationed {
+                    spacecraft_id,
+                    creature_id: paid_creature_id,
+                    counters_added,
+                });
             }
-            events.push(GameEvent::Stationed {
-                spacecraft_id,
-                creature_id: paid_creature_id,
-                counters_added,
-            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Station,
                 source_id: spacecraft_id,
@@ -8125,7 +8120,7 @@ mod tests {
         for kind in [
             StackEntryKind::KeywordAction {
                 action: crate::types::ability::KeywordAction::Crew {
-                    vehicle_id: source,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&source]),
                     paid_creature_ids: vec![],
                 },
             },

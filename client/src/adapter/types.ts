@@ -2654,14 +2654,14 @@ export interface ResolvedAbility {
 
 // ── Stack ────────────────────────────────────────────────────────────────
 
-/** A legacy journal entry may retain a bare id. Restoring a pending Equip requires both pins. */
-type EquipPin = ObjectIncarnationRef | ObjectId;
+/** A legacy journal entry may retain a bare id. Pending keyword activations require known incarnations. */
+type KeywordPin = ObjectIncarnationRef | ObjectId;
 
 export type KeywordAction =
-  | { type: "Equip"; data: { equipment: EquipPin; target_creature: EquipPin } }
-  | { type: "Crew"; data: { vehicle_id: ObjectId; paid_creature_ids: ObjectId[] } }
-  | { type: "Saddle"; data: { mount_id: ObjectId; paid_creature_ids: ObjectId[] } }
-  | { type: "Station"; data: { spacecraft_id: ObjectId; paid_creature_id: ObjectId; snapshot_power: number } };
+  | { type: "Equip"; data: { equipment: KeywordPin; target_creature: KeywordPin } }
+  | { type: "Crew"; data: { source: KeywordPin; paid_creature_ids: ObjectId[] } }
+  | { type: "Saddle"; data: { source: KeywordPin; paid_creature_ids: ObjectId[] } }
+  | { type: "Station"; data: { source: KeywordPin; paid_creature_id: ObjectId; snapshot_power: number } };
 
 export type StackEntryKind =
   | { type: "Spell"; data: { card_id: CardId; ability?: ResolvedAbility; actual_mana_spent?: number } }

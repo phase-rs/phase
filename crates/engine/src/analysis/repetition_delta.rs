@@ -4587,22 +4587,22 @@ impl AdvanceOperands for KeywordAction {
                 target_creature.operands(f);
             }
             Self::Crew {
-                vehicle_id: host,
+                source,
                 paid_creature_ids,
             }
             | Self::Saddle {
-                mount_id: host,
+                source,
                 paid_creature_ids,
             } => {
-                host.operands(f);
+                source.operands(f);
                 paid_creature_ids.operands(f);
             }
             Self::Station {
-                spacecraft_id,
+                source,
                 paid_creature_id,
                 snapshot_power,
             } => {
-                spacecraft_id.operands(f);
+                source.operands(f);
                 paid_creature_id.operands(f);
                 reading(
                     f,
