@@ -4503,22 +4503,27 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   await page.getByRole("button", { name: "Cargar estado de la partida", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Cargar", exact: true }).click();
-  const card = page.locator('[data-flex-zone="opponentPiles"] [data-command-card="161"]');
-  const ribbon = card.locator(".-bottom-1");
-  await expect(ribbon).toHaveText("Impuesto: +10");
-  const face = (await card.boundingBox())!;
-  const box = (await ribbon.boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(face.x - 4.1);
-  expect(box.x + box.width).toBeLessThanOrEqual(face.x + face.width + 4.1);
-  expect(await ribbon.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  const amount = ribbon.getByText("+10", { exact: true });
-  await expect(amount).toBeInViewport({ ratio: 1 });
-  if (paired) {
-    const other = page.locator('[data-flex-zone="opponentPiles"] [data-command-card="162"] .-bottom-1');
-    await expect(other).toHaveText("Impuesto: +10");
-    const next = (await other.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(next.x);
-    await expect(other.getByText("+10", { exact: true })).toBeInViewport({ ratio: 1 });
+  // The single card can use the widget's 4px gutter. Partners cannot
+  // borrow their shared gap: check both ribbons against their own face.
+  const gutter = paired ? 0 : 4.1;
+  let previousTaxRight: number | undefined;
+  for (const id of paired ? [161, 162] : [161]) {
+    const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
+    const title = card.locator(".-top-1");
+    const tax = card.locator(".-bottom-1");
+    await expect(title).toHaveText("Comandante");
+    await expect(tax).toHaveText("Impuesto: +10");
+    const face = (await card.boundingBox())!;
+    for (const [name, ribbon] of [["commander", title], ["tax", tax]] as const) {
+      const box = (await ribbon.boundingBox())!;
+      expect.soft(box.x, `${id} ${name} left edge`).toBeGreaterThanOrEqual(face.x - gutter);
+      expect.soft(box.x + box.width, `${id} ${name} right edge`).toBeLessThanOrEqual(face.x + face.width + gutter);
+    }
+    const box = (await tax.boundingBox())!;
+    if (previousTaxRight !== undefined) expect(previousTaxRight).toBeLessThanOrEqual(box.x);
+    previousTaxRight = box.x + box.width;
+    expect(await tax.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await expect(tax.getByText("+10", { exact: true })).toBeInViewport({ ratio: 1 });
   }
 });
 
