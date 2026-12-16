@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -1692,7 +1693,7 @@ impl TriggerSourceContext {
             String::new(),
             Zone::Battlefield,
         );
-        blank.counters = counters;
+        *blank.counters_mut(Reader::Bookkeeping) = counters;
         blank
             .snapshot_for_zone_change(ObjectId(0), Some(Zone::Battlefield), Zone::Battlefield)
             .trigger_source_context()
@@ -45811,15 +45812,15 @@ impl GameState {
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),
                 keywords: object.keywords.clone(),
-                power: object.power,
-                toughness: object.toughness,
+                power: object.power(Reader::Bookkeeping),
+                toughness: object.toughness(Reader::Bookkeeping),
                 // CR 208.4b + CR 613.4a-b: preserve current base P/T after
                 // characteristic-defining and setting effects for this event
                 // snapshot; counters and later modifiers are excluded.
-                base_power: object.layer_base_power.or(object.base_power),
-                base_toughness: object.layer_base_toughness.or(object.base_toughness),
+                base_power: object.effective_base_power(Reader::Bookkeeping),
+                base_toughness: object.effective_base_toughness(Reader::Bookkeeping),
                 mana_value: object.effective_mana_value(),
-                counters: object.counters.clone(),
+                counters: object.counters(Reader::Bookkeeping).clone(),
                 is_token: object.is_token,
                 is_commander: object.is_commander,
                 tapped: object.tapped,
@@ -50131,7 +50132,7 @@ impl GameState {
             let mut object_hash = rustc_hash::FxHasher::default();
             id.0.hash(&mut object_hash);
             object.tapped.hash(&mut object_hash);
-            object.damage_marked.hash(&mut object_hash);
+            object.damage_marked(Reader::Outside).hash(&mut object_hash);
             objects_rollup ^= object_hash.finish();
         }
         objects_rollup.hash(&mut h);
@@ -54225,7 +54226,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // must not compare equal — else a loop that phases a permanent in and out
         // is a wrongful CR 104.4b draw.
         && x.phase_status == y.phase_status
-        && x.damage_marked == y.damage_marked
+        && x.damage_marked(Reader::Outside) == y.damage_marked(Reader::Outside)
         && x.dealt_deathtouch_damage == y.dealt_deathtouch_damage
         // CR 120.2a/120.2b + CR 732.2a: combat vs noncombat history decides "hasn't dealt
         // combat damage yet" hexproof, i.e. which targets are legal; two frames differing in
@@ -54234,11 +54235,11 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.attached_to == y.attached_to
         && x.attachments == y.attachments
         && x.paired_with == y.paired_with
-        && x.counters == y.counters
-        && x.power == y.power
-        && x.toughness == y.toughness
-        && x.loyalty == y.loyalty
-        && x.defense == y.defense
+        && x.counters(Reader::Outside) == y.counters(Reader::Outside)
+        && x.power(Reader::Outside) == y.power(Reader::Outside)
+        && x.toughness(Reader::Outside) == y.toughness(Reader::Outside)
+        && x.loyalty(Reader::Outside) == y.loyalty(Reader::Outside)
+        && x.defense(Reader::Outside) == y.defense(Reader::Outside)
         && x.name == y.name
         // Firewall-blind numeric/growable accumulators and
         // oscillating designations that a loop body can drift on a stable object.

@@ -1,6 +1,7 @@
 use crate::game::effects::counters::{
     add_counter_with_replacement, stash_pending_counter_completion,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::counter::CounterType;
@@ -29,7 +30,7 @@ pub fn resolve(
     // CR 701.46a: If the permanent has any +1/+1 counters, do nothing.
     if let Some(obj) = state.objects.get(&source_id) {
         if obj
-            .counters
+            .counters(Reader::Ability)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)

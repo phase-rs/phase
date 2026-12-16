@@ -1,4 +1,5 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::object_reads::Reader;
 use crate::game::players;
 use crate::types::ability::{
     CategoryChooserScope, Effect, EffectError, EffectKind, KeeperConstraint, PlayerFilter,
@@ -321,7 +322,7 @@ pub(crate) fn compute_eligible_creatures(
 pub(crate) fn total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
     ids.iter()
         .filter_map(|id| state.objects.get(id))
-        .map(|obj| obj.power.unwrap_or(0))
+        .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
         .sum()
 }
 

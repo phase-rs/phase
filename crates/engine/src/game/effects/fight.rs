@@ -1,5 +1,6 @@
 use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     DamageBatchSchedule, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
@@ -244,14 +245,14 @@ fn resolve_fight(
             .objects
             .get(&source_id)
             .ok_or(EffectError::ObjectNotFound(source_id))?;
-        (obj.power.unwrap_or(0), obj.controller)
+        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
     };
     let (target_power, target_controller) = {
         let obj = state
             .objects
             .get(&target_id)
             .ok_or(EffectError::ObjectNotFound(target_id))?;
-        (obj.power.unwrap_or(0), obj.controller)
+        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
     };
 
     // CR 701.14a + CR 608.2f + CR 700.1: "Each of those creatures deals damage equal to its

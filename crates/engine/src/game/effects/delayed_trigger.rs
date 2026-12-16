@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, DelayedTriggerCondition, DelayedTriggerKind, Effect, EffectError,
     EffectKind, ManaProduction, PtValue, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
@@ -2226,7 +2227,10 @@ fn snapshot_quantity_ref(
             }
         }
         return live.map(|obj| {
-            crate::game::quantity::counter_count_from_map(&obj.counters, counter_type.as_ref())
+            crate::game::quantity::counter_count_from_map(
+                obj.counters(Reader::Ability),
+                counter_type.as_ref(),
+            )
         });
     }
     // CR 603.7c + CR 603.12 + CR 202.3e: A reflexive/delayed trigger that

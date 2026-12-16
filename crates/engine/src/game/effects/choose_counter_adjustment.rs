@@ -16,6 +16,7 @@
 //! This is the choose-ONE-kind sibling of the `repeat_for:
 //! DistinctCounterKindsAmong` for-EACH-kind loop (Bribe Taker / Quarry Hauler).
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ChooseOneOfKind, CounterRemovalScope, Effect, EffectError,
     EffectKind, PlayerFilter, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
@@ -92,7 +93,7 @@ pub fn resolve(
     // or card has no counters, nothing happens"). Deterministic ordering by
     // `as_str()` keeps branch order stable across HashMap iteration (mirrors the
     // `DistinctCounterKindsAmong` ordering).
-    let mut kinds = positive_counter_types(&obj.counters);
+    let mut kinds = positive_counter_types(obj.counters(Reader::Ability));
     kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
 
     let mut branches: Vec<AbilityDefinition> = Vec::new();

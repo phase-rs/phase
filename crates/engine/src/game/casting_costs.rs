@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
@@ -8921,7 +8922,7 @@ pub(crate) fn handle_remove_counter_for_cost(
         let removable = state
             .objects
             .get(&object_id)
-            .and_then(|obj| obj.counters.get(&concrete_counter))
+            .and_then(|obj| obj.counters(Reader::Ability).get(&concrete_counter))
             .copied()
             .unwrap_or(0);
         let to_remove = removable.min(remaining);
@@ -9303,7 +9304,7 @@ pub(crate) fn tap_creature_power_contribution(state: &GameState, id: ObjectId) -
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
+        .and_then(|obj| obj.power(Reader::Ability))
         .filter(|&p| p > 0)
         .unwrap_or(0)
 }
@@ -9332,7 +9333,7 @@ pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectI
             state
                 .objects
                 .get(&id)
-                .and_then(|obj| obj.power)
+                .and_then(|obj| obj.power(Reader::Ability))
                 .unwrap_or(0)
         })
         .sum()
@@ -17551,7 +17552,7 @@ pub(super) fn pay_and_push_with_lock(
                             && o.card_types
                                 .core_types
                                 .contains(&crate::types::card_type::CoreType::Creature)
-                            && o.power.is_some_and(|p| p > 0)
+                            && o.power(Reader::Keyword).is_some_and(|p| p > 0)
                             && !crate::game::restrictions::object_cant_tap(state, o.id)
                             && !crate::game::restrictions::payment_tap_reserved(state, o.id)
                     })

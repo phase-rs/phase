@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::types::ability::{
@@ -254,10 +255,10 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if let Some(p) = power {
-                obj.base_power = Some(p);
+                obj.set_copiable_base_power(Some(p));
             }
             if let Some(t) = toughness {
-                obj.base_toughness = Some(t);
+                obj.set_copiable_base_toughness(Some(t));
             }
             crate::game::layers::mark_layers_full(state);
         }
@@ -269,37 +270,45 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if delta > 0 {
-                *obj.counters.entry(counter_type.clone()).or_insert(0) += delta as u32;
+                *obj.counters_mut(Reader::Bookkeeping)
+                    .entry(counter_type.clone())
+                    .or_insert(0) += delta as u32;
             } else if delta < 0 {
-                let remove_counter = if let Some(entry) = obj.counters.get_mut(&counter_type) {
+                let remove_counter = if let Some(entry) =
+                    obj.counters_mut(Reader::Bookkeeping).get_mut(&counter_type)
+                {
                     *entry = entry.saturating_sub(delta.unsigned_abs());
                     *entry == 0
                 } else {
                     false
                 };
                 if remove_counter {
-                    obj.counters.remove(&counter_type);
+                    obj.counters_mut(Reader::Bookkeeping).remove(&counter_type);
                 }
             }
             // Sync derived fields with counter map
             if matches!(counter_type, CounterType::Loyalty) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0);
-                obj.loyalty = Some(val);
+                obj.set_loyalty(Some(val));
             }
             if matches!(counter_type, CounterType::Defense) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0);
-                obj.defense = Some(val);
+                obj.set_defense(Some(val));
             }
             if matches!(counter_type, CounterType::Lore) && obj.class_level.is_some() {
-                let lore = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+                let lore = obj
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Lore)
+                    .copied()
+                    .unwrap_or(0);
                 obj.class_level = Some((lore as u8).max(1));
             }
             crate::game::layers::mark_layers_full(state);

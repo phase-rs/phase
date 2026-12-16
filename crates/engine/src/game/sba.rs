@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::functioning_abilities::static_kind_present;
@@ -240,7 +241,11 @@ fn run_state_based_action_iterations(
             .iter()
             .filter_map(|&id| {
                 let obj = state.objects.get(&id)?;
-                Some((id, obj.power?, obj.toughness?))
+                Some((
+                    id,
+                    obj.power(Reader::Bookkeeping)?,
+                    obj.toughness(Reader::Bookkeeping)?,
+                ))
             })
             .collect();
 
@@ -249,7 +254,10 @@ fn run_state_based_action_iterations(
         // Emit events for P/T changes (creatures only — skip objects that lost P/T).
         for (id, old_p, old_t) in &pt_snapshot {
             if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) = (obj.power, obj.toughness) {
+                if let (Some(new_p), Some(new_t)) = (
+                    obj.power(Reader::Bookkeeping),
+                    obj.toughness(Reader::Bookkeeping),
+                ) {
                     if new_p != *old_p || new_t != *old_t {
                         events.push(GameEvent::power_toughness_change(
                             *id,
@@ -1070,8 +1078,9 @@ fn check_creature_deaths(
         .copied()
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
+                // CR 704.5f: a creature with toughness 0 or less is put into its owner's graveyard.
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.toughness.is_some_and(|t| t <= 0)
+                    && obj.toughness(Reader::Rule).is_some_and(|t| t <= 0)
             })
         })
         .map(CreatureDeathSba::ZeroToughness)
@@ -1119,7 +1128,7 @@ fn lethal_damage_candidates(state: &GameState, battlefield_snapshot: &[ObjectId]
                     && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Rule),
                         obj.dealt_deathtouch_damage,
                         &[],
                     )
@@ -2196,7 +2205,7 @@ fn check_zero_loyalty(
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
                 obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                    && obj.loyalty.is_some_and(|l| l == 0)
+                    && obj.loyalty(Reader::Rule).is_some_and(|l| l == 0)
             })
         })
         .collect();
@@ -2282,7 +2291,7 @@ fn check_zero_defense(
             if !obj.card_types.core_types.contains(&CoreType::Battle) {
                 return false;
             }
-            if obj.defense.unwrap_or(0) != 0 {
+            if obj.defense(Reader::Rule).unwrap_or(0) != 0 {
                 return false;
             }
             // CR 704.5w: a non-Siege battle has no trigger-on-stack deferral —
@@ -2594,7 +2603,11 @@ fn check_saga_sacrifice(
                 Some(n) => n,
                 None => return false,
             };
-            let lore_count = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+            let lore_count = obj
+                .counters(Reader::Rule)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0);
             if lore_count < final_ch {
                 return false;
             }
@@ -2630,7 +2643,11 @@ fn check_saga_sacrifice(
             Some(n) => n,
             None => continue,
         };
-        let lore_count = saga.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+        let lore_count = saga
+            .counters(Reader::Rule)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0);
         if lore_count < final_ch {
             continue;
         }
@@ -2670,12 +2687,12 @@ fn check_counter_cancellation(
             continue;
         };
         let p1p1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         let m1m1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0);

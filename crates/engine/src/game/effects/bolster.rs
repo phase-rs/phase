@@ -1,6 +1,7 @@
 use crate::game::effects::counters::{
     add_counter_with_replacement, stash_pending_counter_completion,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetRef,
@@ -109,7 +110,7 @@ pub(crate) fn least_toughness_creatures(state: &GameState, controller: PlayerId)
             {
                 return None;
             }
-            Some((obj_id, obj.toughness.unwrap_or(0)))
+            Some((obj_id, obj.toughness(Reader::Ability).unwrap_or(0)))
         })
         .collect();
     let Some(min_toughness) = crate::game::extremum::least(creatures.iter().map(|(_, t)| *t))

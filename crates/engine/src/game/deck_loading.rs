@@ -2038,10 +2038,10 @@ pub fn create_horde_library_token(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),

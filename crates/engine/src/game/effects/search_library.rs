@@ -3,6 +3,7 @@ use crate::game::filter::{
     FilterContext,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::static_abilities::prohibition_scope_matches_player;
 use crate::types::ability::{
@@ -295,14 +296,18 @@ fn selection_has_distinct_quality(
         SharedQuality::Power => {
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
-                Some(obj) => obj.power.is_none_or(|power| seen.insert(power)),
+                Some(obj) => obj
+                    .power(Reader::Ability)
+                    .is_none_or(|power| seen.insert(power)),
                 None => false,
             })
         }
         SharedQuality::Toughness => {
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
-                Some(obj) => obj.toughness.is_none_or(|toughness| seen.insert(toughness)),
+                Some(obj) => obj
+                    .toughness(Reader::Ability)
+                    .is_none_or(|toughness| seen.insert(toughness)),
                 None => false,
             })
         }
@@ -310,8 +315,8 @@ fn selection_has_distinct_quality(
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
                 Some(obj) => obj
-                    .power
-                    .zip(obj.toughness)
+                    .power(Reader::Ability)
+                    .zip(obj.toughness(Reader::Ability))
                     .is_none_or(|(power, toughness)| seen.insert(power + toughness)),
                 None => false,
             })

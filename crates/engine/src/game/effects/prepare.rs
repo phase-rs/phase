@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     CastingPermission, Effect, EffectError, EffectKind, EffectScope, ResolvedAbility, TargetFilter,
     TargetRef,
@@ -506,14 +507,14 @@ fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.face_down = false;
     copy.face_down_cause = None;
     copy.phase_status = PhaseStatus::PhasedIn;
-    copy.counters.clear();
+    copy.counters_mut(Reader::Bookkeeping).clear();
     crate::game::stickers::remove_stickers_from_copy(copy);
 
     // CR 722.3c: only the prepare spell's characteristics — none of the
     // permanent's battlefield state (marked damage, attachment and pairing
     // relationships, entry bookkeeping, combat-assignment flags, face
     // orientation) and none of the alternative forms it was cast or exists in.
-    copy.damage_marked = 0;
+    copy.set_damage_marked(0);
     copy.dealt_deathtouch_damage = false;
     copy.attached_to = None;
     copy.attachments.clear();

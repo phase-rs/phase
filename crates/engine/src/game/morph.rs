@@ -312,12 +312,12 @@ pub fn apply_face_down_creature_characteristics(
         ),
         FaceDownBody::Noncreature => (profile.power, profile.toughness),
     };
-    obj.power = power;
-    obj.toughness = toughness;
-    obj.base_power = power;
-    obj.base_toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    obj.set_power(power);
+    obj.set_toughness(toughness);
+    obj.set_copiable_base_power(power);
+    obj.set_copiable_base_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
     obj.card_types = CardType {
         supertypes: vec![],
         core_types,
@@ -369,11 +369,11 @@ pub fn apply_face_down_creature_characteristics(
     // `base_*` twins must blank too: the layer reset writes them back into the
     // live fields on every evaluation. The real values are preserved in
     // `back_face` (snapshotted BEFORE this runs) and restored on turn-up.
-    obj.loyalty = None;
+    obj.set_loyalty(None);
     obj.base_loyalty = None;
     obj.printed_loyalty = None;
     obj.base_printed_loyalty = None;
-    obj.defense = None;
+    obj.set_defense(None);
     obj.base_defense = None;
     // Face-down install rewrites the printed base: restore the derived art
     // baseline (a face-down token renders its face-down body, never the

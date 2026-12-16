@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -33262,10 +33263,12 @@ fn resolve_chain_body(
                     // the domain rather than the effect so that it stays
                     // true if one ever does.
                     *domain != CounterKindDomain::OnTarget
-                        || state
-                            .objects
-                            .get(&id)
-                            .is_some_and(|object| object.counters.values().any(|count| *count > 0))
+                        || state.objects.get(&id).is_some_and(|object| {
+                            object
+                                .counters(Reader::Ability)
+                                .values()
+                                .any(|count| *count > 0)
+                        })
                 }))
             }
             _ => None,
@@ -37621,7 +37624,12 @@ pub(crate) fn resolved_unless_cost(
                 TargetFilter::SelfRef => state
                     .objects
                     .get(&ability.source_id)
-                    .map(|obj| obj.counters.get(counter).copied().unwrap_or(0))
+                    .map(|obj| {
+                        obj.counters(Reader::Ability)
+                            .get(counter)
+                            .copied()
+                            .unwrap_or(0)
+                    })
                     .unwrap_or(0),
                 other => {
                     // CR 702.24a: No current mechanic constructs a

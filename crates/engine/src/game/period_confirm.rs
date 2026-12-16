@@ -7,6 +7,7 @@
 //! The trace (`play_trace`) records and names; this module decides whether a named span is a
 //! period a shortcut may repeat.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -1404,8 +1405,14 @@ impl Written {
                 written.created.insert(*id);
                 continue;
             };
-            for counter in object.counters.keys().chain(prior.counters.keys()) {
-                if object.counters.get(counter) != prior.counters.get(counter) {
+            for counter in object
+                .counters(Reader::Outside)
+                .keys()
+                .chain(prior.counters(Reader::Outside).keys())
+            {
+                if object.counters(Reader::Outside).get(counter)
+                    != prior.counters(Reader::Outside).get(counter)
+                {
                     written.countered.insert((*id, counter.clone()));
                 }
             }
@@ -3930,7 +3937,7 @@ fn normalize_period_frame(state: &GameState, items: &[PeriodItem], written: &Wri
     let mut normalized = normalize_cast_frame(state, &stripped);
     for (id, counter) in &written.countered {
         if let Some(object) = normalized.objects.get_mut(id) {
-            object.counters.remove(counter);
+            object.counters_mut(Reader::Bookkeeping).remove(counter);
         }
     }
     normalized

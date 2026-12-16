@@ -3,6 +3,7 @@
 //! Replaces the Forge-style string filter parsing with typed enum matching.
 //! All filter logic works against the TargetFilter enum hierarchy from types/ability.rs.
 
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -7635,15 +7636,15 @@ pub fn matches_target_filter_on_counter_added_record(
         Zone::Battlefield,
     );
     obj.controller = record.controller;
-    obj.power = record.power;
-    obj.toughness = record.toughness;
+    obj.set_power(record.power);
+    obj.set_toughness(record.toughness);
     obj.card_types.core_types = record.core_types.clone();
     obj.card_types.subtypes = record.subtypes.clone();
     obj.card_types.supertypes = record.supertypes.clone();
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.mana_value);
     obj.keywords = record.keywords.clone();
     obj.color = record.colors.clone();
-    obj.counters = record.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.counters.clone();
 
     filter_inner_for_object(
         state,
@@ -7684,17 +7685,17 @@ pub fn matches_target_filter_on_attack_declaration_record(
         Zone::Battlefield,
     );
     obj.controller = record.lki.controller;
-    obj.power = record.lki.power;
-    obj.toughness = record.lki.toughness;
-    obj.base_power = record.lki.base_power;
-    obj.base_toughness = record.lki.base_toughness;
+    obj.set_power(record.lki.power);
+    obj.set_toughness(record.lki.toughness);
+    obj.set_copiable_base_power(record.lki.base_power);
+    obj.set_copiable_base_toughness(record.lki.base_toughness);
     obj.card_types.core_types = record.lki.card_types.clone();
     obj.card_types.subtypes = record.lki.subtypes.clone();
     obj.card_types.supertypes = record.lki.supertypes.clone();
     obj.mana_cost = ManaCost::generic(record.lki.mana_value);
     obj.keywords = record.lki.keywords.clone();
     obj.color = record.lki.colors.clone();
-    obj.counters = record.lki.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.lki.counters.clone();
     obj.is_token = record.is_token;
     obj.is_commander = record.is_commander;
 
@@ -7775,8 +7776,8 @@ pub fn matches_target_filter_on_damage_record_source(
         record.source_zone,
     );
     obj.controller = record.source_controller_snapshot;
-    obj.power = record.source_power;
-    obj.toughness = record.source_toughness;
+    obj.set_power(record.source_power);
+    obj.set_toughness(record.source_toughness);
     obj.card_types.core_types = record.source_core_types.clone();
     obj.card_types.subtypes = record.source_subtypes.clone();
     obj.card_types.supertypes = record.source_supertypes.clone();
@@ -8258,17 +8259,17 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
     );
     object.controller = snapshot.controller;
     object.incarnation = snapshot.identity.incarnation;
-    object.power = snapshot.power;
-    object.toughness = snapshot.toughness;
-    object.base_power = snapshot.base_power;
-    object.base_toughness = snapshot.base_toughness;
+    object.set_power(snapshot.power);
+    object.set_toughness(snapshot.toughness);
+    object.set_copiable_base_power(snapshot.base_power);
+    object.set_copiable_base_toughness(snapshot.base_toughness);
     object.card_types.core_types = snapshot.core_types.clone();
     object.card_types.subtypes = snapshot.subtypes.clone();
     object.card_types.supertypes = snapshot.supertypes.clone();
     object.mana_cost = ManaCost::generic(snapshot.mana_value);
     object.keywords = snapshot.keywords.clone();
     object.color = snapshot.colors.clone();
-    object.counters = snapshot.counters.clone();
+    *object.counters_mut(Reader::Bookkeeping) = snapshot.counters.clone();
     object.is_token = snapshot.is_token;
     object.is_commander = snapshot.is_commander;
     object.tapped = snapshot.tapped;
@@ -9470,10 +9471,10 @@ fn build_battlefield_entry_token_object(
     );
     obj.controller = owner;
     obj.is_token = true;
-    obj.power = ch.power;
-    obj.toughness = ch.toughness;
-    obj.base_power = ch.power;
-    obj.base_toughness = ch.toughness;
+    obj.set_power(ch.power);
+    obj.set_toughness(ch.toughness);
+    obj.set_copiable_base_power(ch.power);
+    obj.set_copiable_base_toughness(ch.toughness);
     obj.card_types.core_types = ch.core_types.clone();
     obj.card_types.subtypes = ch.subtypes.clone();
     obj.card_types.supertypes = ch.supertypes.clone();
@@ -10938,7 +10939,11 @@ fn spell_object_matches_property(
         // CR 208.1: compare the proposed spell's projected toughness with its power.
         FilterProp::ToughnessGTPower => context
             .and_then(|context| context.projected_spell)
-            .and_then(|object| object.toughness.zip(object.power))
+            .and_then(|object| {
+                object
+                    .toughness(Reader::Ability)
+                    .zip(object.power(Reader::Ability))
+            })
             .is_some_and(|(toughness, power)| toughness > power),
         // CR 208.4b + CR 613.4b: base power is the value after characteristic-defining
         // abilities and P/T-setting effects; current power includes every later change.
@@ -10946,7 +10951,7 @@ fn spell_object_matches_property(
             .and_then(|context| context.projected_spell)
             .and_then(|object| {
                 object
-                    .power
+                    .power(Reader::Ability)
                     .zip(object_pt_pair(object, PtValueScope::Base).0)
             })
             .is_some_and(|(power, base)| power > base),
@@ -12488,12 +12493,12 @@ fn object_pt_value(obj: &GameObject, stat: PtStat, scope: PtValueScope) -> i32 {
 
 fn object_pt_pair(obj: &GameObject, scope: PtValueScope) -> (Option<i32>, Option<i32>) {
     match scope {
-        PtValueScope::Current => (obj.power, obj.toughness),
+        PtValueScope::Current => (obj.power(Reader::Ability), obj.toughness(Reader::Ability)),
         // CR 208.4b + CR 613.4a-b: base P/T includes characteristic-defining
         // and setting effects, but excludes layer-7c modifications and counters.
         PtValueScope::Base => (
-            obj.layer_base_power.or(obj.base_power),
-            obj.layer_base_toughness.or(obj.base_toughness),
+            obj.effective_base_power(Reader::Ability),
+            obj.effective_base_toughness(Reader::Ability),
         ),
     }
 }
@@ -12931,7 +12936,7 @@ fn matches_filter_prop(
                 CounterMatch::Any => None,
                 CounterMatch::OfType(ct) => Some(ct),
             };
-            let actual = counter_count_from_map(&obj.counters, selector);
+            let actual = counter_count_from_map(obj.counters(Reader::Ability), selector);
             comparator.evaluate(
                 actual,
                 resolve_filter_threshold(state, count, source, Some(object_id)),
@@ -13338,7 +13343,9 @@ fn matches_filter_prop(
         // CR 608.2c: Logical negation — the object matches iff the inner prop does NOT.
         FilterProp::Not { prop } => !matches_filter_prop(prop, state, obj, object_id, held, source),
         // CR 509.1b: Object's power is strictly greater than the source object's power.
-        FilterProp::PowerGTSource => obj.power.unwrap_or(0) > source.lki.power.unwrap_or(0),
+        FilterProp::PowerGTSource => {
+            obj.power(Reader::Ability).unwrap_or(0) > source.lki.power.unwrap_or(0)
+        }
         // CR 709.4b: A split card off the stack counts its combined colors.
         FilterProp::ColorCount { comparator, count } => {
             comparator.evaluate(obj.effective_colors().len() as i32, i32::from(*count))
@@ -13447,7 +13454,7 @@ fn matches_filter_prop(
         // it (CR 122), is equipped (CR 301.5), or is enchanted by an Aura
         // controlled by its controller (CR 303.4).
         FilterProp::Modified => {
-            let has_counter = obj.counters.values().any(|&n| n > 0);
+            let has_counter = obj.counters(Reader::Ability).values().any(|&n| n > 0);
             let has_qualifying_attachment = phased_in_attachments(state, obj).any(|att| {
                 let kind = if attachment_kind_matches(att, &AttachmentKind::Equipment) {
                     AttachmentKind::Equipment
@@ -13472,15 +13479,16 @@ fn matches_filter_prop(
         }
         // CR 510.1c: Match creatures whose toughness exceeds their power.
         FilterProp::ToughnessGTPower => {
-            let power = obj.power.unwrap_or(0);
-            let toughness = obj.toughness.unwrap_or(0);
+            let power = obj.power(Reader::Ability).unwrap_or(0);
+            let toughness = obj.toughness(Reader::Ability).unwrap_or(0);
             toughness > power
         }
         // CR 208.1 + CR 613.4b: Match creatures whose current (post-layer) power
         // exceeds their base power (layer-7b baseline incl. CDA, before
         // counters/pumps in 7c–7e).
         FilterProp::PowerExceedsBase => {
-            obj.power.unwrap_or(0) > obj.layer_base_power.or(obj.base_power).unwrap_or(0)
+            obj.power(Reader::Ability).unwrap_or(0)
+                > obj.effective_base_power(Reader::Ability).unwrap_or(0)
         }
         // CR 201.2c: the object has a different name than a group of objects only
         // if it has at least one name and has no name in common with any of
@@ -14889,8 +14897,8 @@ fn object_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &obj.name,
-            power: obj.power,
-            toughness: obj.toughness,
+            power: obj.power(Reader::Ability),
+            toughness: obj.toughness(Reader::Ability),
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
             // announced X) on the stack.
             mana_value: obj.effective_mana_value(),

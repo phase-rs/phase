@@ -24,6 +24,7 @@
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
 use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::game_state::{
     GameState, HeroEventAnswer, HeroEventApplyStep, HeroEventDepartureCarry, HeroEventKind,
@@ -193,10 +194,10 @@ fn create_boss_deck_card(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -1239,7 +1240,7 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
         .collect();
     let max = crate::game::extremum::greatest(
         pool.iter()
-            .filter_map(|id| state.objects.get(id).and_then(|o| o.power)),
+            .filter_map(|id| state.objects.get(id).and_then(|o| o.power(Reader::Ability))),
     )
     .unwrap_or(0);
     pool.into_iter()
@@ -1247,7 +1248,7 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.power.unwrap_or(0) == max)
+                .is_some_and(|o| o.power(Reader::Ability).unwrap_or(0) == max)
         })
         .collect()
 }
@@ -1555,7 +1556,7 @@ fn build_answer_steps(
                 let power = state
                     .objects
                     .get(card)
-                    .and_then(|o| o.power)
+                    .and_then(|o| o.power(Reader::Ability))
                     .unwrap_or(0)
                     .max(0);
                 steps.push(HeroEventApplyStep::Destroy { card: *card });

@@ -2,6 +2,7 @@ use crate::game::cost_payability::AbilityCostLegPayability;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 pub use crate::types::ability::is_mana_ability;
 use crate::types::ability::{
     chosen_player_mana_production, cost_has_component, could_be_triggered_mana_ability_body,
@@ -6758,9 +6759,13 @@ fn removable_counter_count_for_mana_cost(
         // CR 122.1: exact total clamped to u32. The count feeds only "can remove
         // at least N" availability checks, so clamping preserves every such answer.
         CounterMatch::Any => {
-            u32::try_from(counter_type.count_in(&obj.counters)).unwrap_or(u32::MAX)
+            u32::try_from(counter_type.count_in(obj.counters(Reader::Ability))).unwrap_or(u32::MAX)
         }
-        CounterMatch::OfType(counter_type) => obj.counters.get(counter_type).copied().unwrap_or(0),
+        CounterMatch::OfType(counter_type) => obj
+            .counters(Reader::Ability)
+            .get(counter_type)
+            .copied()
+            .unwrap_or(0),
     }
 }
 
@@ -6785,7 +6790,7 @@ fn plan_counter_removals_for_mana_cost(
                 .objects
                 .get(&source_id)
                 .map(|obj| {
-                    obj.counters
+                    obj.counters(Reader::Ability)
                         .iter()
                         .map(|(counter_type, count)| (counter_type.clone(), *count))
                         .collect()

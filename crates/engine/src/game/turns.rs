@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashSet, VecDeque};
 
 use crate::game::filter::{matches_target_filter_including_phased_out, FilterContext};
@@ -3429,7 +3430,7 @@ fn untap_through_replacement(state: &mut GameState, id: ObjectId, events: &mut V
                 let has_stun = state
                     .objects
                     .get(&object_id)
-                    .is_some_and(|o| o.counters.contains_key(&CounterType::Stun));
+                    .is_some_and(|o| o.counters(Reader::Rule).contains_key(&CounterType::Stun));
                 if has_stun {
                     // CR 122.1d + CR 101.2: Skip removal when blocked by
                     // CountersCantBeRemoved (Fear of Sleep Paralysis).
@@ -3793,7 +3794,7 @@ fn clear_cleanup_damage(state: &mut GameState, events: &mut Vec<GameEvent>) {
             state
                 .objects
                 .get(id)
-                .map(|obj| obj.damage_marked > 0)
+                .map(|obj| obj.damage_marked(Reader::Rule) > 0)
                 .unwrap_or(false)
         })
         .collect();

@@ -10,6 +10,7 @@
 
 use crate::game::effects::counters::counter_removal_blocked;
 use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::object_reads::Reader;
 use crate::game::targeting::resolve_effect_player_ref;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, ObjectSelectionCardinality, ObjectSelectionEligibility,
@@ -134,13 +135,16 @@ fn eligible_targets(
             None => true,
             Some(ObjectSelectionEligibility::RemovableCounter { counter_type }) => {
                 state.objects.get(&obj_id).is_some_and(|object| {
-                    object.counters.iter().any(|(kind, &available)| {
-                        counter_type
-                            .as_ref()
-                            .is_none_or(|expected| expected == kind)
-                            && available > 0
-                            && !counter_removal_blocked(state, obj_id, kind)
-                    })
+                    object
+                        .counters(Reader::Ability)
+                        .iter()
+                        .any(|(kind, &available)| {
+                            counter_type
+                                .as_ref()
+                                .is_none_or(|expected| expected == kind)
+                                && available > 0
+                                && !counter_removal_blocked(state, obj_id, kind)
+                        })
                 })
             }
         })

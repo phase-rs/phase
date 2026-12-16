@@ -1,5 +1,6 @@
 use crate::analysis::repetition_delta::{position_eq, tally_members, JournalLengths};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
@@ -5737,7 +5738,12 @@ fn battlefield_counter_snapshot(
     state
         .battlefield
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|obj| (*id, obj.counters.clone())))
+        .filter_map(|id| {
+            state
+                .objects
+                .get(id)
+                .map(|obj| (*id, obj.counters(Reader::Bookkeeping).clone()))
+        })
         .collect()
 }
 

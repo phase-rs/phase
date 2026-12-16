@@ -3,6 +3,7 @@
 //! Production adapters consume this projection while the existing action UI
 //! remains the exposed authority until its separately reviewed cutover.
 
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -6148,7 +6149,7 @@ fn object_surface(
         name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
-        power: object.power,
+        power: object.power(Reader::Outside),
         tapped: Some(object.tapped),
     })
 }
@@ -8726,7 +8727,7 @@ fn selection_power(
         WaitingFor::KeepWithinTotalPowerChoice { .. } => selected
             .iter()
             .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
+            .filter_map(|object| object.power(Reader::Ability))
             .sum(),
         WaitingFor::WardSacrificeChoice { .. } => {
             super::sacrifice::selected_total_power(filtered_state, selected)
@@ -8734,7 +8735,7 @@ fn selection_power(
         _ => selected
             .iter()
             .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
+            .filter_map(|object| object.power(Reader::Ability))
             .map(|power| power.max(0))
             .sum(),
     }

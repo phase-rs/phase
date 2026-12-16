@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -279,7 +280,7 @@ pub fn handle_activate_loyalty_with_payment_mode(
         let ability_def = &obj.abilities[ability_index];
         (
             parse_loyalty_cost(ability_def),
-            obj.loyalty.unwrap_or(0) as i32,
+            obj.loyalty(Reader::Rule).unwrap_or(0) as i32,
             ability_def.clone(),
         )
     };

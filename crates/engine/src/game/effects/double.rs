@@ -1,4 +1,5 @@
 use crate::game::mana_sources::mana_color_to_type;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     DoubleTarget, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
 };
@@ -74,7 +75,7 @@ fn resolve_double_counters(
                 .ok_or(EffectError::ObjectNotFound(obj_id))?;
             if let Some(ct) = counter_type {
                 // CR 701.10e: Double only the specified counter type
-                let count = obj.counters.get(ct).copied().unwrap_or(0);
+                let count = obj.counters(Reader::Ability).get(ct).copied().unwrap_or(0);
                 if count > 0 {
                     vec![(ct.clone(), count)]
                 } else {
@@ -82,7 +83,7 @@ fn resolve_double_counters(
                 }
             } else {
                 // CR 701.10e: Double each kind of counter on the permanent
-                obj.counters
+                obj.counters(Reader::Ability)
                     .iter()
                     .filter(|(_, &count)| count > 0)
                     .map(|(ct, &count)| (ct.clone(), count))

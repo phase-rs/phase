@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::replacement::{self, ReplacementResult};
@@ -297,7 +298,7 @@ pub(crate) fn process_one_untap(
                     .objects
                     .get(&object_id)
                     .ok_or(EffectError::ObjectNotFound(object_id))?
-                    .counters
+                    .counters(Reader::Rule)
                     .contains_key(&CounterType::Stun);
                 // CR 122.1d: any attempted untap, including an effect-driven
                 // untap, removes one stun counter instead. CR 101.2 keeps the

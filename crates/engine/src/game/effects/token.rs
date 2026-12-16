@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -2546,20 +2547,20 @@ pub(crate) fn materialize_token_spec_body(
         || !ch.colors.is_empty()
         || !ch.keywords.is_empty();
     if has_attrs {
-        object.power = ch.power;
-        object.toughness = ch.toughness;
+        object.set_power(ch.power);
+        object.set_toughness(ch.toughness);
         object.base_name = ch.display_name.clone();
-        object.base_power = ch.power;
-        object.base_toughness = ch.toughness;
-        object.layer_base_power = ch.power;
-        object.layer_base_toughness = ch.toughness;
+        object.set_copiable_base_power(ch.power);
+        object.set_copiable_base_toughness(ch.toughness);
+        object.set_layer_base_power(ch.power);
+        object.set_layer_base_toughness(ch.toughness);
         // CR 306.5b + CR 306.5c: record the token's printed loyalty; live loyalty
         // stays counter-derived. Placing entry loyalty counters from this value is
         // not yet done for tokens. Mirrors `printed_cards::apply_face`, so a
         // planeswalker token and a card-backed planeswalker carry loyalty identically.
-        object.loyalty = ch.loyalty;
+        object.set_loyalty(ch.loyalty);
         object.printed_loyalty = ch.loyalty.map(PrintedLoyalty::Fixed);
-        object.base_loyalty = object.loyalty;
+        object.base_loyalty = object.loyalty(Reader::Bookkeeping);
         object.base_printed_loyalty = object.printed_loyalty;
         object.card_types = CardType {
             supertypes: ch.supertypes.clone(),
@@ -4912,8 +4913,8 @@ fn token_member_host_passes_projected_legality(
     projection.card_types.subtypes = attrs.subtypes;
     projection.card_types.supertypes = attrs.supertypes;
     projection.keywords = attrs.keywords;
-    projection.power = attrs.power;
-    projection.toughness = attrs.toughness;
+    projection.set_power(attrs.power);
+    projection.set_toughness(attrs.toughness);
     // CR 111.3 + CR 111.10: the complete authority reads the attacher's
     // intrinsic payload — the Enchant filter is `Keyword::Enchant` on the
     // token, and the script/fallback attrs never carry it. Mirror exactly

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -3755,13 +3756,13 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
     obj.layer1_name_origin = obj.base_name_origin;
-    obj.power = obj.base_power;
-    obj.toughness = obj.base_toughness;
+    obj.set_power(obj.copiable_base_power(Reader::Bookkeeping));
+    obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.layer_base_power = obj.base_power;
-    obj.layer_base_toughness = obj.base_toughness;
-    obj.loyalty = obj.base_loyalty;
+    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
+    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.reset_keywords_to_base();
@@ -3925,10 +3926,10 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         }
         object.card_types = object.base_card_types.clone();
         object.color = object.base_color.clone();
-        object.power = object.base_power;
-        object.toughness = object.base_toughness;
-        object.layer_base_power = object.base_power;
-        object.layer_base_toughness = object.base_toughness;
+        object.set_power(object.copiable_base_power(Reader::Bookkeeping));
+        object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
+        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);
@@ -4363,7 +4364,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     for &id in &bf_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
             let granted: Vec<Keyword> = obj
-                .counters
+                .counters(Reader::Bookkeeping)
                 .keys()
                 .filter_map(|ct| match ct {
                     CounterType::Keyword(kind) => Keyword::promote_keyword_kind(*kind),
@@ -4399,8 +4400,10 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // genuinely-tracked walker so this re-derive can see it.
     for &id in &bf_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
-            if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-                obj.loyalty = Some(loyalty_counters);
+            if let Some(&loyalty_counters) =
+                obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+            {
+                obj.set_loyalty(Some(loyalty_counters));
             }
         }
     }
@@ -7549,7 +7552,7 @@ fn entered_object_blocks_incremental(
     //     genuine new entry are sourced by statics already covered by (1)/(2).
     //     A controller differing from the base controller indicates a Layer-2
     //     override the incremental path does not reset for the rest of the board.
-    if has_positive_counters(&obj.counters) {
+    if has_positive_counters(obj.counters(Reader::Bookkeeping)) {
         return true;
     }
     if obj.attached_to.is_some() || !obj.attachments.is_empty() {
@@ -8192,7 +8195,7 @@ fn apply_layers_incremental(
     for &id in &recipient_ids {
         if let Some(obj) = state.objects.get_mut(&id) {
             let granted: Vec<Keyword> = obj
-                .counters
+                .counters(Reader::Bookkeeping)
                 .keys()
                 .filter_map(|ct| match ct {
                     CounterType::Keyword(kind) => Keyword::promote_keyword_kind(*kind),
@@ -8205,8 +8208,10 @@ fn apply_layers_incremental(
                 }
             }
 
-            if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-                obj.loyalty = Some(loyalty_counters);
+            if let Some(&loyalty_counters) =
+                obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+            {
+                obj.set_loyalty(Some(loyalty_counters));
             }
         }
     }
@@ -8274,8 +8279,8 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.power = Some(form.power);
-        obj.toughness = Some(form.toughness);
+        obj.set_power(Some(form.power));
+        obj.set_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -8289,11 +8294,11 @@ pub(crate) fn apply_prototype_characteristics(
 fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
     for id in ids {
         if let Some(obj) = state.objects.get_mut(&id) {
-            if !has_positive_counters(&obj.counters) {
+            if !has_positive_counters(obj.counters(Reader::Bookkeeping)) {
                 continue;
             }
 
-            let (power_delta, toughness_delta) = obj.counters.iter().fold(
+            let (power_delta, toughness_delta) = obj.counters(Reader::Bookkeeping).iter().fold(
                 (0i32, 0i32),
                 |(power_total, toughness_total), (counter_type, count)| {
                     let Some((power, toughness)) = counter_type.power_toughness_delta() else {
@@ -8307,13 +8312,13 @@ fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<
                 },
             );
             if power_delta != 0 {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, power_delta);
+                if let Some(p) = obj.power(Reader::Bookkeeping) {
+                    obj.set_power(Some(saturating_pt_add(p, power_delta)));
                 }
             }
             if toughness_delta != 0 {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, toughness_delta);
+                if let Some(t) = obj.toughness(Reader::Bookkeeping) {
+                    obj.set_toughness(Some(saturating_pt_add(t, toughness_delta)));
                 }
             }
         }
@@ -14335,25 +14340,25 @@ fn apply_continuous_effect_filtered(
             // CR 612.1: exhaustiveness only, since the Layer 3 pre-pass applies `SubstituteTextWord` before this loop.
             ContinuousModification::SubstituteTextWord { .. } => {}
             ContinuousModification::AddPower { value } => {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, *value);
+                if let Some(p) = obj.power(Reader::Bookkeeping) {
+                    obj.set_power(Some(saturating_pt_add(p, *value)));
                 }
             }
             ContinuousModification::AddToughness { value } => {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, *value);
+                if let Some(t) = obj.toughness(Reader::Bookkeeping) {
+                    obj.set_toughness(Some(saturating_pt_add(t, *value)));
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.power = Some(*value);
+                obj.set_power(Some(*value));
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
-                obj.layer_base_power = Some(*value);
+                obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.toughness = Some(*value);
+                obj.set_toughness(Some(*value));
                 // CR 613.4b: a fixed set effect changes current base toughness.
-                obj.layer_base_toughness = Some(*value);
+                obj.set_layer_base_toughness(Some(*value));
             }
             // CR 702.16g: "Protection from [A] and from [B]" behaves as two
             // separate protection abilities. Parameterized keywords like
@@ -14600,47 +14605,47 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.power = Some(val);
+                    obj.set_power(Some(val));
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
-                    obj.layer_base_power = Some(val);
+                    obj.set_layer_base_power(Some(val));
                 }
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.toughness = Some(val);
+                    obj.set_toughness(Some(val));
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
-                    obj.layer_base_toughness = Some(val);
+                    obj.set_layer_base_toughness(Some(val));
                 }
             }
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.power = Some(val);
+                    obj.set_power(Some(val));
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
-                    obj.layer_base_power = Some(val);
+                    obj.set_layer_base_power(Some(val));
                 }
             }
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.toughness = Some(val);
+                    obj.set_toughness(Some(val));
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
-                    obj.layer_base_toughness = Some(val);
+                    obj.set_layer_base_toughness(Some(val));
                 }
             }
             // CR 613.4c: Additive dynamic P/T modification (layer 7c).
             ContinuousModification::AddDynamicPower { .. } => {
-                if let (Some(ref mut p), Some(val)) = (&mut obj.power, dynamic_pt) {
-                    *p += val;
+                if let (Some(p), Some(val)) = (obj.power(Reader::Bookkeeping), dynamic_pt) {
+                    obj.set_power(Some(p + val));
                 }
             }
             ContinuousModification::AddDynamicToughness { .. } => {
-                if let (Some(ref mut t), Some(val)) = (&mut obj.toughness, dynamic_pt) {
-                    *t += val;
+                if let (Some(t), Some(val)) = (obj.toughness(Reader::Bookkeeping), dynamic_pt) {
+                    obj.set_toughness(Some(t + val));
                 }
             }
             ContinuousModification::AddDynamicKeyword { kind, .. } => {
@@ -14835,9 +14840,12 @@ fn apply_continuous_effect_filtered(
             }
             // CR 613.4d: Switch power and toughness values.
             ContinuousModification::SwitchPowerToughness => {
-                let (p, t) = (obj.power, obj.toughness);
-                obj.power = t;
-                obj.toughness = p;
+                let (p, t) = (
+                    obj.power(Reader::Bookkeeping),
+                    obj.toughness(Reader::Bookkeeping),
+                );
+                obj.set_power(t);
+                obj.set_toughness(p);
             }
             ContinuousModification::AssignDamageFromToughness
             | ContinuousModification::AssignDamageAsThoughUnblocked

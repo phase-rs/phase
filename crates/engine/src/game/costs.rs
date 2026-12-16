@@ -40,6 +40,7 @@
 //! energy decrement (pending a `players::pay_energy` L1 helper) and the `Tap`
 //! arm sets `tapped` directly.
 
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::game::cost_payability::AbilityCostPayability;
@@ -3175,7 +3176,7 @@ fn pay_ability_cost_inner(
                     .objects
                     .get(&payer)
                     .map(|obj| {
-                        obj.counters
+                        obj.counters(Reader::Ability)
                             .iter()
                             .map(|(ty, count)| (ty.clone(), *count))
                             .collect()
@@ -3204,7 +3205,7 @@ fn pay_ability_cost_inner(
                         state
                             .objects
                             .get(&payer)
-                            .and_then(|obj| obj.counters.get(&resolved))
+                            .and_then(|obj| obj.counters(Reader::Ability).get(&resolved))
                             .copied()
                             .unwrap_or(0)
                     } else {

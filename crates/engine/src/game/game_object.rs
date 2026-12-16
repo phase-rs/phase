@@ -3533,8 +3533,8 @@ impl GameObject {
             // so `PtComparison { scope: Base }` look-back filters read the
             // event-time base (a base-1/1 with a +1/+1 counter records base 1,
             // current 2).
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: self.effective_base_power(Reader::Bookkeeping),
+            base_toughness: self.effective_base_toughness(Reader::Bookkeeping),
             // CR 709.4b: Off the stack, a split card's colors are the combined
             // colors of both halves (`effective_colors` no-ops for single-face).
             colors: self.effective_colors(),
@@ -3899,8 +3899,8 @@ impl GameObject {
             toughness: self.toughness,
             // CR 208.4b + CR 613.4b: Layer-7b base values, mirroring how
             // `power`/`toughness` capture the post-layer-7 current values.
-            base_power: self.layer_base_power.or(self.base_power),
-            base_toughness: self.layer_base_toughness.or(self.base_toughness),
+            base_power: self.effective_base_power(Reader::Bookkeeping),
+            base_toughness: self.effective_base_toughness(Reader::Bookkeeping),
             // CR 202.3d + CR 709.4b: combined mana value / colors for a split card
             // off the stack (no-op for single-face, on-stack, and battlefield
             // Rooms, which gate out) so look-back queries read the CR-correct

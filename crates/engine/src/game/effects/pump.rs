@@ -1,4 +1,5 @@
 use crate::game::filter;
+use crate::game::object_reads::Reader;
 use crate::game::quantity::{
     resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
 };
@@ -325,14 +326,14 @@ fn double_modifications(
         DoublePTMode::Toughness | DoublePTMode::PowerAndToughness
     );
     if add_power {
-        if let Some(p) = obj.power {
+        if let Some(p) = obj.power(Reader::Ability) {
             mods.push(ContinuousModification::AddPower {
                 value: p.saturating_mul(added_copies),
             });
         }
     }
     if add_toughness {
-        if let Some(t) = obj.toughness {
+        if let Some(t) = obj.toughness(Reader::Ability) {
             mods.push(ContinuousModification::AddToughness {
                 value: t.saturating_mul(added_copies),
             });

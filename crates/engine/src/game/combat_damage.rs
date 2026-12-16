@@ -12,6 +12,7 @@ use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::lethal_damage::{self, AssignedThisStep};
+use crate::game::object_reads::Reader;
 use crate::game::replacement;
 use crate::game::sba;
 use crate::game::triggers;
@@ -41,10 +42,10 @@ fn combat_damage_amount(obj: &GameObject) -> u32 {
     }
     if obj.assigns_damage_from_toughness {
         // CR 613.11 + CR 510.1a: Rule effect uses toughness rather than power.
-        obj.toughness.unwrap_or(0).max(0) as u32
+        obj.toughness(Reader::Rule).unwrap_or(0).max(0) as u32
     } else {
         // CR 510.1a: Assign combat damage equal to power.
-        obj.power.unwrap_or(0).max(0) as u32
+        obj.power(Reader::Rule).unwrap_or(0).max(0) as u32
     }
 }
 
@@ -908,13 +909,15 @@ fn survives_marked_damage(
     // CR 704.5f + CR 704.5g: a creature with toughness 0 or less dies regardless of damage;
     // otherwise it survives unless its marked plus incoming damage is lethal (CR 120.6, whose
     // basis may be power under CR 613.11).
-    let toughness = object.toughness?;
+    let toughness = object.toughness(Reader::Outside)?;
     Some(
         toughness > 0
             && !lethal_damage::is_lethal_damage(
                 state,
                 object,
-                object.damage_marked.saturating_add(incoming_damage),
+                object
+                    .damage_marked(Reader::Outside)
+                    .saturating_add(incoming_damage),
             ),
     )
 }
@@ -1020,8 +1023,12 @@ pub(crate) fn assess_combat_impact(
         || blocker_object.has_keyword(&Keyword::TrampleOverPlaneswalkers)
         || attacker_object.has_keyword(&Keyword::Indestructible)
         || blocker_object.has_keyword(&Keyword::Indestructible)
-        || attacker_object.counters.contains_key(&CounterType::Shield)
-        || blocker_object.counters.contains_key(&CounterType::Shield)
+        || attacker_object
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Shield)
+        || blocker_object
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Shield)
         || combatant_has_regeneration_shield(attacker_object)
         || combatant_has_regeneration_shield(blocker_object)
     {
@@ -1482,7 +1489,7 @@ pub(crate) fn compute_pw_loyalty_threshold(
         let base_loyalty = state
             .objects
             .get(&pw_id)
-            .and_then(|obj| obj.loyalty)
+            .and_then(|obj| obj.loyalty(Reader::Keyword))
             .unwrap_or(0);
         // CR 702.19c: Account for pending damage from other attackers this step
         let pending_to_pw: u32 = state
@@ -2063,7 +2070,8 @@ fn visit_defender_damage(
                         lethal_damage::lethal_damage_still_owed(
                             regular_state,
                             obj,
-                            obj.damage_marked.saturating_add(first_step),
+                            obj.damage_marked(Reader::Outside)
+                                .saturating_add(first_step),
                             has_deathtouch,
                             &departed,
                         )
@@ -2314,7 +2322,8 @@ fn first_step_departures(state: &GameState, hits: &[PredictedHit]) -> Vec<Object
                     lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked.saturating_add(hit.amount),
+                        obj.damage_marked(Reader::Outside)
+                            .saturating_add(hit.amount),
                         obj.dealt_deathtouch_damage || hit.deathtouch,
                         &departed,
                     )
@@ -2409,7 +2418,8 @@ pub fn lethal_damage_needed(
         .get(&object_id)
         .map(|obj| {
             // CR 120.6: lethal damage counts the damage already marked.
-            lethal_damage::lethal_damage_threshold(state, obj).saturating_sub(obj.damage_marked)
+            lethal_damage::lethal_damage_threshold(state, obj)
+                .saturating_sub(obj.damage_marked(Reader::Rule))
         })
         .unwrap_or(1)
 }

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::types::ability::{InstructionResultDeclaration, ReturnResultId};
 use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -57,21 +58,21 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
     match counter_type {
         // CR 306.5c: A planeswalker's loyalty equals the number of loyalty counters on it.
         CounterType::Loyalty => {
-            obj.loyalty = Some(
-                obj.counters
+            obj.set_loyalty(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 310.4c: A battle's defense equals the number of defense counters on it.
         CounterType::Defense => {
-            obj.defense = Some(
-                obj.counters
+            obj.set_defense(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 702.62a + CR 702.63a: Time counters live only in the counter map
         // (read by the suspend upkeep / vanishing triggers) — no derived field.
@@ -1470,7 +1471,11 @@ pub(crate) fn apply_counter_addition(
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            object
+                .counters(Reader::Bookkeeping)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
         )
     };
     let command = ResolvedObjectCounterCommand {
@@ -1524,7 +1529,7 @@ pub fn apply_resolved_counter_edit(
         });
     }
     let found_count = object
-        .counters
+        .counters(Reader::Bookkeeping)
         .get(&command.counter_type)
         .copied()
         .unwrap_or(0);
@@ -1616,10 +1621,12 @@ pub fn apply_resolved_counter_edit(
         match &command.edit {
             ResolvedObjectCounterEdit::Add { actor, count } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 Some(CounterAddedRecord {
                     actor: *actor,
                     object_id: object.id,
@@ -1631,8 +1638,8 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: object.power,
-                    toughness: object.toughness,
+                    power: object.power(Reader::Bookkeeping),
+                    toughness: object.toughness(Reader::Bookkeeping),
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
@@ -1640,7 +1647,7 @@ pub fn apply_resolved_counter_edit(
                     controller: object.controller,
                     owner: object.owner,
                     counters: object
-                        .counters
+                        .counters(Reader::Bookkeeping)
                         .iter()
                         .map(|(counter_type, count)| (counter_type.clone(), *count))
                         .collect(),
@@ -1648,16 +1655,20 @@ pub fn apply_resolved_counter_edit(
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
 
                 // CR 122.1 + CR 306.5c: A drained tracked planeswalker keeps a
                 // present zero loyalty key so layer re-derivation preserves 0.
                 let keep_zero = command.counter_type == CounterType::Loyalty && next_count == 0;
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 if keep_zero {
-                    object.counters.insert(command.counter_type.clone(), 0);
+                    object
+                        .counters_mut(Reader::Bookkeeping)
+                        .insert(command.counter_type.clone(), 0);
                 }
                 None
             }
@@ -1722,7 +1733,11 @@ pub(crate) fn apply_counter_removal(
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            object
+                .counters(Reader::Bookkeeping)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
         )
     };
     let removed = expected_old.min(count);
@@ -1781,7 +1796,7 @@ pub fn resolve_counter_match_for_removal(
         crate::types::counter::CounterMatch::Any => state
             .objects
             .get(&object_id)?
-            .counters
+            .counters(Reader::Ability)
             .iter()
             .filter(|(_, &n)| n > 0)
             // Issue #4878: `obj.counters` is a default-RandomState HashMap, so
@@ -2627,7 +2642,7 @@ pub fn resolve_multiply(
             .objects
             .get(&obj_id)
             .ok_or(EffectError::ObjectNotFound(obj_id))?
-            .counters
+            .counters(Reader::Ability)
             .get(&counter_type)
             .copied()
             .unwrap_or(0);
@@ -2706,7 +2721,7 @@ pub(crate) fn remove_counter_optional_is_infeasible(
     // ("a counter"). An empty target set is infeasible (nothing to remove from).
     let feasible = targets.iter().any(|obj_id| {
         state.objects.get(obj_id).is_some_and(|obj| {
-            obj.counters.iter().any(|(ct, &n)| {
+            obj.counters(Reader::Ability).iter().any(|(ct, &n)| {
                 n > 0
                     && counter_type.as_ref().is_none_or(|expected| expected == ct)
                     && !counter_removal_blocked(state, *obj_id, ct)
@@ -3614,7 +3629,7 @@ fn live_counters(
     state
         .objects
         .get(&object_id)
-        .map(|obj| obj.counters.clone())
+        .map(|obj| obj.counters(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3807,7 +3822,7 @@ fn counter_count(state: &GameState, object_id: ObjectId, counter_type: &CounterT
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(counter_type).copied())
+        .and_then(|obj| obj.counters(Reader::Ability).get(counter_type).copied())
         .unwrap_or(0)
 }
 
@@ -3878,7 +3893,7 @@ pub fn resolve_remove(
                 .objects
                 .get(&obj_id)
                 .map(|obj| {
-                    obj.counters
+                    obj.counters(Reader::Ability)
                         .iter()
                         .filter(|(_, &v)| v > 0)
                         .map(|(ct, &v)| (ct.clone(), v))
@@ -4026,12 +4041,15 @@ pub(crate) fn removable_counter_entries<'a>(
     object: &'a GameObject,
     counter_type: &'a CounterMatch,
 ) -> impl Iterator<Item = (&'a CounterType, u32)> + 'a {
-    object.counters.iter().filter_map(move |(kind, &count)| {
-        (count > 0
-            && counter_type.matches(kind)
-            && !counter_removal_blocked(state, object.id, kind))
-        .then_some((kind, count))
-    })
+    object
+        .counters(Reader::Ability)
+        .iter()
+        .filter_map(move |(kind, &count)| {
+            (count > 0
+                && counter_type.matches(kind)
+                && !counter_removal_blocked(state, object.id, kind))
+            .then_some((kind, count))
+        })
 }
 
 /// CR 122.1 + CR 608.2h: Public, removable counter budgets on the chosen objects.

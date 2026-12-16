@@ -1,4 +1,5 @@
 use crate::game::effects::life::{apply_life_difference, life_total_difference};
+use crate::game::object_reads::Reader;
 use crate::game::static_abilities::{player_has_cant_gain_life, player_has_cant_lose_life};
 use crate::types::ability::{
     ContinuousModification, Duration, Effect, EffectError, EffectKind, PtStat, ResolvedAbility,
@@ -53,8 +54,8 @@ pub fn resolve(
         return Ok(());
     };
     let stat_value = match stat {
-        PtStat::Power => source.power,
-        PtStat::Toughness => source.toughness,
+        PtStat::Power => source.power(Reader::Ability),
+        PtStat::Toughness => source.toughness(Reader::Ability),
         PtStat::TotalPowerToughness => {
             return Err(EffectError::InvalidParam(
                 "total power and toughness is not exchangeable as a single stat".to_string(),

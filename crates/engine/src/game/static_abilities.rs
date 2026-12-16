@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -2982,7 +2983,7 @@ pub fn object_crew_power_contribution(
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    let mut base = obj.power.unwrap_or(0);
+    let mut base = obj.power(Reader::Keyword).unwrap_or(0);
     let mut delta = 0;
     for def in super::functioning_abilities::active_static_definitions(state, obj) {
         if let StaticMode::CrewContribution { kind, actions } = &def.mode {
@@ -2991,7 +2992,7 @@ pub fn object_crew_power_contribution(
             }
             match kind {
                 CrewContributionKind::ToughnessInsteadOfPower => {
-                    base = obj.toughness.unwrap_or(0);
+                    base = obj.toughness(Reader::Keyword).unwrap_or(0);
                 }
                 CrewContributionKind::PowerDelta { delta: d } => delta += *d,
             }

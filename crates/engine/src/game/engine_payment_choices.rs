@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     AbilityCondition, AbilityCost, BlightCount, Effect, EffectKind, ResolvedAbility,
@@ -2273,7 +2274,7 @@ pub(super) fn handle_unless_payment(
                             state
                                 .objects
                                 .get(&source_id)?
-                                .counters
+                                .counters(Reader::Ability)
                                 .get(ct)
                                 .copied()
                         })
@@ -2289,7 +2290,7 @@ pub(super) fn handle_unless_payment(
                         .objects
                         .get(&source_id)
                         .map(|obj| {
-                            obj.counters
+                            obj.counters(Reader::Ability)
                                 .iter()
                                 .map(|(ty, n)| (ty.clone(), *n))
                                 .collect()
@@ -2305,7 +2306,7 @@ pub(super) fn handle_unless_payment(
                         state
                             .objects
                             .get(&source_id)
-                            .and_then(|obj| obj.counters.get(&resolved))
+                            .and_then(|obj| obj.counters(Reader::Ability).get(&resolved))
                             .copied()
                             .unwrap_or(0)
                     } else {
@@ -4631,7 +4632,7 @@ fn sacrifice_pool_meets_aggregate_constraint(
         crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0))
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
             .filter(|&p| p > 0)
             .sum(),
     };

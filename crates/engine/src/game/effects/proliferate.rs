@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility, TargetRef};
 use crate::types::counter::{
@@ -56,7 +57,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
             state
                 .objects
                 .get(id)
-                .map(|obj| has_positive_counters(&obj.counters))
+                .map(|obj| has_positive_counters(obj.counters(Reader::Ability)))
                 .unwrap_or(false)
         })
         .map(|id| TargetRef::Object(*id))
@@ -338,7 +339,7 @@ pub fn apply_proliferate(
     for target in selected {
         if let TargetRef::Object(obj_id) = target {
             if let Some(obj) = state.objects.get_mut(obj_id) {
-                prune_zero_counters(&mut obj.counters);
+                prune_zero_counters(obj.counters_mut(Reader::Bookkeeping));
             }
         }
     }
@@ -370,7 +371,7 @@ fn proliferate_addition_plan(
                 let counter_types: Vec<CounterType> = state
                     .objects
                     .get(obj_id)
-                    .map(|obj| positive_counter_types(&obj.counters))
+                    .map(|obj| positive_counter_types(obj.counters(Reader::Ability)))
                     .unwrap_or_default();
 
                 for ct in counter_types {

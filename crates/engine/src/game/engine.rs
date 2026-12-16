@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
@@ -3469,9 +3470,12 @@ pub(super) fn emit_power_toughness_presentation(
         {
             continue;
         }
-        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) =
-            (old.power, old.toughness, new.power, new.toughness)
-        else {
+        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) = (
+            old.power(Reader::Outside),
+            old.toughness(Reader::Outside),
+            new.power(Reader::Outside),
+            new.toughness(Reader::Outside),
+        ) else {
             continue;
         };
         if (old_p, old_t) != (new_p, new_t) {
@@ -15599,7 +15603,7 @@ fn apply_non_priority_pass_action(
                     mana_sources::record_undoable_mana_tap(state, acting, source_id, &events);
                 }
                 wf
-            } else if obj.loyalty.is_some()
+            } else if obj.loyalty(Reader::Rule).is_some()
                 && ability_index < obj.abilities.len()
                 && matches!(
                     obj.abilities[ability_index].cost,

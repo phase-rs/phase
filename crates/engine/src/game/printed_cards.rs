@@ -1,6 +1,7 @@
 use crate::database::card_db::CardDbHandle;
 use crate::database::synthesis::KeywordTriggerInstaller;
 use crate::database::CardDatabase;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, ChoiceType, ConjureSource, CopiableValues, Effect, PtValue, QuantityExpr,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
@@ -140,18 +141,18 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     let color = printed_colors_from_face(card_face);
 
     obj.name = card_face.name.clone();
-    obj.power = power;
-    obj.toughness = toughness;
+    obj.set_power(power);
+    obj.set_toughness(toughness);
     // CR 306.5b: `obj.loyalty` here is the face's printed loyalty, stored as
     // base data. The live loyalty-counter map is seeded only when the object
     // enters the battlefield, through the CR 614.1c intrinsic replacement
     // channel (`enter_with_counters` on the ZoneChange ProposedEvent).
-    obj.loyalty = loyalty;
+    obj.set_loyalty(loyalty);
     obj.printed_loyalty = printed_loyalty;
     // CR 310.4a: `obj.defense` is the face's printed defense, stored as base
     // data. Defense counters are seeded through the CR 614.1c intrinsic
     // replacement when the battle enters the battlefield.
-    obj.defense = defense;
+    obj.set_defense(defense);
     obj.card_types = card_face.card_type.clone();
     if card_face
         .card_type
@@ -183,10 +184,10 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // casting flow can swap it in when the spell is cast for its cleave cost.
     obj.cleave_variant = card_face.cleave_variant.clone();
     obj.color = color.clone();
-    obj.base_power = power;
-    obj.base_toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+    obj.set_copiable_base_power(power);
+    obj.set_copiable_base_toughness(toughness);
+    obj.set_layer_base_power(power);
+    obj.set_layer_base_toughness(toughness);
     obj.base_name = card_face.name.clone();
     obj.base_loyalty = loyalty;
     obj.base_printed_loyalty = printed_loyalty;
@@ -263,11 +264,15 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // battlefield, while off-battlefield loyalty/defense intentionally remains
     // the printed value per CR 306.5a / CR 310.4a.
     if was_initialized && obj.zone == Zone::Battlefield {
-        if let Some(&loyalty_counters) = obj.counters.get(&CounterType::Loyalty) {
-            obj.loyalty = Some(loyalty_counters);
+        if let Some(&loyalty_counters) =
+            obj.counters(Reader::Bookkeeping).get(&CounterType::Loyalty)
+        {
+            obj.set_loyalty(Some(loyalty_counters));
         }
-        if let Some(&defense_counters) = obj.counters.get(&CounterType::Defense) {
-            obj.defense = Some(defense_counters);
+        if let Some(&defense_counters) =
+            obj.counters(Reader::Bookkeeping).get(&CounterType::Defense)
+        {
+            obj.set_defense(Some(defense_counters));
         }
     }
 
@@ -342,11 +347,11 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     // still-live resolution effects across the characteristic rebaseline.
     let carried_live_replacements = obj.replacement_definitions.clone();
     obj.name = back_face.name.clone();
-    obj.power = back_face.power;
-    obj.toughness = back_face.toughness;
-    obj.loyalty = back_face.loyalty;
+    obj.set_power(back_face.power);
+    obj.set_toughness(back_face.toughness);
+    obj.set_loyalty(back_face.loyalty);
     obj.printed_loyalty = back_face.printed_loyalty;
-    obj.defense = back_face.defense;
+    obj.set_defense(back_face.defense);
     obj.card_types = back_face.card_types.clone();
     obj.mana_cost = back_face.mana_cost.clone();
     obj.replace_keywords(back_face.keywords.clone());
@@ -354,10 +359,10 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.static_definitions = back_face.static_definitions.clone();
     obj.static_grant_timestamps.clear();
     obj.color = back_face.color.clone();
-    obj.base_power = back_face.power;
-    obj.base_toughness = back_face.toughness;
-    obj.layer_base_power = back_face.power;
-    obj.layer_base_toughness = back_face.toughness;
+    obj.set_copiable_base_power(back_face.power);
+    obj.set_copiable_base_toughness(back_face.toughness);
+    obj.set_layer_base_power(back_face.power);
+    obj.set_layer_base_toughness(back_face.toughness);
     obj.base_name = back_face.name.clone();
     obj.base_loyalty = back_face.loyalty;
     obj.base_printed_loyalty = back_face.printed_loyalty;
@@ -536,8 +541,8 @@ pub fn intrinsic_etb_counters(
     let loyalty = obj
         .printed_loyalty
         .map(|value| value.entry_counter_count(resolving_spell_x))
-        .or(obj.loyalty);
-    let mut counters = intrinsic_face_counters(loyalty, obj.defense);
+        .or(obj.loyalty(Reader::Bookkeeping));
+    let mut counters = intrinsic_face_counters(loyalty, obj.defense(Reader::Bookkeeping));
     // CR 702.156a + CR 107.3m: Ravenous is an intrinsic ETB replacement
     // effect. The paid X is stamped on the object when the spell leaves the
     // stack, before the ZoneChange replacement pipeline applies counters.
@@ -673,8 +678,8 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
         mana_cost: obj.base_mana_cost.clone(),
         color: obj.base_color.clone(),
         card_types: obj.base_card_types.clone(),
-        power: obj.base_power,
-        toughness: obj.base_toughness,
+        power: obj.copiable_base_power(Reader::Bookkeeping),
+        toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         keywords: obj.base_keywords.clone(),
@@ -934,13 +939,13 @@ pub fn apply_copiable_values(
     obj.mana_cost = values.mana_cost.clone();
     obj.color = values.color.clone();
     obj.card_types = values.card_types.clone();
-    obj.power = values.power;
-    obj.toughness = values.toughness;
+    obj.set_power(values.power);
+    obj.set_toughness(values.toughness);
     // CR 613.1a + CR 613.4b: a copy replaces the copiable baseline seen by
     // subsequent layer-7b/base-power reads until the next layer reset.
-    obj.layer_base_power = values.power;
-    obj.layer_base_toughness = values.toughness;
-    obj.loyalty = values.loyalty;
+    obj.set_layer_base_power(values.power);
+    obj.set_layer_base_toughness(values.toughness);
+    obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
     // All four ability sets are Arc-shared — refcount bumps, no deep copy.
@@ -1007,9 +1012,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.mana_cost = values.mana_cost.clone();
     obj.color = values.color.clone();
     obj.card_types = values.card_types.clone();
-    obj.power = values.power;
-    obj.toughness = values.toughness;
-    obj.loyalty = values.loyalty;
+    obj.set_power(values.power);
+    obj.set_toughness(values.toughness);
+    obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
     obj.abilities = Arc::clone(&values.abilities);
@@ -1021,10 +1026,10 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_mana_cost = values.mana_cost.clone();
     obj.base_color = values.color.clone();
     obj.base_card_types = values.card_types.clone();
-    obj.base_power = values.power;
-    obj.base_toughness = values.toughness;
-    obj.layer_base_power = values.power;
-    obj.layer_base_toughness = values.toughness;
+    obj.set_copiable_base_power(values.power);
+    obj.set_copiable_base_toughness(values.toughness);
+    obj.set_layer_base_power(values.power);
+    obj.set_layer_base_toughness(values.toughness);
     obj.base_loyalty = values.loyalty;
     obj.base_printed_loyalty = values.printed_loyalty;
     obj.base_keywords = values.keywords.clone();
@@ -1099,11 +1104,11 @@ pub(crate) fn stored_alternative_face(obj: &GameObject) -> Option<&BackFaceData>
 pub fn snapshot_object_face(obj: &GameObject) -> BackFaceData {
     BackFaceData {
         name: obj.name.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
-        loyalty: obj.loyalty,
+        power: obj.power(Reader::Bookkeeping),
+        toughness: obj.toughness(Reader::Bookkeeping),
+        loyalty: obj.loyalty(Reader::Bookkeeping),
         printed_loyalty: obj.printed_loyalty,
-        defense: obj.defense,
+        defense: obj.defense(Reader::Bookkeeping),
         card_types: obj.card_types.clone(),
         mana_cost: obj.mana_cost.clone(),
         keywords: obj.keywords.clone(),
@@ -1222,8 +1227,8 @@ pub fn snapshot_object_face(obj: &GameObject) -> BackFaceData {
 pub fn snapshot_object_base_face(obj: &GameObject) -> BackFaceData {
     BackFaceData {
         name: obj.base_name.clone(),
-        power: obj.base_power,
-        toughness: obj.base_toughness,
+        power: obj.copiable_base_power(Reader::Bookkeeping),
+        toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         defense: obj.base_defense,

@@ -6,6 +6,7 @@
 
 mod frame_vec;
 mod public_zone_choices;
+use crate::game::object_reads::Reader;
 pub use public_zone_choices::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 
 use std::collections::{HashMap, HashSet};
@@ -8797,7 +8798,7 @@ fn migrate_legacy_counter_removal_replacement_pause(state: &mut GameState) {
     let counter_count_before = state
         .objects
         .get(&object_id)
-        .and_then(|object| object.counters.get(&counter_type))
+        .and_then(|object| object.counters(Reader::Bookkeeping).get(&counter_type))
         .copied()
         .unwrap_or(0);
     let Some(queue) = state.active_counter_removals_mut() else {

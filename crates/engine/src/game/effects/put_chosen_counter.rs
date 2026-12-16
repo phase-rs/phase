@@ -11,6 +11,7 @@
 //! No-op when no counter kind was chosen (the `ChooseCounterKind` was skipped
 //! because the object had no counters, per CR 608.2d).
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     ChosenCounterCountCondition, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter,
     TargetRef,
@@ -36,7 +37,7 @@ fn targets_satisfying_condition(
             let count = state
                 .objects
                 .get(target_id)
-                .and_then(|object| object.counters.get(chosen_kind))
+                .and_then(|object| object.counters(Reader::Ability).get(chosen_kind))
                 .copied()
                 .map(crate::game::arithmetic::u32_to_i32_saturating)
                 .unwrap_or(0);

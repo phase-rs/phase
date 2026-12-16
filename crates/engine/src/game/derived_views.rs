@@ -12,6 +12,7 @@
 //! aggregation, etc.). This module is a thin presentation-facing wrapper
 //! that composes those helpers into a client-ready shape.
 
+use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2625,13 +2626,13 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
         }
         let object = state.objects.get(id);
         let count = object
-            .and_then(|obj| obj.counters.get(ct).copied())
+            .and_then(|obj| obj.counters(Reader::Outside).get(ct).copied())
             .unwrap_or(0);
         // A battlefield id with no `state.objects` entry cannot answer the CR 306.5c question, so
         // the row goes to the pill strip — matching what this channel published before it widened.
         push_counter_row(
             display.entry(*id).or_default(),
-            object.is_some_and(|obj| obj.loyalty.is_some()),
+            object.is_some_and(|obj| obj.loyalty(Reader::Outside).is_some()),
             CounterRowView {
                 counter: ct.clone(),
                 count,
@@ -2643,13 +2644,14 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
 
     for (id, object) in &state.objects {
         let annotated_here = annotated.get(id);
-        let finite: BTreeMap<&CounterType, u32> = positive_counter_entries(&object.counters)
-            .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
-            .collect();
+        let finite: BTreeMap<&CounterType, u32> =
+            positive_counter_entries(object.counters(Reader::Outside))
+                .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
+                .collect();
         for (counter, count) in finite {
             push_counter_row(
                 display.entry(*id).or_default(),
-                object.loyalty.is_some(),
+                object.loyalty(Reader::Outside).is_some(),
                 CounterRowView {
                     counter: counter.clone(),
                     count,

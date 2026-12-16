@@ -19,6 +19,7 @@
 //! `CounterAdded`/`CounterRemoved` triggers; this resolver only drives the
 //! counter primitives.
 
+use crate::game::object_reads::Reader;
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility, TargetRef};
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -31,7 +32,7 @@ fn time_counters(state: &GameState, id: ObjectId) -> u32 {
     state
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Time).copied())
+        .and_then(|o| o.counters(Reader::Ability).get(&CounterType::Time).copied())
         .unwrap_or(0)
 }
 
@@ -44,7 +45,11 @@ pub(crate) fn eligible_objects(state: &GameState, player: PlayerId) -> Vec<Targe
         .objects
         .iter()
         .filter(|(_, obj)| {
-            obj.counters.get(&CounterType::Time).copied().unwrap_or(0) > 0
+            obj.counters(Reader::Ability)
+                .get(&CounterType::Time)
+                .copied()
+                .unwrap_or(0)
+                > 0
                 && ((obj.zone == Zone::Battlefield && obj.controller == player)
                     || (obj.zone == Zone::Exile && obj.owner == player))
         })

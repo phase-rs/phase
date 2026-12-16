@@ -1,4 +1,5 @@
 use crate::game::combat::{AttackTarget, DamageAssignment, DamageTarget, TrampleKind};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{CostPaidObjectSnapshot, TargetRef, TriggerDefinitionRef};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -523,7 +524,7 @@ fn restore_block_declaration_backup(
     }
     for (id, was_counters) in backup.counters {
         if let Some(object) = state.objects.get_mut(&id) {
-            object.counters = was_counters.into_iter().collect();
+            *object.counters_mut(Reader::Bookkeeping) = was_counters.into_iter().collect();
         }
     }
 }

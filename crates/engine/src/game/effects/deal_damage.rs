@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -823,7 +824,7 @@ fn damage_excess_with_siblings(
                     let mut excess = 0;
 
                     if obj.card_types.core_types.contains(&CoreType::Creature)
-                        && obj.toughness.is_some()
+                        && obj.toughness(Reader::Rule).is_some()
                     {
                         // CR 120.4a: lethal counts damage already marked, and is 1 from a deathtouch source.
                         let lethal = crate::game::combat_damage::lethal_damage_needed(
@@ -838,17 +839,25 @@ fn damage_excess_with_siblings(
                     if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
                         // CR 120.10: Excess for a planeswalker = damage beyond the
                         // loyalty it had before the damage was dealt.
-                        excess = excess.max(actual_amount.saturating_sub(
-                            obj.loyalty.unwrap_or(0).saturating_sub(siblings.amount),
-                        ));
+                        excess = excess.max(
+                            actual_amount.saturating_sub(
+                                obj.loyalty(Reader::Rule)
+                                    .unwrap_or(0)
+                                    .saturating_sub(siblings.amount),
+                            ),
+                        );
                     }
 
                     if obj.card_types.core_types.contains(&CoreType::Battle) {
                         // CR 120.10: Excess for a battle = damage beyond the defense it
                         // had before the damage was dealt.
-                        excess = excess.max(actual_amount.saturating_sub(
-                            obj.defense.unwrap_or(0).saturating_sub(siblings.amount),
-                        ));
+                        excess = excess.max(
+                            actual_amount.saturating_sub(
+                                obj.defense(Reader::Rule)
+                                    .unwrap_or(0)
+                                    .saturating_sub(siblings.amount),
+                            ),
+                        );
                     }
 
                     excess
@@ -1059,7 +1068,11 @@ pub(crate) fn apply_damage_after_replacement(
                     }
                 }
             } else if is_creature {
-                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
+                if let Some(marked) = state
+                    .objects
+                    .get(obj_id)
+                    .map(|obj| obj.damage_marked(Reader::Bookkeeping))
+                {
                     // CR 120.3e: Damage to a creature marks damage.
                     crate::game::object_state::resolve_and_apply_marked_damage(
                         state,
@@ -1720,8 +1733,8 @@ fn emit_damage_dealt_at_recipient(
             record.source_subtypes = obj.card_types.subtypes.clone();
             record.source_supertypes = obj.card_types.supertypes.clone();
             record.source_keywords = obj.keywords.clone();
-            record.source_power = obj.power;
-            record.source_toughness = obj.toughness;
+            record.source_power = obj.power(Reader::Bookkeeping);
+            record.source_toughness = obj.toughness(Reader::Bookkeeping);
             // CR 202.3d + CR 702.102b: snapshot the source's colors / mana value
             // through the split-aware authority so a FUSED split spell freezes its
             // COMBINED colors and mana value for damage-history source filters. For
@@ -8966,7 +8979,7 @@ fn object_power_with_lki(state: &GameState, id: ObjectId) -> i32 {
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
+        .and_then(|obj| obj.power(Reader::Ability))
         .or_else(|| state.lki_cache.get(&id).and_then(|lki| lki.power))
         .unwrap_or(0)
 }

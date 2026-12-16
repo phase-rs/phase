@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use indexmap::IndexMap;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -332,11 +333,12 @@ pub(crate) fn is_shield_counter_damage_replacement(rid: ReplacementId) -> bool {
     )
 }
 
+/// CR 122.1c: A permanent with a shield counter has the shield replacement and prevention effects.
 fn object_has_shield_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Shield))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Shield))
         .is_some_and(|count| *count > 0)
 }
 
@@ -409,7 +411,7 @@ fn object_has_finality_counter(state: &GameState, object_id: ObjectId) -> bool {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Finality))
+        .and_then(|obj| obj.counters(Reader::Rule).get(&CounterType::Finality))
         .is_some_and(|count| *count > 0)
 }
 
@@ -4000,7 +4002,7 @@ fn modified_damage_amount(
             let source_power = state
                 .objects
                 .get(&rid.source)
-                .and_then(|obj| obj.power)
+                .and_then(|obj| obj.power(Reader::Ability))
                 .unwrap_or(0)
                 .max(0) as u32;
             amount.max(u64::from(source_power))
@@ -5303,7 +5305,7 @@ fn apply_finality_counter_replacement(
             && state.objects.get(&rid.source).is_some_and(|obj| {
                 obj.zone == Zone::Battlefield
                     && obj
-                        .counters
+                        .counters(Reader::Rule)
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })

@@ -37,6 +37,7 @@
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
 use crate::game::effects::token::apply_create_token_after_replacement;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     CardPlayMode, CastFromZoneDriver, Effect, ResolvedAbility, TargetFilter, TargetRef,
@@ -1125,9 +1126,9 @@ fn reveal_library_token(
     let revealed_name = obj.name.clone();
     let characteristics = TokenCharacteristics {
         display_name: obj.name.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
-        loyalty: obj.loyalty,
+        power: obj.power(Reader::Bookkeeping),
+        toughness: obj.toughness(Reader::Bookkeeping),
+        loyalty: obj.loyalty(Reader::Bookkeeping),
         core_types: obj.card_types.core_types.clone(),
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),

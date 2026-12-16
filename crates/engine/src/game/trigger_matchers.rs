@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -1269,7 +1270,7 @@ fn subject_counters_at_event_boundary(
             state
                 .objects
                 .get(&object_id)
-                .and_then(|obj| obj.counters.get(counter_type).copied())
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type).copied())
                 .unwrap_or(0),
         ),
     }
@@ -3307,7 +3308,11 @@ pub(super) fn match_counter_added(
                 let current = state
                     .objects
                     .get(object_id)
-                    .and_then(|obj| obj.counters.get(&filter.counter_type).copied())
+                    .and_then(|obj| {
+                        obj.counters(Reader::Ability)
+                            .get(&filter.counter_type)
+                            .copied()
+                    })
                     .unwrap_or(0);
                 let previous = current.saturating_sub(*count);
                 // Fire only when the threshold is crossed: previous < threshold <= current
@@ -3428,7 +3433,7 @@ pub(super) fn match_saga_chapter_ability(
                 return false;
             };
             let current = saga
-                .counters
+                .counters(Reader::Ability)
                 .get(&crate::types::counter::CounterType::Lore)
                 .copied()
                 .unwrap_or(0);

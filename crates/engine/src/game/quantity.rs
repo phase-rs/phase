@@ -4,6 +4,7 @@
 //! against the current game state at resolution time. Used by effect resolvers
 //! to support "for each [X]" patterns on Draw, DealDamage, GainLife, LoseLife, Mill.
 
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use crate::game::arithmetic::{
@@ -303,7 +304,7 @@ fn ability_source_incarnation_counters<'s>(
     })?;
     let live = state.objects.get(&ctx.source);
     if let Some(object) = live.filter(|object| object.incarnation == incarnation) {
-        return Some(&object.counters);
+        return Some(object.counters(Reader::Ability));
     }
     // CR 400.7j: the ability's own resolution moved its source; the effect can
     // still find the moved object for the rest of that resolution.
@@ -313,7 +314,7 @@ fn ability_source_incarnation_counters<'s>(
             && live.is_some_and(|object| relatch.current_incarnation == object.incarnation)
     });
     if is_relatched {
-        return live.map(|object| &object.counters);
+        return live.map(|object| object.counters(Reader::Ability));
     }
     crate::game::filter::exit_lki_for_incarnation(state, ctx.source, incarnation)
         .map(|lki| &lki.counters)
@@ -441,8 +442,10 @@ impl<'a> CharacteristicView<'a> {
     /// the live object: Pack Tactics is defined by the declaration event.
     pub(super) fn property_value(&self, property: ObjectProperty) -> Option<i32> {
         match (self, property) {
-            (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power,
-            (CharacteristicView::Object(obj), ObjectProperty::Toughness) => obj.toughness,
+            (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power(Reader::Ability),
+            (CharacteristicView::Object(obj), ObjectProperty::Toughness) => {
+                obj.toughness(Reader::Ability)
+            }
             (CharacteristicView::Object(obj), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(obj.effective_mana_value()))
             }
@@ -484,11 +487,16 @@ fn characteristic_view_for_object(
     object_id: ObjectId,
 ) -> Option<CharacteristicView<'_>> {
     match state.objects.get(&object_id) {
-        Some(object) if object.power.is_none() && object.toughness.is_none() => state
-            .lki_cache
-            .get(&object_id)
-            .map(CharacteristicView::Lki)
-            .or(Some(CharacteristicView::Object(object))),
+        Some(object)
+            if object.power(Reader::Ability).is_none()
+                && object.toughness(Reader::Ability).is_none() =>
+        {
+            state
+                .lki_cache
+                .get(&object_id)
+                .map(CharacteristicView::Lki)
+                .or(Some(CharacteristicView::Object(object)))
+        }
         Some(object) => Some(CharacteristicView::Object(object)),
         None => state.lki_cache.get(&object_id).map(CharacteristicView::Lki),
     }
@@ -4960,8 +4968,8 @@ pub(crate) fn aggregate_property_over(
 
 fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProperty) -> Option<i32> {
     let live = state.objects.get(&id).and_then(|obj| match property {
-        ObjectProperty::Power => obj.power,
-        ObjectProperty::Toughness => obj.toughness,
+        ObjectProperty::Power => obj.power(Reader::Ability),
+        ObjectProperty::Toughness => obj.toughness(Reader::Ability),
         // CR 202.3e: include X when on the stack (cost_x_paid).
         ObjectProperty::ManaValue => Some(u32_to_i32_saturating(obj.effective_mana_value())),
         // CR 107.4a + CR 107.4e + CR 202.1: colored mana symbols of `color`;
@@ -6202,7 +6210,7 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.power,
+            |obj| obj.power(Reader::Ability),
             |lki| lki.power,
         ),
         // CR 208.4b + CR 613.4a-b: base power is the current layer-7a/7b
@@ -6213,7 +6221,7 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.layer_base_power.or(obj.base_power),
+            |obj| obj.effective_base_power(Reader::Ability),
             |lki| lki.base_power,
         ),
         QuantityRef::Intensity {
@@ -6235,7 +6243,7 @@ fn resolve_ref(
             ctx,
             targets,
             ability,
-            |obj| obj.toughness,
+            |obj| obj.toughness(Reader::Ability),
             |lki| lki.toughness,
         ),
         QuantityRef::ObjectManaValue { scope } => {
@@ -6464,10 +6472,10 @@ fn resolve_ref(
                         &filter_ctx,
                     ) {
                         state.objects.get(&id).map(|obj| match counter_type {
-                            Some(ct) => {
-                                u32_to_i32_saturating(obj.counters.get(ct).copied().unwrap_or(0))
-                            }
-                            None => counter_count_from_map(&obj.counters, None),
+                            Some(ct) => u32_to_i32_saturating(
+                                obj.counters(Reader::Ability).get(ct).copied().unwrap_or(0),
+                            ),
+                            None => counter_count_from_map(obj.counters(Reader::Ability), None),
                         })
                     } else {
                         None
@@ -6733,7 +6741,7 @@ fn resolve_ref(
             match exiled_cards.get(*index as usize) {
                 Some(card_id) => {
                     let card = state.objects.get(card_id);
-                    card.and_then(|obj| obj.power).unwrap_or(0)
+                    card.and_then(|obj| obj.power(Reader::Ability)).unwrap_or(0)
                 }
                 None => 0,
             }
@@ -8918,7 +8926,7 @@ pub(crate) fn distinct_counter_kinds_among(
     };
     for id in object_ids {
         if let Some(obj) = state.objects.get(&id) {
-            for counter_type in positive_counter_types(&obj.counters) {
+            for counter_type in positive_counter_types(obj.counters(Reader::Ability)) {
                 seen.insert(counter_type);
             }
         }
@@ -9279,7 +9287,7 @@ fn read_counters_on_live_or_lki_object<T>(
             return Some(read(&lki.counters));
         }
     }
-    live.map(|obj| read(&obj.counters))
+    live.map(|obj| read(obj.counters(Reader::Ability)))
 }
 
 /// CR 201.5a: the incarnation stamped on the definition read — the resolving
@@ -9369,9 +9377,8 @@ fn read_counters_on_scope<T>(
         ObjectScope::BatchSource => {
             read_counters_on_live_or_lki_scope(state, scope, ctx, targets, read)
         }
-        ObjectScope::RingBearer => {
-            object_for_scope(state, scope, ctx, targets).map(|object| read(&object.counters))
-        }
+        ObjectScope::RingBearer => object_for_scope(state, scope, ctx, targets)
+            .map(|object| read(object.counters(Reader::Ability))),
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| read(&snapshot.lki.counters)),
@@ -9387,7 +9394,7 @@ fn read_counters_on_scope<T>(
                     .and_then(|id| state.objects.get(&id))
                     .filter(|obj| obj.zone == crate::types::zones::Zone::Battlefield);
                 let counters = match live_on_battlefield {
-                    Some(obj) => &obj.counters,
+                    Some(obj) => obj.counters(Reader::Ability),
                     // CR 608.2h + CR 400.7: departure-time counters for THIS
                     // incarnation. The id-keyed `state.lki_cache` is overwritten
                     // on every departure, so it would report a later
@@ -9433,7 +9440,9 @@ fn read_counters_on_scope<T>(
                 let departed = (!on_battlefield)
                     .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
                     .flatten();
-                departed.or_else(|| live.map(|obj| &obj.counters)).map(read)
+                departed
+                    .or_else(|| live.map(|obj| obj.counters(Reader::Ability)))
+                    .map(read)
             }),
         // CR 201.5a: the stamped granter; unbound, the symbol reads the ability's source (CR 113.7).
         ObjectScope::GrantingObject => read_counters_on_scope(
@@ -9446,12 +9455,15 @@ fn read_counters_on_scope<T>(
         ),
         // CR 400.7 + CR 608.2h + CR 122.2: the bound incarnation's counters; once it has
         // changed zones its counters ceased to exist, so only a resolution reads its LKI.
-        ObjectScope::SpecificObject { object } => {
-            read_specific_object(state, object, ability, &|o| Some(read(&o.counters)), &|l| {
-                Some(read(&l.counters))
-            })
-        }
-        _ => object_for_scope(state, scope, ctx, targets).map(|obj| read(&obj.counters)),
+        ObjectScope::SpecificObject { object } => read_specific_object(
+            state,
+            object,
+            ability,
+            &|o| Some(read(o.counters(Reader::Ability))),
+            &|l| Some(read(&l.counters)),
+        ),
+        _ => object_for_scope(state, scope, ctx, targets)
+            .map(|obj| read(obj.counters(Reader::Ability))),
     }
 }
 

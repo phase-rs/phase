@@ -7,6 +7,7 @@ use crate::game::layers::{
     compute_current_copiable_values, remove_core_type, remove_subtype_set,
     subtype_matches_core_types,
 };
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
 use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
@@ -1462,8 +1463,8 @@ fn resolve_predefined_token_display(
         };
         TokenCharacteristics {
             display_name: token.name.clone(),
-            power: token.power,
-            toughness: token.toughness,
+            power: token.power(Reader::Outside),
+            toughness: token.toughness(Reader::Outside),
             loyalty: None,
             core_types: token.card_types.core_types.clone(),
             subtypes: token.card_types.subtypes.clone(),
@@ -3189,32 +3190,48 @@ fn apply_token_modifications(
             // (CR 702.175a) and Saw in Half.
             ContinuousModification::SetPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = Some(*value);
-                    token.power = Some(*value);
-                    token.layer_base_power = Some(*value);
+                    token.set_copiable_base_power(Some(*value));
+                    token.set_power(Some(*value));
+                    token.set_layer_base_power(Some(*value));
                 }
             }
             ContinuousModification::SetToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = Some(*value);
-                    token.toughness = Some(*value);
-                    token.layer_base_toughness = Some(*value);
+                    token.set_copiable_base_toughness(Some(*value));
+                    token.set_toughness(Some(*value));
+                    token.set_layer_base_toughness(Some(*value));
                 }
             }
             // CR 707.9b: fixed additive P/T exceptions are baked into the
             // token's copiable values by updating both base and live P/T.
             ContinuousModification::AddPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = token.base_power.map(|p| p + *value);
-                    token.power = token.power.map(|p| p + *value);
-                    token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                    token.set_copiable_base_power(
+                        token
+                            .copiable_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
+                    token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                    token.set_layer_base_power(
+                        token
+                            .layer_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
                 }
             }
             ContinuousModification::AddToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = token.base_toughness.map(|t| t + *value);
-                    token.toughness = token.toughness.map(|t| t + *value);
-                    token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                    token.set_copiable_base_toughness(
+                        token
+                            .copiable_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
+                    token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                    token.set_layer_base_toughness(
+                        token
+                            .layer_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
                 }
             }
             // CR 707.9b: "except its base power and toughness are each equal
@@ -3248,7 +3265,7 @@ fn apply_token_modifications(
             ContinuousModification::SetStartingLoyalty { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
                     token.base_loyalty = Some(*value);
-                    token.loyalty = Some(*value);
+                    token.set_loyalty(Some(*value));
                     token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                     token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 }
@@ -3410,9 +3427,9 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
         copy.tapped,
     );
     let characteristics = &mut spec.characteristics;
+    characteristics.power = probe.power(Reader::Bookkeeping);
+    characteristics.toughness = probe.toughness(Reader::Bookkeeping);
     characteristics.display_name = probe.name;
-    characteristics.power = probe.power;
-    characteristics.toughness = probe.toughness;
     characteristics.core_types = probe.card_types.core_types;
     characteristics.subtypes = probe.card_types.subtypes;
     characteristics.supertypes = probe.card_types.supertypes;
@@ -3591,28 +3608,44 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                token.base_power = Some(*value);
-                token.power = Some(*value);
-                token.layer_base_power = Some(*value);
+                token.set_copiable_base_power(Some(*value));
+                token.set_power(Some(*value));
+                token.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                token.base_toughness = Some(*value);
-                token.toughness = Some(*value);
-                token.layer_base_toughness = Some(*value);
+                token.set_copiable_base_toughness(Some(*value));
+                token.set_toughness(Some(*value));
+                token.set_layer_base_toughness(Some(*value));
             }
             ContinuousModification::AddPower { value } => {
-                token.base_power = token.base_power.map(|p| p + *value);
-                token.power = token.power.map(|p| p + *value);
-                token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                token.set_copiable_base_power(
+                    token
+                        .copiable_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
+                token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                token.set_layer_base_power(
+                    token
+                        .layer_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
             }
             ContinuousModification::AddToughness { value } => {
-                token.base_toughness = token.base_toughness.map(|t| t + *value);
-                token.toughness = token.toughness.map(|t| t + *value);
-                token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                token.set_copiable_base_toughness(
+                    token
+                        .copiable_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
+                token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                token.set_layer_base_toughness(
+                    token
+                        .layer_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
             }
             ContinuousModification::SetStartingLoyalty { value } => {
                 token.base_loyalty = Some(*value);
-                token.loyalty = Some(*value);
+                token.set_loyalty(Some(*value));
                 token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }

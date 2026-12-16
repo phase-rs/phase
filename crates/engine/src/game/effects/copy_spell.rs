@@ -553,7 +553,7 @@ fn apply_spell_copy_modifications(
             // card can emit both. Running last is nonetheless the correct
             // precedence: the casualty value is the card's own rider.
             copy_obj.base_loyalty = Some(loyalty);
-            copy_obj.loyalty = Some(loyalty);
+            copy_obj.set_loyalty(Some(loyalty));
         }
     }
 }

@@ -1,6 +1,7 @@
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
@@ -1832,7 +1833,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(&level_counter))
+                .and_then(|obj| obj.counters(Reader::Ability).get(&level_counter))
                 .copied()
                 .unwrap_or(0);
             count >= *minimum && maximum.is_none_or(|max| count <= max)
@@ -1852,7 +1853,7 @@ fn activation_restriction_applies(
             let count = state
                 .objects
                 .get(&source_id)
-                .map(|obj| counters.count_in(&obj.counters))
+                .map(|obj| counters.count_in(obj.counters(Reader::Ability)))
                 .unwrap_or(0);
             crate::game::conditions::counter_count_within_bounds(count, *minimum, *maximum)
         }
@@ -2063,7 +2064,7 @@ fn evaluate_condition_for_granter(
         ParsedCondition::SourcePowerAtLeast { minimum } => state
             .objects
             .get(&source_id)
-            .and_then(|obj| obj.power)
+            .and_then(|obj| obj.power(Reader::Ability))
             .is_some_and(|power| power >= *minimum),
         ParsedCondition::SourceHasCounterAtLeast {
             counter_type,
@@ -2072,7 +2073,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 >= *count
@@ -2081,7 +2082,7 @@ fn evaluate_condition_for_granter(
             state
                 .objects
                 .get(&source_id)
-                .and_then(|obj| obj.counters.get(counter_type))
+                .and_then(|obj| obj.counters(Reader::Ability).get(counter_type))
                 .copied()
                 .unwrap_or(0)
                 == 0
@@ -2285,14 +2286,16 @@ fn evaluate_condition_for_granter(
         ParsedCondition::YouControlCreatureWithPowerAtLeast { minimum } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power.is_some_and(|power| power >= *minimum)
+                    && obj
+                        .power(Reader::Ability)
+                        .is_some_and(|power| power >= *minimum)
             }) >= 1
         }
         ParsedCondition::YouControlCreatureWithPt { power, toughness } => {
             controlled_objects_matching_count(state, player, |obj| {
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.power == Some(*power)
-                    && obj.toughness == Some(*toughness)
+                    && obj.power(Reader::Ability) == Some(*power)
+                    && obj.toughness(Reader::Ability) == Some(*toughness)
             }) >= 1
         }
         ParsedCondition::YouControlAnotherColorlessCreature => {
@@ -3093,7 +3096,7 @@ fn controlled_creature_power_count(
         {
             continue;
         }
-        if let Some(power) = obj.power {
+        if let Some(power) = obj.power(Reader::Ability) {
             powers.insert(power);
         }
     }
@@ -3134,7 +3137,7 @@ fn total_power_of_controlled_creatures(
                 && obj.is_phased_in()
                 && obj.card_types.core_types.contains(&CoreType::Creature)
         })
-        .map(|obj| obj.power.unwrap_or(0))
+        .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
         .sum()
 }
 

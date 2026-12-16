@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use crate::analysis::repetition_delta::{position_eq, PositionEq};
@@ -257,11 +258,11 @@ pub(super) fn capture_exit_lki(
     let lki = crate::types::game_state::LKISnapshot {
         name: obj.name.clone(),
         token_image_ref: obj.token_image_ref.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
+        power: obj.power(Reader::Bookkeeping),
+        toughness: obj.toughness(Reader::Bookkeeping),
         // CR 208.4b + CR 613.4b: keep both current and layer-7b base values.
-        base_power: obj.layer_base_power.or(obj.base_power),
-        base_toughness: obj.layer_base_toughness.or(obj.base_toughness),
+        base_power: obj.effective_base_power(Reader::Bookkeeping),
+        base_toughness: obj.effective_base_toughness(Reader::Bookkeeping),
         // CR 202.3d + CR 709.4d + CR 709.5: reuse the zone-aware
         // characteristic readers, including fused spells and unlocked Rooms.
         mana_value: obj.effective_mana_value(),
@@ -273,7 +274,7 @@ pub(super) fn capture_exit_lki(
         keywords: obj.keywords.clone(),
         colors: obj.effective_colors(),
         chosen_attributes: obj.chosen_attributes.clone(),
-        counters: obj.counters.clone(),
+        counters: obj.counters(Reader::Bookkeeping).clone(),
         // CR 110.5d: the new off-battlefield object has no tap status.
         tapped: obj.tapped,
         // CR 701.60b: suspected status is read at exit.
@@ -930,7 +931,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // Immortal / Skullbriar retain their counters on a move to any zone
         // other than a player's hand or library.
         if !preserve_counters {
-            obj_mut.counters.clear();
+            obj_mut.counters_mut(Reader::Bookkeeping).clear();
         }
         if clear_stickers_for_hidden_destination(obj_mut, to) {
             state.layers_dirty.mark_full();

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
@@ -5993,14 +5994,15 @@ fn validate_blockers_core(
 
         // CR 702.118b: Skulk — cannot be blocked by creatures with strictly greater power.
         if attacker.has_keyword(&Keyword::Skulk)
-            && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+            && blocker.power(Reader::Keyword).unwrap_or(0)
+                > attacker.power(Reader::Keyword).unwrap_or(0)
         {
             return Err(format!(
                 "{:?} cannot block {:?} (skulk: blocker power {} > attacker power {})",
                 blocker_id,
                 attacker_id,
-                blocker.power.unwrap_or(0),
-                attacker.power.unwrap_or(0)
+                blocker.power(Reader::Keyword).unwrap_or(0),
+                attacker.power(Reader::Keyword).unwrap_or(0)
             ));
         }
 
@@ -10323,7 +10325,7 @@ fn capture_block_declaration_backup(
             (
                 *id,
                 object
-                    .counters
+                    .counters(Reader::Bookkeeping)
                     .iter()
                     .map(|(k, v)| (k.clone(), *v))
                     .collect(),
@@ -11267,8 +11269,10 @@ pub fn can_block_pair_with_precomputed(
     {
         return false;
     }
+    // CR 702.118b: Skulk — cannot be blocked by creatures with greater power.
     if attacker.has_keyword(&Keyword::Skulk)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Keyword).unwrap_or(0)
+            > attacker.power(Reader::Keyword).unwrap_or(0)
     {
         return false;
     }
@@ -11315,7 +11319,7 @@ fn ring_bearer_unblockable_by_greater_power(
     // CR 701.54c: The Ring emblem says "Your Ring-bearer is legendary and
     // can't be blocked by creatures with greater power."
     super::effects::ring::is_current_ring_bearer(state, attacker.controller, attacker.id)
-        && blocker.power.unwrap_or(0) > attacker.power.unwrap_or(0)
+        && blocker.power(Reader::Rule).unwrap_or(0) > attacker.power(Reader::Rule).unwrap_or(0)
 }
 
 /// CR 509.1a + CR 101.1: A creature blocks one attacker unless an effect (a

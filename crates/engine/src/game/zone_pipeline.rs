@@ -8,6 +8,7 @@
 
 use crate::game::engine_replacement::OwedEntrySeat;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
 use crate::types::ability::{
@@ -1929,9 +1930,9 @@ fn install_intrinsic_characteristic_counters(
     let controller = obj.controller;
     let counters = crate::game::printed_cards::intrinsic_face_entry_counters(
         obj.printed_loyalty,
-        obj.loyalty,
+        obj.loyalty(Reader::Bookkeeping),
         None,
-        obj.defense,
+        obj.defense(Reader::Bookkeeping),
     );
     for (counter_type, count) in counters {
         crate::game::effects::counters::apply_counter_addition(
@@ -5359,7 +5360,7 @@ fn mark_staged_member_terminal(
             .get_mut(&object_id)
             .filter(|object| object.zone == Zone::Battlefield)
         {
-            object.damage_marked = 0;
+            object.set_damage_marked(0);
             object.dealt_deathtouch_damage = false;
         }
     }
@@ -12516,12 +12517,14 @@ fn deliver_replaced_batch_member(
                 if let Some(obj) = state.objects.get_mut(&object_id) {
                     let withheld = crate::game::printed_cards::intrinsic_face_entry_counters(
                         obj.printed_loyalty,
-                        obj.loyalty,
+                        obj.loyalty(Reader::Bookkeeping),
                         None,
-                        obj.defense,
+                        obj.defense(Reader::Bookkeeping),
                     );
                     for (kind, _) in withheld {
-                        obj.counters.entry(kind).or_insert(0);
+                        obj.counters_mut(Reader::Bookkeeping)
+                            .entry(kind)
+                            .or_insert(0);
                     }
                 }
             }

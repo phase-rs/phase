@@ -6,6 +6,7 @@
 
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::GameObject;
+use crate::game::object_reads::Reader;
 use crate::game::targeting::source_attachment_host;
 use crate::types::ability::{DamageKindFilter, ResolvedAbility};
 use crate::types::card_type::CoreType;
@@ -27,7 +28,11 @@ pub(crate) fn counter_condition_matches(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&obj.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(obj.counters(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 500.8 + CR 506.1 + CR 506.2: True while the turn's FIRST combat phase is
