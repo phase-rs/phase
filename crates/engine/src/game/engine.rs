@@ -21866,9 +21866,7 @@ pub(super) struct PendingTriggerDepartureAnswers {
 fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
     // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
     // ability being put on the stack.
-    state
-        .pending_trigger_entry
-        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+    super::triggers::trigger_entry_under_construction(state).map(|entry| entry.id)
 }
 
 /// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.

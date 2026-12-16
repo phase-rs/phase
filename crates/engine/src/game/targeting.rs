@@ -4562,7 +4562,8 @@ pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent)
 
 /// Find activated/triggered (non-mana) abilities on the stack as legal targets.
 /// Mana abilities never go on the stack, so all ActivatedAbility/TriggeredAbility
-/// entries are valid. Excludes the source ability itself.
+/// entries are valid. Excludes the stack objects choosing these targets
+/// (CR 115.5; see `TargetingStackObjects`).
 fn add_stack_abilities(
     state: &GameState,
     filter: &TargetFilter,
@@ -4571,9 +4572,9 @@ fn add_stack_abilities(
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
-    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
+    let targeting = TargetingStackObjects::for_enumeration(state, source_id, target_ctx);
     for entry in &state.stack {
-        if Some(entry.id) == targeting_entry {
+        if targeting.excludes(entry.id) {
             continue;
         }
         if stack_ability_matches_filter(state, entry, filter, source_controller, source_id) {
@@ -4868,27 +4869,57 @@ fn stack_spell_target_candidates<'a>(
     source_id: ObjectId,
     target_ctx: &super::filter::FilterContext,
 ) -> impl Iterator<Item = &'a StackEntry> {
-    let targeting_entry = targeting_stack_entry_id(state, source_id, target_ctx);
-    targetable_stack_spell_entries(state).filter(move |entry| Some(entry.id) != targeting_entry)
+    let targeting = TargetingStackObjects::for_enumeration(state, source_id, target_ctx);
+    targetable_stack_spell_entries(state).filter(move |entry| !targeting.excludes(entry.id))
 }
 
-/// CR 115.5 + CR 115.7d: Exclude the stack object whose targets are being chosen.
-/// CR 400.7: An ability's source may have moved and become a different object.
-fn targeting_stack_entry_id(
-    state: &GameState,
-    source_id: ObjectId,
-    target_ctx: &super::filter::FilterContext,
-) -> Option<ObjectId> {
-    match target_ctx.stack_trigger_context {
-        Some(context) => Some(context.entry_id),
-        None if target_ctx.trigger_source.is_none()
+/// CR 115.5: "A spell or ability on the stack is an illegal target for itself."
+/// The stack objects whose own targets this enumeration chooses.
+#[derive(Clone, Copy)]
+struct TargetingStackObjects {
+    /// CR 115.7d: a stack entry whose targets are being changed; CR 601.2a:
+    /// a spell being cast (its object id is its entry id). CR 400.7: an
+    /// ability whose source moved is a different object.
+    announced: Option<ObjectId>,
+    /// CR 603.3d: a triggered ability is the topmost stack object while its
+    /// targets are chosen (push-first construction).
+    constructing_trigger: Option<ObjectId>,
+}
+
+impl TargetingStackObjects {
+    fn for_enumeration(
+        state: &GameState,
+        source_id: ObjectId,
+        target_ctx: &super::filter::FilterContext,
+    ) -> Self {
+        if let Some(context) = target_ctx.stack_trigger_context {
+            return Self {
+                announced: Some(context.entry_id),
+                constructing_trigger: None,
+            };
+        }
+        let announced = (target_ctx.trigger_source.is_none()
             && target_ctx
                 .ability
-                .is_none_or(|ability| ability.source_is_current(state)) =>
-        {
-            Some(source_id)
+                .is_none_or(|ability| ability.source_is_current(state)))
+        .then_some(source_id);
+        // CR 603.3d + CR 115.5: the trigger under construction is already the
+        // topmost stack object while its own targets are chosen; it is excluded
+        // only from its own enumeration (same source), never from another's.
+        let constructing_trigger = super::triggers::trigger_entry_under_construction(state)
+            .filter(|entry| {
+                matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                    && entry.source_id == source_id
+            })
+            .map(|entry| entry.id);
+        Self {
+            announced,
+            constructing_trigger,
         }
-        None => None,
+    }
+
+    fn excludes(self, id: ObjectId) -> bool {
+        self.announced == Some(id) || self.constructing_trigger == Some(id)
     }
 }
 
@@ -8298,6 +8329,250 @@ mod tests {
         let targets = find_legal_targets(&state, &TargetFilter::StackSpell, PlayerId(0), counter);
         assert!(targets.contains(&TargetRef::Object(opponent_spell)));
         assert!(!targets.contains(&TargetRef::Object(counter)));
+    }
+
+    fn any_stack_ability() -> TargetFilter {
+        TargetFilter::StackAbility {
+            controller: None,
+            tag: None,
+            kind: None,
+        }
+    }
+
+    fn textless_ability(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            crate::types::ability::Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    /// Pushes an ability entry the way production does: a fresh entry id that
+    /// is not inserted into `state.objects`.
+    fn push_ability_entry(
+        state: &mut GameState,
+        source: ObjectId,
+        controller: PlayerId,
+        kind: fn(ObjectId, Box<ResolvedAbility>) -> StackEntryKind,
+    ) -> ObjectId {
+        let id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        state.stack.push_back(StackEntry {
+            id,
+            source_id: source,
+            controller,
+            kind: kind(source, Box::new(textless_ability(source))),
+        });
+        id
+    }
+
+    fn triggered_kind(source_id: ObjectId, ability: Box<ResolvedAbility>) -> StackEntryKind {
+        StackEntryKind::TriggeredAbility {
+            source_id,
+            ability,
+            condition: None,
+            trigger_event: None,
+            description: None,
+            source_name: String::new(),
+            subject_match_count: None,
+            damage_total: None,
+            die_result: None,
+            provenance: None,
+        }
+    }
+
+    fn activated_kind(source_id: ObjectId, ability: Box<ResolvedAbility>) -> StackEntryKind {
+        StackEntryKind::ActivatedAbility { source_id, ability }
+    }
+
+    fn push_spell_entry(state: &mut GameState, name: &str, controller: PlayerId) -> ObjectId {
+        let id = create_object(state, CardId(0), controller, name.to_string(), Zone::Stack);
+        state.stack.push_back(StackEntry {
+            id,
+            source_id: id,
+            controller,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(0),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        id
+    }
+
+    /// Stack bottom → top: a spell, an activated ability, an emblem's trigger
+    /// (its source is in the command zone, CR 114.4), then two triggers of the
+    /// same source S — the shape of a doubled Tishana's Tidebinder enters
+    /// trigger ("counter up to one target activated or triggered ability"),
+    /// whose second instance is under construction (CR 603.3d).
+    struct ConstructionStack {
+        state: GameState,
+        source: ObjectId,
+        other_source: ObjectId,
+        spell: ObjectId,
+        activated: ObjectId,
+        emblem_trigger: ObjectId,
+        first: ObjectId,
+        second: ObjectId,
+    }
+
+    fn construction_stack() -> ConstructionStack {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Trigger Source".to_string(),
+            Zone::Battlefield,
+        );
+        let other_source = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Ability Source".to_string(),
+            Zone::Battlefield,
+        );
+        let emblem = crate::game::effects::create_emblem::grant_emblem(
+            &mut state,
+            PlayerId(1),
+            vec![],
+            vec![],
+            vec![],
+        );
+        assert_eq!(state.objects[&emblem].zone, Zone::Command);
+        let spell = push_spell_entry(&mut state, "Opponent Spell", PlayerId(1));
+        let activated = push_ability_entry(&mut state, other_source, PlayerId(1), activated_kind);
+        let emblem_trigger = push_ability_entry(&mut state, emblem, PlayerId(1), triggered_kind);
+        let first = push_ability_entry(&mut state, source, PlayerId(0), triggered_kind);
+        let second = push_ability_entry(&mut state, source, PlayerId(0), triggered_kind);
+        state.pending_trigger_entry = Some(second);
+        ConstructionStack {
+            state,
+            source,
+            other_source,
+            spell,
+            activated,
+            emblem_trigger,
+            first,
+            second,
+        }
+    }
+
+    /// CR 115.5 + CR 603.3d: the trigger whose targets are being chosen is
+    /// already the topmost stack object and is not offered itself. Every other
+    /// ability stays legal: an activated ability, an emblem's trigger, and the
+    /// same source's other trigger.
+    #[test]
+    fn trigger_under_construction_is_not_offered_itself() {
+        let mut fixture = construction_stack();
+        let ability = textless_ability(fixture.source);
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &ability);
+        for legal in [fixture.activated, fixture.emblem_trigger, fixture.first] {
+            assert!(targets.contains(&TargetRef::Object(legal)), "{legal:?}");
+        }
+        assert!(
+            !targets.contains(&TargetRef::Object(fixture.second)),
+            "CR 115.5: the trigger under construction is not its own target"
+        );
+
+        // The construction cursor is what refuses: without it the same entry
+        // is an ordinary stack object.
+        fixture.state.pending_trigger_entry = None;
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &ability);
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+    }
+
+    /// The exclusion keys on the cursor's identity, not on its presence: an
+    /// ability of another source, or a cursor that no longer names the stack
+    /// top, excludes nothing; the stack-spell leg is unaffected.
+    #[test]
+    fn trigger_under_construction_exclusion_needs_its_own_identity() {
+        let mut fixture = construction_stack();
+        let own = textless_ability(fixture.source);
+        let targets = find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &own);
+        assert!(!targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (i) Another source's ability enumerating during the construction.
+        let foreign = textless_ability(fixture.other_source);
+        let targets =
+            find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &foreign);
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (iii) Spell and ability legs together.
+        let either = TargetFilter::Or {
+            filters: vec![TargetFilter::StackSpell, any_stack_ability()],
+        };
+        let targets = find_legal_targets_for_ability(&fixture.state, &either, &own);
+        assert!(targets.contains(&TargetRef::Object(fixture.spell)));
+        assert!(targets.contains(&TargetRef::Object(fixture.first)));
+        assert!(!targets.contains(&TargetRef::Object(fixture.second)));
+
+        // (ii) A cursor that does not name the stack top excludes nothing.
+        fixture.state.pending_trigger_entry = Some(fixture.first);
+        let targets = find_legal_targets_for_ability(&fixture.state, &any_stack_ability(), &own);
+        assert!(targets.contains(&TargetRef::Object(fixture.first)));
+        assert!(targets.contains(&TargetRef::Object(fixture.second)));
+    }
+
+    /// CR 603.12 + CR 608.2n: a reflexive trigger created while its spell
+    /// resolves never targets that spell, and (CR 603.3d + CR 115.5) never
+    /// itself. Both exclusions hold at once.
+    #[test]
+    fn reflexive_trigger_excludes_its_resolving_spell_and_itself() {
+        let mut state = GameState::new_two_player(42);
+        let resolving = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Resolving Spell".to_string(),
+            Zone::Stack,
+        );
+        state.resolving_stack_entry = Some(StackEntry {
+            id: resolving,
+            source_id: resolving,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let opponent_spell = push_spell_entry(&mut state, "Opponent Spell", PlayerId(1));
+        let reflexive = push_ability_entry(&mut state, resolving, PlayerId(0), triggered_kind);
+        let ability = textless_ability(resolving);
+
+        let assert_spell_exclusion = |state: &GameState| {
+            let spells = find_legal_targets_for_ability(state, &TargetFilter::StackSpell, &ability);
+            assert!(spells.contains(&TargetRef::Object(opponent_spell)));
+            assert!(
+                !spells.contains(&TargetRef::Object(resolving)),
+                "the resolving spell is not a target of its own reflexive trigger"
+            );
+        };
+        let abilities_offered = |state: &GameState| {
+            find_legal_targets_for_ability(state, &any_stack_ability(), &ability)
+        };
+
+        state.pending_trigger_entry = Some(reflexive);
+        assert_spell_exclusion(&state);
+        assert!(
+            !abilities_offered(&state).contains(&TargetRef::Object(reflexive)),
+            "CR 115.5: the reflexive trigger is not its own target"
+        );
+
+        // Without the construction cursor the spell exclusion is unchanged and
+        // the entry is an ordinary stack object.
+        state.pending_trigger_entry = None;
+        assert_spell_exclusion(&state);
+        assert!(abilities_offered(&state).contains(&TargetRef::Object(reflexive)));
     }
 
     #[test]
