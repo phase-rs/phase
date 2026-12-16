@@ -8464,10 +8464,10 @@ mod tests {
         }
     }
 
-    /// CR 115.5 + CR 603.3d: the trigger whose targets are being chosen is
-    /// already the topmost stack object and is not offered itself. Every other
-    /// ability stays legal: an activated ability, an emblem's trigger, and the
-    /// same source's other trigger.
+    /// CR 115.5 + CR 603.3 + CR 603.3d: the trigger whose targets are being
+    /// chosen is already the topmost stack object and is not offered itself.
+    /// Every other ability stays legal: an activated ability, an emblem's
+    /// trigger, and the same source's other trigger.
     #[test]
     fn trigger_under_construction_is_not_offered_itself() {
         let mut fixture = construction_stack();

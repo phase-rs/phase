@@ -186,8 +186,8 @@ fn offer(runner: &GameRunner) -> Vec<TargetRef> {
 }
 
 /// Asserts the trigger target prompt is open for `player`, that the entry under
-/// construction is the topmost stack entry (CR 603.3d) and is a triggered
-/// ability of `source`, and returns that entry's id.
+/// construction is the topmost stack entry (CR 603.3 + CR 603.3d) and is a
+/// triggered ability of `source`, and returns that entry's id.
 fn open_trigger_prompt(runner: &GameRunner, player: PlayerId, source: ObjectId) -> ObjectId {
     let WaitingFor::TriggerTargetSelection {
         player: chooser, ..
@@ -210,7 +210,7 @@ fn open_trigger_prompt(runner: &GameRunner, player: PlayerId, source: ObjectId) 
         .expect("the trigger is on the stack");
     assert_eq!(
         top.id, pending,
-        "CR 603.3d: the trigger whose targets are chosen is the topmost stack object"
+        "CR 603.3 + CR 603.3d: the trigger whose targets are chosen is the topmost stack object"
     );
     assert!(matches!(top.kind, StackEntryKind::TriggeredAbility { .. }));
     assert_eq!(top.source_id, source, "the trigger under construction");
