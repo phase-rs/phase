@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanInfo } from "framer-motion";
 
 import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { hoverOwner, useUiStore } from "../../../stores/uiStore.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
@@ -563,6 +564,44 @@ describe("slim hand drag band", () => {
       fireEvent.pointerUp(held, finger);
       act(() => vi.advanceTimersByTime(600));
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it.each(["wait", "inspect"])("retires a delayed compact handoff on switching to phone layout: %s", (action) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1100 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 480 });
+      setHand();
+      const { container } = render(<PlayerHand />);
+      const card = (id: number) => container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+      const previous = window.matchMedia;
+      const delay = usePreferencesStore.getState().cardPreviewHoverDelayMs;
+      vi.useFakeTimers();
+      try {
+        window.matchMedia = ((query: string) => query === "(hover: hover)"
+          ? { matches: true, media: query } : previous.call(window, query)) as typeof window.matchMedia;
+        usePreferencesStore.setState({ cardPreviewHoverDelayMs: 1000 });
+        const held = card(HAND[1]);
+        const target = card(HAND[0]);
+        fireEvent.pointerDown(held, finger);
+        act(() => vi.advanceTimersByTime(650));
+        fireEvent.pointerEnter(target, mouse);
+        fireEvent.mouseEnter(target);
+        fireEvent.pointerUp(held, finger);
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+        expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+        if (action === "inspect") act(() => useUiStore.getState().inspectObjectSticky(HAND[2]));
+        act(() => {
+          Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+          window.dispatchEvent(new Event("resize"));
+        });
+        fireEvent.pointerLeave(target, mouse);
+        fireEvent.mouseLeave(target);
+        act(() => vi.advanceTimersByTime(1500));
+        expect(useUiStore.getState().inspectedObjectId).toBe(action === "inspect" ? HAND[2] : null);
+      } finally {
+        window.matchMedia = previous;
+        usePreferencesStore.setState({ cardPreviewHoverDelayMs: delay });
+        act(() => useUiStore.getState().dismissPreview());
+      }
     });
 
     it("starts a fresh hover after a compact to phone to slim round trip", () => {
