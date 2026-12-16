@@ -4174,10 +4174,8 @@ test("opponent command dock's hidden entries do not make the first-run Flow hint
   const host = dock.locator("xpath=..");
   await expect(host, "the dock scrolls here").toHaveAttribute("role", "region");
   await expect(hint).toBeVisible();
-  await openCustomizeLayout(page);
-  await expect(hint).toBeVisible();
-
-  const start = (await rail.boundingBox())!;
+  const automatic = page.locator("[data-action-dock][data-rail-docked]");
+  await expect(automatic).toBeVisible();
   const shown = (await hint.boundingBox())!;
   const box = (await host.boundingBox())!;
   const scrollBottom = box.y + box.height;
@@ -4185,16 +4183,26 @@ test("opponent command dock's hidden entries do not make the first-run Flow hint
   expect(hiddenBottom - scrollBottom, "more of the dock is hidden below than the hint is tall").toBeGreaterThan(shown.height + 16);
   expect(Math.min(shown.x + shown.width, box.x + box.width) - Math.max(shown.x, box.x), "the hint and dock share the right column")
     .toBeGreaterThan(8);
-  const rise = scrollBottom + 8 - shown.y;
-  await dragRail(page, rise);
-  const movedBy = async () => {
-    const b = (await rail.boundingBox())!;
-    return b.y + b.height - (start.y + start.height);
+
+  // A dragged rail keeps its hint unconditionally. Move only the opponent
+  // scrollport so the automatic hint encounters hidden, then painted cards.
+  const moveBottom = async (bottom: number) => {
+    await host.evaluate((element, dy) => {
+      const scale = element.getBoundingClientRect().height / (element as HTMLElement).offsetHeight;
+      (element as HTMLElement).style.translate = `0 ${dy / scale}px`;
+    }, bottom - scrollBottom);
+    await expect.poll(() => host.evaluate((element) => element.getBoundingClientRect().bottom)).toBeCloseTo(bottom, 0);
+    await expect(automatic).toBeVisible();
   };
-  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
-  const wouldPaintAt = shown.y + (await movedBy());
-  expect(wouldPaintAt, "below what the dock shows").toBeGreaterThan(scrollBottom);
-  expect(wouldPaintAt + shown.height, "within what it hides").toBeLessThan(hiddenBottom);
+  await moveBottom(shown.y - 8);
+  expect(await dock.evaluate((element) => element.getBoundingClientRect().bottom)).toBeGreaterThan(shown.y + shown.height);
+  await expect(hint).toBeVisible();
+  expect((await hint.boundingBox())!.y).toBeCloseTo(shown.y, 0);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
+  await moveBottom(shown.y + shown.height);
+  await expect(hint).toBeHidden();
+  await moveBottom(shown.y - 8);
+  await expect(hint).toBeVisible();
   expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
 });
 
