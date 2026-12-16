@@ -8090,14 +8090,24 @@ pub(super) fn handle_resolution_choice(
                 .pending_replacement
                 .as_ref()
                 .is_some_and(|pending| pending.may_cost_paid);
-            if effects::is_discard_effect_kind(effect_kind)
-                && !is_may_cost_discard
-                && !matches!(
+            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
+                if matches!(
                     occurrence_owner,
                     Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
-                )
-            {
-                effects::settle_discard_result(state, source_id, &events[events_before_effect..]);
+                ) {
+                    effects::settle_discard_result_for_player_scope_seat(
+                        state,
+                        source_id,
+                        player,
+                        &events[events_before_effect..],
+                    );
+                } else {
+                    effects::settle_discard_result(
+                        state,
+                        source_id,
+                        &events[events_before_effect..],
+                    );
+                }
             } else {
                 state.supersede_discard_zone_change_ledger();
             }

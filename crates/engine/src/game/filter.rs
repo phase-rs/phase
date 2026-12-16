@@ -7612,19 +7612,26 @@ pub fn matches_target_filter_on_zone_change_record(
 /// redirected to a hidden zone without being revealed (e.g. Library of Leng).
 /// Any characteristic-bearing filter skips hidden discards (`public_departure:
 /// None`) because CR 701.9c leaves their characteristics undefined.
-pub(crate) fn count_settled_discards(
+/// A player-scope seat leg passes `Some(seat)` so it reads only that seat's
+/// settled discard; an aggregate reader passes `None` and sees every seat's.
+pub(crate) fn count_settled_discards_for_player(
     state: &GameState,
     results: &[crate::types::game_state::SettledDiscard],
+    player: Option<crate::types::player::PlayerId>,
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> usize {
+    let matching_player = |result: &&crate::types::game_state::SettledDiscard| {
+        player.is_none_or(|seat| result.player == seat)
+    };
     if matches!(filter, TargetFilter::Any)
         || *filter == TargetFilter::Typed(crate::types::ability::TypedFilter::card())
     {
-        return results.len();
+        return results.iter().filter(matching_player).count();
     }
     results
         .iter()
+        .filter(matching_player)
         .filter_map(|result| result.public_departure.as_deref())
         .filter(|record| matches_target_filter_on_zone_change_record(state, record, filter, ctx))
         .count()

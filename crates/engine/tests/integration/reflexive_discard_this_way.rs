@@ -106,6 +106,7 @@ use std::collections::HashSet;
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -116,7 +117,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1528,5 +1529,140 @@ fn narset_minus_two_land_discard_and_declined_discard_create_no_reflexive_trigge
     assert_eq!(
         fx_decline.runner.state().objects[&chandra_d].loyalty,
         Some(4)
+    );
+}
+
+/// CR 701.9c + CR 608.2c: Public Strongarm Tactics + Library of Leng fixture.
+/// P0 casts Strongarm Tactics with a two-card hand (Grizzly Bears + Forest), so
+/// the one-card discard is an interactive choice and accepting Library of Leng
+/// moves Grizzly Bears to the unrevealed library top. P1 is empty-handed.
+fn cast_strongarm_with_library_of_leng(apply_leng: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    let strongarm = scenario.add_real_card(P0, "Strongarm Tactics", Zone::Hand, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+
+    let mut runner = scenario.build();
+    drop(runner.cast(strongarm).commit());
+
+    let mut saw_discard_choice = false;
+    let mut saw_library_replacement = false;
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, cards, .. } => {
+                assert_eq!(player, P0, "P0 is the only player with cards to discard");
+                assert!(
+                    cards.contains(&bears),
+                    "reach guard: Grizzly Bears must be in P0's two-card discard pool: {cards:?}"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: vec![bears] })
+                    .expect("P0 discards Grizzly Bears");
+                saw_discard_choice = true;
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                let index = candidates
+                    .iter()
+                    .position(|candidate| (candidate.description == "Decline") != apply_leng)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "Library of Leng must offer both polarities, got {:?}",
+                            candidates
+                                .iter()
+                                .map(|candidate| candidate.description.clone())
+                                .collect::<Vec<_>>()
+                        )
+                    });
+                runner
+                    .act(GameAction::ChooseReplacement { index })
+                    .expect("answer Library of Leng");
+                saw_library_replacement = true;
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => {
+                panic!("unexpected waiting state while resolving Strongarm Tactics: {other:?}")
+            }
+        }
+    }
+    assert!(
+        saw_discard_choice,
+        "reach guard: interactive discard opened"
+    );
+    assert!(
+        saw_library_replacement,
+        "reach guard: Library of Leng replacement opened"
+    );
+    (runner, bears, strongarm)
+}
+
+/// CR 701.9c + CR 608.2c: Strongarm Tactics's "didn't discard a creature card
+/// this way" gate cannot read the creature type of a Grizzly Bears that
+/// Library of Leng puts onto the unrevealed library top - its characteristics
+/// are undefined - so P0 loses 4 life.
+#[test]
+fn strongarm_tactics_hidden_library_of_leng_discard_loses_four_life() {
+    let (runner, bears, strongarm) = cast_strongarm_with_library_of_leng(true);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Library,
+        "reach guard: Grizzly Bears moved from hand to the hidden library"
+    );
+    assert_eq!(
+        runner.state().players[0].library.front().copied(),
+        Some(bears),
+        "reach guard: Library of Leng put Grizzly Bears on top"
+    );
+    assert_eq!(
+        runner.state().objects[&strongarm].zone,
+        Zone::Graveyard,
+        "reach guard: Strongarm Tactics finished resolving"
+    );
+    assert_eq!(
+        life_total(&runner, P0),
+        16,
+        "an unrevealed hidden discard is not a creature card for \"this way\""
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        16,
+        "empty-handed P1 also failed to discard a creature card"
+    );
+}
+
+/// Paired positive control: declining Library of Leng puts Grizzly Bears
+/// publicly into the graveyard, so P0 did discard a creature card this way and
+/// avoids Strongarm Tactics's 4-life loss while empty-handed P1 still loses 4.
+#[test]
+fn strongarm_tactics_public_creature_discard_avoids_four_life_loss() {
+    let (runner, bears, _strongarm) = cast_strongarm_with_library_of_leng(false);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "reach guard: Grizzly Bears was publicly discarded to the graveyard"
+    );
+    assert_eq!(
+        life_total(&runner, P0),
+        20,
+        "a publicly discarded creature card satisfies the gate"
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        16,
+        "empty-handed P1 still failed to discard a creature card"
     );
 }

@@ -2560,6 +2560,16 @@ pub enum DiscardLedgerBinding {
 pub struct SettledDiscardReceipt {
     pub discards: Vec<SettledDiscard>,
     pub ledger_binding: DiscardLedgerBinding,
+    /// CR 608.2c + CR 101.4: while a player-scope discard clause is paused
+    /// between seat legs, the source whose other seats still owe their
+    /// settled discards to this same receipt. `None` once every seat has
+    /// settled (or when the receipt is for a completed instruction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_player_scope_source: Option<ObjectId>,
+    /// CR 608.2c + CR 101.4: seats whose discard result still belongs in
+    /// this receipt because the player-scope clause has not finished them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_player_scope_discarders: Vec<PlayerId>,
 }
 
 impl<'de> serde::Deserialize<'de> for SettledDiscardReceipt {
@@ -2574,6 +2584,10 @@ impl<'de> serde::Deserialize<'de> for SettledDiscardReceipt {
                 discards: Vec<SettledDiscard>,
                 #[serde(default)]
                 ledger_binding: DiscardLedgerBinding,
+                #[serde(default)]
+                pending_player_scope_source: Option<ObjectId>,
+                #[serde(default)]
+                pending_player_scope_discarders: Vec<PlayerId>,
             },
             Legacy(Vec<SettledDiscard>),
         }
@@ -2582,9 +2596,13 @@ impl<'de> serde::Deserialize<'de> for SettledDiscardReceipt {
             SettledDiscardReceiptWire::Structured {
                 discards,
                 ledger_binding,
+                pending_player_scope_source,
+                pending_player_scope_discarders,
             } => Ok(Self {
                 discards,
                 ledger_binding,
+                pending_player_scope_source,
+                pending_player_scope_discarders,
             }),
             SettledDiscardReceiptWire::Legacy(discards) => Ok(Self::new(discards)),
         }
@@ -2596,6 +2614,8 @@ impl SettledDiscardReceipt {
         Self {
             discards,
             ledger_binding: DiscardLedgerBinding::Current,
+            pending_player_scope_source: None,
+            pending_player_scope_discarders: Vec::new(),
         }
     }
 }
@@ -82667,6 +82687,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             Some(&SettledDiscardReceipt {
                 discards: discards.clone(),
                 ledger_binding: DiscardLedgerBinding::Current,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
             })
         );
 
@@ -82701,6 +82723,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             Some(&SettledDiscardReceipt {
                 discards: discards.clone(),
                 ledger_binding: DiscardLedgerBinding::Current,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
             })
         );
 
@@ -82709,6 +82733,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         superseded_state.settled_discards_this_way = Some(Box::new(SettledDiscardReceipt {
             discards: discards.clone(),
             ledger_binding: DiscardLedgerBinding::Superseded,
+            pending_player_scope_source: None,
+            pending_player_scope_discarders: Vec::new(),
         }));
         let json = serde_json::to_string(&superseded_state).expect("superseded state serializes");
         let round_tripped: GameState =
@@ -82716,10 +82742,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(
             round_tripped.settled_discards_this_way.as_deref(),
             Some(&SettledDiscardReceipt {
-                discards,
+                discards: discards.clone(),
                 ledger_binding: DiscardLedgerBinding::Superseded,
+                pending_player_scope_source: None,
+                pending_player_scope_discarders: Vec::new(),
             })
         );
+
+        // (d) A live partial player-scope receipt round-trips its pending seats,
+        // while an older object without those fields decodes as complete.
+        let partial = SettledDiscardReceipt {
+            discards: discards.clone(),
+            ledger_binding: DiscardLedgerBinding::Current,
+            pending_player_scope_source: Some(ObjectId(12)),
+            pending_player_scope_discarders: vec![PlayerId(1)],
+        };
+        let partial_json = serde_json::to_string(&partial).expect("partial receipt serializes");
+        let round_tripped_partial: SettledDiscardReceipt =
+            serde_json::from_str(&partial_json).expect("partial receipt deserializes");
+        assert_eq!(round_tripped_partial, partial);
+        let mut old_object = serde_json::to_value(&partial).expect("partial receipt serializes");
+        if let Some(map) = old_object.as_object_mut() {
+            map.remove("pending_player_scope_source");
+            map.remove("pending_player_scope_discarders");
+        }
+        let old_decoded: SettledDiscardReceipt = serde_json::from_value(old_object)
+            .expect("object without pending player-scope fields decodes");
+        assert_eq!(old_decoded, SettledDiscardReceipt::new(discards));
     }
 }
 

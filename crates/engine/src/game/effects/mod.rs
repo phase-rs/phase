@@ -26115,7 +26115,11 @@ fn settled_discard_referent_snapshot(state: &GameState) -> Option<CostPaidObject
         .map(CostPaidObjectSnapshot::from_departure_record)
 }
 
-pub(crate) fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
+fn settled_discards_from_events(
+    state: &GameState,
+    source: ObjectId,
+    events: &[GameEvent],
+) -> Vec<crate::types::game_state::SettledDiscard> {
     use crate::types::game_state::SettledDiscard;
 
     let mut continuous_reveals = None;
@@ -26317,9 +26321,73 @@ pub(crate) fn settle_discard_result(state: &mut GameState, source: ObjectId, eve
             | GameEvent::DebugPermissionRevoked { .. } => {}
         }
     }
+    results
+}
+
+pub(crate) fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[GameEvent]) {
+    let results = settled_discards_from_events(state, source, events);
     state.settled_discards_this_way = Some(Box::new(
         crate::types::game_state::SettledDiscardReceipt::new(results),
     ));
+}
+
+/// CR 608.2c + CR 608.2f + CR 101.4: a player-scope discard clause settles
+/// one seat at a time while paused for interactive prompts. The clause's
+/// receipt accumulates each seat's visibility-aware discards until every
+/// seat has settled, so a per-seat gate reads that seat's own discard and a
+/// detached aggregate tail reads every seat's. A discard outside an open
+/// player-scope clause replaces the receipt as a completed instruction.
+pub(crate) fn settle_discard_result_for_player_scope_seat(
+    state: &mut GameState,
+    source: ObjectId,
+    player: crate::types::player::PlayerId,
+    events: &[GameEvent],
+) {
+    let mut results = settled_discards_from_events(state, source, events);
+    let mut appended = false;
+    if let Some(receipt) = state.settled_discards_this_way.as_deref_mut() {
+        if receipt.pending_player_scope_source == Some(source) {
+            if let Some(index) = receipt
+                .pending_player_scope_discarders
+                .iter()
+                .position(|seat| *seat == player)
+            {
+                receipt.pending_player_scope_discarders.remove(index);
+                if receipt.pending_player_scope_discarders.is_empty() {
+                    receipt.pending_player_scope_source = None;
+                }
+                receipt.discards.extend(std::mem::take(&mut results));
+                receipt.ledger_binding = crate::types::game_state::DiscardLedgerBinding::Current;
+                appended = true;
+            }
+        }
+    }
+    if !appended {
+        state.settled_discards_this_way = Some(Box::new(
+            crate::types::game_state::SettledDiscardReceipt::new(results),
+        ));
+    }
+}
+
+/// CR 608.2c + CR 608.2f + CR 101.4: arm the partial receipt published when
+/// a player-scope discard fan-out pauses before `remaining_seats`' discards.
+/// Later seat completions append to the same receipt until those seats have
+/// all settled.
+pub(crate) fn begin_player_scope_discard_accumulation(
+    state: &mut GameState,
+    source: ObjectId,
+    remaining_seats: &[crate::types::player::PlayerId],
+) {
+    if remaining_seats.is_empty() {
+        return;
+    }
+    if let Some(receipt) = state.settled_discards_this_way.as_deref_mut() {
+        receipt.pending_player_scope_source = Some(source);
+        receipt.pending_player_scope_discarders.clear();
+        receipt
+            .pending_player_scope_discarders
+            .extend_from_slice(remaining_seats);
+    }
 }
 
 /// CR 608.2c + CR 701.9a: the staged cohort publishes its result after all
@@ -29096,12 +29164,13 @@ pub(crate) fn drain_pending_discard_batch(
         if batch.fan_out.is_none()
             && is_discard_effect_kind(batch.effect_kind)
             && batch.cause == DiscardCause::Effect
-            && !matches!(
-                batch.occurrence_owner,
-                Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
-            )
         {
-            settle_discard_result(state, batch.source_id, &window);
+            settle_discard_result_for_player_scope_seat(
+                state,
+                batch.source_id,
+                batch.player,
+                &window,
+            );
             settled_discard_choice = true;
         }
         finalize_discard_choice_completion(
@@ -29216,13 +29285,13 @@ pub(crate) fn drain_pending_discard_batch(
     let mut window = std::mem::take(&mut batch.preceding_events);
     window.extend_from_slice(events);
     if is_discard_effect_kind(batch.effect_kind) && batch.cause == DiscardCause::Effect {
-        if !settled_discard_choice
-            && !matches!(
-                batch.occurrence_owner,
-                Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
-            )
-        {
-            settle_discard_result(state, batch.source_id, &window);
+        if !settled_discard_choice {
+            settle_discard_result_for_player_scope_seat(
+                state,
+                batch.source_id,
+                batch.player,
+                &window,
+            );
             stamp_settled_discard_referent_on_continuation(state, batch.source_id);
         }
     } else {
@@ -32511,11 +32580,14 @@ fn resolve_chain_body(
             && is_discard_effect(&scoped_template.effect)
             && scoped_template.context.discard_cause == DiscardCause::Effect
         {
-            // A partially completed fan-out is not one settled discard
-            // instruction. Interactive seat legs publish their own per-seat
-            // actions; do not leave a truncated receipt for "discarded this way"
-            // readers of the detached tail.
-            state.settled_discards_this_way = None;
+            // CR 608.2c + CR 608.2f + CR 101.4: the paused fan-out already
+            // published the completed seats' discards; keep accumulating the
+            // remaining seats into that same receipt as each seat settles.
+            begin_player_scope_discard_accumulation(
+                state,
+                scoped_template.source_id,
+                &matching_players[applied_domain_end..],
+            );
         }
         finish_player_scope_reveal_if_complete(state, events);
         if !paused {
@@ -34542,7 +34614,16 @@ fn resolve_chain_body(
         && is_discard_effect(&ability.effect)
         && ability.context.discard_cause == DiscardCause::Effect;
     if settled_discard_here {
-        settle_discard_result(state, ability.source_id, parent_events);
+        if let Some(seat) = ability.scoped_player {
+            settle_discard_result_for_player_scope_seat(
+                state,
+                ability.source_id,
+                seat,
+                parent_events,
+            );
+        } else {
+            settle_discard_result(state, ability.source_id, parent_events);
+        }
     }
     let counts_by_player = previous_effect_counts_by_player_from_events(
         EffectKind::from(&ability.effect),
@@ -39161,7 +39242,13 @@ fn zone_changed_this_way_count(
             })
         {
             let ctx = crate::game::filter::FilterContext::from_ability(ability);
-            return crate::game::filter::count_settled_discards(state, receipt, filter, &ctx);
+            return crate::game::filter::count_settled_discards_for_player(
+                state,
+                receipt,
+                ability.scoped_player,
+                filter,
+                &ctx,
+            );
         }
     }
     zone_changed_this_way_matching_ids(state, ability, filter, destination).len()

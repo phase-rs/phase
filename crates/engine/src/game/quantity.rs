@@ -6925,12 +6925,15 @@ fn resolve_ref(
                 *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
                     && destination.is_none()
             }) {
-                return usize_to_i32_saturating(crate::game::filter::count_settled_discards(
-                    state,
-                    results,
-                    filter,
-                    &filter_ctx,
-                ));
+                return usize_to_i32_saturating(
+                    crate::game::filter::count_settled_discards_for_player(
+                        state,
+                        results,
+                        ctx.scoped_player,
+                        filter,
+                        &filter_ctx,
+                    ),
+                );
             }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
