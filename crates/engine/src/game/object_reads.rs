@@ -1,7 +1,7 @@
 //! The typed read authority for an object's power, toughness, loyalty, defense,
-//! marked damage and counters: every read outside `game_object.rs` names its
-//! [`Reader`], through the `GameObject` getters for a live object or through
-//! [`SnapshotPt`] / [`SnapshotCounters`] for a recorded value.
+//! marked damage and counters: every read of a live object's field outside
+//! `game_object.rs` names its [`Reader`] through the `GameObject` getters; a
+//! recorded value is read through [`SnapshotPt`] / [`SnapshotCounters`].
 
 use std::collections::HashMap;
 

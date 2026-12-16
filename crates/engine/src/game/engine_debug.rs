@@ -274,14 +274,13 @@ pub fn apply_debug_action(
                     .entry(counter_type.clone())
                     .or_insert(0) += delta as u32;
             } else if delta < 0 {
-                let remove_counter = if let Some(entry) =
-                    obj.counters_mut(Reader::Bookkeeping).get_mut(&counter_type)
-                {
-                    *entry = entry.saturating_sub(delta.unsigned_abs());
-                    *entry == 0
-                } else {
-                    false
-                };
+                let remove_counter =
+                    if let Some(entry) = obj.counters_mut(Reader::Outside).get_mut(&counter_type) {
+                        *entry = entry.saturating_sub(delta.unsigned_abs());
+                        *entry == 0
+                    } else {
+                        false
+                    };
                 if remove_counter {
                     obj.counters_mut(Reader::Bookkeeping).remove(&counter_type);
                 }
