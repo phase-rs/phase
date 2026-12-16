@@ -31876,9 +31876,12 @@ impl WaitingFor {
             )
     }
 
-    /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
-    /// the pending spell-cast, a pre-cost keyword-activation announcement, or
-    /// a mana ability at its own payment window.
+    /// Phase's withdrawal policy: whether the current prompt permits
+    /// withdrawing the pending spell-cast, a pre-cost keyword-activation
+    /// announcement, or a mana ability at its own payment window. Withdrawal
+    /// is a Phase affordance; once taken, the play is reversed and its
+    /// payments are canceled as CR 733.1 describes for an action that can't
+    /// be legally completed.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
     /// so their pre-cost target/crew-choice steps (Equip CR 702.6a, Crew
@@ -31888,9 +31891,10 @@ impl WaitingFor {
     /// granting a cancellation action. Keyword activations and turn-face-up
     /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
     pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
-        // CR 733.1: a nested mana-ability withdrawal concerns the inner prompt
-        // and resumes the enclosing payment, so the enclosing activation's
-        // commitment cannot decide it.
+        // Phase's withdrawal policy: a nested mana-ability withdrawal concerns
+        // the inner prompt and resumes the enclosing payment, so the enclosing
+        // activation's commitment cannot decide it. CR 733.1 governs reversing
+        // that inner mana ability once it is withdrawn.
         if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
             return true;
         }

@@ -13333,8 +13333,10 @@ mod tests {
         }
     }
 
-    /// CR 601.2h + CR 602.2b: the mana-payment direct action window offers
-    /// CancelCast only while the pending root has not committed an activation cost.
+    /// Phase's withdrawal policy: the mana-payment direct action window offers
+    /// CancelCast only while the pending root has not committed an activation
+    /// cost. A cost component commits once it is paid during the activation's
+    /// total-cost payment (CR 601.2h + CR 602.2b).
     #[test]
     fn mana_payment_direct_actions_offer_cancel_only_before_activation_commit() {
         let build = |committed: bool| {
