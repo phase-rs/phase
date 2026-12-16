@@ -4878,8 +4878,9 @@ fn stack_spell_target_candidates<'a>(
 #[derive(Clone, Copy)]
 struct TargetingStackObjects {
     /// CR 115.7d: a stack entry whose targets are being changed; CR 601.2a:
-    /// a spell being cast (its object id is its entry id). CR 400.7: an
-    /// ability whose source moved is a different object.
+    /// a spell being cast (its object id is its entry id). CR 400.7: if the
+    /// ability's source has moved zones, `source_id` names a new object, so
+    /// the entry is not announced.
     announced: Option<ObjectId>,
     /// CR 603.3 + CR 603.3d: a triggered ability is the topmost stack object
     /// while its targets are chosen (push-first construction).
