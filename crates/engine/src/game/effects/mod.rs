@@ -49,6 +49,7 @@ use crate::types::ability::{
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
 use crate::types::actions::GameAction;
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKind};
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
@@ -72,7 +73,7 @@ use crate::types::mana::ManaCost;
 use crate::types::phase::Phase;
 use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::resolution::{
-    AbilityContinuationFrame, ChildStackDepth, FrameGate, OptionalEffectFrame,
+    AbilityContinuationFrame, ChildStackDepth, FrameGate, LookEvidence, OptionalEffectFrame,
     PendingRepeatedOptionalPayment, RepeatedOptionalPaymentFrame, ResolutionFrame,
     ResolutionPosition,
 };
@@ -1627,7 +1628,7 @@ fn resolve_arrival_recipient_branches(
             bind_arrival_result_recipient(&mut then);
         }
         let child_boundary = state.resolution_stack.capture_child_boundary();
-        let progress = resolve_chain_body(state, &then, events, depth, payment_choice)?;
+        let progress = resolve_chain_body(state, &then, events, depth, payment_choice, None)?;
         if progress.is_pending() {
             if let Some(otherwise) = otherwise {
                 let pending = PendingContinuation::new(otherwise, state);
@@ -2230,6 +2231,8 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         }
         let cont = frame.pending;
         let PendingContinuation {
+            pending_look: _,
+            predecessor_look,
             chain,
             return_result_occurrence,
             pending_return_result_producer,
@@ -2335,9 +2338,15 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                 // CR 603.10 + CR 608.2c: the choice-driven instruction just completed; its entries are observed before the resumed chain runs.
                 settle_entries_before_instruction(state, events, &chain, None);
                 state.resolving_head_payment_origin = head_payment_origin;
-                chain_progress = resolve_ability_chain_step(state, &chain, events, 1)
-                    .inspect_err(|_| execution_failed = true)
-                    .ok();
+                chain_progress = resolve_chain_step_with_look(
+                    state,
+                    &chain,
+                    events,
+                    1,
+                    predecessor_look.into_inner(),
+                )
+                .inspect_err(|_| execution_failed = true)
+                .ok();
             }
             hand_back_player_choice_records(state, &chain);
         }
@@ -4771,6 +4780,7 @@ pub(crate) fn prepend_to_pending_continuation(state: &mut GameState, head: Resol
         None,
         ResolutionPaymentOrigin::FreshChoice,
         ContinuationHostOwnership::Shared,
+        None,
     );
 }
 
@@ -4841,10 +4851,12 @@ fn prepend_to_pending_continuation_with_producer(
     x_announcement: Option<ContinuationXAnnouncement>,
     head_payment_origin: ResolutionPaymentOrigin,
     host_ownership: ContinuationHostOwnership,
+    pending_look: Option<LookEvidence>,
 ) {
     let make_pending = |state: &GameState, chain: Box<ResolvedAbility>| {
         let mut pending = PendingContinuation::new(chain, state);
         pending.pending_return_result_producer = pending_return_result_producer;
+        pending.pending_look = DisplayOnly::new(pending_look);
         pending.head_payment_origin = head_payment_origin;
         if let ContinuationHostOwnership::PausedPick { host } = host_ownership {
             pending.search_attach_host = host;
@@ -4915,6 +4927,8 @@ fn prepend_to_pending_continuation_with_producer(
             .expect("active continuation lookup must produce a frame");
         let existing = frame.pending;
         let PendingContinuation {
+            pending_look: _,
+            predecessor_look: _,
             chain,
             return_result_occurrence,
             pending_return_result_producer: existing_return_result_producer,
@@ -4943,6 +4957,8 @@ fn prepend_to_pending_continuation_with_producer(
         super::ability_utils::append_to_sub_chain(&mut head, *chain);
         state.push_ability_continuation(AbilityContinuationFrame {
             pending: PendingContinuation {
+                pending_look: DisplayOnly::new(pending_look),
+                predecessor_look: Default::default(),
                 chain: Box::new(head),
                 return_result_occurrence,
                 pending_return_result_producer: pending_return_result_producer
@@ -5083,6 +5099,7 @@ pub(crate) fn prepend_remaining_pay_cost_continuation(
         None,
         ResolutionPaymentOrigin::LatchedSuffix,
         ContinuationHostOwnership::Shared,
+        None,
     );
 }
 
@@ -5104,6 +5121,7 @@ pub(crate) fn prepend_remaining_pay_cost_before_parked_rider(
         None,
         ResolutionPaymentOrigin::LatchedSuffix,
         ContinuationHostOwnership::Shared,
+        None,
     );
 }
 
@@ -17483,6 +17501,7 @@ enum TailOwnership {
 }
 
 pub(crate) struct EffectStep {
+    private_look: Option<LookEvidence>,
     pub progress: ResolutionProgress,
     result: Option<EffectResolutionResult>,
     battlefield_arrivals: Option<Vec<crate::types::ability::BattlefieldArrival>>,
@@ -17597,6 +17616,7 @@ pub(crate) fn finish_clash_resolution(
 ) -> EffectStep {
     if clash.result.is_none() && clash.progress == ResolutionProgress::Waiting {
         return EffectStep {
+            private_look: None,
             progress: clash.progress,
             result: None,
             battlefield_arrivals: None,
@@ -17633,6 +17653,7 @@ pub(crate) fn finish_clash_resolution(
         clash.progress
     };
     EffectStep {
+        private_look: None,
         progress,
         result: None,
         battlefield_arrivals: None,
@@ -17692,6 +17713,7 @@ fn resolve_effect_node(
 ) -> Result<EffectStep, EffectError> {
     match &ability.effect {
         Effect::RollDie { .. } => Ok(EffectStep {
+            private_look: None,
             progress: roll_die::resolve_step(state, ability, events)?,
             result: None,
             battlefield_arrivals: None,
@@ -17703,6 +17725,7 @@ fn resolve_effect_node(
             let (progress, completion) = attach::resolve_reflexive_attach(state, ability, events)?;
             retire_empty_replacement_frames(state, &boundary);
             Ok(EffectStep {
+                private_look: None,
                 progress,
                 result: None,
                 battlefield_arrivals: None,
@@ -17736,6 +17759,7 @@ fn resolve_effect_node(
                 Ok(tail)
             })?;
             Ok(EffectStep {
+                private_look: None,
                 progress,
                 result: None,
                 battlefield_arrivals: None,
@@ -17773,6 +17797,7 @@ fn resolve_effect_node(
                 TailOwnership::Caller
             };
             Ok(EffectStep {
+                private_look: None,
                 progress,
                 result,
                 battlefield_arrivals,
@@ -17798,6 +17823,7 @@ fn resolve_effect_node(
                 battlefield_arrivals = None;
             }
             Ok(EffectStep {
+                private_look: None,
                 progress,
                 result: None,
                 battlefield_arrivals,
@@ -17806,13 +17832,19 @@ fn resolve_effect_node(
             })
         }
         _ => {
-            let (result, progress) =
+            let ((result, private_look), progress) =
                 LegacyEffectBoundary::run(state, ability, |state, boundary| {
-                    let result = resolve_legacy_effect(state, ability, events)?;
+                    let step = match &ability.effect {
+                        Effect::Dig { .. } => {
+                            (None, dig::resolve_with_look(state, ability, events)?)
+                        }
+                        _ => (resolve_legacy_effect(state, ability, events)?, None),
+                    };
                     retire_empty_replacement_frames(state, boundary);
-                    Ok(result)
+                    Ok(step)
                 })?;
             Ok(EffectStep {
+                private_look,
                 progress,
                 result,
                 battlefield_arrivals: None,
@@ -17870,7 +17902,9 @@ fn resolve_legacy_effect(
         Effect::DestroyAll { .. } => destroy::resolve_all(state, ability, events),
         Effect::ChangeZone { .. } => return change_zone::resolve(state, ability, events),
         Effect::ChangeZoneAll { .. } => change_zone::resolve_all(state, ability, events),
-        Effect::Dig { .. } => dig::resolve(state, ability, events),
+        Effect::Dig { .. } => {
+            unreachable!("Dig hands its private look directly to the effect step")
+        }
         Effect::GainControl { .. } => gain_control::resolve(state, ability, events),
         Effect::GainControlAll { .. } => gain_control::resolve_all(state, ability, events),
         Effect::Goad { .. } | Effect::GoadAll { .. } => goad::resolve(state, ability, events),
@@ -24592,7 +24626,14 @@ fn drive_repeat_for_outermost(
         let stack_depth_before_iteration = state.resolution_stack.capture_child_boundary();
         let progress = within_counted_repeat_iteration(state, |state| {
             with_iteration_return_result_occurrence(state, &iter_ability, |state| {
-                resolve_chain_body(state, &iter_ability, events, depth, payment_choice.take())
+                resolve_chain_body(
+                    state,
+                    &iter_ability,
+                    events,
+                    depth,
+                    payment_choice.take(),
+                    None,
+                )
             })
         })?;
         // CR 104.1: do not park or run another iteration after the game ended.
@@ -29319,7 +29360,7 @@ pub(crate) fn resolve_ability_chain_step(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<ResolutionProgress, EffectError> {
-    resolve_ability_chain_with_payment_choice(state, ability, events, depth, None)
+    resolve_chain_step_with_look(state, ability, events, depth, None)
 }
 
 /// CR 118.12a + CR 701.6a: the stack objects (by id) that an unless-paused
@@ -29401,6 +29442,7 @@ pub(crate) fn resolve_flip_branch_chain(
         0,
         None,
         RootForwardedResult::Retain,
+        None,
     )
 }
 
@@ -29418,6 +29460,27 @@ fn resolve_ability_chain_with_payment_choice(
         depth,
         payment_choice,
         RootForwardedResult::Discard,
+        None,
+    )
+}
+
+// Evidence is an argument of this invocation, never part of a cloned ability.
+// Repeat, scope, re-entry and alternative-branch dispatches start without it.
+fn resolve_chain_step_with_look(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    depth: u32,
+    look: Option<LookEvidence>,
+) -> Result<ResolutionProgress, EffectError> {
+    resolve_ability_chain_with_root_result(
+        state,
+        ability,
+        events,
+        depth,
+        None,
+        RootForwardedResult::Discard,
+        look,
     )
 }
 
@@ -29428,6 +29491,7 @@ fn resolve_ability_chain_with_root_result(
     depth: u32,
     mut payment_choice: Option<AutoMayChoice>,
     root_result: RootForwardedResult,
+    predecessor_look: Option<LookEvidence>,
 ) -> Result<ResolutionProgress, EffectError> {
     // CR 608.2c: A forwarded result belongs to one resolution chain. A root
     // ability can be resumed from serialized state, so discard any stale value
@@ -29567,11 +29631,18 @@ fn resolve_ability_chain_with_root_result(
             "repeat_for (count) and repeat_until (predicate) are mutually exclusive"
         );
         match ability.repeat_until.clone() {
-            None => resolve_chain_body(state, ability, events, depth, payment_choice),
+            None => resolve_chain_body(
+                state,
+                ability,
+                events,
+                depth,
+                payment_choice,
+                predecessor_look,
+            ),
             Some(RepeatContinuation::ControllerChoice) => {
                 let stack_depth_before_iteration = state.resolution_stack.capture_child_boundary();
                 let progress = with_iteration_return_result_occurrence(state, ability, |state| {
-                    resolve_chain_body(state, ability, events, depth, payment_choice.take())
+                    resolve_chain_body(state, ability, events, depth, payment_choice.take(), None)
                 })?;
                 // CR 104.1: the iteration ended the game; no repeat prompt.
                 if game_has_ended(state) {
@@ -29630,7 +29701,7 @@ fn resolve_ability_chain_with_root_result(
                     .count();
                 let stack_depth_before_iteration = state.resolution_stack.capture_child_boundary();
                 let progress = with_iteration_return_result_occurrence(state, ability, |state| {
-                    resolve_chain_body(state, ability, events, depth, payment_choice.take())
+                    resolve_chain_body(state, ability, events, depth, payment_choice.take(), None)
                 })?;
                 // CR 104.1: the iteration ended the game; do not park or judge
                 // it as a loop.
@@ -29731,7 +29802,14 @@ fn resolve_ability_chain_with_root_result(
                     body.repeat_until = None;
                     let progress =
                         with_iteration_return_result_occurrence(state, &body, |state| {
-                            resolve_chain_body(state, &body, events, depth, payment_choice.take())
+                            resolve_chain_body(
+                                state,
+                                &body,
+                                events,
+                                depth,
+                                payment_choice.take(),
+                                None,
+                            )
                         })?;
                     // CR 104.1: the pass ended the game; do not park or evaluate
                     // another pass.
@@ -31301,6 +31379,7 @@ fn resolve_chain_body(
     events: &mut Vec<GameEvent>,
     depth: u32,
     payment_choice: Option<AutoMayChoice>,
+    predecessor_look: Option<LookEvidence>,
 ) -> Result<ResolutionProgress, EffectError> {
     // CR 104.1: a game that ended earlier in this resolution is terminal — no
     // player receives priority again, so no later instruction resolves. This
@@ -33078,7 +33157,12 @@ fn resolve_chain_body(
         );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
-        let offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
+        let mut offer = OptionalEffectFrame::live_offer(hydrated_ability, state);
+        if matches!(ability.effect, Effect::Shuffle { .. })
+            && super::engine_resolution_choices::has_direct_execution(ability)
+        {
+            offer.completed_look = DisplayOnly::new(predecessor_look);
+        }
         state
             .install_direct_choice_frame(
                 ResolutionFrame::OptionalEffect(offer),
@@ -33368,7 +33452,7 @@ fn resolve_chain_body(
                     // `Stack` is the non-asking timing here; nothing reads it as
                     // a stack-target declaration after the body re-entry.
                     bound.target_choice_timing = TargetChoiceTiming::Stack;
-                    return resolve_chain_body(state, &bound, events, depth, payment_choice);
+                    return resolve_chain_body(state, &bound, events, depth, payment_choice, None);
                 }
                 [only] => {
                     // Re-enter the body, not the chain entry: the depth-0
@@ -33382,7 +33466,7 @@ fn resolve_chain_body(
                     // dependents ("that creature").
                     bound.context.forwarded_result_context = None;
                     bound.set_unpinned_targets(vec![TargetRef::Object(*only)]);
-                    return resolve_chain_body(state, &bound, events, depth, payment_choice);
+                    return resolve_chain_body(state, &bound, events, depth, payment_choice, None);
                 }
                 _ => {
                     let mut parked = ability.clone();
@@ -33422,7 +33506,7 @@ fn resolve_chain_body(
                 // this resolution and must not run twice.
                 let mut bound = ability.clone();
                 bound.set_unpinned_targets(candidates);
-                return resolve_chain_body(state, &bound, events, depth, payment_choice);
+                return resolve_chain_body(state, &bound, events, depth, payment_choice, None);
             }
             _ => {
                 let mut parked = ability.clone();
@@ -33532,6 +33616,7 @@ fn resolve_chain_body(
         begin_seat_created_tokens(created, seat);
     }
     let mut immediate_effect_result = None;
+    let mut private_look = None;
     let mut battlefield_arrivals = None;
     let mut parked_zone_group = None;
     let mut synchronous_searcher = None;
@@ -34145,6 +34230,12 @@ fn resolve_chain_body(
                             progress = step.progress;
                             tail_ownership = step.tail;
                             if iterations == 1 {
+                                if ability.repeat_for.is_none()
+                                    && ability.repeat_until.is_none()
+                                    && ability.scoped_player.is_none()
+                                {
+                                    private_look = step.private_look;
+                                }
                                 immediate_effect_result = step.result;
                                 battlefield_arrivals = step.battlefield_arrivals;
                                 parked_zone_group = step.parked_zone_group;
@@ -36068,6 +36159,7 @@ fn resolve_chain_body(
                 // parked batch, wait inside the child stack — and the next instruction
                 // follows all of that work.
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
+                pending.pending_look = DisplayOnly::new(private_look);
                 pending.pending_return_result_producer = pending_return_result_producer;
                 pending.search_attach_host = paused_pick_host.flatten();
                 state
@@ -36088,6 +36180,7 @@ fn resolve_chain_body(
                 // CR 118.12: an optional counter distribution also owns a separate
                 // tail so its answer stamps only the instructions it governs.
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
+                pending.pending_look = DisplayOnly::new(private_look);
                 pending.pending_return_result_producer = pending_return_result_producer;
                 pending.x_announcement = x_announcement;
                 pending.search_attach_host = paused_pick_host.flatten();
@@ -36100,6 +36193,7 @@ fn resolve_chain_body(
                     x_announcement,
                     ResolutionPaymentOrigin::FreshChoice,
                     host_ownership,
+                    private_look,
                 );
             }
             // CR 701.57c + CR 608.2h: a Discover follow-up stashed
@@ -36876,7 +36970,13 @@ fn resolve_chain_body(
             {
                 stamp_parent_target_iteration_members(&mut sub_with_targets);
             }
-            progress = resolve_ability_chain_step(state, &sub_with_targets, events, depth + 1)?;
+            progress = resolve_chain_step_with_look(
+                state,
+                &sub_with_targets,
+                events,
+                depth + 1,
+                private_look,
+            )?;
         } else if sub.targets.is_empty()
             && ability.targets.is_empty()
             && effect_refs_parent_target(&sub.effect)
@@ -36943,7 +37043,13 @@ fn resolve_chain_body(
                 effect_context_object.as_ref(),
                 state,
             );
-            progress = resolve_ability_chain_step(state, &sub_with_context, events, depth + 1)?;
+            progress = resolve_chain_step_with_look(
+                state,
+                &sub_with_context,
+                events,
+                depth + 1,
+                private_look,
+            )?;
         }
     }
 
@@ -49425,7 +49531,7 @@ mod tests {
         });
         let life_before: Vec<i32> = state.players.iter().map(|p| p.life).collect();
         let mut events = Vec::new();
-        let progress = resolve_chain_body(&mut state, &ability, &mut events, 0, None)
+        let progress = resolve_chain_body(&mut state, &ability, &mut events, 0, None, None)
             .expect("scoped fan-out resolves");
         assert!(
             matches!(progress, ResolutionProgress::Complete),
@@ -53141,6 +53247,7 @@ mod tests {
         let mut first = optional_gain_life(first_key.source_id, PlayerId(0), 1);
         first.sub_ability = Some(Box::new(continuation(first_key.source_id)));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(first),
             trigger_event: None,
@@ -53192,6 +53299,7 @@ mod tests {
 
         let reject_forged_same_card = |state: &mut GameState, key: MayTriggerAutoChoiceKey| {
             state.push_optional_effect_frame(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(optional_gain_life(key.source_id, PlayerId(0), 1)),
                 trigger_event: None,
@@ -84848,6 +84956,7 @@ mod replacement_action_continuation_tests {
                 None,
                 ResolutionPaymentOrigin::LatchedSuffix,
                 ContinuationHostOwnership::Shared,
+                None,
             );
             prepend_to_pending_continuation(state, action_life());
         });
@@ -87898,6 +88007,7 @@ mod paused_pick_host_ownership_tests {
             None,
             ResolutionPaymentOrigin::FreshChoice,
             ownership,
+            None,
         );
     }
 

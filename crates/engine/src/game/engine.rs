@@ -28454,6 +28454,7 @@ mod stage2_injector_tests {
         );
         optional.optional = true;
         state.push_optional_effect_frame(crate::types::resolution::OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,

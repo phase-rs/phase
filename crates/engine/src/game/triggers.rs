@@ -36005,6 +36005,7 @@ pub mod tests {
 
         fn live_frame(source_id: ObjectId) -> OptionalEffectFrame {
             OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(ResolvedAbility::new(
                     Effect::Draw {

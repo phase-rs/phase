@@ -2619,6 +2619,16 @@
     "holdForFullCard": "長押しでカード全体を表示"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "上から{{count}}枚を見る",
+      "lookAtTop_few": "上から{{count}}枚を見る",
+      "lookAtTop_many": "上から{{count}}枚を見る",
+      "lookAtTop_other": "上から{{count}}枚を見る",
+      "lookAtTopPlayer_one": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_few": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
+      "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
+    },
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",

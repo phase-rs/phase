@@ -33,6 +33,10 @@ test("Enter keeps Ponder’s chosen order and draws the first card", async ({ pa
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const prompt = page.getByRole("dialog", { name: "Shuffle your library?", exact: true });
   await expect(prompt).toBeVisible();
+  const steps = prompt.getByRole("listitem");
+  await expect(steps).toHaveText(["✓ Look at 3", "Shuffle your library?", "Draw a card"]);
+  await expect(steps.nth(1)).toHaveAttribute("aria-current", "step");
+  await expect(prompt.locator('[aria-current="step"]')).toHaveCount(1);
   await expect(prompt.getByRole("button", { name: "Keep this order", exact: true })).toBeFocused();
 
   const before: TrustedGameStateEnvelope = JSON.parse(checkpoint);

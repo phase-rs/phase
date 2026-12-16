@@ -2297,6 +2297,16 @@
     "holdForFullCard": "长按查看整张牌"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_few": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_many": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_other": "检视牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_one": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_few": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
+    },
     "shuffleQuestion": "洗你的牌库吗？",
     "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
     "keepOrder": "保留此顺序",

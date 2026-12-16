@@ -2578,6 +2578,16 @@
     "holdForFullCard": "Mantenha pressionado para ver a carta inteira"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Olhar {{count}} card",
+      "lookAtTop_few": "Olhar {{count}} cards",
+      "lookAtTop_many": "Olhar {{count}} cards",
+      "lookAtTop_other": "Olhar {{count}} cards",
+      "lookAtTopPlayer_one": "Olhar {{count}} card do topo do grimório de {{player}}",
+      "lookAtTopPlayer_few": "Olhar {{count}} cards do topo do grimório de {{player}}",
+      "lookAtTopPlayer_many": "Olhar {{count}} cards do topo do grimório de {{player}}",
+      "lookAtTopPlayer_other": "Olhar {{count}} cards do topo do grimório de {{player}}"
+    },
     "shuffleQuestion": "Embaralhar seu grimório?",
     "shufflePlayerQuestion": "Embaralhar o grimório de {{player}}?",
     "keepOrder": "Manter esta ordem",

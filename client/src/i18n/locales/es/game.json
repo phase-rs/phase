@@ -2578,6 +2578,16 @@
     "holdForFullCard": "Mantén pulsado para ver la carta completa"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Mirar {{count}} carta",
+      "lookAtTop_few": "Mirar {{count}} cartas",
+      "lookAtTop_many": "Mirar {{count}} cartas",
+      "lookAtTop_other": "Mirar {{count}} cartas",
+      "lookAtTopPlayer_one": "Mirar {{count}} carta superior de la biblioteca de {{player}}",
+      "lookAtTopPlayer_few": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
+      "lookAtTopPlayer_many": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
+      "lookAtTopPlayer_other": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}"
+    },
     "shuffleQuestion": "¿Barajar tu biblioteca?",
     "shufflePlayerQuestion": "¿Barajar la biblioteca de {{player}}?",
     "keepOrder": "Mantener este orden",

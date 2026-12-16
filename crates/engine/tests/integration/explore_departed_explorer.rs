@@ -213,6 +213,11 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
             selectable_cards,
             ..
         } => {
+            // CR 701.20a: Explore reveals publicly, even at the same DigChoice prompt.
+            assert!(runner
+                .state()
+                .active_ability_continuation()
+                .is_none_or(|pending| pending.pending_look.is_none()));
             assert_eq!(*actual, player, "{why} (actor)");
             assert_eq!(cards.as_slice(), options, "{why} (options)");
             assert_eq!(selectable_cards.as_slice(), options, "{why} (selectable)");

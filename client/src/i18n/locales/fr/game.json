@@ -2578,6 +2578,16 @@
     "holdForFullCard": "Maintenez appuyé pour voir la carte en entier"
   },
   "choicePrompt": {
+    "step": {
+      "lookAtTop_one": "Regarder {{count}} carte",
+      "lookAtTop_few": "Regarder {{count}} cartes",
+      "lookAtTop_many": "Regarder {{count}} cartes",
+      "lookAtTop_other": "Regarder {{count}} cartes",
+      "lookAtTopPlayer_one": "Regarder {{count}} carte du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_few": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_many": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
+      "lookAtTopPlayer_other": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}"
+    },
     "shuffleQuestion": "Mélanger votre bibliothèque ?",
     "shufflePlayerQuestion": "Mélanger la bibliothèque de {{player}} ?",
     "keepOrder": "Garder cet ordre",

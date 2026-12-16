@@ -727,7 +727,11 @@ pub struct ChoicePresentation {
     pub interaction_id: Option<InteractionId>,
     pub source: Option<ChoiceSourceView>,
     pub trigger_events: Vec<TriggerContextDisplay>,
+    #[serde(default)]
+    pub done_steps: Vec<DoneStep>,
     pub question: ChoiceQuestion,
+    #[serde(default)]
+    pub later_steps: Vec<LaterStep>,
     pub outcomes: Vec<ChoiceOutcomeView>,
     pub default_answer: Option<AutoMayChoice>,
 }
@@ -759,6 +763,30 @@ pub enum ChoiceOutcomeTone {
 pub enum PlayerRef {
     You,
     Player(PlayerId),
+}
+
+impl PlayerRef {
+    fn relative(seat: PlayerId, viewer: PlayerId) -> Self {
+        if seat == viewer {
+            Self::You
+        } else {
+            Self::Player(seat)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum DoneStep {
+    /// CR 701.20e: the chooser privately looked at these cards.
+    LookAtTop { library: PlayerRef, count: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum LaterStep {
+    /// CR 121.1: the next instruction calls for a draw.
+    Draw { player: PlayerRef, count: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,11 +953,31 @@ fn choice_presentation(
                 .answer,
         ),
     };
+    let mut done_steps = Vec::new();
+    let mut later_steps = Vec::new();
+    if let (
+        WaitingFor::OptionalEffectChoice { .. },
+        Some(frame),
+        ChoiceQuestion::ShuffleLibrary { library },
+    ) = (&state.waiting_for, frame, &question)
+    {
+        if let Some(look) = frame.completed_look.get() {
+            if PlayerRef::relative(look.library, viewer) == *library && look.count > 0 {
+                done_steps.push(DoneStep::LookAtTop {
+                    library: *library,
+                    count: look.count,
+                });
+            }
+        }
+        later_steps.extend(direct_draw(state, &frame.ability, viewer));
+    }
     Some(ChoicePresentation {
         interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
         source,
         trigger_events,
+        done_steps,
         question,
+        later_steps,
         outcomes: outcomes.into(),
         default_answer,
     })
@@ -954,6 +1002,48 @@ fn neutral_outcomes(
     })
 }
 
+/// CR 608.2c + CR 614.6: preview the next written instruction on both
+/// answers. A replacement can still change what the draw delivers.
+fn direct_draw(
+    state: &GameState,
+    offer: &crate::types::ability::ResolvedAbility,
+    viewer: PlayerId,
+) -> Option<LaterStep> {
+    use super::engine_resolution_choices::has_direct_execution;
+    use crate::types::ability::{QuantityExpr, SubAbilityLink};
+    let child = offer.sub_ability.as_deref()?;
+    let Effect::Draw {
+        count: QuantityExpr::Fixed { value },
+        target,
+    } = &child.effect
+    else {
+        return None;
+    };
+    if !offer.optional
+        || !has_direct_execution(offer)
+        || !has_direct_execution(child)
+        || offer.scoped_player.is_some()
+        || offer.delayed_origin.is_some()
+        || child.sub_link != SubAbilityLink::SequentialSibling
+        || child.optional
+        || child.optional_player.is_some()
+        || child.condition.is_some()
+        || child.delayed_origin.is_some()
+        || child.scoped_player.is_some()
+        || child.controller != offer.controller
+        || child.source_id != offer.source_id
+        || *value <= 0
+        || !matches!(super::effects::optional_decline_branch(state,offer)?, Cow::Borrowed(selected) if std::ptr::eq(selected,child))
+    {
+        return None;
+    }
+    let player = super::effects::resolve_player_for_context_ref(state, child, target)?;
+    (player == offer.controller).then_some(LaterStep::Draw {
+        player: PlayerRef::relative(player, viewer),
+        count: *value as u32,
+    })
+}
+
 fn typed_choice(
     state: &GameState,
     frame: &crate::types::resolution::OptionalEffectFrame,
@@ -963,17 +1053,10 @@ fn typed_choice(
     use crate::types::ability::QuantityExpr;
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
-    let relative = |seat| {
-        if seat == viewer {
-            PlayerRef::You
-        } else {
-            PlayerRef::Player(seat)
-        }
-    };
     match &ability.effect {
         Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
             let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
-            let library = relative(holder);
+            let library = PlayerRef::relative(holder, viewer);
             let [mut accept, mut decline] = neutral_outcomes(
                 remember,
                 Label::ShuffleLibrary { library },
@@ -1010,13 +1093,16 @@ fn typed_choice(
         {
             // CR 608.2: the response handler restores the suspended firing's
             // event before resolving a draw addressed to the triggering player.
-            let player = relative(match target {
-                TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
-                    frame.trigger_event.as_ref()?,
-                    state,
-                )?,
-                _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
-            });
+            let player = PlayerRef::relative(
+                match target {
+                    TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
+                        frame.trigger_event.as_ref()?,
+                        state,
+                    )?,
+                    _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
+                },
+                viewer,
+            );
             let count = u32::try_from(*value).ok()?;
             // CR 603.3d + CR 601.2c: each firing chooses its own targets.
             // Remember the answer, without promising a future recipient.
