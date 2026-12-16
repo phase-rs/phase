@@ -16192,6 +16192,15 @@ pub(crate) fn is_pending_trigger_construction_active(state: &GameState) -> bool 
     state.pending_trigger_entry.is_some()
 }
 
+/// CR 603.3 + CR 603.3c + CR 603.3d: the triggered ability currently being
+/// put on the stack — the topmost stack entry named by the construction
+/// cursor (`GameState::pending_trigger_entry`). `None` when no construction
+/// is active or the cursor no longer names the stack top.
+pub(crate) fn trigger_entry_under_construction(state: &GameState) -> Option<&StackEntry> {
+    let entry_id = state.pending_trigger_entry?;
+    state.stack.back().filter(|entry| entry.id == entry_id)
+}
+
 /// CR 603.3c + CR 603.3d: A triggered ability's mode, target and division
 /// choices are made while it is put on the stack. When construction ends —
 /// completed, dropped, or abandoned — every construction cursor is released
