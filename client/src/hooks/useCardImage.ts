@@ -144,6 +144,11 @@ function holdFailure(held: Map<string, Set<string>>, key: string, src: string) {
   else held.set(key, new Set([src]));
 }
 
+/** The sources still worth showing: every failed one left out, so the ladder starts at the first that has not failed. */
+function withoutFailed<T extends { src: string | null }>(sources: readonly T[], failed: ReadonlySet<string>): T[] {
+  return sources.filter((source) => !source.src || !failed.has(source.src));
+}
+
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
   if (!authority.oracleId) return null;
   return matchSourcePrinting(authority.printings ?? [], input)
@@ -266,14 +271,17 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       unlistenRepository = repository.subscribe(reconcile);
       const cached = ownerPresentations.get(key);
       const faceVerified = ownerFaceVerified(reader, activeInput, authority, printing);
-      const held = heldByKey.get(key) ?? [];
+      const held = heldByKey.get(key);
       heldByKey.delete(key);
+      const failed = new Set([...(cached?.failed ?? []), ...(held ?? [])]);
       let state: OwnerPresentation = cached ? {
-        ...cached, failed: new Set([...cached.failed, ...held]),
+        ...cached, failed,
+        // A held failure can be the source the cache shows: it starts again from the first source that has not failed.
+        ...(held ? { sources: withoutFailed(cached.sources, failed), index: 0 } : {}),
       } : {
         key, oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
         faceVerified, hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
-        sources: [], index: 0, failed: new Set(held), remoteDone: activeInput.offline, settled: false,
+        sources: [], index: 0, failed, remoteDone: activeInput.offline, settled: false,
         isRotated: authority.isRotated, isFlip: authority.isFlip,
       };
       let remoteStarted = false;
@@ -294,7 +302,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
           groups, rung: activeInput.size, allowRemote: true, remote,
         });
         if (!current()) return;
-        state.sources = result.sources.filter((source) => !source.src || !state.failed.has(source.src));
+        state.sources = withoutFailed(result.sources, state.failed);
         state.index = 0;
         state.remoteDone = true;
         publish(true);
@@ -331,7 +339,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
           if (!current()) return;
           const result = await repository.resolve({ groups, rung: activeInput.size, allowRemote: false });
           if (!current()) return;
-          state.sources = result.sources;
+          state.sources = withoutFailed(result.sources, state.failed);
           state.index = 0;
           if (state.sources[0]?.kind === "installed" || activeInput.offline) {
             publish(true);
