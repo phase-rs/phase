@@ -15,7 +15,7 @@ use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
     DeckSection, PositionedDeckFacePrintings, ReleasedCompanionPrinting, SharedPrinting,
 };
-use crate::types::card_type::{CoreType, Supertype};
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
 use crate::types::format::CompanionSlot;
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
@@ -68,7 +68,25 @@ impl DeckEntry {
         if halves.len() > 1 {
             card.metadata.off_stack_mana_costs = halves;
         }
+        // CR 709.4c: a split card has the card types of both halves.
+        let card_type = db.off_stack_card_type_for_face(face);
+        if card_type != face.card_type {
+            card.metadata.off_stack_card_type = Some(card_type);
+        }
         Self { card, count }
+    }
+
+    /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
+    /// card types, supertypes and subtypes for a split card (cached on
+    /// `card.metadata.off_stack_card_type` by `from_resolved_face`), else the
+    /// face's own. The single accessor deck-level checks (companion conditions)
+    /// read for a card's types, as `off_stack_mana_value` is for mana value.
+    pub fn off_stack_card_type(&self) -> &CardType {
+        self.card
+            .metadata
+            .off_stack_card_type
+            .as_ref()
+            .unwrap_or(&self.card.card_type)
     }
 
     /// CR 709.4b: the mana costs whose symbols this entry exposes — one per half
@@ -412,11 +430,14 @@ fn resolve_names(db: &CardDatabase, names: &[String]) -> Vec<DeckEntry> {
         let Some(face) = db.get_face_by_name(name) else {
             continue;
         };
-        // CR 712.8a: either face's name is one copy of the whole card.
+        // CR 712.8a: either face's name is one copy of the whole card, and a
+        // card is told apart by its face identity (printed name + oracle id), so
+        // a split card's front half never merges with a same-named card.
         let face = db.off_stack_front_face(face);
+        let identity = deck_face_identity(face);
         if let Some(index) = entries
             .iter()
-            .position(|entry| entry.card.name.eq_ignore_ascii_case(&face.name))
+            .position(|entry| deck_face_identity(&entry.card) == identity)
         {
             entries[index].count += 1;
         } else {

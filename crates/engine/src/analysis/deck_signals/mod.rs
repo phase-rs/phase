@@ -29,6 +29,7 @@ use strum::IntoEnumIterator;
 use crate::database::CardDatabase;
 use crate::game::deck_loading::{DeckEntry, PlayerDeckList};
 use crate::types::card::CardFace;
+use crate::types::card_printing::deck_face_identity;
 use crate::types::card_type::CoreType;
 
 pub mod ability_chain;
@@ -160,11 +161,13 @@ pub fn resolve_bracket_sections<'a>(
             continue;
         };
         // CR 712.8a: a deck card is the whole card, its front face off the
-        // stack, as `DeckEntry::from_resolved_face` builds it.
+        // stack, as `DeckEntry::from_resolved_face` builds it, told apart by
+        // its face identity (printed name + oracle id).
         let face = db.off_stack_front_face(face);
+        let identity = deck_face_identity(face);
         if let Some(card) = cards
             .iter_mut()
-            .find(|card| card.face.name.eq_ignore_ascii_case(&face.name))
+            .find(|card| deck_face_identity(card.face) == identity)
         {
             card.count = card.count.saturating_add(1);
         } else {

@@ -76,6 +76,15 @@ pub struct CardMetadata {
     /// (read the face's own `mana_cost`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_stack_mana_costs: Vec<crate::types::mana::ManaCost>,
+    /// CR 709.4c: The card's OFF-STACK type line when it differs from this
+    /// face's own `card_type` — a SPLIT card "has each card type specified on
+    /// either of its halves", so Cease // Desist is an instant and a sorcery
+    /// whichever half this face is. Stamped alongside
+    /// `off_stack_mana_value_override` by `DeckEntry::from_resolved_face` for
+    /// deck-level checks (companion conditions) that have only one `CardFace`.
+    /// `None` means "use this face's own `card_type`".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_stack_card_type: Option<crate::types::card_type::CardType>,
     /// Curated support classification only; never projected onto a game object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_misparse: Option<MisparseClass>,
@@ -92,6 +101,7 @@ impl CardMetadata {
             && self.spellbook.is_empty()
             && self.off_stack_mana_value_override.is_none()
             && self.off_stack_mana_costs.is_empty()
+            && self.off_stack_card_type.is_none()
             && self.confirmed_misparse.is_none()
     }
 }
