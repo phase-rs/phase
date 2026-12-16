@@ -2124,6 +2124,36 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
   await expect(panel).toBeVisible();
 });
 
+test("scrolling the enlarged action dock keeps Manual and Undo independently reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 320 });
+  const initial = boardState(2, false, "pair");
+  await loadBoard(page, {
+    seats: 2, scene: "pair", display: "art_crop", railScale: 2,
+    hudOffset: { dx: 385, dy: -90 }, logPanelLastChoice: "closed",
+    restoredState: { ...initial, active_player: 0, priority_player: 0, phase: "Draw" },
+  });
+  // Pass into the first main phase to create a real Undo checkpoint.
+  await page.locator('[data-flex-zone="actionRail"] .corner-action-panel button:visible').first().click();
+  const undo = page.locator("[data-undo-button]");
+  const dock = page.locator("[data-action-dock]");
+  const manual = page.getByTestId("action-rail-status-row").getByRole("button", { name: "Manual", exact: true });
+  await expect(undo).toBeVisible();
+  await expect(manual).toBeVisible();
+  const origin = (await undo.boundingBox())!;
+  const ownsCentre = (control: Locator) => control.evaluate(el => {
+    const b = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+  });
+  // This dock scrolls from its bottom. The second position used to
+  // place Manual over Undo without changing the row's dimensions.
+  for (const top of [-40, -60, -40]) {
+    await dock.evaluate((el, y) => { el.scrollTop = y; }, top);
+    await expect.poll(() => dock.evaluate(el => el.scrollTop)).toBe(top);
+    await expect.poll(async () => [await ownsCentre(undo), await ownsCentre(manual)]).toEqual([true, true]);
+    expect(await undo.boundingBox()).toEqual(origin);
+  }
+});
+
 test("the HUD uses only the side log as a horizontal inset", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   await loadBoard(page, {
