@@ -1651,7 +1651,10 @@ pub enum GameEvent {
         source_id: ObjectId,
         controller: PlayerId,
     },
-    /// CR 701.44b: a permanent explored — the CR 701.44a process completed.
+    /// CR 701.44b: a permanent explored. Pushed once the CR 701.44a branch is
+    /// fixed: on an empty library, on a nonland reveal (before the top-or-
+    /// graveyard choice), or after a revealed land is delivered. Triggers it
+    /// causes wait until the explore finishes resolving (CR 603.3).
     /// `revealed` is the branch the revealed card took, bound at reveal;
     /// `None` means nothing was revealed (an empty library, CR 701.44a).
     /// Explore triggers match this event; `EffectResolved { kind: Explore }`
