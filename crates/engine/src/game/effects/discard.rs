@@ -429,8 +429,9 @@ pub(crate) fn characteristic_noun(filter: Option<&TargetFilter>) -> Option<Box<T
 /// [`DiscardNoun::Characteristic`] only when the noun names a characteristic
 /// ([`characteristic_noun`]) AND the instruction's own continuation relies on
 /// it ([`super::reader_relies_on_discard_noun`]); every other discard counts
-/// each delivered card. Restore mirrors this classification for a save written
-/// before the noun was recorded (`GameState::restore_discard_nouns`).
+/// each delivered card. Restore applies this same classification, through
+/// [`instruction_discard_noun`], to the instruction a save written before the
+/// noun was recorded still holds (`GameState::restore_discard_nouns`).
 fn latched_discard_noun(
     ability: &ResolvedAbility,
     card_filter: Option<&TargetFilter>,
@@ -440,6 +441,20 @@ fn latched_discard_noun(
             DiscardNoun::Characteristic { filter }
         }
         Some(_) | None => DiscardNoun::Unrestricted,
+    }
+}
+
+/// CR 701.9c + CR 603.12: the noun [`resolve`] latches for `ability` when it
+/// is an `Effect::Discard` instruction, `None` for any other node.
+///
+/// This is the writer's own classification ([`latched_discard_noun`] over the
+/// instruction's card filter and its own continuation), exposed so restore can
+/// rebuild the noun from the instruction node a save written before the noun
+/// was recorded still holds (`GameState::restore_discard_nouns`).
+pub(crate) fn instruction_discard_noun(ability: &ResolvedAbility) -> Option<DiscardNoun> {
+    match &ability.effect {
+        Effect::Discard { filter, .. } => Some(latched_discard_noun(ability, filter.as_ref())),
+        _ => None,
     }
 }
 

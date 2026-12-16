@@ -11,11 +11,15 @@
 //! relies on that noun cannot count it.
 //!
 //! The current writer latches the noun on the `DiscardChoice` prompt and on the
-//! parked discard batch. A released save (v0.145.0) has neither, and the saved
-//! game no longer holds the instruction node that named the noun. Restore
-//! therefore rebuilds the noun only when the save shows that nothing reads it
-//! (the discard's own continuation does not rely on it), and refuses the save
-//! otherwise with `RESTORE_INCOMPATIBLE_DISCARD_NOUN`.
+//! parked discard batch. A released save (v0.145.0) has neither, but it still
+//! holds the instruction that named the noun: the resolving stack entry holds
+//! the resolving ability tree as it was put on the stack, and an interrupted
+//! fan-out holds the instruction as its scoped template. Restore rebuilds the
+//! noun from that instruction with the writer's own classification, so a
+//! released save resumes exactly as the current save does. Only when the save
+//! does not hold the instruction is the noun rebuilt from the continuation
+//! alone (unrestricted when nothing reads it), and the save refused with
+//! `RESTORE_INCOMPATIBLE_DISCARD_NOUN` when the continuation relies on it.
 //!
 //! The class (a resolving `Effect::Discard` with a characteristic noun and a
 //! continuation, from a JSON walk of the generated card data): Nantuko
@@ -28,7 +32,9 @@
 //! (Cultivator, Faun), and the forced batch (Hypothesizzle, Tsabo's Decree).
 //! Mind Maggots and Dokuchi Silencer take the same prompt and forced paths
 //! through the same restore function; they are not in the integration card
-//! fixture.
+//! fixture. A plain "a card" noun with an unconditional continuation (Archon of
+//! Cruelty at the opponent's prompt) and a fan-out batch (Pox) restore from the
+//! held instruction too.
 //!
 //! Every save is a real game paused through public actions, serialized as the
 //! engine persists it; the legacy save is that JSON with `noun` removed, the
@@ -214,14 +220,70 @@ fn restore(json: &serde_json::Value) -> Result<GameState, String> {
         .map_err(|error| error.to_string())
 }
 
-/// The legacy copy of `save` is refused with [`REFUSAL`], and `save` itself
-/// restores. Returns the runner restored from `save`.
-fn refused_legacy_but_current_restores(save: &serde_json::Value) -> GameRunner {
+/// The noun latched on the paused discard: the parked batch's when there is
+/// one, else the `DiscardChoice` prompt's.
+fn paused_noun(state: &GameState) -> Option<DiscardNoun> {
+    match (&state.pending_discard_batch, &state.waiting_for) {
+        (Some(batch), _) => batch.noun.clone(),
+        (None, WaitingFor::DiscardChoice { noun, .. }) => noun.clone(),
+        (None, other) => panic!("no paused discard: {other:?}"),
+    }
+}
+
+/// The legacy copy of `save` restores, and the noun the restore rebuilt is
+/// the one the current writer latched in `save`. Returns the runners restored
+/// from the legacy copy and from `save`.
+fn legacy_restores_like_current(save: &serde_json::Value) -> (GameRunner, GameRunner) {
     let (legacy, removed) = legacy(save);
     assert!(removed > 0, "reach: the save carries a noun to strip");
-    let refused = restore(&legacy).expect_err("a legacy save relying on the noun is refused");
-    assert!(refused.contains(REFUSAL), "unexpected refusal: {refused}");
-    GameRunner::from_state(restore(save).expect("a current save restores"))
+    let current = restore(save).expect("a current save restores");
+    let restored = restore(&legacy).expect("a legacy save holding its instruction restores");
+    let latched = paused_noun(&current);
+    assert!(latched.is_some(), "reach: the current save latched a noun");
+    assert_eq!(
+        paused_noun(&restored),
+        latched,
+        "the legacy noun is rebuilt as the writer latched it"
+    );
+    (
+        GameRunner::from_state(restored),
+        GameRunner::from_state(current),
+    )
+}
+
+/// `save`'s legacy copy whose resolving stack entry no longer holds the
+/// paused instruction: every `Effect::Discard` node in it is attributed to an
+/// object that never existed. (The entry itself cannot go: a paused triggered
+/// ability's continuation must decode with its resolving carrier.)
+fn legacy_without_instruction(save: &serde_json::Value) -> serde_json::Value {
+    fn detach(value: &mut serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(object) => {
+                let is_discard = object
+                    .get("effect")
+                    .and_then(|effect| effect.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("Discard");
+                let detached = match object.get_mut("source_id") {
+                    Some(source_id) if is_discard => {
+                        *source_id = serde_json::json!(u32::MAX);
+                        1
+                    }
+                    _ => 0,
+                };
+                detached + object.values_mut().map(detach).sum::<usize>()
+            }
+            serde_json::Value::Array(values) => values.iter_mut().map(detach).sum(),
+            _ => 0,
+        }
+    }
+    let (mut legacy, removed) = legacy(save);
+    assert!(removed > 0, "reach: the save carries a noun to strip");
+    let entry = legacy
+        .get_mut("resolving_stack_entry")
+        .expect("reach: the save held the resolving ability tree");
+    assert!(detach(entry) > 0, "reach: the tree held the discard");
+    legacy
 }
 
 fn latched_noun_of_prompt(runner: &GameRunner) -> Option<DiscardNoun> {
@@ -316,24 +378,55 @@ fn finish_cultivator_with_no_land_counted(board: &mut Cultivator) {
     assert!(state.players[0].hand.is_empty(), "draw that many = 0");
 }
 
-/// CR 701.9c: a released save at Nantuko Cultivator's discard prompt cannot
-/// tell "land cards" from "cards", and "that many" relies on it: refused. The
-/// current save resumes to zero counters and zero draws.
+/// Resumes both `runners` (restored from a legacy save and from the current
+/// one) through `finish`.
+fn finish_both<B>(
+    board: &mut B,
+    runner_of: fn(&mut B) -> &mut GameRunner,
+    runners: (GameRunner, GameRunner),
+    finish: fn(&mut B),
+) {
+    for runner in [runners.0, runners.1] {
+        *runner_of(board) = runner;
+        finish(board);
+    }
+}
+
+/// CR 701.9c: a released save at Nantuko Cultivator's discard prompt still
+/// holds the triggered ability, whose "land cards" noun "that many" relies on:
+/// restore rebuilds the land noun, and the legacy save resumes like the
+/// current save, to zero counters and zero draws.
 #[test]
-fn nantuko_cultivator_legacy_discard_prompt_is_refused() {
+fn nantuko_cultivator_legacy_discard_prompt_restores_the_land_noun() {
     let mut board = cultivator(Stop::DiscardChoice);
     assert!(
         is_characteristic(&latched_noun_of_prompt(&board.runner)),
         "reach: the prompt latched the land noun"
     );
-    board.runner = refused_legacy_but_current_restores(&save(&board.runner));
-    finish_cultivator_with_no_land_counted(&mut board);
+    let runners = legacy_restores_like_current(&save(&board.runner));
+    finish_both(
+        &mut board,
+        |board| &mut board.runner,
+        runners,
+        finish_cultivator_with_no_land_counted,
+    );
+}
+
+/// CR 701.9c: the fallback. A released save that no longer holds the paused
+/// instruction (its resolving stack entry is gone) cannot tell "land cards"
+/// from "cards", and the parked "that many" relies on it: refused.
+#[test]
+fn nantuko_cultivator_legacy_prompt_without_its_instruction_is_refused() {
+    let board = cultivator(Stop::DiscardChoice);
+    let refused = restore(&legacy_without_instruction(&save(&board.runner)))
+        .expect_err("a legacy save without the instruction whose continuation relies is refused");
+    assert!(refused.contains(REFUSAL), "unexpected refusal: {refused}");
 }
 
 /// CR 701.9c + CR 614.1: the same after one Forest was selected and Library
 /// of Leng's offer parked the selection's batch.
 #[test]
-fn nantuko_cultivator_legacy_library_of_leng_batch_is_refused() {
+fn nantuko_cultivator_legacy_library_of_leng_batch_restores_the_land_noun() {
     let mut board = cultivator(Stop::Leng);
     assert!(matches!(
         board
@@ -348,8 +441,13 @@ fn nantuko_cultivator_legacy_library_of_leng_batch_is_refused() {
         is_characteristic(&latched_noun_of_batch(&board.runner)),
         "reach: the batch latched the land noun"
     );
-    board.runner = refused_legacy_but_current_restores(&save(&board.runner));
-    finish_cultivator_with_no_land_counted(&mut board);
+    let runners = legacy_restores_like_current(&save(&board.runner));
+    finish_both(
+        &mut board,
+        |board| &mut board.runner,
+        runners,
+        finish_cultivator_with_no_land_counted,
+    );
 }
 
 // --- Loamcrafter Faun: "discard one or more land cards. When you do" --------
@@ -426,25 +524,46 @@ fn finish_faun_with_no_reflexive(board: &mut Faun) {
 }
 
 #[test]
-fn loamcrafter_faun_legacy_discard_prompt_is_refused() {
+fn loamcrafter_faun_legacy_discard_prompt_restores_the_land_noun() {
     let mut board = faun(Stop::DiscardChoice);
     assert!(
         is_characteristic(&latched_noun_of_prompt(&board.runner)),
         "reach: the prompt latched the land noun"
     );
-    board.runner = refused_legacy_but_current_restores(&save(&board.runner));
-    finish_faun_with_no_reflexive(&mut board);
+    let runners = legacy_restores_like_current(&save(&board.runner));
+    finish_both(
+        &mut board,
+        |board| &mut board.runner,
+        runners,
+        finish_faun_with_no_reflexive,
+    );
 }
 
 #[test]
-fn loamcrafter_faun_legacy_library_of_leng_batch_is_refused() {
+fn loamcrafter_faun_legacy_library_of_leng_batch_restores_the_land_noun() {
     let mut board = faun(Stop::Leng);
     assert!(
         is_characteristic(&latched_noun_of_batch(&board.runner)),
         "reach: the batch latched the land noun"
     );
-    board.runner = refused_legacy_but_current_restores(&save(&board.runner));
-    finish_faun_with_no_reflexive(&mut board);
+    let runners = legacy_restores_like_current(&save(&board.runner));
+    finish_both(
+        &mut board,
+        |board| &mut board.runner,
+        runners,
+        finish_faun_with_no_reflexive,
+    );
+}
+
+/// CR 701.9c + CR 603.12: the fallback at the parked batch. Without the
+/// resolving stack entry the save no longer holds the instruction, and the
+/// parked "When you do" relies on the noun: refused.
+#[test]
+fn loamcrafter_faun_legacy_batch_without_its_instruction_is_refused() {
+    let board = faun(Stop::Leng);
+    let refused = restore(&legacy_without_instruction(&save(&board.runner)))
+        .expect_err("a legacy save without the instruction whose continuation relies is refused");
+    assert!(refused.contains(REFUSAL), "unexpected refusal: {refused}");
 }
 
 // --- The forced branch: Hypothesizzle, Tsabo's Decree ----------------------
@@ -452,10 +571,10 @@ fn loamcrafter_faun_legacy_library_of_leng_batch_is_refused() {
 /// CR 701.9c + CR 603.12: Hypothesizzle draws two real Forests, leaving Sol
 /// Ring the only nonland card in hand, so "you may discard a nonland card"
 /// discards it without a prompt and Library of Leng parks the forced batch. A
-/// released save there is refused; the current save resumes with no "When
-/// you do" and no damage.
+/// released save there still holds the spell's ability: restore rebuilds the
+/// nonland noun, and both saves resume with no "When you do" and no damage.
 #[test]
-fn hypothesizzle_legacy_forced_library_of_leng_batch_is_refused() {
+fn hypothesizzle_legacy_forced_library_of_leng_batch_restores_the_nonland_noun() {
     let db = shared_card_db().expect("generated card data");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -494,28 +613,31 @@ fn hypothesizzle_legacy_forced_library_of_leng_batch_is_refused() {
         "reach: the forced batch latched the nonland noun"
     );
 
-    let mut runner = refused_legacy_but_current_restores(&save(&runner));
-    drive(
-        &mut runner,
-        &mut Answers {
-            leng: VecDeque::from(["Accept"]),
-            targets: VecDeque::from([vec![TargetRef::Object(kami)]]),
-            ..Answers::default()
-        },
-        Stop::Settled,
-    );
-    let state = runner.state();
-    assert_eq!(state.objects[&sol_ring].zone, Zone::Library);
-    assert_eq!(state.objects[&kami].damage_marked, 0, "no \"When you do\"");
+    let (from_legacy, from_current) = legacy_restores_like_current(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        drive(
+            &mut runner,
+            &mut Answers {
+                leng: VecDeque::from(["Accept"]),
+                targets: VecDeque::from([vec![TargetRef::Object(kami)]]),
+                ..Answers::default()
+            },
+            Stop::Settled,
+        );
+        let state = runner.state();
+        assert_eq!(state.objects[&sol_ring].zone, Zone::Library);
+        assert_eq!(state.objects[&kami].damage_marked, 0, "no \"When you do\"");
+    }
 }
 
 /// CR 701.9c: Tsabo's Decree's "discards all creature cards of that type" is a
 /// forced discard whose noun names a characteristic and whose continuation
 /// ("Then destroy all creatures of that type") follows it unconditionally, so
 /// the current writer latches the noun on the forced batch. A released save at
-/// Library of Leng's offer cannot tell, and is refused.
+/// Library of Leng's offer still holds the spell's ability, so restore
+/// rebuilds the same noun and both saves resume alike.
 #[test]
-fn tsabos_decree_legacy_forced_library_of_leng_batch_is_refused() {
+fn tsabos_decree_legacy_forced_library_of_leng_batch_restores_the_creature_noun() {
     let db = shared_card_db().expect("generated card data");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -549,31 +671,26 @@ fn tsabos_decree_legacy_forced_library_of_leng_batch_is_refused() {
         "reach: the forced batch latched the creature-type noun"
     );
 
-    let mut runner = refused_legacy_but_current_restores(&save(&runner));
-    answers.leng = VecDeque::from(["Accept"]);
-    drive(&mut runner, &mut answers, Stop::Settled);
-    assert_eq!(runner.state().objects[&elves].zone, Zone::Library);
+    let (from_legacy, from_current) = legacy_restores_like_current(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        answers.leng = VecDeque::from(["Accept"]);
+        drive(&mut runner, &mut answers, Stop::Settled);
+        assert_eq!(runner.state().objects[&elves].zone, Zone::Library);
+    }
 }
 
 // --- Non-relying continuations restore ------------------------------------
 
-/// The legacy copy of `save` restores, and each noun the restore rebuilt is
-/// [`DiscardNoun::Unrestricted`]. Returns the runners restored from the
-/// legacy copy and from `save`.
+/// The legacy copy of `save` restores with each noun rebuilt as
+/// [`DiscardNoun::Unrestricted`], the noun the current writer latched.
+/// Returns the runners restored from the legacy copy and from `save`.
 fn legacy_restores(save: &serde_json::Value) -> (GameRunner, GameRunner) {
-    let (legacy, removed) = legacy(save);
-    assert!(removed > 0, "reach: the save carries a noun to strip");
-    let restored = restore(&legacy).expect("a legacy save nothing relies on restores");
-    if let Some(batch) = restored.pending_discard_batch.as_deref() {
-        assert_eq!(batch.noun, Some(DiscardNoun::Unrestricted));
-    }
-    if let WaitingFor::DiscardChoice { noun, .. } = &restored.waiting_for {
-        assert_eq!(noun, &Some(DiscardNoun::Unrestricted));
-    }
-    (
-        GameRunner::from_state(restored),
-        GameRunner::from_state(restore(save).expect("a current save restores")),
-    )
+    let runners = legacy_restores_like_current(save);
+    assert_eq!(
+        paused_noun(runners.0.state()),
+        Some(DiscardNoun::Unrestricted)
+    );
+    runners
 }
 
 /// Borborygmos and Fblthp with two real Forests and Library of Leng, stopped
@@ -705,11 +822,12 @@ fn mind_rot_legacy_discard_prompt_without_a_continuation_restores() {
 /// current writer latches [`DiscardNoun::Unrestricted`] although its "When you
 /// do" relies on the noun. That save restores and resumes as before: the card
 /// Library of Leng put on the library unrevealed still counts, so the
-/// reflexive offers one target. The released copy of the same save cannot
-/// tell "cards" from "land cards" and is refused: the save no longer holds the
-/// instruction, and a relying continuation is never guessed.
+/// reflexive offers one target. The released copy of the same save holds the
+/// triggered ability whose "any number of cards" names no characteristic, so
+/// restore rebuilds [`DiscardNoun::Unrestricted`] from it (although the "When
+/// you do" relies on the noun) and resumes exactly as the current save does.
 #[test]
-fn miasma_demon_current_unrestricted_save_restores_and_its_legacy_copy_is_refused() {
+fn miasma_demon_legacy_save_restores_the_unrestricted_noun_from_its_instruction() {
     let db = shared_card_db().expect("generated card data");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -744,12 +862,231 @@ fn miasma_demon_current_unrestricted_save_restores_and_its_legacy_copy_is_refuse
         "reach: \"any number of cards\" latches no characteristic"
     );
 
-    let mut runner = refused_legacy_but_current_restores(&save(&runner));
-    drive(&mut runner, &mut answers, Stop::Settled);
-    assert_eq!(runner.state().objects[&forest].zone, Zone::Library);
-    assert!(
-        answers.targets.is_empty(),
-        "the reflexive offered its target: the unrevealed card counted"
+    let (from_legacy, from_current) = legacy_restores(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        let mut answers = Answers {
+            picks: vec![forest],
+            leng: VecDeque::from(["Accept"]),
+            targets: VecDeque::from([vec![TargetRef::Object(kami)]]),
+            ..Answers::default()
+        };
+        drive(&mut runner, &mut answers, Stop::Settled);
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Library);
+        assert!(
+            answers.targets.is_empty(),
+            "the reflexive offered its target: the unrevealed card counted"
+        );
+        assert_eq!(runner.state().objects[&kami].damage_marked, 0);
+    }
+}
+
+// --- A plain noun with an unconditional continuation restores ---------------
+
+/// CR 701.9c: Archon of Cruelty ("target opponent sacrifices a creature or
+/// planeswalker of their choice, discards a card, and loses 3 life. You draw a
+/// card and gain 3 life") names no characteristic, although its continuation
+/// ("loses 3 life") follows the discard unconditionally. A released save at
+/// the opponent's discard prompt still holds the triggered ability, so restore
+/// rebuilds [`DiscardNoun::Unrestricted`] from it, and the legacy save resumes
+/// exactly as the current save does.
+#[test]
+fn archon_of_cruelty_legacy_opponent_discard_prompt_restores() {
+    let db = shared_card_db().expect("generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let archon = scenario.add_real_card(P0, "Archon of Cruelty", Zone::Hand, db);
+    let kami = scenario.add_real_card(P1, "Kami of Old Stone", Zone::Battlefield, db);
+    let hand: Vec<ObjectId> = ["Island", "Forest"]
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
     );
-    assert_eq!(runner.state().objects[&kami].damage_marked, 0);
+    scenario.with_library_top(P0, &["Library A"]);
+    let mut runner = scenario.build();
+    cast(&mut runner, archon);
+    let targets = || VecDeque::from([vec![TargetRef::Player(P1)]]);
+    drive(
+        &mut runner,
+        &mut Answers {
+            targets: targets(),
+            ..Answers::default()
+        },
+        Stop::DiscardChoice,
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DiscardChoice { player: P1, .. }
+        ),
+        "reach: the opponent's discard prompt"
+    );
+    assert_eq!(
+        latched_noun_of_prompt(&runner),
+        Some(DiscardNoun::Unrestricted),
+        "reach: \"a card\" latches no characteristic"
+    );
+
+    let (from_legacy, from_current) = legacy_restores(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        drive(
+            &mut runner,
+            &mut Answers {
+                picks: vec![hand[1]],
+                ..Answers::default()
+            },
+            Stop::Settled,
+        );
+        let state = runner.state();
+        assert_eq!(state.objects[&kami].zone, Zone::Graveyard, "sacrificed");
+        assert_eq!(state.objects[&hand[0]].zone, Zone::Hand);
+        assert_eq!(state.objects[&hand[1]].zone, Zone::Graveyard, "discarded");
+        assert_eq!(state.players[1].life, 17, "loses 3 life");
+        assert_eq!(state.players[0].life, 23, "you gain 3 life");
+        assert_eq!(state.players[0].hand.len(), 1, "you draw a card");
+    }
+}
+
+// --- A fan-out batch restores from its scoped instruction --------------------
+
+/// CR 608.2f + CR 701.9c: Pox's "then discards a third of the cards in their
+/// hand" fans out over each player. P0's only card is discarded without a
+/// prompt and Library of Leng's offer parks the batch with P1 still to come.
+/// The parked fan-out holds the instruction as its scoped template, whose
+/// "cards" names no characteristic, so a released save there restores with
+/// [`DiscardNoun::Unrestricted`] although the sacrifices follow it, and
+/// resumes exactly as the current save does.
+#[test]
+fn pox_legacy_fan_out_library_of_leng_batch_restores() {
+    let db = shared_card_db().expect("generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pox = scenario.add_real_card(P0, "Pox", Zone::Hand, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    scenario.add_real_card(P0, "Library of Leng", Zone::Battlefield, db);
+    let hand: Vec<ObjectId> = ["Island", "Forest", "Swamp"]
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    cast(&mut runner, pox);
+    drive(&mut runner, &mut Answers::default(), Stop::Leng);
+    let batch = runner
+        .state()
+        .pending_discard_batch
+        .as_deref()
+        .expect("reach: Library of Leng parked P0's discard");
+    assert_eq!(batch.player, P0);
+    assert!(
+        batch
+            .fan_out
+            .as_deref()
+            .is_some_and(|fan_out| fan_out.remaining_players == vec![P1]),
+        "reach: the batch interrupted the fan-out before P1"
+    );
+    assert_eq!(
+        latched_noun_of_batch(&runner),
+        Some(DiscardNoun::Unrestricted),
+        "reach: \"a third of the cards\" latches no characteristic"
+    );
+
+    let (from_legacy, from_current) = legacy_restores(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        drive(
+            &mut runner,
+            &mut Answers {
+                picks: vec![hand[2]],
+                leng: VecDeque::from(["Accept"]),
+                ..Answers::default()
+            },
+            Stop::Settled,
+        );
+        let state = runner.state();
+        assert_eq!(state.objects[&forest].zone, Zone::Library, "Leng");
+        assert_eq!(state.objects[&hand[0]].zone, Zone::Hand);
+        assert_eq!(state.objects[&hand[1]].zone, Zone::Hand);
+        assert_eq!(state.objects[&hand[2]].zone, Zone::Graveyard);
+        assert_eq!(state.players[0].life, 13, "a third of 20, rounded up");
+        assert_eq!(state.players[1].life, 13, "a third of 20, rounded up");
+    }
+}
+
+/// CR 608.2f + CR 701.9c: the same clause paused at P0's own selection prompt
+/// (three cards in hand, a third rounded up is one). The resolving spell still
+/// holds the instruction, whose "cards" names no characteristic, so a released
+/// save at the prompt restores with [`DiscardNoun::Unrestricted`] although the
+/// sacrifices follow, and resumes exactly as the current save does.
+#[test]
+fn pox_legacy_fan_out_discard_prompt_restores() {
+    let db = shared_card_db().expect("generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pox = scenario.add_real_card(P0, "Pox", Zone::Hand, db);
+    let ours: Vec<ObjectId> = ["Island", "Forest", "Swamp"]
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db))
+        .collect();
+    let theirs: Vec<ObjectId> = ["Island", "Forest", "Swamp"]
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+        .collect();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    cast(&mut runner, pox);
+    drive(&mut runner, &mut Answers::default(), Stop::DiscardChoice);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DiscardChoice { player: P0, .. }
+        ),
+        "reach: P0's prompt in the fan-out"
+    );
+    assert_eq!(
+        latched_noun_of_prompt(&runner),
+        Some(DiscardNoun::Unrestricted),
+        "reach: \"a third of the cards\" latches no characteristic"
+    );
+
+    let (from_legacy, from_current) = legacy_restores(&save(&runner));
+    for mut runner in [from_legacy, from_current] {
+        drive(
+            &mut runner,
+            &mut Answers {
+                picks: vec![ours[1], theirs[2]],
+                ..Answers::default()
+            },
+            Stop::Settled,
+        );
+        let state = runner.state();
+        for (cards, discarded) in [(&ours, 1), (&theirs, 2)] {
+            for (index, card) in cards.iter().enumerate() {
+                let expected = if index == discarded {
+                    Zone::Graveyard
+                } else {
+                    Zone::Hand
+                };
+                assert_eq!(state.objects[card].zone, expected);
+            }
+        }
+        assert_eq!(state.players[0].life, 13, "a third of 20, rounded up");
+        assert_eq!(state.players[1].life, 13, "a third of 20, rounded up");
+    }
 }

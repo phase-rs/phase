@@ -8622,8 +8622,9 @@ pub struct PendingDiscardBatch {
     /// live pause writes `Some`.
     ///
     /// `None` is only the reading of a save written before this field
-    /// existed. That writer recorded no noun, so restore rebuilds it only when
-    /// the save shows that nothing relies on it and refuses the save otherwise
+    /// existed. That writer recorded no noun, so restore rebuilds it from the
+    /// instruction the save still holds, or as unrestricted when the save
+    /// shows that nothing relies on it, and refuses the save otherwise
     /// (`PersistedRestoreError::LegacyDiscardNounNotRestorable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noun: Option<DiscardNoun>,
@@ -26206,11 +26207,12 @@ pub enum PersistedRestoreError {
     LegacyDiscardChoiceOccurrenceNotRestorable,
     /// CR 701.9c: a discard paused at its card-selection prompt or at a
     /// replacement choice by a writer that did not record the noun its
-    /// settlement counts by, while the saved continuation relies on that noun.
-    /// A card a replacement puts into a hidden zone unrevealed counts toward a
-    /// noun that names no characteristic but not toward one that does, and the
-    /// save no longer holds the instruction that would tell.
-    #[error("RESTORE_INCOMPATIBLE_DISCARD_NOUN: This saved game was paused during a discard whose result is used later in the same effect, and it was made by an earlier version of the game that did not record which cards that discard counts. The result cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
+    /// settlement counts by, whose instruction the save does not hold, while
+    /// the saved continuation relies on that noun. A card a replacement puts
+    /// into a hidden zone unrevealed counts toward a noun that names no
+    /// characteristic but not toward one that does, and nothing in the save
+    /// tells which the instruction named.
+    #[error("RESTORE_INCOMPATIBLE_DISCARD_NOUN: This saved game was paused during a discard whose result is used later in the same effect, and it was made by an earlier version of the game that did not record which cards that discard counts. The save no longer holds the instruction that says so, so the result cannot be rebuilt as the rules require and the game cannot be continued. Load a save from before the discard or start a new game.")]
     LegacyDiscardNounNotRestorable,
     /// CR 602.2a + CR 707.9a: a save written before activations bound "this
     /// ability" at announcement holds an announced activation whose copy
@@ -47958,27 +47960,27 @@ impl GameState {
     /// unrevealed (Library of Leng) counts: it does toward a noun that names
     /// no characteristic, and it does not toward one that does when the
     /// instruction's own continuation relies on it (Nantuko Cultivator's
-    /// "draw that many", Loamcrafter Faun's "When you do"). The save no longer
-    /// holds the instruction node that named the noun, so the noun is never
-    /// recovered. It is rebuilt as [`DiscardNoun::Unrestricted`] only when the
-    /// save shows that nothing reads it (see
-    /// [`Self::legacy_discard_noun_is_unread`]); otherwise the save is refused.
+    /// "draw that many", Loamcrafter Faun's "When you do"). The noun is
+    /// rebuilt by the writer's own classification from the instruction the
+    /// save still holds (see [`Self::legacy_discard_noun`]); the save is
+    /// refused only when that instruction is not in it and the discard's
+    /// continuation relies on the noun.
     fn restore_discard_nouns(&mut self) -> Result<(), PersistedRestoreError> {
         if let Some(batch) = self
             .pending_discard_batch
             .as_deref()
             .filter(|batch| batch.noun.is_none())
         {
-            if !self.legacy_discard_noun_is_unread(
-                batch.effect_kind,
-                batch.discard_frame,
-                batch.source_id,
-                batch.fan_out.as_deref(),
-            ) {
-                return Err(PersistedRestoreError::LegacyDiscardNounNotRestorable);
-            }
+            let noun = self
+                .legacy_discard_noun(
+                    batch.effect_kind,
+                    batch.discard_frame,
+                    batch.source_id,
+                    batch.fan_out.as_deref(),
+                )
+                .ok_or(PersistedRestoreError::LegacyDiscardNounNotRestorable)?;
             if let Some(batch) = self.pending_discard_batch.as_deref_mut() {
-                batch.noun = Some(DiscardNoun::Unrestricted);
+                batch.noun = Some(noun);
             }
         }
         let WaitingFor::DiscardChoice {
@@ -47993,53 +47995,64 @@ impl GameState {
         };
         // CR 101.4: a seat's pick that the scoped-clause carrier answers is
         // delivered and counted by the carrier, which never reads the noun.
-        let unread =
-            crate::game::effects::scoped_discard::carrier_collects_discard(self, *source_id)
-                || self.legacy_discard_noun_is_unread(
-                    *effect_kind,
-                    *discard_frame,
-                    *source_id,
-                    None,
-                );
-        if !unread {
-            return Err(PersistedRestoreError::LegacyDiscardNounNotRestorable);
-        }
+        let noun =
+            if crate::game::effects::scoped_discard::carrier_collects_discard(self, *source_id) {
+                DiscardNoun::Unrestricted
+            } else {
+                self.legacy_discard_noun(*effect_kind, *discard_frame, *source_id, None)
+                    .ok_or(PersistedRestoreError::LegacyDiscardNounNotRestorable)?
+            };
         self.edit_waiting_for(|prompt| {
-            if let WaitingFor::DiscardChoice { noun, .. } = prompt {
-                *noun = Some(DiscardNoun::Unrestricted);
+            if let WaitingFor::DiscardChoice { noun: slot, .. } = prompt {
+                *slot = Some(noun);
             }
         });
         Ok(())
     }
 
-    /// CR 701.9c + CR 603.12: whether this save proves that no settlement
-    /// reads the noun of the discard it paused, mirroring the writer's own
-    /// classification (`effects::discard::latched_discard_noun`).
+    /// CR 701.9c + CR 603.12: the noun the writer would have latched for the
+    /// discard this save paused, or `None` when the save cannot prove it.
     ///
     /// Only a resolving `Effect::Discard` names a noun (a `DiscardCard`
     /// discard names specific cards; a cost payment's prompt is the cost
     /// layer's). A framed discard exists only for a continuation whose
     /// condition reads the discarded card's own characteristics, which never
-    /// relies on the instruction's noun. Otherwise the noun is unread when the
-    /// discard's own continuation does not rely on it
-    /// (`effects::reader_relies_on_discard_noun`). An interrupted fan-out still
-    /// holds the instruction's scoped node, whose continuation is exactly the
-    /// one the writer classified. A single-subject pause parked that
-    /// continuation as an ability continuation of the same source when it
-    /// paused; it may sit beneath another resolution frame, so every parked
-    /// continuation of the source is checked, and having none means the
-    /// discard had none.
-    fn legacy_discard_noun_is_unread(
+    /// relies on the instruction's noun. Every other discard is classified by
+    /// the writer's own authority (`effects::discard::instruction_discard_noun`)
+    /// applied to the instruction the save still holds:
+    ///
+    /// - An interrupted fan-out holds the instruction as its scoped template,
+    ///   whose filter and continuation are exactly what the writer classified.
+    /// - Otherwise the resolving stack entry holds the resolving ability tree
+    ///   as it was put on the stack, which contains the paused instruction
+    ///   (see [`Self::held_discard_instruction_noun`]).
+    ///
+    /// When neither proves the noun, it is rebuilt as
+    /// [`DiscardNoun::Unrestricted`] only if nothing reads it: a single-subject
+    /// pause parked the discard's continuation as an ability continuation of
+    /// the same source; it may sit beneath another resolution frame, so every
+    /// parked continuation of the source is checked, and having none means the
+    /// discard had none (`effects::reader_relies_on_discard_noun`).
+    fn legacy_discard_noun(
         &self,
         effect_kind: crate::types::ability::EffectKind,
         discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
         source_id: ObjectId,
         fan_out: Option<&PendingDiscardFanOut>,
-    ) -> bool {
+    ) -> Option<DiscardNoun> {
         if effect_kind != crate::types::ability::EffectKind::Discard || discard_frame.is_some() {
-            return true;
+            return Some(DiscardNoun::Unrestricted);
         }
-        match fan_out {
+        let held = match fan_out {
+            Some(fan_out) => {
+                crate::game::effects::discard::instruction_discard_noun(&fan_out.scoped_template)
+            }
+            None => self.held_discard_instruction_noun(source_id),
+        };
+        if held.is_some() {
+            return held;
+        }
+        let unread = match fan_out {
             Some(fan_out) => !crate::game::effects::reader_relies_on_discard_noun(
                 fan_out.scoped_template.sub_ability.as_deref(),
             ),
@@ -48050,7 +48063,39 @@ impl GameState {
                 .all(|pending| {
                     !crate::game::effects::reader_relies_on_discard_noun(Some(&pending.chain))
                 }),
+        };
+        unread.then_some(DiscardNoun::Unrestricted)
+    }
+
+    /// CR 608.2c: the noun the paused discard's instruction names, read from
+    /// the resolving ability tree the resolving stack entry still holds.
+    ///
+    /// The resolving entry is the stack object as it was popped, before any
+    /// instruction ran, so every live `Effect::Discard` node of `source_id` in
+    /// its tree (sub, else and coin-flip branches) is a candidate for the
+    /// paused instruction. The noun is proved only when there is at least one
+    /// candidate and all of them classify to the same noun under the writer's
+    /// own authority; otherwise `None`.
+    fn held_discard_instruction_noun(&self, source_id: ObjectId) -> Option<DiscardNoun> {
+        fn collect(
+            node: &crate::types::ability::ResolvedAbility,
+            source_id: ObjectId,
+            nouns: &mut Vec<DiscardNoun>,
+        ) {
+            if node.source_id == source_id {
+                nouns.extend(crate::game::effects::discard::instruction_discard_noun(
+                    node,
+                ));
+            }
+            for (_, child) in node.child_links() {
+                collect(child, source_id, nouns);
+            }
         }
+        let root = self.resolving_stack_entry.as_ref()?.ability()?;
+        let mut nouns = Vec::new();
+        collect(root, source_id, &mut nouns);
+        let (first, rest) = nouns.split_first()?;
+        rest.iter().all(|noun| noun == first).then(|| first.clone())
     }
 
     fn validate_restored_life_setup(&self) -> Result<(), String> {

@@ -26201,7 +26201,8 @@ fn qualifying_discard_count(
 /// more cards this way", Borborygmos and Fblthp), and an "if you do" reader
 /// checks only whether the optional cost was paid (CR 118.12): both keep
 /// counting every delivered card. Restore applies the same test to the
-/// parked continuation of a save written before the noun was latched
+/// parked continuation of a save written before the noun was latched when
+/// that save no longer holds the instruction itself
 /// (`GameState::restore_discard_nouns`).
 pub(crate) fn reader_relies_on_discard_noun(sub: Option<&ResolvedAbility>) -> bool {
     match sub {
