@@ -224,6 +224,7 @@ export function CardPreview({
   handSourceObjectId,
 }: CardPreviewProps) {
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
+  const logPanelOpen = useUiStore((s) => s.logPanelOpen);
   const shouldReduceMotion = useReducedMotion();
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const isHeldCardDrag =
@@ -302,7 +303,8 @@ export function CardPreview({
         const origin = previous?.origin;
         return origin?.objectId === next.objectId && origin.bottom === next.bottom
           && origin.centerX === next.centerX && origin.rotation === next.rotation
-          && origin.width === next.width && origin.sessionGeneration === next.sessionGeneration
+          && origin.width === next.width && origin.boardRight === next.boardRight
+          && origin.sessionGeneration === next.sessionGeneration
           && previous?.artSrc === artSrc
           ? previous : { objectId: next.objectId, origin: next, artSrc };
       });
@@ -310,11 +312,13 @@ export function CardPreview({
     const stop = observeViewportSize(measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(source);
+    const board = source.closest("[data-game-board-column]");
+    if (board) observer?.observe(board);
     return () => {
       stop();
       observer?.disconnect();
     };
-  }, [cardName, handSourceObjectId, heldSourceOrigin]);
+  }, [cardName, handSourceObjectId, heldSourceOrigin, logPanelOpen]);
 
   useEffect(() => {
     if (!isHeldCardDrag) {
@@ -777,8 +781,21 @@ function CardPreviewInner({
     ? Math.min(Math.max(viewport.width * 0.18, 190), 300)
     : Math.min(Math.max(viewport.width * 0.26, 220), 472 * screenScale());
   const margin = 16;
-  const handRow = touchHoldCard && !handOrigin ? document.querySelector<HTMLElement>("[data-player-hand]") : null;
-  const holdBoardRight = handOrigin?.boardRight ?? viewport.width - (handRow ? dockedLogWidth(handRow) : 0);
+  // A wing has no hand origin. Read its inherited log width after the
+  // layout commits, even when the viewport and card dimensions stay put.
+  const wingHold = touchHoldPreview && !handOrigin;
+  const wingLogOpen = useUiStore((s) => wingHold && s.logPanelOpen);
+  const [wingLogWidth, setWingLogWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!wingHold) return;
+    const row = document.querySelector<HTMLElement>("[data-player-hand]");
+    const measure = () => setWingLogWidth(row ? dockedLogWidth(row) : 0);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (row) observer?.observe(row);
+    return () => observer?.disconnect();
+  }, [wingHold, wingLogOpen, viewport.width]);
+  const holdBoardRight = handOrigin?.boardRight ?? viewport.width - wingLogWidth;
   const holdLeft = touchHoldCard ? Math.max(margin, sideInset("left")) : margin;
   const holdRight = touchHoldCard
     ? Math.min(holdBoardRight - margin, viewport.width - Math.max(margin, sideInset("right")))
