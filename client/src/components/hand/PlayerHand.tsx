@@ -667,7 +667,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     // endTouchHold keeps a newer deliberate inspection. A transient
     // battlefield hover that has already closed no longer owns the view.
     if (!target || target.id === id || !target.stillOver()) return;
-    if (next.inspectedObjectId != null || next.deliberateInspection) return;
+    if (next.deliberateInspection || next.previewSticky) return;
     inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
 
@@ -1405,9 +1405,9 @@ const HandCard = memo(function HandCard({
         e.stopPropagation();
         onDoubleClick(objectId);
       }}
-      onMouseEnter={isMobile || slimBar ? undefined : () => {
-        // A mouse or pen over the slim hand waits for `hover` to see it rest.
-        if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
+      onMouseEnter={isMobile || slimBar ? undefined : (event) => {
+        const card = event.currentTarget;
+        if (!hover.touched.current) onMouseEnter(objectId, () => card.isConnected);
       }}
       onMouseLeave={isMobile || slimBar ? undefined : () => onMouseLeave(objectId)}
       data-hand-held-source={isMobileDragged || undefined}
@@ -1447,7 +1447,10 @@ const HandCard = memo(function HandCard({
           onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
             longPressHandlers.onPointerMove(event);
             // A mouse back after a finger: its mouseenter came first and was taken for the finger's.
-            if (hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
+            if (hover.touched.current && event.pointerType !== "touch") {
+              const card = event.currentTarget;
+              onMouseEnter(objectId, () => card.isConnected);
+            }
             hover.handlers.onPointerMove(event);
           },
           onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1786,9 +1789,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
         e.stopPropagation();
         onDoubleClick(objectId);
       }}
-      onMouseEnter={isMobile || slimBar ? undefined : () => {
-        // A mouse or pen over the slim hand waits for `hover` to see it rest.
-        if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
+      onMouseEnter={isMobile || slimBar ? undefined : (event) => {
+        const card = event.currentTarget;
+        if (!hover.touched.current) onMouseEnter(objectId, () => card.isConnected);
       }}
       onMouseLeave={isMobile || slimBar ? undefined : () => onMouseLeave(objectId)}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
@@ -1825,7 +1828,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
         onPointerMove: (event) => {
           longPressHandlers.onPointerMove(event);
           // As the card's own recovery above; a phone-width hand takes no hover at all.
-          if (!isMobile && hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
+          if (!isMobile && hover.touched.current && event.pointerType !== "touch") {
+            const card = event.currentTarget;
+            onMouseEnter(objectId, () => card.isConnected);
+          }
           hover.handlers.onPointerMove(event);
         },
         onPointerLeave: (event) => {

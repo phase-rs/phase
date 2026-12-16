@@ -59,7 +59,7 @@ export function useHandScrubPreview(
 ) {
   const { isPlayable, canReleaseToCast, onReleaseToCast } = options;
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const dismissPreview = useUiStore((s) => s.dismissPreview);
+  const scrubMark = useRef(0);
   const setMobileHandGesture = useUiStore((s) => s.setMobileHandGesture);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const shouldReduceMotion = useReducedMotion();
@@ -183,6 +183,7 @@ export function useHandScrubPreview(
       // release plays it), and its preview is a request that is shown once the refusal ends.
       const refusalActive = useUiStore.getState().cardReturnPreviewOwners.size > 0;
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", refusalActive ? hoverOwner(objectId) : undefined);
+      scrubMark.current = useUiStore.getState().previewRequestMark();
       return objectId;
     },
     [beginTouchHold, clearActiveCard, containerRef, inspectObjectSticky],
@@ -215,6 +216,17 @@ export function useHandScrubPreview(
     [canReleaseToCast, containerRef, isPlayable, setMobileHandGesture],
   );
 
+  const retireScrubPreview = useCallback(() => {
+    const state = useUiStore.getState();
+    // A pen can acquire the wing while this finger still owns the fan
+    // gesture. Retire only the gesture if the inspection changed hands.
+    if (state.deliberateInspection && state.deliberateInspection.mark > scrubMark.current) {
+      state.setMobileHandGesture(null);
+    } else {
+      state.dismissPreview();
+    }
+  }, []);
+
   const finishScrub = useCallback((
     mode: "release" | "cancel" | "interrupt",
     releasedAbovePlayLine = false,
@@ -237,7 +249,7 @@ export function useHandScrubPreview(
     }
     clearActiveCard();
     if (wasScrubbing) {
-      dismissPreview();
+      retireScrubPreview();
       if (mode !== "interrupt") {
         suppressClickRef.current = true;
         clearTimeout(suppressResetRef.current ?? undefined);
@@ -251,7 +263,7 @@ export function useHandScrubPreview(
       }
     }
     // Requests made after this point (a tap, click or long press) outlast a refusal.
-    const releaseMark = useUiStore.getState().previewRequestMark();
+    const releaseMark = scrubMark.current;
     const returnHeldCard = (refused: boolean) => {
       if (mode === "interrupt" || heldGesture?.phase !== "drag" || !enabledRef.current) return;
       const returningGesture: MobileHandGesture = {
@@ -314,7 +326,7 @@ export function useHandScrubPreview(
     };
     void pending.then(settle, (error: unknown) => settle({ status: "refused", error }));
   }, [
-    clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview,
+    clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, retireScrubPreview,
     endGlide, onReleaseToCast, releaseHold, setMobileHandGesture,
   ]);
 
@@ -347,14 +359,14 @@ export function useHandScrubPreview(
       clearClickSuppression();
       releaseAllHolds();
       endGlide();
-      if (scrubbingRef.current) dismissPreview();
+      if (scrubbingRef.current) retireScrubPreview();
       else setMobileHandGesture(null);
       pointerIdRef.current = null;
       holdOwnerRef.current = null;
       scrubbingRef.current = false;
     };
   }, [
-    clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, endGlide,
+    clearActiveCard, clearClickSuppression, clearHoldTimer, retireScrubPreview, endGlide,
     releaseAllHolds, setMobileHandGesture,
   ]);
 

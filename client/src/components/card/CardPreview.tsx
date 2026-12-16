@@ -776,11 +776,20 @@ function CardPreviewInner({
   const portraitPreviewWidth = handPreview
     ? Math.min(Math.max(viewport.width * 0.18, 190), 300)
     : Math.min(Math.max(viewport.width * 0.26, 220), 472 * screenScale());
+  const margin = 16;
+  const handRow = touchHoldCard && !handOrigin ? document.querySelector<HTMLElement>("[data-player-hand]") : null;
+  const holdBoardRight = handOrigin?.boardRight ?? viewport.width - (handRow ? dockedLogWidth(handRow) : 0);
+  const holdLeft = touchHoldCard ? Math.max(margin, sideInset("left")) : margin;
+  const holdRight = touchHoldCard
+    ? Math.min(holdBoardRight - margin, viewport.width - Math.max(margin, sideInset("right")))
+    : viewport.width;
+  // Clamp the box itself before positioning it. A rotated Room can be
+  // wider than the space left of a docked log on a tall portrait display.
   const previewWidth = touchHoldCard
-    ? touchHoldCard.width + PREVIEW_BORDER_PX
+    ? Math.min(touchHoldCard.width + PREVIEW_BORDER_PX, Math.max(PREVIEW_BORDER_PX + 1, holdRight - holdLeft))
     : handWidth ?? (activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth);
   const previewHeight = (touchHoldCard
-    ? touchHoldCard.height + PREVIEW_BORDER_PX
+    ? (previewWidth - PREVIEW_BORDER_PX) * touchHoldCard.height / touchHoldCard.width + PREVIEW_BORDER_PX
     : handWidth != null ? handWidth / aspect + handChrome : activeRotated
       ? portraitPreviewWidth
       : Math.min(viewport.height * 0.8, portraitPreviewWidth * (7 / 5)))
@@ -788,7 +797,6 @@ function CardPreviewInner({
   const viewportWidth = viewport.width;
   const viewportHeight = viewport.height;
   const gap = 20;
-  const margin = 16;
   const defaultDesktopStyle: React.CSSProperties =
     dockSide && dockPosition === "middle-right"
       ? {
@@ -930,15 +938,8 @@ function CardPreviewInner({
   // A held card sits at the bottom of the screen, over the card it came from
   // and left of the docked log. A wing has no measured origin: it is centred,
   // and kept off the log the same way.
-  const handRow = touchHoldCard && !handOrigin
-    ? document.querySelector<HTMLElement>("[data-player-hand]")
-    : null;
-  const holdBoardRight = handOrigin?.boardRight ?? viewportWidth - (handRow ? dockedLogWidth(handRow) : 0);
   const touchHoldRestLeft = touchHoldCard
-    ? Math.max(margin, sideInset("left"), Math.min(
-        (handOrigin?.centerX ?? viewportWidth / 2) - previewWidth / 2,
-        Math.min(holdBoardRight - margin, viewportWidth - Math.max(margin, sideInset("right"))) - previewWidth,
-      ))
+    ? Math.max(holdLeft, Math.min((handOrigin?.centerX ?? viewportWidth / 2) - previewWidth / 2, holdRight - previewWidth))
     : 0;
   const touchHoldX = touchHoldCard && handOrigin
     ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
