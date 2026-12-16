@@ -1420,6 +1420,9 @@
       "connectionFailed": "Échec de la connexion. Réessayez ou changez de serveur dans les paramètres.",
       "eliminatedSpectating": "Vous avez été éliminé. Vous êtes désormais spectateur.",
       "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final",
+      "hostCheckpointMismatch": "La partie hébergée et son point de sauvegarde ne correspondent pas. Essayez de rouvrir la partie.",
+      "turnHistoryUnavailable": "Impossible de lire l’historique des tours enregistré. Essayez de rouvrir la partie.",
+      "concedeDiscardFailed": "Impossible de supprimer la partie abandonnée. Essayez de la quitter à nouveau.",
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
@@ -2413,6 +2416,18 @@
     "total": "Total",
     "pay": "Payer",
     "creatureFallback": "Créature {{id}}"
+  },
+  "damageReplacement": {
+    "chooseNext": "Choisissez le prochain effet à appliquer.",
+    "redirect": "Blessures à rediriger : {{total}}",
+    "destination": "Rediriger vers {{target}}",
+    "remaining": "Choisissez les blessures à rediriger. Reste à rediriger : {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Impact n° {{occurrence}} sur {{recipient}}",
+    "amount": "Blessures : {{incoming}} · Source : {{source}} · Max. {{max}}",
+    "unknownSource": "source inconnue",
+    "origin": "Destinataire initial · {{target}}",
+    "via": "Blessures redirigées par {{path}}"
   },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",

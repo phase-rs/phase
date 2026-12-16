@@ -1110,6 +1110,25 @@ describe("WasmAdapter", () => {
     const localPosition = mockLocalPosition(state);
     const presentation = { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] };
 
+    it("decodes a worker capture only once on first state access", async () => {
+      await adapter.initialize();
+      const envelope = { state, precast_shortcut_runtime: { private: true } };
+      const json = JSON.stringify(envelope);
+      mockWorkerClient.captureLocalCheckpoint.mockResolvedValueOnce({ kind: "captured", context: localPosition, json });
+      const parse = vi.spyOn(JSON, "parse");
+      try {
+        const capture = await adapter.captureLocalCheckpoint(localPosition.position);
+        if (capture.kind !== "captured") throw new Error("Missing trusted capture");
+        expect(parse).not.toHaveBeenCalledWith(json);
+        const first = capture.state;
+        expect(first).toEqual(envelope);
+        expect(capture.state).toBe(first);
+        expect(parse.mock.calls.filter(([input]) => input === json)).toHaveLength(1);
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
     it("checks ownership after the card DB wait before the actual worker post", async () => {
       await adapter.initialize();
       let releaseCardDb!: (count: number) => void;

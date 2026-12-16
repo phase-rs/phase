@@ -51,6 +51,7 @@ let capturedOnP2PEvent: ((event: P2PAdapterEvent) => void) | undefined;
 let capturedServerUrl: string | undefined;
 let capturedPile: string | undefined;
 let capturedGameId: string | undefined;
+let capturedFreshAiLaunch: boolean | undefined;
 
 const {
   mockCanActForWaitingState,
@@ -121,6 +122,7 @@ vi.mock("../../providers/GameProvider", () => ({
   GameProvider: ({
     children,
     gameId,
+    freshAiLaunch,
     onNoDeck,
     onWsEvent,
     onP2PEvent,
@@ -131,6 +133,7 @@ vi.mock("../../providers/GameProvider", () => ({
   }: {
     children: React.ReactNode;
     gameId: string;
+    freshAiLaunch?: boolean;
     onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
@@ -140,6 +143,7 @@ vi.mock("../../providers/GameProvider", () => ({
     pile?: string;
   }) => {
     capturedGameId = gameId;
+    capturedFreshAiLaunch = freshAiLaunch;
     capturedOnNoDeck = onNoDeck;
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
@@ -497,6 +501,7 @@ beforeEach(() => {
   capturedOnP2PEvent = undefined;
   capturedServerUrl = undefined;
   capturedGameId = undefined;
+  capturedFreshAiLaunch = undefined;
   capturedGameMenuProps = undefined;
   storeOverrides.adapter = null;
   storeOverrides.gameState = null;
@@ -2094,7 +2099,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     MotionGlobalConfig.skipAnimations = false;
   });
 
-  it("hands the engine's own format config to the new game", async () => {
+  it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
     const user = userEvent.setup();
     // A Commander game played at 25 life rather than the format's 40.
     storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({
@@ -2102,7 +2107,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     });
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
 
-    renderGamePage("/game/old-game-id?mode=ai&format=Commander");
+    renderGamePage("/game/old-game-id?mode=ai&format=Commander" + source);
 
     await user.click(await screen.findByRole("button", { name: "Rematch" }));
 
@@ -2111,6 +2116,8 @@ describe("GamePage — rematch preserves the format the game was played with", (
     // `FORMAT_DEFAULTS` is a Proxy in this suite, so a lost hand-over surfaces
     // as `undefined` here rather than as the real 40.
     expect(capturedFormatConfig?.starting_life).toBe(25);
+    expect(capturedGameId).not.toBe("old-game-id");
+    expect(capturedFreshAiLaunch).toBe(true);
   });
 
   // A resumed game's URL carries neither `match` nor `loop`.

@@ -357,7 +357,7 @@ pub struct PriorZoneChoicePartition {
 /// SAFE BY CONTRACT, NOT BY `Clone`. Ordinary `Clone` PRESERVES this value,
 /// because `ParseContext` has an established clone-and-commit idiom: a
 /// speculative parse clones the context, and on success writes it back with
-/// `*ctx = <derived>` (`try_parse_radiance_color_fanout_damage`'s
+/// `*ctx = <derived>` (`try_parse_targeted_damage_fanout`'s
 /// `tentative_ctx`, the `body_ctx`/`candidate_ctx` token paths). A `Clone` that
 /// silently dropped state would make every one of those commits erase the
 /// enclosing trigger's authority — the same defect
@@ -992,7 +992,7 @@ pub struct ParseContext {
     /// both directions:
     /// - The speculative recognizers that can abandon a parse mid-way
     ///   (`try_parse_multi_target_damage_chain`,
-    ///   `try_parse_radiance_color_fanout_damage`) run against a cloned
+    ///   `try_parse_targeted_damage_fanout`) run against a cloned
     ///   `ParseContext` and commit with `*ctx = tentative_ctx` only on success,
     ///   so an abandoned attempt cannot leak a count forward.
     /// - `try_split_damage_compound` re-enters `lower_imperative_clause` for the
