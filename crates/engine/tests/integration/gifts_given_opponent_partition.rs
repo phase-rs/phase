@@ -428,3 +428,85 @@ fn elemental_teachings_puts_the_rest_onto_the_battlefield_tapped() {
     );
     assert_eq!(shuffled_players(&events), vec![P0]);
 }
+
+/// Verbatim Scryfall Oracle text.
+const INTUITION: &str = "Search your library for three cards. An opponent chooses one of those \
+cards. Put that card into your hand and the rest into your graveyard.";
+
+/// CR 608.2c: Intuition's found cards wait in the library for the opponent's choice; the
+/// chosen card goes to hand and the rest go to graveyard.
+#[test]
+fn intuition_chosen_card_goes_to_hand_rest_to_graveyard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in ["Card A", "Card B", "Card C", "Card D", "Card E"] {
+        scenario.add_spell_to_library_top(P0, name, false);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Intuition", false, INTUITION)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+
+    let WaitingFor::SearchChoice { cards, count, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected SearchChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(count, 3);
+    let found: Vec<_> = cards.into_iter().take(3).collect();
+    let mut events = runner
+        .act(GameAction::SelectCards {
+            cards: found.clone(),
+        })
+        .expect("search selection resumes the spell")
+        .events;
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards: offered,
+        count,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((player, count), (P1, 1));
+    let mut offered_sorted = offered.clone();
+    offered_sorted.sort();
+    let mut found_sorted = found.clone();
+    found_sorted.sort();
+    assert_eq!(offered_sorted, found_sorted);
+    assert_eq!(zone_changes_of(&events, &found).count(), 0, "{events:?}");
+
+    let chosen = vec![found[0]];
+    let rest: Vec<_> = found
+        .iter()
+        .copied()
+        .filter(|id| !chosen.contains(id))
+        .collect();
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .expect("the choice resumes the spell")
+            .events,
+    );
+    assert!(runner.state().stack.is_empty());
+
+    assert_in_zone(&runner, &chosen, P0, Zone::Hand);
+    assert_in_zone(&runner, &rest, P0, Zone::Graveyard);
+    assert_eq!(
+        zone_changes_of(&events, &chosen).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Hand)]
+    );
+    assert_eq!(
+        zone_changes_of(&events, &rest).collect::<Vec<_>>(),
+        vec![(Some(Zone::Library), Zone::Graveyard); 2]
+    );
+}

@@ -119344,6 +119344,59 @@ fn a_choice_partition_rest_enters_the_battlefield_tapped() {
     );
 }
 
+/// CR 608.2c: Intuition's singular "that card" choice partition is detected and
+/// suppresses the search's intrinsic continuation; the chosen card goes to hand,
+/// the rest to graveyard.
+#[test]
+fn intuition_singular_choice_partition_suppresses_search_continuation() {
+    let intuition = p4b_spell_spine(
+        "Intuition",
+        "Search your library for three cards. An opponent chooses one of those cards. Put that card into your hand and the rest into your graveyard.",
+        "Instant",
+    );
+    let spine = p4b_spine(&intuition);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| match def.effect.as_ref() {
+            Effect::ChangeZone {
+                destination,
+                enter_tapped,
+                ..
+            } => format!("ChangeZone {destination:?} {enter_tapped:?}"),
+            other => format!("{:?}", std::mem::discriminant(other)),
+        })
+        .collect();
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::SearchLibrary { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert_eq!(spine.len(), 4, "{shape:?}");
+}
+
 /// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
 /// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
 /// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and

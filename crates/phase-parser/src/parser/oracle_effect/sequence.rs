@@ -610,6 +610,8 @@ fn parse_chosen_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<Orac
         alt((
             tag::<_, _, OracleError<'_>>("the chosen cards"),
             tag("the chosen card"),
+            tag("that card"),
+            tag("the card"),
         )),
     )
     .parse(input)
