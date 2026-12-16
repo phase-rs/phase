@@ -536,6 +536,35 @@ describe("slim hand drag band", () => {
       expect(useUiStore.getState().mobileHandGesture).toBeNull();
     });
 
+    it("drops a compact hand hover when the same card becomes a phone scrub surface", () => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1100 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 480 });
+      setHand();
+      const { container } = render(<PlayerHand />);
+      const card = (id: number) => container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+      const previous = card(HAND[0]);
+      vi.useFakeTimers();
+      fireEvent.pointerEnter(previous, mouse);
+      fireEvent.mouseEnter(previous);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[0]);
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(card(HAND[0])).toBe(previous);
+      fireEvent.pointerLeave(previous, mouse);
+      fireEvent.mouseLeave(previous);
+      const held = card(HAND[1]);
+      held.getBoundingClientRect = () => new DOMRect(100, 400, 100, 140);
+      fireEvent.pointerDown(held, finger);
+      act(() => vi.advanceTimersByTime(400));
+      expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
+      fireEvent.pointerUp(held, finger);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
     it("resumes a narrow wing mouse preview when a finger stops scrubbing", () => {
       const { container, card, wing } = holdACard();
       const target = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
