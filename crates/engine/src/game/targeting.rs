@@ -4881,8 +4881,8 @@ struct TargetingStackObjects {
     /// a spell being cast (its object id is its entry id). CR 400.7: an
     /// ability whose source moved is a different object.
     announced: Option<ObjectId>,
-    /// CR 603.3d: a triggered ability is the topmost stack object while its
-    /// targets are chosen (push-first construction).
+    /// CR 603.3 + CR 603.3d: a triggered ability is the topmost stack object
+    /// while its targets are chosen (push-first construction).
     constructing_trigger: Option<ObjectId>,
 }
 
@@ -4903,9 +4903,10 @@ impl TargetingStackObjects {
                 .ability
                 .is_none_or(|ability| ability.source_is_current(state)))
         .then_some(source_id);
-        // CR 603.3d + CR 115.5: the trigger under construction is already the
-        // topmost stack object while its own targets are chosen; it is excluded
-        // only from its own enumeration (same source), never from another's.
+        // CR 603.3 + CR 603.3d + CR 115.5: the trigger under construction is
+        // already the topmost stack object while its own targets are chosen; it
+        // is excluded only from enumerations for its own source, never from
+        // another source's.
         let constructing_trigger = super::triggers::trigger_entry_under_construction(state)
             .filter(|entry| {
                 matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })

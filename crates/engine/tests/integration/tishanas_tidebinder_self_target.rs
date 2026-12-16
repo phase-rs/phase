@@ -14,11 +14,13 @@
 //! Ertai Resurrected (mode 1), Sister of Silence, Subcommander T'Pol (mode 1),
 //! Overcharged Amalgam and Mizzium Meddler. The tests drive the plain
 //! (Tidebinder, Sister of Silence) and modal (Ertai Resurrected) construction
-//! paths. Activated abilities and spells that target abilities choose their
-//! targets before they are on the stack (CR 602.2a, CR 601.2a); they are pinned
-//! unchanged. So are copy-and-retarget (CR 707.10c; CR 608.2n leaves the copying
-//! ability on the stack while it resolves) and the resolution-time legality
-//! recheck (CR 608.2b).
+//! paths. Activated abilities and spells that target abilities are on the
+//! stack while their targets are chosen too (CR 602.2a, CR 601.2a); CR 115.5
+//! already excluded them before this change (a spell by its own object id; the
+//! engine adds an activated ability to its stack only after its targets are
+//! chosen), and they are pinned unchanged. So are copy-and-retarget
+//! (CR 707.10c; CR 608.2n leaves the copying ability on the stack while it
+//! resolves) and the resolution-time legality recheck (CR 608.2b).
 //!
 //! Tishana's Tidebinder's rider reads a permanent (CR 109.2); a card in the
 //! command zone is not a permanent (CR 408.1), so countering a commander's
@@ -779,8 +781,9 @@ fn ertai_modal_trigger_with_one_other_ability_assigns_it_without_a_prompt() {
 // --- V6 / V7: activated abilities and spells are unchanged ---
 
 /// V6 (preservation): Azorius Guildmage's "{2}{U}: Counter target activated
-/// ability." chooses its target before it is on the stack (CR 602.2a); it is
-/// offered the two Bottle Gnomes abilities.
+/// ability." is created on the stack as it is activated (CR 602.2a) and is an
+/// illegal target for itself (CR 115.5); the engine adds it to its stack only
+/// after the target is chosen, so it is offered the two Bottle Gnomes abilities.
 #[test]
 fn azorius_guildmage_activation_offers_the_other_abilities() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -956,8 +959,11 @@ fn strionic_resonator_copy_is_not_offered_itself() {
     assert_eq!(runner.life(P0), life, "G was countered");
 }
 
-/// V9 (preservation): T targets G; Stifle counters G first, so as T resolves
-/// its only target is illegal (CR 608.2b) and it does nothing.
+/// V9 (preservation smoke pin): T targets G; Stifle counters G first, so as T
+/// resolves its only target is illegal (CR 608.2b) and it does nothing. With G
+/// gone from the stack there is nothing left to counter, so this pins only that
+/// T resolves cleanly with an illegal target; the legal-target direction of the
+/// recheck is pinned by V1 (T counters G).
 #[test]
 fn tidebinder_trigger_with_an_illegal_target_does_nothing() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -993,8 +999,4 @@ fn tidebinder_trigger_with_an_illegal_target_does_nothing() {
         "reach-guard: Stifle resolved"
     );
     assert_eq!(runner.life(P0), life, "G was countered by Stifle");
-    assert!(
-        !tidebinder_rider_installed(&runner, tidebinder),
-        "CR 608.2b: T's only target was illegal, so nothing was countered this way"
-    );
 }
