@@ -31096,18 +31096,17 @@ mod resolving_carrier_settle_tests {
         assert_priority_skips_the_departed_active_player(runner.state(), turn);
     }
 
-    /// CR 117.3c + CR 603.12 + CR 608.2n: a reflexive trigger is put on the
-    /// stack, choosing its target, while the ability that created it is still
-    /// resolving (CR 603.3d), so that ability's carrier outlives the target
-    /// answer. Kitt Kanto is controlled by non-active P1: in P0's turn its
-    /// beginning-of-combat trigger resolves, P1 taps two creatures, and P1
-    /// answers the reflexive's target. P1 then holds priority, nobody has
-    /// passed, and the finished carrier is still installed. P1 casts Shock, a
-    /// targeted instant. That resolution ended before P1's window opened, so
-    /// retiring its carrier during the cast grants no priority: P1 had
-    /// priority when casting Shock and receives priority afterward.
+    /// CR 117.3c + CR 603.12 + CR 608.2n: a targeted reflexive joins the shared
+    /// pending-trigger queue and is placed after the creating ability's
+    /// resolution completes, so Kitt Kanto's finished carrier has settled
+    /// before the reflexive's target prompt opens. Kitt Kanto is controlled by
+    /// non-active P1: in P0's turn its beginning-of-combat trigger resolves,
+    /// P1 taps two creatures, and P1 answers the reflexive's target. Active P0
+    /// then receives priority, passes it to P1, and P1 casts Shock in that
+    /// priority window. Because P1 had priority when casting Shock, P1
+    /// receives priority afterward; active P0 does not.
     #[test]
-    fn a_finished_lagging_carrier_does_not_take_priority_from_a_nonactive_caster() {
+    fn a_settled_reflexive_carrier_does_not_take_priority_from_a_nonactive_caster() {
         use crate::game::scenario::GameScenario;
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::mana::{ManaType, ManaUnit};
@@ -31168,39 +31167,28 @@ mod resolving_carrier_settle_tests {
         assert!(tapped_for_kitt
             .iter()
             .all(|id| runner.state().objects[id].tapped));
-        // Reach guard: the reflexive's target prompt opens while Kitt Kanto's
-        // trigger is still the installed resolving carrier.
+        // Reach guard: the reflexive's target prompt opens after Kitt Kanto's
+        // trigger has finished resolving and its carrier has settled.
         assert!(matches!(
             &runner.state().waiting_for,
             WaitingFor::TriggerTargetSelection { player, .. } if *player == p1
         ));
-        assert_eq!(
-            runner
-                .state()
-                .resolving_stack_entry
-                .as_ref()
-                .map(|entry| entry.id),
-            Some(kitt_trigger)
-        );
+        assert!(runner.state().resolving_stack_entry.is_none());
         runner.act(choose_object_target(reflexive_target)).unwrap();
 
-        // Reach guards for the lagging carrier. The reflexive is on the stack
-        // and P1 holds this window: that is the construction seam's existing
-        // recipient for the trigger's controller, which this test relies on
-        // only to give P1 the window, not as the rules-derived recipient.
-        // Kitt Kanto's trigger has finished resolving, yet its carrier is
-        // still installed, and nobody has passed since.
+        // The reflexive is on the stack and active P0 receives priority after
+        // the trigger is put on the stack. P0 passes to hand the window to P1.
         let state = runner.state();
-        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p0 });
         assert!(state.priority_passes.is_empty());
         assert_eq!(state.stack.len(), 1);
         assert_eq!(state.stack[0].source_id, kitt);
         assert_ne!(state.stack[0].id, kitt_trigger);
-        assert_eq!(
-            state.resolving_stack_entry.as_ref().map(|entry| entry.id),
-            Some(kitt_trigger)
-        );
-        assert!(resolving_stack_entry_can_settle(state));
+        assert!(state.resolving_stack_entry.is_none());
+        runner.act(GameAction::PassPriority).unwrap();
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
+        assert_eq!(state.stack.len(), 1);
 
         // P1 casts Shock while holding priority, choosing its target as a
         // cast step.
@@ -31410,17 +31398,15 @@ mod resolving_carrier_settle_tests {
         );
     }
 
-    /// KK (CR 117.3c + CR 608.2g discriminator): the same finished Kitt Kanto
-    /// carrier scenario as the sibling above, plus an active player's Pyrostatic
-    /// Pillar. P1 casts Shock while the finished carrier is still installed and
-    /// nobody has passed. The carrier is not a resolution cast (Shock carries no
-    /// `resolution_cleanup` permission), so P1's own cast owes P1 priority.
-    /// With `U5a` the completion drains are gone: the settlement pass places the
-    /// targetless Pillar and hands P1 the seat. The row therefore discriminates
-    /// `resolution_live`: reading carrier presence here yields `Priority{p0}`,
-    /// while the cast-during-resolution permission predicate keeps `Priority{p1}`.
+    /// KK (CR 117.3c + CR 608.2g discriminator): the same settled Kitt Kanto
+    /// reflexive scenario as the sibling above, plus an active player's
+    /// Pyrostatic Pillar. P0 passes the post-construction priority window to
+    /// P1, who casts Shock as a genuine priority-window announcement. The
+    /// targetless Pillar trigger is placed and the cast owes P1 priority:
+    /// reading the absence of a resolution carrier yields `Priority{p0}`, while
+    /// the cast-during-resolution permission predicate keeps `Priority{p1}`.
     #[test]
-    fn kk_a_finished_carrier_does_not_suppress_a_priority_window_casts_seat() {
+    fn kk_a_settled_reflexive_does_not_suppress_a_priority_window_casts_seat() {
         use crate::game::scenario::GameScenario;
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::mana::{ManaType, ManaUnit};
@@ -31472,18 +31458,25 @@ mod resolving_carrier_settle_tests {
                 cards: tapped_for_kitt.to_vec(),
             })
             .unwrap();
+        // Reach guard: the reflexive's target prompt opens after Kitt Kanto's
+        // trigger finished resolving and its carrier settled.
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if *player == p1
+        ));
+        assert!(runner.state().resolving_stack_entry.is_none());
         runner.act(choose_object_target(reflexive_target)).unwrap();
 
-        // Reach guard: the finished carrier is still installed and P1 holds the
-        // window, so the cast below is a genuine priority-window announcement.
+        // Active P0 holds post-construction priority; P0 passes to P1 so the
+        // cast below is a genuine priority-window announcement.
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: p0 });
+        assert_eq!(state.stack.len(), 1);
+        assert!(state.resolving_stack_entry.is_none());
+        runner.act(GameAction::PassPriority).unwrap();
         let state = runner.state();
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: p1 });
-        assert!(state.priority_passes.is_empty());
-        assert_eq!(
-            state.resolving_stack_entry.as_ref().map(|entry| entry.id),
-            Some(kitt_trigger)
-        );
-        assert!(resolving_stack_entry_can_settle(state));
+        assert_eq!(state.stack.len(), 1);
 
         runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
             ManaType::Red,

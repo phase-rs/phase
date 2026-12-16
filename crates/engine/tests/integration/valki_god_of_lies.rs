@@ -723,6 +723,9 @@ fn shirriff_etb_on_stack() -> (ShirriffFixture, Vec<GameEvent>) {
         .id();
     let p0_token = scenario.add_creature(P0, "Soldier Token", 1, 1).id();
     let p1_bear = scenario.add_creature(P1, "Opp Bear", 2, 2).id();
+    // A second opposing creature keeps the reflexive's target slot
+    // non-degenerate, so normal triggered-ability placement prompts.
+    scenario.add_creature(P1, "Opp Decoy", 1, 1);
     let mut runner = scenario.build();
     runner
         .state_mut()

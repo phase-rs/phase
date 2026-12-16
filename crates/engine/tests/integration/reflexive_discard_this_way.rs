@@ -164,6 +164,16 @@ fn life_total(runner: &GameRunner, player: PlayerId) -> i32 {
 fn resolve_created_reflexive(runner: &mut GameRunner, target: TargetRef) -> (usize, bool) {
     let mut prompts = 0;
     let mut reached_stack = false;
+    // A targeted reflexive created by the direct resolution is queued for the
+    // shared pending-trigger placement path; the next priority action settles
+    // that queue (and auto-selects a sole legal target, if any).
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        && !runner.state().deferred_triggers.is_empty()
+    {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority settles the deferred trigger queue");
+    }
     for _ in 0..16 {
         match runner.state().waiting_for.clone() {
             WaitingFor::TriggerTargetSelection { .. } => {

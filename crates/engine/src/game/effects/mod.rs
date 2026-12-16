@@ -1437,7 +1437,20 @@ fn rebind_child_to_forwarded_objects(
         && !matches!(child.effect, Effect::CreateDelayedTrigger { .. })
         && !child.effect.is_repeat_directive()
     {
-        child.source_id = moved[0];
+        let rebound_source = moved[0];
+        if child.source_id != rebound_source {
+            child.source_id = rebound_source;
+            // CR 400.7 + CR 608.2c: the child's source identity moved to the
+            // forwarded object (e.g. "attach it" => the returned Equipment),
+            // so a captured source incarnation from the creating ability's
+            // original source no longer describes this child. Re-stamp it from
+            // the forwarded object's current incarnation so the rebound
+            // child's SelfRef points at that object, not a stale epoch.
+            child.source_incarnation = state
+                .objects
+                .get(&rebound_source)
+                .map(|object| object.incarnation);
+        }
     }
     if let Effect::Attach {
         attachment: TargetFilter::OriginalSource,
@@ -6330,6 +6343,47 @@ fn reflexive_zone_change_damage_referent(
         .map(ObjectIncarnationRef::from_object)
 }
 
+/// CR 603.2g + CR 603.6a + CR 101.2: A reflexive trigger created by "When a
+/// creature is put onto the battlefield this way" is an enters-the-battlefield
+/// triggered ability caused by that entering permanent, so an active
+/// `SuppressTriggers` static (Torpor Orb, Hushbringer) prevents it from being
+/// created at all. Evaluate the matching entry's zone-change record through the
+/// same suppression authority the ordinary trigger collector uses.
+fn reflexive_zone_change_entry_suppressed(
+    state: &GameState,
+    reflexive: &ResolvedAbility,
+    gate_ability: &ResolvedAbility,
+) -> bool {
+    let Some(AbilityCondition::ZoneChangedThisWay {
+        filter,
+        destination: Some(Zone::Battlefield),
+        ..
+    }) = reflexive
+        .condition
+        .as_ref()
+        .and_then(AbilityCondition::zone_changed_this_way_head)
+    else {
+        return false;
+    };
+    zone_changed_this_way_matching_ids(state, gate_ability, filter, &Some(Zone::Battlefield))
+        .into_iter()
+        .filter_map(|id| {
+            let object = state
+                .objects
+                .get(&id)
+                .filter(|object| object.zone == Zone::Battlefield)?;
+            let record =
+                state.incarnation_entry_record(ObjectIncarnationRef::from_object(object))?;
+            Some(GameEvent::ZoneChanged {
+                object_id: id,
+                from: record.from_zone,
+                to: Zone::Battlefield,
+                record: Box::new(record.clone()),
+            })
+        })
+        .any(|event| crate::game::triggers::event_is_suppressed_by_static_triggers(state, &event))
+}
+
 /// CR 608.2h: Rebind anaphoric or demonstrative power/toughness references
 /// inside a reflexive damage amount to the pinned damage-dealer incarnation.
 fn pin_referent_quantity_scope(
@@ -6446,6 +6500,11 @@ fn try_materialize_reflexive_trigger_inner(
         .is_some_and(AbilityCondition::has_when_you_do_marker);
     if !creates_reflexive_trigger && !reflexive.targets.is_empty() {
         return Ok(None);
+    }
+    if creates_reflexive_trigger
+        && reflexive_zone_change_entry_suppressed(state, reflexive, parent.unwrap_or(reflexive))
+    {
+        return Ok(Some(ResolutionProgress::Complete));
     }
 
     // CR 608.2c + CR 603.12: The reflexive triggered ability is put on the
@@ -26466,6 +26525,7 @@ pub(crate) fn publish_player_scope_clause_results(
     after_scope_needs_linked_exile: bool,
     scoped_events: &[GameEvent],
     ledger_before_clause: Vec<ObjectId>,
+    clause_complete: bool,
 ) -> PlayerScopeClauseBatches {
     let counts_by_player = previous_effect_counts_by_player_from_events(
         EffectKind::from(&scoped_template.effect),
@@ -26537,7 +26597,15 @@ pub(crate) fn publish_player_scope_clause_results(
             if is_discard_effect(&scoped_template.effect)
                 && scoped_template.context.discard_cause == DiscardCause::Effect
             {
-                settle_discard_result(state, scoped_template.source_id, scoped_events);
+                if clause_complete {
+                    settle_discard_result(state, scoped_template.source_id, scoped_events);
+                } else {
+                    // A partially completed fan-out is not one settled discard
+                    // instruction. Interactive seat legs publish their own
+                    // per-seat actions; do not leave a truncated receipt for
+                    // "discarded this way" readers of the detached tail.
+                    state.settled_discards_this_way = None;
+                }
             } else {
                 state.supersede_discard_zone_change_ledger();
             }
@@ -29007,6 +29075,10 @@ pub(crate) fn drain_pending_discard_batch(
         if batch.fan_out.is_none()
             && is_discard_effect_kind(batch.effect_kind)
             && batch.cause == DiscardCause::Effect
+            && !matches!(
+                batch.occurrence_owner,
+                Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
+            )
         {
             settle_discard_result(state, batch.source_id, &window);
             settled_discard_choice = true;
@@ -29108,6 +29180,7 @@ pub(crate) fn drain_pending_discard_batch(
             fan_out.after_scope_needs_linked_exile,
             &window,
             state.last_zone_changed_ids.clone(),
+            true,
         );
         // CR 608.2h: the clause has completed, so clear its frozen values before
         // the parked tail runs — a following `player_scope` clause captures its
@@ -29123,7 +29196,12 @@ pub(crate) fn drain_pending_discard_batch(
     let mut window = std::mem::take(&mut batch.preceding_events);
     window.extend_from_slice(events);
     if is_discard_effect_kind(batch.effect_kind) && batch.cause == DiscardCause::Effect {
-        if !settled_discard_choice {
+        if !settled_discard_choice
+            && !matches!(
+                batch.occurrence_owner,
+                Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
+            )
+        {
             settle_discard_result(state, batch.source_id, &window);
             stamp_settled_discard_referent_on_continuation(state, batch.source_id);
         }
@@ -32068,6 +32146,7 @@ fn resolve_chain_body(
                             false,
                             &events[scoped_events_before..],
                             state.last_zone_changed_ids.clone(),
+                            true,
                         );
                         // The generic publication clears a table its effect kind does
                         // not produce from events.
@@ -32408,6 +32487,7 @@ fn resolve_chain_body(
             after_scope_needs_linked_exile,
             &events[scoped_events_before..],
             ledger_before_fan_out,
+            !paused,
         );
         finish_player_scope_reveal_if_complete(state, events);
         if !paused {
@@ -49643,6 +49723,11 @@ mod tests {
 
         try_materialize_reflexive_trigger(&mut state, &reflexive, None, None, &mut events, 0)
             .unwrap();
+        if let Some(waiting_for) =
+            crate::game::triggers::drain_deferred_trigger_queue(&mut state, &mut events)
+        {
+            state.set_waiting_for(waiting_for);
+        }
         assert!(matches!(
             state.waiting_for,
             WaitingFor::TriggerTargetSelection {

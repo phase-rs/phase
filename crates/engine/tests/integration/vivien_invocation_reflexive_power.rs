@@ -32,6 +32,9 @@ Lifelink (Damage dealt by this creature also causes you to gain that much life.)
 /// Murder, verbatim from Scryfall.
 const MURDER_ORACLE: &str = "Destroy target creature.";
 
+/// Torpor Orb, verbatim from Scryfall.
+const TORPOR_ORB_ORACLE: &str = "Creatures entering don't cause abilities to trigger.";
+
 /// Craterhoof Behemoth, verbatim from Scryfall.
 const CRATERHOOF_BEHEMOTH_ORACLE: &str = "Haste\n\
 When this creature enters, creatures you control gain trample and get +X/+X until end of turn, where X is the number of creatures you control.";
@@ -58,8 +61,15 @@ struct VivienDrive {
 }
 
 fn build_vivien_fixture(include_murder: bool) -> VivienFixture {
+    build_vivien_fixture_with_torpor_orb(include_murder, false)
+}
+
+fn build_vivien_fixture_with_torpor_orb(include_murder: bool, torpor_orb: bool) -> VivienFixture {
     let mut scenario = GameScenario::new_n_player(2, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    if torpor_orb {
+        scenario.add_artifact_from_oracle(P1, "Torpor Orb", TORPOR_ORB_ORACLE);
+    }
 
     let vivien = scenario
         .add_spell_to_hand_from_oracle(P0, "Vivien's Invocation", false, VIVIEN)
@@ -500,6 +510,86 @@ fn vivien_invocation_declined_dig_creates_no_reflexive_trigger() {
     assert_eq!(out.target_prompts, 0);
     assert_eq!(out.reflexive_on_stack, 0);
     assert!(out.damage_events.is_empty());
+    assert_eq!(
+        fx.runner.state().objects[&fx.hill_giant].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(fx.runner.state().objects[&fx.hill_giant].damage_marked, 0);
+    assert_eq!(fx.runner.life(P0), life_before);
+}
+
+/// CR 603.2g + CR 603.6a + CR 603.12: Vivien's Invocation's "When a creature is
+/// put onto the battlefield this way" reflexive is an enters-the-battlefield
+/// triggered ability caused by that entering creature, so Torpor Orb stops it
+/// from being created: Vampire Nighthawk still enters, but there is no reflexive
+/// trigger, no target prompt, and no damage.
+#[test]
+fn vivien_invocation_reflexive_is_suppressed_by_torpor_orb() {
+    let mut fx = build_vivien_fixture_with_torpor_orb(false, true);
+    let life_before = fx.runner.life(P0);
+    let hill_giant_controller = fx.runner.state().objects[&fx.hill_giant].controller;
+    let mut out = VivienDrive::default();
+    let mut seen_reflexives = HashSet::new();
+
+    let card_id = fx.runner.state().objects[&fx.vivien].card_id;
+    let res = fx
+        .runner
+        .act(GameAction::CastSpell {
+            object_id: fx.vivien,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Vivien's Invocation");
+    record_events(&mut out, &res.events);
+
+    for _ in 0..32 {
+        record_reflexive_stack_entries(&fx.runner, fx.vivien, &mut seen_reflexives, &mut out);
+        match fx.runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { cards, .. } => {
+                assert!(cards.contains(&fx.nighthawk));
+                out.dig_choices += 1;
+                let res = fx
+                    .runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![fx.nighthawk],
+                    })
+                    .expect("put Vampire Nighthawk onto the battlefield");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                out.target_prompts += 1;
+                panic!("Torpor Orb must suppress the reflexive trigger's target prompt");
+            }
+            WaitingFor::Priority { .. } if fx.runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                let res = fx
+                    .runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority");
+                record_events(&mut out, &res.events);
+            }
+            other => panic!("unexpected waiting state: {other:?}"),
+        }
+    }
+
+    assert_eq!(hill_giant_controller, P1);
+    assert!(fx.runner.state().stack.is_empty());
+    assert_eq!(out.dig_choices, 1, "reach guard: DigChoice opened");
+    assert_eq!(
+        out.target_prompts, 0,
+        "CR 603.2g: Torpor Orb suppresses the reflexive target prompt"
+    );
+    assert_eq!(
+        out.reflexive_on_stack, 0,
+        "CR 603.2g: Torpor Orb suppresses the reflexive trigger"
+    );
+    assert!(out.damage_events.is_empty());
+    assert_eq!(
+        fx.runner.state().objects[&fx.nighthawk].zone,
+        Zone::Battlefield,
+        "Vivien's Invocation still puts Vampire Nighthawk onto the battlefield"
+    );
     assert_eq!(
         fx.runner.state().objects[&fx.hill_giant].zone,
         Zone::Battlefield
