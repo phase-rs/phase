@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "modern",
   "version": 1,
-  "updated": "2026-12-15T00:00:00Z",
+  "updated": "2026-12-16T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/modern",
   "decks": [
     {
@@ -1319,6 +1319,7 @@
       "name": "Goryo's Vengeance",
       "author": "MTGGoldfish",
       "colors": [
+        "W",
         "U",
         "B",
         "G"
@@ -1329,59 +1330,15 @@
       "main": [
         {
           "count": 4,
-          "name": "Tamiyo, Inquisitive Student"
+          "name": "Ephemerate"
         },
         {
-          "count": 4,
-          "name": "Emry, Lurker of the Loch"
-        },
-        {
-          "count": 4,
-          "name": "Mox Opal"
-        },
-        {
-          "count": 4,
-          "name": "Mishra's Bauble"
+          "count": 2,
+          "name": "Faithful Mending"
         },
         {
           "count": 3,
-          "name": "Mox Amber"
-        },
-        {
-          "count": 4,
-          "name": "Goryo's Vengeance"
-        },
-        {
-          "count": 1,
-          "name": "Undercity Sewers"
-        },
-        {
-          "count": 2,
-          "name": "Anthropological Mission"
-        },
-        {
-          "count": 2,
-          "name": "Grinding Station"
-        },
-        {
-          "count": 4,
-          "name": "Urza's Saga"
-        },
-        {
-          "count": 4,
-          "name": "Griselbrand"
-        },
-        {
-          "count": 2,
-          "name": "Agatha's Soul Cauldron"
-        },
-        {
-          "count": 4,
-          "name": "Psychic Frog"
-        },
-        {
-          "count": 2,
-          "name": "Sewer-veillance Cam"
+          "name": "Fallaji Archaeologist"
         },
         {
           "count": 4,
@@ -1389,85 +1346,133 @@
         },
         {
           "count": 1,
+          "name": "Hallowed Fountain"
+        },
+        {
+          "count": 1,
+          "name": "Meticulous Archive"
+        },
+        {
+          "count": 4,
+          "name": "Marsh Flats"
+        },
+        {
+          "count": 1,
           "name": "Island"
         },
         {
           "count": 2,
+          "name": "Griselbrand"
+        },
+        {
+          "count": 1,
           "name": "Watery Grave"
         },
         {
           "count": 1,
-          "name": "Skateboard"
+          "name": "Plains"
+        },
+        {
+          "count": 4,
+          "name": "Goryo's Vengeance"
+        },
+        {
+          "count": 2,
+          "name": "Prismatic Ending"
         },
         {
           "count": 1,
-          "name": "Breeding Pool"
+          "name": "Shadowy Backstreet"
+        },
+        {
+          "count": 1,
+          "name": "Overgrown Tomb"
         },
         {
           "count": 1,
           "name": "Swamp"
         },
         {
-          "count": 1,
-          "name": "The Underworld Cookbook"
+          "count": 3,
+          "name": "Flooded Strand"
         },
         {
           "count": 1,
-          "name": "Misty Rainforest"
+          "name": "Undercity Sewers"
         },
         {
           "count": 1,
-          "name": "Minamo, School at Water's Edge"
+          "name": "Godless Shrine"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 4,
+          "name": "Solitude"
         },
         {
           "count": 1,
-          "name": "Otawara, Soaring City"
+          "name": "March of Otherworldly Light"
+        },
+        {
+          "count": 4,
+          "name": "Atraxa, Grand Unifier"
         },
         {
           "count": 1,
-          "name": "Aether Spellbomb"
+          "name": "Quantum Riddler"
         },
-        {
-          "count": 1,
-          "name": "Scalding Tarn"
-        }
-      ],
-      "sideboard": [
         {
           "count": 2,
           "name": "Force of Negation"
         },
         {
-          "count": 2,
-          "name": "Metallic Rebuke"
+          "count": 4,
+          "name": "Psychic Frog"
         },
         {
           "count": 1,
-          "name": "Haywire Mite"
+          "name": "Otherworldly Gaze"
+        },
+        {
+          "count": 1,
+          "name": "Superior Spider-Man"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 3,
+          "name": "Consign to Memory"
         },
         {
           "count": 3,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 2,
-          "name": "Harbinger of the Seas"
-        },
-        {
-          "count": 1,
-          "name": "Soul-Guide Lantern"
-        },
-        {
-          "count": 1,
-          "name": "Pithing Needle"
-        },
-        {
-          "count": 1,
           "name": "Mystical Dispute"
+        },
+        {
+          "count": 3,
+          "name": "Wrath of the Skies"
+        },
+        {
+          "count": 1,
+          "name": "Teferi, Time Raveler"
+        },
+        {
+          "count": 1,
+          "name": "Celestial Purge"
+        },
+        {
+          "count": 1,
+          "name": "Spell Snare"
+        },
+        {
+          "count": 2,
+          "name": "Quantum Riddler"
+        },
+        {
+          "count": 1,
+          "name": "The Theorist, Jace Beleren"
         }
       ]
     }
