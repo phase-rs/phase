@@ -26525,7 +26525,6 @@ pub(crate) fn publish_player_scope_clause_results(
     after_scope_needs_linked_exile: bool,
     scoped_events: &[GameEvent],
     ledger_before_clause: Vec<ObjectId>,
-    clause_complete: bool,
 ) -> PlayerScopeClauseBatches {
     let counts_by_player = previous_effect_counts_by_player_from_events(
         EffectKind::from(&scoped_template.effect),
@@ -26597,15 +26596,7 @@ pub(crate) fn publish_player_scope_clause_results(
             if is_discard_effect(&scoped_template.effect)
                 && scoped_template.context.discard_cause == DiscardCause::Effect
             {
-                if clause_complete {
-                    settle_discard_result(state, scoped_template.source_id, scoped_events);
-                } else {
-                    // A partially completed fan-out is not one settled discard
-                    // instruction. Interactive seat legs publish their own
-                    // per-seat actions; do not leave a truncated receipt for
-                    // "discarded this way" readers of the detached tail.
-                    state.settled_discards_this_way = None;
-                }
+                settle_discard_result(state, scoped_template.source_id, scoped_events);
             } else {
                 state.supersede_discard_zone_change_ledger();
             }
@@ -29180,7 +29171,6 @@ pub(crate) fn drain_pending_discard_batch(
             fan_out.after_scope_needs_linked_exile,
             &window,
             state.last_zone_changed_ids.clone(),
-            true,
         );
         // CR 608.2h: the clause has completed, so clear its frozen values before
         // the parked tail runs — a following `player_scope` clause captures its
@@ -32146,7 +32136,6 @@ fn resolve_chain_body(
                             false,
                             &events[scoped_events_before..],
                             state.last_zone_changed_ids.clone(),
-                            true,
                         );
                         // The generic publication clears a table its effect kind does
                         // not produce from events.
@@ -32487,8 +32476,17 @@ fn resolve_chain_body(
             after_scope_needs_linked_exile,
             &events[scoped_events_before..],
             ledger_before_fan_out,
-            !paused,
         );
+        if paused
+            && is_discard_effect(&scoped_template.effect)
+            && scoped_template.context.discard_cause == DiscardCause::Effect
+        {
+            // A partially completed fan-out is not one settled discard
+            // instruction. Interactive seat legs publish their own per-seat
+            // actions; do not leave a truncated receipt for "discarded this way"
+            // readers of the detached tail.
+            state.settled_discards_this_way = None;
+        }
         finish_player_scope_reveal_if_complete(state, events);
         if !paused {
             // CR 608.2e: this `player_scope` clause has completed. Clear its

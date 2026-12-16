@@ -524,7 +524,6 @@ fn finish_simultaneous_token_clause(state: &mut GameState, events: &mut Vec<Game
         false,
         &span,
         ledger_before_clause,
-        true,
     );
     // Attribute the deduped union to seats by token controller (the gate pins
     // the controller to the instructed seat), then publish the referent.
