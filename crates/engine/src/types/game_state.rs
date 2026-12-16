@@ -37487,6 +37487,11 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub noted_numbers_this_resolution: Vec<(PlayerId, i32)>,
 
+    /// CR 608.2c + CR 701.24a: storage seats whose top cards a player put
+    /// back in a chosen Dig order during this resolution. Display evidence only.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+    pub arranged_libraries_this_resolution: DisplayOnly<BTreeSet<PlayerId>>,
+
     /// CR 609.7a-b: The most recently chosen damage source and its source
     /// filter. Set by `DamageSourceChoice`, consumed by prevention/replacement
     /// continuation effects, and then cleared.
@@ -48712,6 +48717,7 @@ impl GameState {
             named_card_name_this_resolution: None,
             placed_sticker_this_resolution: None,
             noted_numbers_this_resolution: Vec::new(),
+            arranged_libraries_this_resolution: Default::default(),
             last_chosen_damage_source: None,
             all_creature_types: Vec::new(),
             all_card_names: Arc::from([]),
@@ -50282,6 +50288,11 @@ impl GameState {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn loop_fingerprint_for_test(&self) -> u64 {
+        self.loop_fingerprint()
+    }
+
     /// CR 104.4b: a cheap pre-filter fingerprint of loop-mutable state. It need
     /// NOT be complete — a confirmation pass (`loop_states_equal`) deep-compares
     /// before any draw, so a fingerprint collision can never cause a wrongful
@@ -50312,6 +50323,7 @@ impl GameState {
         // resolution's note, so distinct live values must not share a loop
         // pre-filter fingerprint.
         self.noted_numbers_this_resolution.hash(&mut h);
+        // Exclude arranged_libraries_this_resolution (display evidence only).
         self.stack.len().hash(&mut h);
         self.objects.len().hash(&mut h);
         // im::Vector<ObjectId>: Hash, ordered.
@@ -53389,6 +53401,7 @@ impl GameState {
             named_card_name_this_resolution: _,
             placed_sticker_this_resolution: _,
             noted_numbers_this_resolution: _,
+            arranged_libraries_this_resolution: _,
             last_chosen_damage_source: _,
             all_creature_types: _,
             all_card_names: _,
@@ -54834,6 +54847,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         named_card_name_this_resolution: _,
         placed_sticker_this_resolution: _,
         noted_numbers_this_resolution: _,
+        arranged_libraries_this_resolution: _,
         last_chosen_damage_source: _,
         all_creature_types: _,
         all_card_names: _,
@@ -55613,6 +55627,7 @@ impl PartialEq for GameState {
             && self.named_card_name_this_resolution == other.named_card_name_this_resolution
             && self.placed_sticker_this_resolution == other.placed_sticker_this_resolution
             && self.noted_numbers_this_resolution == other.noted_numbers_this_resolution
+        // Exclude arranged_libraries_this_resolution (display evidence only).
             && self.last_revealed_ids == other.last_revealed_ids
             && self.private_look_ids == other.private_look_ids
             && self.private_look_player == other.private_look_player

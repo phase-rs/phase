@@ -27898,6 +27898,11 @@ mod stage2_injector_tests {
     /// invisible to this census by construction). The producer multiset is byte-identical
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
+    ///
+    /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
+    /// for display and finds the decided ability through the dispatcher's shared
+    /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
+    /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27940,7 +27945,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            70,
+            71,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27948,10 +27953,10 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 14, 52),
+            (4, 15, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 14 PRODUCTION \
-             readers (including the two optional-subject projection reads, the two \
+             search's offer_acceptance), 15 PRODUCTION \
+             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \

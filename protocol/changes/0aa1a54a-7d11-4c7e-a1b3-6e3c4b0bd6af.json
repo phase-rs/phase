@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Derived choice presentation carries a nullable keyboard default so both peers can protect arranged libraries from accidental shuffles and leave generic prompts unfocused"
+}

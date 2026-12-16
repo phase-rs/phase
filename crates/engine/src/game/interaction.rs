@@ -821,7 +821,15 @@ pub(crate) fn scry_prompt_id_for_viewer(
     let WaitingFor::ScryChoice { player, .. } = &state.waiting_for else {
         return None;
     };
-    if interaction_submitter_for_owner(state, *player) != viewer
+    single_prompt_id_for_viewer(state, *player, viewer)
+}
+
+pub(crate) fn single_prompt_id_for_viewer(
+    state: &GameState,
+    player: PlayerId,
+    viewer: PlayerId,
+) -> Option<InteractionId> {
+    if interaction_submitter_for_owner(state, player) != viewer
         || state
             .interaction_session_id
             .as_ref()
