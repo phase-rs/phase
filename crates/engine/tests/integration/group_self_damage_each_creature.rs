@@ -33,8 +33,8 @@ fn free_cost() -> ManaCost {
 }
 
 /// CR 120.1 + CR 120.3 + CR 208.1: every creature on the battlefield, under
-/// either player's control, is dealt damage equal to its own power; a
-/// creature whose power is at least its toughness dies (CR 704.5g).
+/// either player's control, is dealt damage equal to its own power; the 3/3
+/// in this fixture is destroyed after 3 damage is marked on it (CR 704.5g).
 #[test]
 fn wave_of_reckoning_damages_each_creature_by_its_own_power() {
     let mut scenario = GameScenario::new();
