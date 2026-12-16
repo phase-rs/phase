@@ -86,12 +86,16 @@ function setWaitingFor(
   waitingFor: WaitingFor,
   objects?: Record<string, GameObject>,
   viewerInteraction: ViewerInteraction | null = null,
+  options: { allowsCancelCast?: boolean } = {},
 ) {
   const state = buildGameState({
     objects: objects ?? {},
     waiting_for: waitingFor,
     has_pending_cast: true,
     next_object_id: 100,
+    ...(options.allowsCancelCast === undefined
+      ? {}
+      : { allows_cancel_cast: options.allowsCancelCast }),
   });
   useGameStore.setState({
     gameMode: "online",
@@ -175,6 +179,51 @@ describe("Discard cost modal", () => {
 
     expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
   });
+
+  it("shows cancel for a discard cost when engine allows_cancel_cast is true", () => {
+    setWaitingFor(
+      buildPayCostWaitingFor({
+        player: 0,
+        kind: { type: "Discard" },
+        choices: [],
+        count: 1,
+        min_count: 0,
+        resume: { type: "Spell", Spell: buildPendingCast() },
+      }),
+      undefined,
+      null,
+      { allowsCancelCast: true },
+    );
+
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  it.each([
+    [
+      "PayCost Discard",
+      buildPayCostWaitingFor({
+        player: 0,
+        kind: { type: "Discard" },
+        choices: [],
+        count: 1,
+        min_count: 0,
+        resume: { type: "Spell", Spell: buildPendingCast() },
+      }),
+    ],
+    ...cancellablePrompts,
+  ] as Array<[string, WaitingFor]>)(
+    "hides cancel for %s when engine allows_cancel_cast is false",
+    (_label, waitingFor) => {
+      setWaitingFor(waitingFor, undefined, null, { allowsCancelCast: false });
+
+      render(<CardChoiceModal />);
+
+      expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    },
+  );
 
   it("offers no cancel for evidence collected by a resolving ability", () => {
     setWaitingFor({
@@ -271,6 +320,7 @@ describe("Discard cost modal", () => {
     render(<CardChoiceModal />);
 
     expect(screen.getByText("Discard for mana ability")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("defers battlefield untap selection to the native board layer", () => {

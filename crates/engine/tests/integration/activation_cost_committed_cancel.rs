@@ -90,6 +90,10 @@ fn reject_committed_cancel(runner: &mut GameRunner, waiting_before: &WaitingFor)
         !legal_actions(runner.state()).contains(&GameAction::CancelCast),
         "a committed activation must not offer CancelCast"
     );
+    assert!(
+        !runner.state().allows_cancel_cast,
+        "a committed activation must not derive a cancel affordance"
+    );
     let error = runner
         .act(GameAction::CancelCast)
         .expect_err("a committed activation cannot be cancelled");
@@ -191,6 +195,10 @@ fn felothar_manual_allows_prepayment_cancel_but_rejects_after_mana_paid() {
         "{waiting:?}"
     );
     assert!(!pending(&runner).activation_cost_committed);
+    assert!(
+        runner.state().allows_cancel_cast,
+        "an uncommitted manual mana payment permits withdrawal"
+    );
     assert!(legal_actions(runner.state()).contains(&GameAction::CancelCast));
 
     let waiting = runner
@@ -210,6 +218,7 @@ fn felothar_manual_allows_prepayment_cancel_but_rejects_after_mana_paid() {
         "{waiting:?}"
     );
     assert!(!pending(&runner).activation_cost_committed);
+    assert!(runner.state().allows_cancel_cast);
     let waiting = pass(&mut runner);
     assert!(
         matches!(
@@ -294,6 +303,10 @@ fn chthonian_auto_zero_obligation_does_not_block_cancel_at_sacrifice() {
         !pending(&runner).activation_cost_committed,
         "a zero-obligation energy cost must not commit the activation"
     );
+    assert!(
+        runner.state().allows_cancel_cast,
+        "an uncommitted sacrifice prompt permits withdrawal"
+    );
     assert!(legal_actions(runner.state()).contains(&GameAction::CancelCast));
 
     let waiting = runner
@@ -333,6 +346,10 @@ fn birthing_pod_phyrexian_cancel_prepayment_and_commit_after_choice() {
     assert_eq!(shards.len(), 1, "one Phyrexian symbol in {{1}}{{G/P}}");
     assert!(!pending(&runner).activation_cost_committed);
     assert!(
+        runner.state().allows_cancel_cast,
+        "an uncommitted PhyrexianPayment permits withdrawal"
+    );
+    assert!(
         matches!(viewer_mana_group_escape(&runner), Some(Some(_))),
         "uncommitted PhyrexianPayment must expose the ManaGroups escape"
     );
@@ -360,6 +377,7 @@ fn birthing_pod_phyrexian_cancel_prepayment_and_commit_after_choice() {
     }
     assert!(matches!(waiting, WaitingFor::PhyrexianPayment { .. }));
     assert!(!pending(&runner).activation_cost_committed);
+    assert!(runner.state().allows_cancel_cast);
     let waiting = runner
         .act(GameAction::SubmitPhyrexianChoices {
             choices: vec![ShardChoice::PayLife],
@@ -423,6 +441,10 @@ fn solphim_committed_phyrexian_projection_hides_escape_and_rejects_cancel() {
         "{waiting:?}"
     );
     assert!(!pending(&runner).activation_cost_committed);
+    assert!(
+        runner.state().allows_cancel_cast,
+        "an uncommitted discard cost permits withdrawal"
+    );
 
     let waiting = runner
         .act(GameAction::SelectCards {

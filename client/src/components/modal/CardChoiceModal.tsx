@@ -133,6 +133,10 @@ type BeholdChoice = Extract<WaitingFor, { type: "BeholdChoice" }>;
 type EmpowerJaceChoice = Extract<WaitingFor, { type: "EmpowerJaceChoice" }>;
 type MemberOrderChoice = Extract<WaitingFor, { type: "MemberOrderChoice" }>;
 
+function useAllowsCancelCast(): boolean | undefined {
+  return useGameStore((s) => s.gameState?.allows_cancel_cast);
+}
+
 function selectionInteractionId(
   interaction: ViewerInteraction | null,
 ): InteractionId | null {
@@ -2222,6 +2226,7 @@ function RemoveCounterDistributionCostModal({
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const budgets = useGameStore((s) => s.gameState?.derived?.counter_removal_cost_budgets);
+  const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const [amounts, setAmounts] = useState<Record<string, number>>({});
 
@@ -2271,22 +2276,31 @@ function RemoveCounterDistributionCostModal({
     });
   };
 
+  const canCancel = allowsCancelCast ?? true;
+  const confirm = (
+    <ConfirmButton
+      onClick={handleConfirm}
+      disabled={!isReady}
+      label={t("cardChoice.buttons.labelCount", {
+        label: t("cardChoice.removeCounter.label"),
+        selected: assigned,
+        count: requiredCount,
+      })}
+    />
+  );
+
   return (
     <ChoiceOverlay
       title={t("cardChoice.removeCounter.title")}
       subtitle={t("cardChoice.removeCounter.subtitle")}
       footer={
-        <CostActionFooter onCancel={() => dispatch({ type: "CancelCast" })}>
-          <ConfirmButton
-            onClick={handleConfirm}
-            disabled={!isReady}
-            label={t("cardChoice.buttons.labelCount", {
-              label: t("cardChoice.removeCounter.label"),
-              selected: assigned,
-              count: requiredCount,
-            })}
-          />
-        </CostActionFooter>
+        canCancel ? (
+          <CostActionFooter onCancel={() => dispatch({ type: "CancelCast" })}>
+            {confirm}
+          </CostActionFooter>
+        ) : (
+          confirm
+        )
       }
     >
       <ScrollableCardStrip>
@@ -2394,6 +2408,7 @@ function PermanentCostModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
   const minCount = minSelections ?? data.count;
@@ -2429,23 +2444,29 @@ function PermanentCostModal({
   if (!objects) return null;
 
   const isReady = selected.size >= minCount && selected.size <= maxCount;
+  const canCancel = allowsCancelCast ?? true;
+  const confirm = (
+    <ConfirmButton
+      onClick={handleConfirm}
+      disabled={!isReady}
+      label={t("cardChoice.buttons.labelCount", {
+        label,
+        selected: selected.size,
+        count: confirmCount,
+      })}
+    />
+  );
 
   return (
     <ChoiceOverlay
       title={title}
       subtitle={subtitle}
       footer={
-        <CostActionFooter onCancel={handleCancel}>
-          <ConfirmButton
-            onClick={handleConfirm}
-            disabled={!isReady}
-            label={t("cardChoice.buttons.labelCount", {
-              label,
-              selected: selected.size,
-              count: confirmCount,
-            })}
-          />
-        </CostActionFooter>
+        canCancel ? (
+          <CostActionFooter onCancel={handleCancel}>{confirm}</CostActionFooter>
+        ) : (
+          confirm
+        )
       }
     >
       <ScrollableCardStrip>
@@ -2508,6 +2529,7 @@ function ExileForCostModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
 
@@ -2540,23 +2562,29 @@ function ExileForCostModal({
   if (!objects) return null;
 
   const isReady = selected.size >= minCount && selected.size <= count;
+  const canCancel = allowsCancelCast ?? true;
+  const confirm = (
+    <ConfirmButton
+      onClick={handleConfirm}
+      disabled={!isReady}
+      label={t("cardChoice.buttons.labelCount", {
+        label: confirmLabel,
+        selected: selected.size,
+        count,
+      })}
+    />
+  );
 
   return (
     <ChoiceOverlay
       title={title}
       subtitle={subtitle}
       footer={
-        <CostActionFooter onCancel={handleCancel}>
-          <ConfirmButton
-            onClick={handleConfirm}
-            disabled={!isReady}
-            label={t("cardChoice.buttons.labelCount", {
-              label: confirmLabel,
-              selected: selected.size,
-              count,
-            })}
-          />
-        </CostActionFooter>
+        canCancel ? (
+          <CostActionFooter onCancel={handleCancel}>{confirm}</CostActionFooter>
+        ) : (
+          confirm
+        )
       }
     >
       <ScrollableCardStrip>
@@ -2791,6 +2819,7 @@ function CollectEvidenceModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
 
@@ -2826,7 +2855,7 @@ function CollectEvidenceModal({
   const isReady = total >= data.minimum_mana_value;
   // CR 608.2d + CR 701.59b: evidence collected by a resolving ability is not a
   // cost that can be backed out of; the engine rejects CancelCast for it.
-  const canCancel = data.resume.type !== "Resolution";
+  const canCancel = allowsCancelCast ?? (data.resume.type !== "Resolution");
   const confirm = (
     <ConfirmButton
       onClick={handleConfirm}
@@ -2902,7 +2931,7 @@ function DiscardModal({
   data,
   title,
   reason,
-  canCancel = false,
+  canCancel: canCancelProp = false,
 }: {
   data: { cards: ObjectId[]; count: number } & {
     up_to?: boolean;
@@ -2920,11 +2949,13 @@ function DiscardModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const allowsCancelCast = useAllowsCancelCast();
   const hoverProps = useInspectHoverProps();
   const isCompactHeight = useIsCompactHeight();
   const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
   const hasUnlessOption = data.unless_filter != null;
   const isUpTo = data.up_to === true;
+  const canCancel = canCancelProp && allowsCancelCast !== false;
 
   // Keep-mode is offered only for fixed-count exact discards with room to keep
   // (covers DiscardToHandSize + exact DiscardChoice/ConniveDiscard; hidden for
