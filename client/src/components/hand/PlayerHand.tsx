@@ -310,14 +310,38 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // A resting mouse can lift a neighbour while a finger owns the preview.
   // Keep one live target for this fan, including its graveyard and exile wings.
   const restingPreview = useRef<{ id: number; stillOver: () => boolean } | null>(null);
+  const cancelHandoff = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => {
+    cancelHandoff.current?.();
+    cancelHandoff.current = null;
+  }, [interactionDisabled, isMobile, slimBar, playerId]);
   const resumeHover = useCallback((id: number) => {
+    cancelHandoff.current?.();
+    cancelHandoff.current = null;
     const target = restingPreview.current;
     const next = useUiStore.getState();
     // endTouchHold keeps a newer deliberate inspection. A transient
     // battlefield hover that has already closed no longer owns the view.
     if (!target || target.id === id || !target.stillOver()) return;
     if (next.touchHoldObjectId != null || next.deliberateInspection || next.previewSticky) return;
-    inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
+    const show = () => inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
+    if (next.cardReturnPreviewOwners.size === 0) {
+      show();
+      return;
+    }
+    // Only this explicit handoff waits through a refusal. Never replay
+    // ordinary hovers that happened during someone else's return.
+    const mark = next.previewRequestMark();
+    const session = useGameStore.getState().gameSessionGeneration;
+    cancelHandoff.current = useUiStore.subscribe((state) => {
+      if (state.cardReturnPreviewOwners.size !== 0) return;
+      cancelHandoff.current?.();
+      cancelHandoff.current = null;
+      if (restingPreview.current !== target || !target.stillOver()
+        || state.previewRequestMark() !== mark || state.touchHoldObjectId != null
+        || state.deliberateInspection || session !== useGameStore.getState().gameSessionGeneration) return;
+      show();
+    });
   }, [inspectObject]);
 
   /**
