@@ -19841,8 +19841,8 @@ fn kicker_x_without_annotation_carries_no_floor() {
 }
 
 /// CR 107.3d + CR 116.2f: Detritivore's "Suspend X—{X}{3}{R}. X can't be 0."
-/// bounds the X of the suspend special action, which is not a cast; a later cast
-/// without paying the mana cost announces X = 0 (CR 107.3b). So no cast floor
+/// bounds the X of the suspend special action, which is not a cast. The card's
+/// mana cost `{2}{R}{R}` has no {X}, so a later cast has no X to announce. So no cast floor
 /// (`MinimumX`) may come from a Suspend line.
 #[test]
 fn suspend_x_annotation_is_not_a_cast_floor() {

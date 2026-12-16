@@ -31,7 +31,8 @@
 //! The attach rider "If that artifact is an Equipment, attach it to this
 //! creature." attaches the gained artifact to Skydiver itself: CR 201.5 + CR
 //! 700.7 make "this creature" the source, CR 701.3a moves the Equipment from
-//! wherever it is, CR 301.5c forbids only self-equipping, and CR 400.7 + CR
+//! wherever it is, CR 301.5c forbids an Equipment from equipping itself (this
+//! attachment does not), and CR 400.7 + CR
 //! 701.3b leave the Equipment where it is if Skydiver has left the battlefield.
 //! Before the fix the host collapsed onto the gained artifact, so the attach was
 //! a self-attachment no-op. Each kicked row casts with X = 1 and drives the
