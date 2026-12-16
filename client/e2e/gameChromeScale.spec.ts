@@ -4505,7 +4505,9 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
   await page.getByRole("button", { name: "Cargar", exact: true }).click();
   // The single card can use the widget's 4px gutter. Partners cannot
   // borrow their shared gap: check both ribbons against their own face.
-  const gutter = paired ? 0 : 4.1;
+  // Chromium rounds the 50% anchor before translating by half the
+  // ribbon width (927.5234375 vs 927.53125). Keep the width check exact.
+  const gutter = paired ? 1 / 128 : 4.1;
   let previousTaxRight: number | undefined;
   for (const id of paired ? [161, 162] : [161]) {
     const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
@@ -4516,6 +4518,7 @@ for (const paired of [false, true]) test(`opponent command dock keeps the comple
     const face = (await card.boundingBox())!;
     for (const [name, ribbon] of [["commander", title], ["tax", tax]] as const) {
       const box = (await ribbon.boundingBox())!;
+      if (paired) expect.soft(box.width, `${id} ${name} width`).toBeLessThanOrEqual(face.width);
       expect.soft(box.x, `${id} ${name} left edge`).toBeGreaterThanOrEqual(face.x - gutter);
       expect.soft(box.x + box.width, `${id} ${name} right edge`).toBeLessThanOrEqual(face.x + face.width + gutter);
     }
