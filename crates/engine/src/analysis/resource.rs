@@ -6256,6 +6256,8 @@ fn floating_replacement_can_name_object(
         mode,
         valid_card,
         triggering_spell,
+        chosen_damage_source,
+        redirect_destination,
         purpose: _,
         condition,
         damage_modification,
@@ -6300,8 +6302,10 @@ fn floating_replacement_can_name_object(
         || runtime_execute.is_some()
         || !matches!(mode, crate::types::ability::ReplacementMode::Mandatory)
         || valid_card.is_some()
-        // Conservatively retain object-naming authority carried by the pin.
+        // Conservatively retain object-naming authority carried by the pins.
         || triggering_spell.is_some()
+        || chosen_damage_source.is_some()
+        || redirect_destination.is_some()
         || condition.is_some()
         || damage_modification.is_some()
         || damage_source_filter.is_some()

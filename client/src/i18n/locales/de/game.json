@@ -2413,6 +2413,18 @@
     "pay": "Bezahlen",
     "creatureFallback": "Kreatur {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Wähle, welcher Effekt als Nächstes angewendet wird.",
+    "redirect": "{{total}} Schaden umleiten",
+    "destination": "Auf {{target}} umleiten",
+    "remaining": "Wähle, welchen Schaden du umleiten möchtest. Verbleibend: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Treffer #{{occurrence}} auf {{recipient}}",
+    "amount": "{{incoming}} Schaden von {{source}} · Max. {{max}}",
+    "unknownSource": "einer unbekannten Quelle",
+    "origin": "Ursprünglicher Empfänger · {{target}}",
+    "via": "Umgeleitet durch {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Die verbleibenden {{count}} Punkte {{target}} zuweisen",

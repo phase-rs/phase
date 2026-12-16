@@ -966,6 +966,21 @@ pub fn apply_with_rejection(
     actor: PlayerId,
     action: GameAction,
 ) -> Result<ActionResult, ActionRejection> {
+    // A raw index or dense vector cannot prove which occurrence prompt
+    // issued it. Only the interaction boundary authenticates the live slot.
+    if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && matches!(
+            &action,
+            GameAction::ChooseReplacement { .. }
+                | GameAction::ChooseReplacementAndRemember { .. }
+                | GameAction::DistributeAmong { .. }
+        )
+    {
+        return Err(ActionRejection::from_code(
+            ActionRejectionCode::StaleAction,
+            Vec::new(),
+        ));
+    }
     let related_object_ids = action.related_object_ids();
     if matches!(&action, GameAction::Debug(_)) {
         if let Some(rejection) =
@@ -2921,6 +2936,8 @@ pub(crate) fn finalize_persisted_restore(
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
+    effects::deal_damage::validate_restored_damage_decision(state)
+        .map_err(|err| PersistedRestoreError::PrioritySettlementFailed(err.to_string()))?;
     restore_engine_derived_retarget_prompts(state)?;
     let recovered_terminal_rest =
         recovered_terminal_rest || recover_terminal_resolution_rest_on_restore(state)?;
@@ -20185,8 +20202,8 @@ fn apply_non_priority_pass_action(
         ) => {
             let p = *player;
 
-            // CR 601.2d + CR 608.2d: the single division validator (sum, each
-            // entry ≥ 1, legal recipient, no duplicates) for both scopes.
+            // CR 601.2d + CR 608.2d + CR 614.9: the scope selects target,
+            // subset or bounded occurrence coverage under one checked total.
             ability_utils::validate_distribution(
                 &distribution,
                 *total,
@@ -20196,6 +20213,13 @@ fn apply_non_priority_pass_action(
             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
 
             match scope {
+                DistributionScope::DamageReplacement { .. } => {
+                    effects::deal_damage::answer_damage_decision(
+                        state,
+                        effects::deal_damage::DamageAnswer::Allocate(&distribution),
+                        &mut events,
+                    )?
+                }
                 // CR 608.2d + CR 608.2c: an untargeted division chosen while the
                 // effect is applied. The damage follows the choice at once — no
                 // player receives priority in between (CR 704.3: SBAs are checked

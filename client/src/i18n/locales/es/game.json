@@ -2413,6 +2413,18 @@
     "pay": "Pagar",
     "creatureFallback": "Criatura {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Elige qué efecto aplicar a continuación.",
+    "redirect": "Redirigir {{total}} de daño",
+    "destination": "Redirigir a {{target}}",
+    "remaining": "Elige qué daño redirigir. Daño restante: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Impacto n.º {{occurrence}} sobre {{recipient}}",
+    "amount": "Daño: {{incoming}} · Fuente: {{source}} · Máx. {{max}}",
+    "unknownSource": "fuente desconocida",
+    "origin": "Destinatario original · {{target}}",
+    "via": "Daño redirigido por {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Asignar los {{count}} restantes a {{target}}",

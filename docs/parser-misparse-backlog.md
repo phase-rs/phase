@@ -393,7 +393,6 @@ per-player target announcement.
 - Hidetsugu's Poison Rite
 - Hinterland Drake
 - Hipparion
-- Homing Lightning
 - Hour of Devastation
 - Hubris
 - Icatian Skirmishers
@@ -1913,7 +1912,6 @@ per-player target announcement.
 - Invasive Maneuvers
 - Invoke Despair
 - Invoke Justice
-- Izzet Staticaster
 - Jet's Brainwashing
 - Jetfire, Air Guardian
 - Judgment Bolt
@@ -1923,7 +1921,6 @@ per-player target announcement.
 - Kavu Titan
 - Keeper of Tresserhorn
 - Kheru Spellsnatcher
-- Killer
 - Kor Blademaster
 - Kor Castigator
 - Krovikan Vampire

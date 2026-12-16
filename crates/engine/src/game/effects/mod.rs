@@ -14039,8 +14039,10 @@ fn replacement_matchers_read_filter_population(
         mode,
         choice_authority: _,
         valid_card,
-        // A captured recipient pin contains no filter-population operand.
+        // Captured object pins contain no filter-population operand.
         triggering_spell: _,
+        chosen_damage_source: _,
+        redirect_destination: _,
         purpose: _,
         description: _,
         condition,
@@ -17666,7 +17668,11 @@ fn resolve_effect_step(
 fn resolve_effect_step_with_damage_run(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    joined_damage: Option<(
+        &ResolvedAbility,
+        Vec<deal_damage::DamagePortion>,
+        crate::types::ability::JoinedDamageRunIdentity,
+    )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
@@ -17680,7 +17686,11 @@ fn resolve_effect_step_with_damage_run(
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    joined_damage: Option<(
+        &ResolvedAbility,
+        Vec<deal_damage::DamagePortion>,
+        crate::types::ability::JoinedDamageRunIdentity,
+    )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     match &ability.effect {
@@ -17719,8 +17729,8 @@ fn resolve_effect_node(
         effect if deal_damage::is_multi_event_damage_instruction(effect) => {
             let (tail, progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
                 let tail = match joined_damage {
-                    Some((anchor, portions)) => deal_damage::resolve_joined_damage_run(
-                        state, ability, anchor, portions, events,
+                    Some((anchor, portions, identity)) => deal_damage::resolve_joined_damage_run(
+                        state, ability, anchor, portions, identity, events,
                     ),
                     None => deal_damage::resolve_instruction(state, ability, events)
                         .expect("multi-event damage instruction dispatches"),
@@ -27436,15 +27446,48 @@ fn mark_exile_choice_tracks_by_source(state: &mut GameState, source: ObjectId) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct PlayerScopeSacrificePrompt {
-    player: PlayerId,
-    cards: Vec<ObjectId>,
-    count: usize,
-    min_count: usize,
-    up_to: bool,
+pub(crate) struct PlayerScopeSacrificePrompt {
+    pub(crate) player: PlayerId,
+    pub(crate) cards: Vec<ObjectId>,
+    pub(crate) count: usize,
+    pub(crate) min_count: usize,
+    pub(crate) up_to: bool,
 }
 
-enum PlayerScopeSacrificeStep {
+/// CR 101.4a + CR 101.4b + CR 400.2 + CR 708.2: snapshot public choices
+/// without disclosing hidden-zone identities or the face of a face-down card.
+pub(crate) fn public_zone_choices_for_selection(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+) -> crate::types::resolution::PublicZoneChoices {
+    let mut choices = crate::types::resolution::PublicZoneChoices::default();
+    if cards.is_empty() {
+        choices.push(crate::types::resolution::PublicZoneChoice {
+            player,
+            chosen: None,
+        });
+    } else {
+        for &id in cards {
+            let Some(object) = state
+                .objects
+                .get(&id)
+                .filter(|object| object.zone.is_public())
+            else {
+                continue;
+            };
+            let public_name =
+                (!object.face_down && !object.name.is_empty()).then(|| object.name.clone());
+            choices.push(crate::types::resolution::PublicZoneChoice {
+                player,
+                chosen: Some(crate::types::resolution::PublicZoneObject { id, public_name }),
+            });
+        }
+    }
+    choices
+}
+
+pub(crate) enum PlayerScopeSacrificeStep {
     Noop,
     Auto {
         player: PlayerId,
@@ -27485,10 +27528,11 @@ fn scoped_player_sacrifice_ability(
 }
 
 fn player_scope_sacrifice_step(
-    state: &mut GameState,
+    state: &GameState,
     template: &ResolvedAbility,
     original_controller: PlayerId,
     player: PlayerId,
+    reserved: &HashSet<ObjectId>,
 ) -> PlayerScopeSacrificeStep {
     // CR 701.21a: a player can sacrifice only a permanent they control.
     let scoped = scoped_player_sacrifice_ability(template, original_controller, player);
@@ -27512,6 +27556,9 @@ fn player_scope_sacrifice_step(
         .battlefield
         .iter()
         .copied()
+        // CR 608.2d + CR 701.21a: a permanent already chosen for this
+        // simultaneous instruction cannot satisfy a second sacrifice.
+        .filter(|id| !reserved.contains(id))
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| {
                 obj.controller == player
@@ -27549,15 +27596,31 @@ fn player_scope_sacrifice_step(
     })
 }
 
-fn set_player_scope_sacrifice_waiting_for(
+pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
-    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(player_scope_sacrifice_waiting_for(
+        prompt,
+        source_id,
+        Default::default(),
+    ));
+}
+
+/// CR 608.2d: build a public battlefield-choice prompt with the answers
+/// already made by earlier APNAP choosers.  The ledger contains only public
+/// identities; the selected authoritative vector remains in its carrier.
+fn player_scope_sacrifice_waiting_for(
+    prompt: PlayerScopeSacrificePrompt,
+    source_id: ObjectId,
+    prior_choices: crate::types::resolution::PublicZoneChoices,
+) -> WaitingFor {
+    WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: prompt.player,
         cards: prompt.cards,
+        prior_choices,
         count: prompt.count,
         min_count: prompt.min_count,
         up_to: prompt.up_to,
@@ -27584,7 +27647,7 @@ fn set_player_scope_sacrifice_waiting_for(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    });
+    }
 }
 
 fn perform_player_scope_sacrifices(
@@ -28081,7 +28144,13 @@ fn start_player_scope_sacrifice_choices(
     // are announced in APNAP order before the simultaneous action happens.
     let mut selections = Vec::new();
     for (i, player) in matching_players.iter().copied().enumerate() {
-        match player_scope_sacrifice_step(state, template, original_controller, player) {
+        match player_scope_sacrifice_step(
+            state,
+            template,
+            original_controller,
+            player,
+            &HashSet::new(),
+        ) {
             PlayerScopeSacrificeStep::Noop => {}
             PlayerScopeSacrificeStep::Auto { player, cards } => selections.push((player, cards)),
             PlayerScopeSacrificeStep::Prompt(prompt) => {
@@ -28216,8 +28285,13 @@ pub(crate) fn advance_pending_player_scope_sacrifice_choice(
 
     while let Some(next_player) = pending.remaining_players.first().copied() {
         pending.remaining_players.remove(0);
-        match player_scope_sacrifice_step(state, &pending.ability, original_controller, next_player)
-        {
+        match player_scope_sacrifice_step(
+            state,
+            &pending.ability,
+            original_controller,
+            next_player,
+            &HashSet::new(),
+        ) {
             PlayerScopeSacrificeStep::Noop => {}
             PlayerScopeSacrificeStep::Auto { player, cards } => {
                 pending.selections.push((player, cards));
@@ -28449,6 +28523,17 @@ pub(crate) fn prune_paused_player_scope_sacrifice(state: &mut GameState) {
     state.pending_player_scope_sacrifice_choice = Some(pending);
 }
 
+/// CR 701.21a + CR 800.4a: a selection is spent even if its owner leaves
+/// or control changes before the simultaneous sacrifices happen.
+fn retain_controlled_sacrifices(state: &GameState, player: PlayerId, cards: &mut Vec<ObjectId>) {
+    cards.retain(|card| {
+        state
+            .objects
+            .get(card)
+            .is_some_and(|object| object.zone == Zone::Battlefield && object.controller == player)
+    });
+}
+
 /// Prune a player-scope sacrifice carrier to the players and collected members
 /// still in the game after a departure.
 fn prune_player_scope_sacrifice_carrier(
@@ -28467,11 +28552,7 @@ fn prune_player_scope_sacrifice_carrier(
         if !crate::game::players::is_alive(state, *player) {
             return false;
         }
-        cards.retain(|card| {
-            state.objects.get(card).is_some_and(|object| {
-                object.zone == Zone::Battlefield && object.controller == *player
-            })
-        });
+        retain_controlled_sacrifices(state, *player, cards);
         !cards.is_empty()
     });
     pending
@@ -28630,7 +28711,13 @@ pub(crate) fn reconcile_player_scope_sacrifice(
     // `player_scope_sacrifice_step` is the single authority for that set and its
     // count.
     let original_controller = pending.ability.controller;
-    let step = player_scope_sacrifice_step(state, &pending.ability, original_controller, chooser);
+    let step = player_scope_sacrifice_step(
+        state,
+        &pending.ability,
+        original_controller,
+        chooser,
+        &HashSet::new(),
+    );
     state.pending_player_scope_sacrifice_choice = Some(pending);
     match step {
         PlayerScopeSacrificeStep::Noop => {
@@ -33423,6 +33510,7 @@ fn resolve_chain_body(
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
     let mut joined_damage_tail = None;
+    let mut joined_damage_identity = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -33984,13 +34072,20 @@ fn resolve_chain_body(
                                         // The joined instruction owns this first hand-off now.
                                         state.last_parent_target_missing_reason = None;
                                         joined_damage_tail = Some(run.tail_anchor);
+                                        joined_damage_identity = Some(run.identity);
                                         run.portions
                                     },
                                 );
                             resolve_effect_step_with_damage_run(
                                 state,
                                 iter_effective,
-                                joined_damage_tail.as_deref().zip(portions),
+                                joined_damage_tail
+                                    .as_deref()
+                                    .zip(portions)
+                                    .zip(joined_damage_identity.clone())
+                                    .map(|((anchor, portions), identity)| {
+                                        (anchor, portions, identity)
+                                    }),
                                 events,
                             )
                         }
@@ -52753,6 +52848,7 @@ mod tests {
             .trigger_definitions
             .push(trigger);
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(1),
             cards: vec![victim_id],
@@ -62489,6 +62585,7 @@ mod tests {
             .tracked_object_sets
             .insert(set_id, vec![first, second]);
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![first, second],
@@ -62539,6 +62636,7 @@ mod tests {
         let _outcome = crate::game::engine_resolution_choices::handle_resolution_choice(
             &mut state,
             WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards: vec![first, second],

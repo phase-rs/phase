@@ -1494,6 +1494,9 @@ fn decline_optional_apply_parallel_lives(
             ReplacementChoiceKind::SearchFoundDestination => {
                 panic!("a token creation offers no found-card destination")
             }
+            ReplacementChoiceKind::DamageBatch => {
+                panic!("a token creation offers no damage replacement")
+            }
         };
         sequence.push(index);
         all.extend(choose_replacement(runner, index));
