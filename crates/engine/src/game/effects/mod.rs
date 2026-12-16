@@ -9791,22 +9791,12 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
-    // CR 121.3a + CR 608.2d: feasibility is an ANSWER-time fact. The player
-    // announces the choice while applying the effect, and "if an effect says
-    // that [the drawer] can’t draw a card, the choice can’t be taken." The
-    // per-turn allowance the offer was judged against (CR 121.2b) is read from
-    // the live battlefield, so it can be gone by the time the offered seat
-    // answers. The `TargetOnly` discriminant keeps this to the causative-draw
-    // class `optional_instruction_is_infeasible` probes at offer time: the gate
-    // only establishes the "target opponent" of the controller's continuation
-    // draw, so the draw IS the option. An accepted causative draw the drawer can
-    // no longer complete is therefore answered as a decline: CR 118.12 reads
-    // "if they don’t" as the player not choosing the optional action, so the
-    // rider runs.
+    // CR 121.3 + CR 121.3a + CR 608.2d: the drawer's allowance can change
+    // while the choice is open. Recheck before recording acceptance so
+    // CR 118.12 riders see a decline when the draw is now prohibited.
     if choice == AutoMayChoice::Accept
         && ability.optional
-        && matches!(&ability.effect, Effect::TargetOnly { .. })
-        && causative_optional_draw_is_infeasible(state, &ability)
+        && optional_draw_is_infeasible(state, &ability)
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -23764,10 +23754,23 @@ fn optional_instruction_is_infeasible(
                 && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
+        Effect::Draw { .. } | Effect::TargetOnly { .. } => {
+            optional_draw_is_infeasible(state, ability)
+        }
+        _ => false,
+    }
+}
+
+fn optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    match &ability.effect {
+        // CR 118.12a: an unless payment is a separate choice. Declining the
+        // entire instruction here would also skip the payer's decision.
         // CR 121.2b + CR 121.3 + CR 121.3a: the drawer's allowance must cover
         // the whole offer. For "up to", the resolver offers the count separately,
         // so only a prohibition on drawing at all prevents that choice.
-        Effect::Draw { count, target } => {
+        Effect::Draw { count, target }
+            if ability.unless_pay.is_none() && ability.optional_for.is_none() =>
+        {
             let (count, up_to) = count.peel_up_to();
             let requested =
                 crate::game::quantity::resolve_quantity_with_targets(state, count, ability);

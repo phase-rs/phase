@@ -4234,18 +4234,15 @@ fn trigger_event_display_with_record(
         }
         // CR 701.17a: an action-worded mill trigger's event slot holds only
         // `Milled`, which always moves a card from the library.
-        GameEvent::Milled {
-            player_id,
-            object_id,
-            to,
-        } => Some(TriggerContextDisplay {
+        // CR 400.7: the destination alone cannot prove that the card
+        // currently there is the same one that was milled.
+        GameEvent::Milled { player_id, to, .. } => Some(TriggerContextDisplay {
             label: format!(
-                "{} milled {} to {}",
+                "{} milled a card to {}",
                 player_label(state, *player_id),
-                visible_zone_change_object_name(state, Some(*object_id), Some(Zone::Library), *to),
                 zone_label(Some(*to))
             ),
-            object_id: Some(*object_id),
+            object_id: None,
             player: Some(*player_id),
         }),
         GameEvent::CardsRevealed {
@@ -4298,41 +4295,56 @@ fn trigger_event_display_with_record(
         GameEvent::AbilityActivated {
             player_id,
             source_id,
+            stack_entry,
             ..
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} ability activated",
-                target_label(state, &TargetRef::Object(*source_id))
-            ),
-            object_id: Some(*source_id),
-            player: Some(*player_id),
-        }),
-        GameEvent::VehicleCrewed {
-            vehicle_id,
-            creatures,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} crewed by {} creature{}",
-                target_label(state, &TargetRef::Object(*vehicle_id)),
-                creatures.len(),
-                if creatures.len() == 1 { "" } else { "s" }
-            ),
-            object_id: Some(*vehicle_id),
-            player: state.objects.get(vehicle_id).map(|obj| obj.controller),
-        }),
-        GameEvent::Saddled {
-            mount_id,
-            creatures,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} saddled by {} creature{}",
-                target_label(state, &TargetRef::Object(*mount_id)),
-                creatures.len(),
-                if creatures.len() == 1 { "" } else { "s" }
-            ),
-            object_id: Some(*mount_id),
-            player: state.objects.get(mount_id).map(|obj| obj.controller),
-        }),
+        } => {
+            // CR 602.2a + CR 400.7: only this activation's announcement
+            // identifies the source before payment. A mana ability or a
+            // departed stack entry offers no such proof here.
+            let source = stack_entry.and_then(|id| {
+                let entry = state.stack.iter().find(|entry| entry.id == id)?;
+                let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+                    return None;
+                };
+                let pin = crate::types::identifiers::ObjectIncarnationRef {
+                    object_id: ability.source_id,
+                    incarnation: ability.announced_source_incarnation?,
+                };
+                (pin.object_id == *source_id && pin.is_current(state)).then_some(*source_id)
+            });
+            Some(TriggerContextDisplay {
+                label: source.map_or_else(
+                    || "An ability was activated".to_owned(),
+                    |id| {
+                        format!(
+                            "{} ability activated",
+                            target_label(state, &TargetRef::Object(id))
+                        )
+                    },
+                ),
+                object_id: source,
+                player: Some(*player_id),
+            })
+        }
+        // CR 400.7: neither event pins its permanent or records its controller.
+        // Preserve the recorded count without attributing it to a later object.
+        GameEvent::VehicleCrewed { creatures, .. } | GameEvent::Saddled { creatures, .. } => {
+            let action = if matches!(event, GameEvent::VehicleCrewed { .. }) {
+                "A vehicle was crewed"
+            } else {
+                "A permanent was saddled"
+            };
+            let label = match creatures.len() {
+                0 => action.to_owned(),
+                1 => format!("{action} by 1 creature"),
+                n => format!("{action} by {n} creatures"),
+            };
+            Some(TriggerContextDisplay {
+                label,
+                object_id: None,
+                player: None,
+            })
+        }
         _ => None,
     }
 }
@@ -5077,9 +5089,9 @@ mod tests {
             },
         )
         .expect("a mill trigger's context must render");
-        assert_eq!(display.object_id, Some(card));
+        assert_eq!(display.object_id, None);
         assert_eq!(display.player, Some(PlayerId(1)));
-        assert!(display.label.contains("Milled Card"));
+        assert!(display.label.ends_with("milled a card to graveyard"));
 
         // Live control: the zone-change surface this arm inherits from still
         // renders, and an explicit abstain still abstains — so a blanket `Some`

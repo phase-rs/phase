@@ -6,7 +6,7 @@ use engine::game::interaction::bind_interaction_authority;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    ControllerRef, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, ControllerRef, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::display_only::rules_projection;
@@ -16,7 +16,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::interaction::InteractionSessionId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
@@ -384,7 +384,13 @@ fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
     r.cast(clone).commit();
     r.pass_both_players();
     choose_clone_donor(&mut r, bears);
-    // CR 302.6: wait until the next turn of Clone's controller before attacking.
+    advance_to_next_p0_turn(&mut r);
+    assert_eq!(r.state().objects[&clone].name, "Grizzly Bears");
+    blink_bident_attacker(&mut r, clone, blink, Some(memnite));
+}
+
+// CR 302.6: wait until Clone can attack or activate a tap ability.
+fn advance_to_next_p0_turn(r: &mut GameRunner) {
     for _ in 0..2 {
         r.advance_to_end_step();
         if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
@@ -394,8 +400,61 @@ fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
         r.advance_to_phase(Phase::PreCombatMain);
     }
     assert_eq!(r.state().active_player, P0);
-    assert_eq!(r.state().objects[&clone].name, "Grizzly Bears");
-    blink_bident_attacker(&mut r, clone, blink, Some(memnite));
+}
+
+#[test]
+fn armasaur_does_not_credit_a_blinked_activation_source() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island", "Forest"])
+        .with_library_top(P1, &["Mountain", "Forest"]);
+    card(&mut s, P1, "Runic Armasaur", Zone::Battlefield);
+    card(&mut s, P0, "Plains", Zone::Battlefield);
+    let donor = card(&mut s, P0, "Prodigal Sorcerer", Zone::Battlefield);
+    let memnite = card(&mut s, P0, "Memnite", Zone::Battlefield);
+    let clone = card(&mut s, P0, "Clone", Zone::Hand);
+    let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    mana(&mut s, ManaType::Blue, 4);
+    let mut r = build(s);
+    r.cast(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, donor);
+    advance_to_next_p0_turn(&mut r);
+    assert_eq!(r.state().objects[&clone].name, "Prodigal Sorcerer");
+    let original = r.state().objects[&clone].incarnation;
+    r.act(GameAction::ActivateAbility {
+        source_id: clone,
+        ability_index: 0,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P1)),
+    })
+    .unwrap();
+    assert_eq!(r.state().stack.len(), 2);
+    let trigger = r.state().stack.back().unwrap().id.0.to_string();
+    let before = wire(r.state(), Some(P1));
+    let live = &before["derived"]["stack_entry_details"][trigger]["trigger_context"][0];
+    assert_eq!(live["object_id"], json!(clone));
+    assert_eq!(live["label"], "Prodigal Sorcerer ability activated");
+    r.cast(blink).target_object(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, memnite);
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().objects[&clone].name, "Memnite");
+    assert!(r.state().objects[&clone].incarnation > original);
+    let view = choice(&r, P1);
+    assert_eq!(view["source"]["name"], "Runic Armasaur");
+    assert_eq!(view["question"]["type"], "DrawCards");
+    let event = &view["trigger_events"][0];
+    assert_eq!(event["label"], "An ability was activated");
+    assert!(event["object_id"].is_null(), "{event}");
+    let top = r.state().library_of(P1)[0];
+    decide(&mut r, true);
+    r.advance_until_stack_empty();
+    assert!(r.state().players[1].hand.contains(&top));
+    assert!(r.state().stack.is_empty());
 }
 
 fn attack_until_bident_triggers(r: &mut GameRunner, attacker: ObjectId) {
@@ -455,6 +514,84 @@ fn bident_offers_a_draw_only_with_spirit_allowance_remaining() {
         assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
         assert!(r.state().stack.is_empty());
         assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    }
+}
+
+#[test]
+fn bident_rechecks_the_draw_allowance_after_concession() {
+    const P2: PlayerId = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::Upkeep)
+        .with_library_top(P0, &["Island", "Forest"]);
+    card(&mut s, P1, "Spirit of the Labyrinth", Zone::Battlefield);
+    let dress = card(&mut s, P2, "Dress Down", Zone::Battlefield);
+    card(&mut s, P0, "Bident of Thassa", Zone::Battlefield);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let mut r = build(s);
+    attack_until_bident_triggers(&mut r, bears);
+    assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
+    let hand = r.state().players[0].hand.clone();
+    r.advance_until_stack_empty();
+    assert_eq!(choice(&r, P0)["question"]["type"], "DrawCards");
+    assert!(r.state().battlefield.contains(&dress));
+    r.act(GameAction::Concede { player_id: P2 }).unwrap();
+    assert!(!r.state().battlefield.contains(&dress));
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    decide(&mut r, true);
+    assert!(!r
+        .state()
+        .player_actions_this_way
+        .contains(&(P0, PlayerActionKind::AcceptedOptionalEffect)));
+    assert_eq!(r.state().players[0].hand, hand);
+    assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
+    assert!(r.state().stack.is_empty());
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn rhystic_study_keeps_the_payment_when_the_draw_is_prohibited() {
+    for pay in [true, false] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::Upkeep)
+            .with_library_top(P0, &["Island", "Forest"]);
+        card(&mut s, P0, "Spirit of the Labyrinth", Zone::Battlefield);
+        card(&mut s, P0, "Rhystic Study", Zone::Battlefield);
+        let lands = [0, 1].map(|_| card(&mut s, P1, "Mountain", Zone::Battlefield));
+        let bolt = card(&mut s, P1, "Lightning Bolt", Zone::Hand);
+        let mut r = build(s);
+        r.advance_to_phase(Phase::PreCombatMain);
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
+        let hand = r.state().players[0].hand.clone();
+        r.act(GameAction::PassPriority).unwrap();
+        r.cast(bolt).target_player(P0).commit();
+        assert_eq!(r.state().stack.len(), 2);
+        r.pass_both_players();
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ) {
+            decide(&mut r, true);
+        }
+        assert!(
+            matches!(
+                &r.state().waiting_for,
+                WaitingFor::UnlessPayment { player: P1, cost: AbilityCost::Mana { cost }, .. }
+                    if *cost == ManaCost::generic(1)
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::PayUnlessCost { pay }).unwrap();
+        r.advance_until_stack_empty();
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(r.life(P0), 17);
+        assert_eq!(lands.iter().all(|id| r.state().objects[id].tapped), pay);
+        assert_eq!(r.state().players[0].hand, hand);
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
     }
 }
 
