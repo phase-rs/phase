@@ -565,6 +565,56 @@ describe("slim hand drag band", () => {
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
 
+    it("starts a fresh hover after a compact to phone to slim round trip", () => {
+      const resize = (width: number, height: number) => act(() => {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+        window.dispatchEvent(new Event("resize"));
+      });
+      resize(1100, 480);
+      setHand();
+      const view = render(<PlayerHand />);
+      const card = (id: number) => view.container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+      const target = card(HAND[0]);
+      const pointer = { ...mouse, buttons: 0 };
+      vi.useFakeTimers();
+      fireEvent.pointerEnter(target, pointer);
+      fireEvent.mouseEnter(target);
+      act(() => vi.advanceTimersByTime(600));
+      resize(820, 480);
+      fireEvent.pointerLeave(target, pointer);
+      fireEvent.mouseLeave(target);
+      resize(1366, 1024);
+      view.rerender(<PlayerHand slimBar />);
+      expect(card(HAND[0])).toBe(target);
+      expect(target.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "resting");
+      const held = card(HAND[1]);
+      fireEvent.pointerDown(held, finger);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
+      fireEvent.pointerEnter(target, pointer);
+      act(() => vi.advanceTimersByTime(100));
+      fireEvent.pointerUp(held, finger);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[0]);
+    });
+
+    it.each([10, 100])("retires a companion hover after %ims across a slim layout switch", (delay) => {
+      setHand(true);
+      const view = render(<PlayerHand slimBar />);
+      const companion = view.container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
+      vi.useFakeTimers();
+      fireEvent.pointerEnter(companion, { ...mouse, buttons: 0 });
+      act(() => vi.advanceTimersByTime(delay));
+      if (delay === 100) expect(companion.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
+      view.rerender(<PlayerHand />);
+      fireEvent.pointerLeave(companion, mouse);
+      view.rerender(<PlayerHand slimBar />);
+      act(() => vi.advanceTimersByTime(100));
+      expect(companion.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "resting");
+      expect(view.container.querySelector("[data-companion-hold-patch]")).toBeNull();
+    });
+
     it("resumes a narrow wing mouse preview when a finger stops scrubbing", () => {
       const { container, card, wing } = holdACard();
       const target = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
