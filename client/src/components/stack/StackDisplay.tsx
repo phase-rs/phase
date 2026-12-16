@@ -226,16 +226,19 @@ interface StackPileScrollerProps {
 function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight" | "scrollTarget"> | null>(null);
+  const following = useRef(true);
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const shown = shownRef.current;
     shownRef.current = { nextToResolveId, pileHeight, scrollTarget };
-    // When the viewport grows, the browser can clamp the previous scroll
-    // position to the new end before this effect observes it.
-    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight ||
-      Math.abs(scroller.scrollTop - Math.min(scrollEnd, shown.scrollTarget)) <= 1) {
+    // A resize can clamp a manual position exactly onto the old target.
+    // Preserve the reader's choice from before layout, and also check
+    // the current position in case a scroll event is still pending.
+    const changed = !shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight;
+    if (changed || (following.current && Math.abs(scroller.scrollTop - Math.min(scrollEnd, shown.scrollTarget)) <= 1)) {
+      following.current = true;
       scroller.scrollTop = scrollTarget;
     }
   }, [nextToResolveId, pileHeight, scrollTarget, scrollEnd]);
@@ -247,6 +250,9 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
     <motion.div
       ref={scrollerRef}
       layoutScroll
+      onScroll={(event) => {
+        following.current = Math.abs(event.currentTarget.scrollTop - scrollTarget) <= 1;
+      }}
       data-testid="stack-pile-scroller"
       data-stack-pile-scroller
       className={`relative min-h-0 flex-1 ${overflowClassName}`}
