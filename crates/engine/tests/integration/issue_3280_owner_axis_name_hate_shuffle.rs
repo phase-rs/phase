@@ -522,7 +522,9 @@ fn surgical_extraction_allows_zero_cards_and_still_shuffles_the_owner() {
 /// Announce Deadly Cover-Up with its optional collect-evidence cost paid by
 /// exiling `evidence` (CR 601.2b + CR 701.59a), leaving it on the stack.
 /// `exiled` is the opponent-graveyard card P0 picks and the set offered; with
-/// a single opponent-graveyard card (`None`) the engine asks nothing.
+/// a single opponent-graveyard card (`None`) the engine asks nothing. The
+/// cast-time prompt is a known pre-existing deviation from the printed card,
+/// whose choice is untargeted and made on resolution (CR 115.1, CR 608.2c).
 fn cast_deadly_cover_up_with_evidence(
     runner: &mut GameRunner,
     spell: ObjectId,
@@ -539,7 +541,11 @@ fn cast_deadly_cover_up_with_evidence(
         })
         .unwrap();
     if let Some((choice, offered)) = exiled {
-        // The engine asks for the opponent-graveyard card while announcing.
+        // Pre-existing engine behaviour, not the printed rules: Deadly Cover-Up's
+        // untargeted "exile a card from an opponent's graveyard" (CR 115.1, CR 608.2c)
+        // is asked here as a cast-time target, before the collect-evidence decision
+        // (CR 601.2b precedes CR 601.2c). This helper drives whatever the engine asks so
+        // the search/shuffle assertions can run. Update it when that lowering is fixed.
         let WaitingFor::TargetSelection {
             player: P0,
             target_slots,
@@ -1013,7 +1019,8 @@ fn deadly_cover_up_no_candidate_search_shuffles_the_searched_owner_in_four_seats
     );
     let hands_before = hand_sizes(&runner);
     let events = pass_until_resolution_stops(&mut runner);
-    // CR 701.23b: The search finds nothing, so no choice is offered.
+    // CR 701.23a: No card in the searched zones matches the description, so there is
+    // nothing to choose and no choice is offered.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "{:?}",
