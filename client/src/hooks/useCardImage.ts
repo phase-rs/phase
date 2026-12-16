@@ -328,8 +328,11 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         }
       };
       if (cached) {
-        publish(cached.settled);
-        if (!cached.settled) void continueRemote();
+        // Held failures can leave a settled cache on its fallback before any remote lookup: that waits for the remote
+        // answer, as a failure in the session does.
+        const awaitingRemote = state.sources[state.index]?.kind === "fallback" && !state.remoteDone;
+        publish(cached.settled && !awaitingRemote);
+        if (!cached.settled || awaitingRemote) void continueRemote();
       } else {
         if (selected) {
           selected = false;

@@ -1158,7 +1158,8 @@ function GamePageContent({
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
   // The results wait for the board to finish telling how the game ended: an online, P2P or native game delivers its end
-  // straight to the store while the lethal update's steps are still playing.
+  // straight to the store while the lethal update's steps are still playing. The screen mounts at once all the same, so
+  // the draft result is recorded even if the page is left before the steps finish.
   const endingPresented = useAnimationStore((s) => !s.isPlaying);
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
@@ -2923,8 +2924,9 @@ function GamePageContent({
             </>
           )}
 
-          {gameOver && endingPresented && (
+          {gameOver && (
             <GameOverScreen
+              presented={endingPresented}
               winner={waitingFor.data.winner}
               mode={mode}
               seatMode={seatMode}
@@ -3667,6 +3669,7 @@ export function GameOverScreen({
   isOnlineMode = false,
   gameStartedAt,
   terminalReason,
+  presented = true,
 }: {
   winner: number | null;
   mode: string | null;
@@ -3674,6 +3677,9 @@ export function GameOverScreen({
   isOnlineMode?: boolean;
   gameStartedAt?: number | null;
   terminalReason?: string | null;
+  /** Whether the board has finished showing how the game ended. Until then the screen is mounted but draws nothing:
+   * the result is recorded at once, so leaving mid-animation still hands it over. */
+  presented?: boolean;
 }) {
   const { t } = useTranslation("game");
   const navigate = useNavigate();
@@ -3855,6 +3861,8 @@ export function GameOverScreen({
       .endCommanderSession()
       .finally(() => navigate(DRAFT_POD_PATH));
   };
+
+  if (!presented) return null;
 
   if (showingBoard) {
     if (gameMenuOpen) return null;
