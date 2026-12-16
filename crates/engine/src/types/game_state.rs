@@ -54258,8 +54258,8 @@ impl GameState {
             // RANKED THROUGH A CARRIER — these hold the events, abilities and records
             // whose own pins sections 1 and 3 classify. The abilities are the ones
             // `for_each_loop_ability_carrier_mut` walks: their captured pins, snapshots
-            // and creation lookback events all rank. Equip's keyword entries also rank
-            // their own source and target pins. A parked `resolution_stack` frame
+            // and creation lookback events all rank. Keyword entries also rank their
+            // source pins. Equip also ranks its target pin. A parked `resolution_stack` frame
             // holds abilities nothing walks, so `is_loop_comparable` refuses a state that
             // holds one.
             stack: _,

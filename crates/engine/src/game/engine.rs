@@ -24145,10 +24145,9 @@ fn handle_station_activation(
     })
 }
 
-/// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
-/// `KeywordAction::Station` stack entry. Charge counters are applied at
-/// stack resolution, after a priority window (CR 113.3b).
+/// CR 702.184a + CR 113.3b: Announce Station by tapping the chosen creature
+/// and pushing a `KeywordAction::Station` stack entry. Charge counters are
+/// applied when that entry resolves.
 fn handle_station_announcement(
     state: &mut GameState,
     player: PlayerId,
