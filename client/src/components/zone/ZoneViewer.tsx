@@ -227,7 +227,6 @@ function ZoneViewerPanel({
           // A dialog takes focus as it opens: the panel's focus scope owns Tab,
           // so the controls could not be tabbed into from the trigger.
           variant="dialog"
-          ownsActivationKeys
           menuWidthPx={220}
           triggerClassName="flex h-10 w-10 shrink-0 items-center justify-center rounded-[8px] border border-white/10 bg-slate-950/80 text-slate-400 transition hover:bg-slate-900 hover:text-white lg:h-11 lg:w-11"
         >

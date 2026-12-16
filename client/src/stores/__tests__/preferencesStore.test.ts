@@ -908,6 +908,9 @@ describe("preferencesStore", () => {
 
     rehydrate({ graveyardSort: "type" }, 43);
     expect(usePreferencesStore.getState().graveyardSort).toBe("type");
+
+    act(() => usePreferencesStore.getState().setGraveyardSort("color"));
+    expect(JSON.parse(localStorage.getItem("phase-preferences")!).state.graveyardSort).toBe("color");
   });
 
   // --- Audio preferences ---

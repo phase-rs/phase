@@ -371,7 +371,8 @@ describe("ZoneViewer", () => {
 
     function seed(zone: "graveyard" | "exile") {
       const base = makeState(creature);
-      const action = makeCastAction(sorcery.id);
+      // Retrace casts Flame Jab from a graveyard, not from exile.
+      const actions = zone === "graveyard" ? [makeCastAction(sorcery.id)] : [];
       const objects = [creature, land, sorcery].map((object) =>
         zone === "exile" ? { ...object, zone: "Exile" as const } : object,
       );
@@ -387,8 +388,8 @@ describe("ZoneViewer", () => {
       useGameStore.setState({
         gameState,
         waitingFor: gameState.waiting_for,
-        legalActions: [action],
-        legalActionsByObject: { [String(sorcery.id)]: [action] },
+        legalActions: actions,
+        legalActionsByObject: actions.length > 0 ? { [String(sorcery.id)]: actions } : {},
       });
     }
 
@@ -493,9 +494,11 @@ describe("ZoneViewer", () => {
       useGameStore.setState({
         gameState: {
           ...current,
-          players: current.players.map((player) =>
-            player.id === 1 ? { ...player, graveyard: [creature.id] } : { ...player, graveyard: [land.id] },
-          ),
+          objects: buildObjectMap(land, sorcery, { ...creature, owner: 1, controller: 1 }),
+          players: current.players.map((player) => ({
+            ...player,
+            graveyard: player.id === 1 ? [creature.id] : [land.id, sorcery.id],
+          })),
         },
       });
       const { rerender } = render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
@@ -517,8 +520,18 @@ describe("ZoneViewer", () => {
     it("shows every card again at each step of a prompt, and keeps the sort (Grim Discovery)", () => {
       // "Return target creature card from your graveyard to your hand." and
       // "Return target land card from your graveyard to your hand."
-      const target_slots = [creature.id, land.id].map((id) =>
-        buildTargetSelectionSlot({ legal_targets: targets(id) }),
+      // The engine chooses a lone legal target itself, so each step has two.
+      const secondCreature = buildGameObjectWithCoreTypes(["Creature"], {
+        id: 14, zone: "Graveyard", name: "Llanowar Elves",
+      });
+      const secondLand = buildGameObjectWithCoreTypes(["Land"], {
+        id: 15, zone: "Graveyard", name: "Island",
+      });
+      const creatureTargets = targets(creature.id, secondCreature.id);
+      const landTargets = targets(land.id, secondLand.id);
+      const everyName = ["Flame Jab", "Forest", "Grizzly Bears", "Island", "Llanowar Elves"];
+      const target_slots = [creatureTargets, landTargets].map((legal_targets) =>
+        buildTargetSelectionSlot({ legal_targets }),
       );
       const step = (current_slot: 0 | 1) =>
         buildTargetSelectionWaitingFor({
@@ -529,24 +542,36 @@ describe("ZoneViewer", () => {
             selection: buildTargetSelectionProgress({
               current_slot,
               selected_slots: current_slot === 0 ? [] : targets(creature.id),
-              current_legal_targets: targets(current_slot === 0 ? creature.id : land.id),
+              current_legal_targets: current_slot === 0 ? creatureTargets : landTargets,
             }),
           },
         });
       usePreferencesStore.setState({ graveyardSort: "name" });
       seed("graveyard");
+      const { objects, players, ...rest } = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: {
+          ...rest,
+          objects: { ...objects, ...buildObjectMap(secondCreature, secondLand) },
+          players: players.map((player) =>
+            player.id === 0
+              ? { ...player, graveyard: [...ids, secondCreature.id, secondLand.id] }
+              : player,
+          ),
+        },
+      });
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
       openOrganizer();
       choose(/^Show/, "lands");
-      expect(shownNames()).toEqual(["Forest"]);
+      expect(shownNames()).toEqual(["Forest", "Island"]);
 
       arrive(step(0));
-      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(shownNames()).toEqual(everyName);
 
       choose(/^Show/, "creatures");
-      expect(shownNames()).toEqual(["Grizzly Bears"]);
+      expect(shownNames()).toEqual(["Grizzly Bears", "Llanowar Elves"]);
       arrive(step(1));
-      expect(shownNames()).toEqual(["Flame Jab", "Forest", "Grizzly Bears"]);
+      expect(shownNames()).toEqual(everyName);
     });
 
     it("shows every card again when a second trigger asks for the same kind of target", () => {
@@ -579,12 +604,27 @@ describe("ZoneViewer", () => {
       expect(shownNames()).toEqual(["Forest"]);
       arrive(buildPriorityWaitingFor());
       expect(shownNames()).toEqual(["Forest"]);
+
+      // A filter chosen during your own prompt also outlasts it.
+      arrive(
+        buildTriggerTargetSelectionWaitingFor({
+          data: {
+            player: 0,
+            target_slots: [buildTargetSelectionSlot({ legal_targets: targets(...ids) })],
+            selection: buildTargetSelectionProgress({ current_legal_targets: targets(...ids) }),
+          },
+        }),
+      );
+      choose(/^Show/, "creatures");
+      arrive(buildPriorityWaitingFor());
+      expect(shownNames()).toEqual(["Grizzly Bears"]);
     });
 
     it("counts a card that can pay for delve as playable", () => {
       seed("graveyard");
       render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
       openOrganizer();
+      // The other two are already chosen, so the engine no longer offers them.
       arrive(buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }), {
         [land.id]: [
           { type: "TapForConvoke", data: { object_id: land.id, mana_type: "Colorless" } },
@@ -643,10 +683,17 @@ describe("ZoneViewer", () => {
       const current = useGameStore.getState().gameState!;
       act(() =>
         useGameStore.setState({
+          // Exiled, as by "Exile target player's graveyard."
           gameState: {
             ...current,
+            objects: buildObjectMap(
+              ...[creature, land, sorcery].map((card) => ({ ...card, zone: "Exile" as const })),
+            ),
+            exile: ids,
             players: current.players.map((player) => ({ ...player, graveyard: [] })),
           },
+          legalActions: [],
+          legalActionsByObject: {},
         }),
       );
 
@@ -675,6 +722,52 @@ describe("ZoneViewer", () => {
 
       expect(shownNames()).toEqual(["Grizzly Bears", "Forest", "Flame Jab"]);
       expect(screen.queryByRole("button", { name: "Organize graveyard" })).not.toBeInTheDocument();
+    });
+
+    it("never organizes a library, which is shown in library order", () => {
+      usePreferencesStore.setState({ graveyardSort: "name" });
+      const library = [creature, land].map((card) => ({
+        ...card, zone: "Library" as const, display_visible_to_viewer: true,
+      }));
+      const base = makeState(creature);
+      useGameStore.setState({
+        gameState: {
+          ...base,
+          objects: buildObjectMap(...library),
+          players: [
+            { ...base.players[0], graveyard: [], library: library.map((card) => card.id) },
+            base.players[1],
+          ],
+        },
+        legalActions: [],
+        legalActionsByObject: {},
+      });
+      render(<ZoneViewer zone="library" playerId={0} onClose={vi.fn()} />);
+
+      expect(shownNames()).toEqual(["Grizzly Bears", "Forest"]);
+      expect(screen.queryByRole("button", { name: "Organize graveyard" })).not.toBeInTheDocument();
+    });
+
+    it("keeps the keys that work its controls from the game's shortcuts", async () => {
+      const user = userEvent.setup();
+      const gameShortcuts = vi.fn();
+      window.addEventListener("keydown", gameShortcuts);
+      try {
+        seed("graveyard");
+        render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
+        await waitFor(() => expect(screen.getByRole("dialog", { name: /Graveyard \(/ })).toHaveFocus());
+        const trigger = screen.getByRole("button", { name: "Organize graveyard" });
+        for (const key of ["{Enter}", " "]) {
+          act(() => trigger.focus());
+          await user.keyboard(key);
+          expect(screen.getByLabelText(/Sort/)).toBeInTheDocument();
+          await user.keyboard("{Escape}");
+          expect(screen.queryByLabelText(/Sort/)).not.toBeInTheDocument();
+        }
+        expect(gameShortcuts).not.toHaveBeenCalled();
+      } finally {
+        window.removeEventListener("keydown", gameShortcuts);
+      }
     });
 
     it("is reachable by keyboard, and Escape closes it before the viewer", async () => {
