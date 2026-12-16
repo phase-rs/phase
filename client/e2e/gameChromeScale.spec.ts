@@ -555,7 +555,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en", stackLayout,
+  hudOffset, logPanelLastChoice, licidCount, companion = false, language = "en", stackLayout,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -564,6 +564,7 @@ async function loadBoard(page: Page, {
   auraCount?: number;
   attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
   railScale?: number;
+  hudOffset?: { dx: number; dy: number };
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
   dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
@@ -580,7 +581,7 @@ async function loadBoard(page: Page, {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, hudOffset, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -597,8 +598,9 @@ async function loadBoard(page: Page, {
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
         ...(stackLayout ? { stackDockSide: stackLayout.side } : {}),
-        ...(bands || stackLayout || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
+        ...(bands || stackLayout || hudOffset || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
+          ...(hudOffset ? { widgets: { playerHud: hudOffset } } : {}),
           ...(stackLayout || summaryScale !== undefined || railScale !== undefined ? { scales: {
             ...(stackLayout ? { stack: stackLayout.scale } : {}),
             ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
@@ -607,7 +609,7 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, hudOffset, dismissedHints, commandZoneDisplay, logPanelLastChoice, language, stackLayout });
   await page.goto("/");
   if (startAt === "menu") return;
   await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
@@ -2120,6 +2122,36 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
   await expect(rows.locator('[data-permanent-card="140"]')).toBeAttached();
   await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
   await expect(panel).toBeVisible();
+});
+
+test("the HUD uses only the side log as a horizontal inset", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await loadBoard(page, {
+    seats: 2, scene: "pair", display: "art_crop", logPanelLastChoice: "closed", hudOffset: { dx: 8, dy: 0 },
+    dismissedHints: ["flow", "sandbox", "report"],
+  });
+  const board = page.locator("[data-game-board-column]");
+  const hud = page.locator("[data-player-hud-anchor]");
+  const log = page.getByRole("region", { name: "Game log panel" });
+  const left = async () => (await hud.boundingBox())!.x;
+  await expect(hud).toBeVisible();
+  await expect(hud.locator('[data-flex-zone="playerHud"]')).toHaveAttribute("data-hud-placed", "");
+  const before = await left();
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(log).toBeVisible();
+  await expect.poll(async () => (await log.boundingBox())!.width).toBe(844);
+  await expect(board).toHaveCSS("--game-log-width", "0px");
+  await expect.poll(left).toBeCloseTo(before, 0);
+  await log.getByRole("button", { name: /close/i }).first().click();
+  await expect(log).toBeHidden();
+  await expect.poll(left).toBeCloseTo(before, 0);
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(log).toBeVisible();
+  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1046);
+  await expect(board).toHaveCSS("--game-log-width", "20rem");
 });
 
 async function desktopStack(page: Page, restoredState?: object) {
