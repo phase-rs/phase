@@ -4568,6 +4568,10 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         return {
           ...current,
           ...saved,
+          displayName:
+            typeof saved.displayName === "string"
+              ? saved.displayName
+              : current.displayName,
           lastHostConfig: normalizeRememberedHostConfig(saved.lastHostConfig),
           // Tournament credentials are NEVER hydrated from this localStorage
           // blob (v7): they live in sessionStorage now. Forcing the in-memory
