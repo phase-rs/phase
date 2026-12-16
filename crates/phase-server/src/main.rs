@@ -1003,14 +1003,23 @@ enum RestoredFullStartup {
 
 /// The startup Full restore: every active Full row is restored, its
 /// optional automation resume committed or its ended game terminalized, and
-/// each active game published with its seats' reconnect grace started. Runs
-/// after the draft restore; the restored pods' settlement follows it.
-async fn restore_full_sessions(
+/// each active game published with its seats' reconnect grace started and
+/// its live timed spoken payment re-armed. Runs after the draft restore; the
+/// restored pods' settlement follows it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn restore_full_sessions(
     state: &SharedState,
     lobby: &SharedLobby,
     game_db: &SharedGameDb,
     db: &SharedDb,
     combos: &SharedComboTable,
+    server_context: &ServerContext,
+    draft_sessions: &SharedDraftState,
+    tournament_hosting: &SharedTournamentHosting,
+    connections: &SharedConnections,
+    game_spectators: &SharedGameSpectators,
+    draft_spectators: &SharedDraftSpectators,
+    lobby_subscribers: &SharedLobbySubscribers,
 ) {
     match game_db.load_active_full_sessions() {
         Ok(persisted_games) => {
@@ -1018,6 +1027,10 @@ async fn restore_full_sessions(
             let mut lob_guard = lobby.lock().await;
             let lob = lob_guard.lobby_mut();
             let mut restored = 0u32;
+            // Timed spoken payments restored mid-window. Their lapse is
+            // observed on the server's clock, so it is re-armed here: a
+            // payer who never reconnects must still see it lapse.
+            let mut restored_expiries = Vec::new();
 
             for snapshot in persisted_games {
                 // The reader already decoded this value; re-serializing it
@@ -1039,8 +1052,12 @@ async fn restore_full_sessions(
                                 info!(game = %game_code, "terminalized restored Full session");
                             }
                             Ok(RestoredFullStartup::Active) => {
+                                let expiry = restored_say_phrase_expiry(&mut mgr, game_code);
                                 publish_restored_full_session(&mut mgr, lob, game_code);
                                 restored += 1;
+                                if expiry.is_some() {
+                                    restored_expiries.push((game_code.clone(), expiry));
+                                }
                             }
                             Err(error) => {
                                 warn!(game = %game_code, %error, "restored Full session remains private for recovery");
@@ -1058,6 +1075,26 @@ async fn restore_full_sessions(
             // could read nothing print the same count and are told apart
             // by the warn below.
             info!(count = restored, "restored active games from disk");
+            drop(lob_guard);
+            drop(mgr);
+            for (game_code, expiry) in restored_expiries {
+                schedule_say_phrase_expiry(
+                    expiry,
+                    &server_context.game_executor,
+                    state,
+                    db,
+                    draft_sessions,
+                    lobby,
+                    tournament_hosting,
+                    connections,
+                    game_db,
+                    game_spectators,
+                    &game_code,
+                    draft_spectators,
+                    lobby_subscribers,
+                    combos,
+                );
+            }
             match game_db.count_legacy_full_sessions() {
                 Ok(0) => {}
                 Ok(dropped) => warn!(
@@ -1081,8 +1118,9 @@ async fn restore_full_sessions(
 /// `SessionManager::restore_session` deliberately happens before the resume:
 /// it re-stamps process-owned hosting policy and revokes a persisted debug
 /// capability before the engine can make another transition. The session stays
-/// private behind the manager lock throughout. A changed non-terminal resume
-/// must win the database revision fence synchronously; an ended game uses the
+/// private behind the manager lock throughout. Contest settlement and stack
+/// automation changes must win the database revision fence synchronously
+/// before a non-terminal game becomes active. An ended game uses the
 /// same terminal transaction as a live Full game. Only an active result keeps
 /// the private insertion; failures leave the retained row for recovery and a
 /// terminal outcome leaves only its durable delivery artifact.
@@ -1098,7 +1136,8 @@ fn finish_restored_full_startup(
             "restored Full session game code does not match its persistence key".to_string(),
         );
     }
-    manager.restore_session(session);
+    let had_contest = session.contest_active();
+    manager.restore_session(session)?;
 
     let completion = (|| {
         // Restore-window access, two statements after `restore_session`: the
@@ -1126,7 +1165,7 @@ fn finish_restored_full_startup(
             return Ok(RestoredFullStartup::Terminal);
         }
 
-        if resumed.state_revision.is_some() {
+        if had_contest || resumed.state_revision.is_some() {
             let post_resume = session
                 .full_persist_snapshot()
                 .expect("restored Full session remains runtime-bound");
@@ -1150,6 +1189,20 @@ fn finish_restored_full_startup(
         manager.remove_game(&game_code);
     }
     completion
+}
+
+/// The live timed spoken payment of a session the startup pass just restored,
+/// read after `finish_restored_full_startup` so a resumed stack automation has
+/// already run. The caller re-arms it once the shared server state exists: the
+/// lapse is observed on the server's clock, so a payer who never reconnects
+/// still sees the payment lapse.
+fn restored_say_phrase_expiry(
+    manager: &mut SessionManager,
+    game_code: &str,
+) -> Option<SayPhraseExpiryClaim> {
+    manager
+        .session_exclusive(game_code)
+        .and_then(claim_say_phrase_expiry)
 }
 
 async fn reserve_lobby_subscriber_slot(
@@ -1501,6 +1554,7 @@ fn build_state_update_message(
         derived,
         viewer_interaction,
         rewind_targets,
+        saying: source.saying,
     }
 }
 
@@ -1589,6 +1643,7 @@ fn build_spectator_state_update_message(
         // takes a raw state rather than a session, so `rewind_options()` is
         // not even in scope here.
         rewind_targets: Vec::new(),
+        saying: false,
     })
 }
 
@@ -1938,6 +1993,7 @@ fn fatal_startup(message: impl std::fmt::Display) -> ! {
 }
 
 /// Per-socket state tracking which game/player this connection belongs to.
+#[derive(Default)]
 struct SocketIdentity {
     game_code: Option<String>,
     player_id: Option<PlayerId>,
@@ -2178,6 +2234,7 @@ fn reject_if_disabled(msg: &ClientMessage, mode: ServerMode) -> Option<&'static 
         | ClientMessage::PreviewInteraction { .. }
         | ClientMessage::PreviewManaPayment { .. }
         | ClientMessage::ExportAuthoritativeState
+        | ClientMessage::SayPhraseExpiry { .. }
         | ClientMessage::ResyncState
         | ClientMessage::Reconnect { .. }
         | ClientMessage::AbandonGame
@@ -2477,6 +2534,7 @@ fn full_socket_authority(message: &ClientMessage) -> FullSocketAuthority {
         | ClientMessage::PreviewInteraction { .. }
         | ClientMessage::PreviewManaPayment { .. }
         | ClientMessage::ExportAuthoritativeState
+        | ClientMessage::SayPhraseExpiry { .. }
         | ClientMessage::AbandonGame
         | ClientMessage::SeatMutate { .. }
         | ClientMessage::Concede
@@ -4095,7 +4153,21 @@ async fn serve() {
             DRAFT_PICK_TIMER_SECONDS,
         )
         .await;
-        restore_full_sessions(&state, &lobby, &game_db, &db, &combos).await;
+        restore_full_sessions(
+            &state,
+            &lobby,
+            &game_db,
+            &db,
+            &combos,
+            &server_context,
+            &draft_sessions,
+            &tournament_hosting,
+            &connections,
+            &game_spectators,
+            &draft_spectators,
+            &lobby_subscribers,
+        )
+        .await;
         // Every restored pod's bindings settle from their lifetimes' durable
         // state, now that the Full games are restored; each pod's match step
         // follows.
@@ -5461,6 +5533,67 @@ mod restored_full_startup_tests {
     }
 
     #[test]
+    fn startup_restore_fences_contest_settlement_even_when_automation_is_idle() {
+        use engine::types::contest::{ContestConfig, ContestKind, ContestState};
+        use engine::types::identifiers::ObjectId;
+
+        let mut source_manager = SessionManager::new();
+        let (game_code, token) = source_manager.create_game(PlayerDeckPayload::default(), None);
+        let mut source = source_manager.try_session(&game_code).unwrap();
+        source.state.waiting_for = WaitingFor::PhysicalContest {
+            contest: Box::new(ContestState::new(
+                1,
+                ContestKind::Staring,
+                PlayerId(0),
+                PlayerId(1),
+                ContestConfig::default(),
+            )),
+            source_id: ObjectId(1),
+        };
+        let snapshot = snapshot_for(game_code.clone(), 1, &source);
+        let (_file, db) = test_db();
+        db.save_full_session(&snapshot).expect("seed contest");
+        let session = restore(&snapshot);
+        assert!(session.contest_active());
+        let mut manager = SessionManager::new();
+        assert_eq!(
+            finish_restored_full_startup(&mut manager, &db, &runtime_of(&snapshot), session)
+                .expect("settlement commits"),
+            RestoredFullStartup::Active
+        );
+        assert_eq!(manager.game_for_token(&token), Some(game_code.as_str()));
+        let settled = manager.try_session(&game_code).unwrap();
+        let revision = snapshot.mutation_revision + 1;
+        assert_eq!(settled.state_revision, revision);
+        assert!(matches!(
+            settled.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let rows = db.load_active_full_sessions().expect("read settled row");
+        assert_eq!(rows[0].mutation_revision, revision);
+        let reloaded = restore(&rows[0]);
+        assert_eq!(reloaded.state_revision, revision);
+        assert!(matches!(
+            reloaded.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+
+        db.save_full_session(&snapshot_for(game_code.clone(), 2, &source))
+            .expect("seed replacement generation");
+        let mut stale = SessionManager::new();
+        let error = finish_restored_full_startup(
+            &mut stale,
+            &db,
+            &runtime_of(&snapshot),
+            restore(&snapshot),
+        )
+        .expect_err("stale settlement cannot publish");
+        assert!(error.contains("superseded"), "{error}");
+        assert!(!stale.contains_game(&game_code));
+        assert_eq!(stale.game_for_token(&token), None);
+    }
+
+    #[test]
     fn startup_restore_keeps_ordinary_priority_as_a_revision_preserving_noop() {
         let mut source_manager = SessionManager::new();
         let (game_code, _) = source_manager.create_game(PlayerDeckPayload::default(), None);
@@ -6126,6 +6259,22 @@ async fn handle_socket(
     // before that queued greeting is encoded.
     let (hello_tx, hello_rx) = tokio::sync::oneshot::channel();
     let (application, mut incoming) = mpsc::channel(socket_ingress::MAX_COMMANDS);
+    let drain_ingress = socket.ingress_sender();
+    tx.set_ingress_drain(move || {
+        let ingress = drain_ingress.clone();
+        async move {
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let received = socket_io::Received {
+                message: socket_io::IngressFrame::Drain(done_tx),
+                received_at: Instant::now(),
+                admission: crate::socket_ingress::Admission::synthetic(),
+                heartbeat: socket_io::HeartbeatInspection::Complete,
+            };
+            if ingress.send(received).await.is_ok() {
+                let _ = done_rx.await;
+            }
+        }
+    });
     transport.set_decoder(tokio::spawn(socket_decode::run(
         frames,
         socket.clone(),
@@ -6159,6 +6308,11 @@ async fn handle_socket(
                     None => break,
                 },
             };
+            if let Some(drain) = client_msg.drain {
+                let _ = drain.send(());
+                drop(admission);
+                continue;
+            }
             socket.set_command_id(client_msg.command_id());
             let resync = client_msg.resync;
             let client_msg = client_msg.message;
@@ -15575,7 +15729,9 @@ mod fifo_scheduler_tests {
             }
             let armed = pick_timer_id(&fx, &code).await.expect("the restored timer");
             let conn = faulted.then(|| fault(&fx.db_path, Some(&code)));
-            advance_secs(3).await;
+            // The countdown starts, reading its deadline, before the clock moves.
+            yield_a_few().await;
+            advance_secs(2).await;
             drop(fx.scheduler.draft_state.lock().await);
             if let Some(conn) = conn {
                 for sender in senders.iter_mut() {
@@ -18983,7 +19139,9 @@ mod fifo_scheduler_tests {
         let (code, tokens, mut receivers) = restored_window(&fx, 2, 7).await;
         let armed = pick_timer_id(&fx, &code).await.unwrap();
         let late_card = committed_card(&fx, &code, 7).await;
-        advance_secs(3).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(2).await;
         drop(fx.scheduler.draft_state.lock().await);
         // The expiry auto-picked seat 7, opened the next window and re-armed.
         assert_eq!(saved_pools(&fx, &code), vec![1; 8]);
@@ -19025,7 +19183,9 @@ mod fifo_scheduler_tests {
             &command(&fx, &code, &tokens[7], Some(1), 5, pick(7, card)).await
         ));
         release(conn);
-        advance_secs(3).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(2).await;
         drop(fx.scheduler.draft_state.lock().await);
         // The expiry committed seat 7's pick and staged nothing on the core
         // that commit made.
@@ -19110,7 +19270,9 @@ mod fifo_scheduler_tests {
         let mut expected = prior.clone();
         draft_core::session::apply(&mut expected, forced, None).expect("the decision applies");
         assert_ne!(expected, prior);
-        advance_secs(76).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(75).await;
         let after = committed_core(&fx, &pod.code).await;
         assert_eq!(after, expected);
         assert!(!pending(&fx, &pod.code).await);
@@ -19136,7 +19298,9 @@ mod fifo_scheduler_tests {
         ));
         assert_eq!(committed_core(&fx, &pod.code).await, prior);
         release(conn);
-        advance_secs(76).await;
+        // The countdown starts, reading its deadline, before the clock moves.
+        yield_a_few().await;
+        advance_secs(75).await;
         let after = committed_core(&fx, &pod.code).await;
         assert_eq!(after, expected);
         assert!(!pending(&fx, &pod.code).await);
@@ -19679,7 +19843,7 @@ async fn broadcast_ai_results(
     )
     .await;
     publisher
-        .publish_ai(executor, ai_results)
+        .publish_ai(executor, ai_results, false)
         .await
         .finish(executor)
         .await;
@@ -20128,6 +20292,7 @@ async fn broadcast_takeback_approved(
                 state: &state,
                 events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
+                saying: false,
                 decision: Some(game_executor::DecisionInputs {
                     legal_actions: &legal_actions,
                     spell_costs: &spell_costs,
@@ -20180,7 +20345,10 @@ fn concession_takeback_notices(
 #[derive(Debug)]
 enum GameSubmission {
     Action(GameAction),
-    Interaction(InteractionSubmission),
+    Interaction {
+        submission: InteractionSubmission,
+        at_ms: Option<u64>,
+    },
 }
 
 /// A normal human-only transition is projected in its mutation work unit.
@@ -20192,6 +20360,7 @@ struct AppliedHumanSubmission {
     takeback_after: Option<ServerMessage>,
     publisher: game_executor::StateUpdatePublisher,
     ai: std::ops::ControlFlow<AiRunOutcome, server_core::session::AiRunCursor>,
+    is_saying: bool,
 }
 
 /// Maps engine and lifecycle session refusals onto their ordinary response
@@ -20225,6 +20394,12 @@ fn operation_failed_message(
         }
         ClientMessage::ExportAuthoritativeState => {
             Some(ServerMessage::AuthoritativeStateExportFailed { message: message.into() })
+        }
+        ClientMessage::SayPhraseExpiry { request_id, .. } => {
+            Some(ServerMessage::SayPhraseExpiryFailed {
+                request_id: *request_id,
+                message: message.into(),
+            })
         }
         ClientMessage::PreviewInteraction { request } => {
             Some(ServerMessage::InteractionPreviewFailed {
@@ -20317,7 +20492,7 @@ impl GameSubmission {
     fn kind(&self) -> &'static str {
         match self {
             GameSubmission::Action(_) => "action",
-            GameSubmission::Interaction(_) => "interaction",
+            GameSubmission::Interaction { .. } => "interaction",
         }
     }
 
@@ -20341,7 +20516,7 @@ impl GameSubmission {
                     })
                 })
             }
-            GameSubmission::Interaction(submission) => {
+            GameSubmission::Interaction { submission, .. } => {
                 guard_interaction_submission_payload(submission).map_err(|_reason| {
                     Box::new(ServerMessage::ActionRejected {
                         rejection: ActionRejection::new(
@@ -20487,7 +20662,12 @@ async fn handle_full_concession(
         let (session, result) = context
             .game_executor
             .with_session(session, move |session| {
-                let (revision, HandledAction { result, takeback }) = match scope {
+                let (
+                    revision,
+                    HandledAction {
+                        result, takeback, ..
+                    },
+                ) = match scope {
                     ConcessionScope::Game => {
                         let handled = session.handle_action_with_card_db_outcome(
                             &player_token,
@@ -20615,6 +20795,7 @@ async fn handle_full_concession(
                 game_code,
                 "concede",
                 lock_start,
+                false,
                 draft_spectators,
                 lobby_subscribers,
                 db,
@@ -20769,10 +20950,14 @@ async fn handle_full_game_submission(
     game_db: &SharedGameDb,
     game_spectators: &SharedGameSpectators,
     identity: &SocketIdentity,
+    received_at: Instant,
     draft_spectators: &SharedDraftSpectators,
     lobby_subscribers: &SharedLobbySubscribers,
     combos: &SharedComboTable,
 ) {
+    // Un-card (no CR entry): attribute the observation to the instant the
+    // socket read it, not to the moment its queued handler acquired the game.
+    let host_received_at_ms = epoch_ms_at_ingress(received_at);
     let reply = tx.for_completion(command_id);
     let kind = submission.kind();
     let is_zero_count_debug_create = submission.is_zero_count_debug_create();
@@ -20807,6 +20992,65 @@ async fn handle_full_game_submission(
         return;
     }
     let session = session.expect("the authority gate proved the session exists");
+    let seat = identity
+        .player_id
+        .expect("the authority gate proved this seat");
+    apply_and_publish_full_submission(
+        session,
+        submission,
+        &player_token,
+        seat,
+        command_id,
+        host_received_at_ms,
+        &reply,
+        executor,
+        state,
+        db,
+        draft_state,
+        lobby,
+        tournament_hosting,
+        connections,
+        game_db,
+        game_spectators,
+        game_code,
+        kind,
+        lock_start,
+        is_zero_count_debug_create,
+        None,
+        draft_spectators,
+        lobby_subscribers,
+        combos,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_and_publish_full_submission(
+    session: tokio::sync::OwnedMutexGuard<server_core::session::GameSession>,
+    submission: GameSubmission,
+    player_token: &str,
+    seat: PlayerId,
+    command_id: Option<server_core::protocol::CommandId>,
+    host_received_at_ms: u64,
+    reply: &crate::socket_mailbox::Completion<'_>,
+    executor: &game_executor::GameExecutor,
+    state: &SharedState,
+    db: &SharedDb,
+    draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
+    connections: &SharedConnections,
+    game_db: &SharedGameDb,
+    game_spectators: &SharedGameSpectators,
+    game_code: String,
+    kind: &'static str,
+    lock_start: Instant,
+    is_zero_count_debug_create: bool,
+    expiry_claim_to_release: Option<(u64, u64)>,
+    draft_spectators: &SharedDraftSpectators,
+    lobby_subscribers: &SharedLobbySubscribers,
+    combos: &SharedComboTable,
+) {
     let publisher = if is_zero_count_debug_create {
         None
     } else {
@@ -20826,41 +21070,47 @@ async fn handle_full_game_submission(
                 Vec::new(),
             )
             .await
-            .with_completion(
-                identity
-                    .player_id
-                    .expect("the authority gate proved this seat"),
-                command_id,
-            ),
+            .with_completion(seat, command_id),
         )
     };
     let card_db = db.clone();
     let persistence = game_db.clone();
     let persistence_executor = executor.clone();
     let code = game_code.clone();
-    let seat = identity
-        .player_id
-        .expect("the authority gate proved this seat");
+    let player_token = player_token.to_string();
     // The owned game guard spans admission waits, AI continuations and all
     // publication. Other games can use the CPU between these work units.
-    let (session, applied) = executor
+    let (mut session, applied) = executor
         .with_session(session, move |session| {
-            let HandledAction { result, takeback } = match submission {
-                GameSubmission::Action(action) => session.handle_action_with_card_db_outcome(
+            let HandledAction {
+                result,
+                takeback,
+                action,
+            } = match submission {
+                GameSubmission::Action(action) => session.handle_action_with_card_db_outcome_at(
                     &player_token,
                     action,
                     Some(card_db.as_ref()),
+                    host_received_at_ms,
                 ),
-                GameSubmission::Interaction(submission) => session
-                    .handle_interaction_with_rejection(&player_token, submission)
-                    .map(|result| HandledAction {
-                        result,
-                        takeback: None,
-                    }),
+                GameSubmission::Interaction { submission, at_ms } => {
+                    let ingress_ms =
+                        if session.hosting() == server_core::session::HostingMode::SingleUser {
+                            at_ms.unwrap_or(host_received_at_ms)
+                        } else {
+                            host_received_at_ms
+                        };
+                    session.handle_interaction_with_rejection_at(
+                        &player_token,
+                        submission,
+                        ingress_ms,
+                    )
+                }
             }?;
             if is_zero_count_debug_create {
                 return Ok(None);
             }
+            let is_saying = matches!(&action, GameAction::SayPhrase { .. });
             let revision = session.advance_state_revision();
             let ai = session.begin_ai_run();
             let mut publisher = publisher.expect("a non-noop submission captures its routes");
@@ -20877,6 +21127,7 @@ async fn handle_full_game_submission(
                 // unit; an unrelated AI sequence cannot queue between them.
                 persist_full_session_async(&persistence_executor, &persistence, session);
                 let source = game_executor::StateUpdateSource::from_result(&result, revision)
+                    .saying(is_saying)
                     .guarded(&code)
                     .map_err(|reason| {
                         warn!(
@@ -20905,17 +21156,24 @@ async fn handle_full_game_submission(
                 takeback_after,
                 publisher,
                 ai,
+                is_saying,
             }))
         })
         .await;
     let applied = match applied {
         Ok(Some(applied)) => applied,
         Ok(None) => {
+            if let Some((payment, claim_id)) = expiry_claim_to_release {
+                session.release_say_phrase_expiry(payment, claim_id);
+            }
             let _ = reply.send(ServerMessage::ActionNoOp);
             return;
         }
 
         Err(error) => {
+            if let Some((payment, claim_id)) = expiry_claim_to_release {
+                session.release_say_phrase_expiry(payment, claim_id);
+            }
             let message = match error {
                 SessionActionError::Operational(message) => ServerMessage::ActionFailed { message },
                 error => session_action_error_message(error),
@@ -20924,12 +21182,17 @@ async fn handle_full_game_submission(
             return;
         }
     };
+    if let Some((payment, claim_id)) = expiry_claim_to_release {
+        session.release_say_phrase_expiry(payment, claim_id);
+    }
+    let expiry = claim_say_phrase_expiry(&mut session);
     let AppliedHumanSubmission {
         revision,
         unpublished,
         takeback_after,
         publisher,
         ai,
+        is_saying,
     } = applied;
     let Some(human_result) = unpublished else {
         publisher.finish(executor).await;
@@ -20939,6 +21202,22 @@ async fn handle_full_game_submission(
         broadcast_ai_failure(connections, &game_code, ai.fault).await;
         info!(game = %game_code, kind, lock_ms = lock_start.elapsed().as_millis(), ai_actions = 0, "game submission processed (lock held)");
         drop(session);
+        schedule_say_phrase_expiry(
+            expiry,
+            executor,
+            state,
+            db,
+            draft_state,
+            lobby,
+            tournament_hosting,
+            connections,
+            game_db,
+            game_spectators,
+            &game_code,
+            draft_spectators,
+            lobby_subscribers,
+            combos,
+        );
         return;
     };
     finish_full_ai_continuation(
@@ -20948,7 +21227,7 @@ async fn handle_full_game_submission(
         revision,
         publisher,
         takeback_after.into_iter().collect(),
-        &reply,
+        reply,
         executor,
         state,
         draft_state,
@@ -20956,15 +21235,32 @@ async fn handle_full_game_submission(
         tournament_hosting,
         connections,
         game_db,
-        game_code,
+        game_code.clone(),
         kind,
         lock_start,
+        is_saying,
         draft_spectators,
         lobby_subscribers,
         db,
         combos,
     )
     .await;
+    schedule_say_phrase_expiry(
+        expiry,
+        executor,
+        state,
+        db,
+        draft_state,
+        lobby,
+        tournament_hosting,
+        connections,
+        game_db,
+        game_spectators,
+        &game_code,
+        draft_spectators,
+        lobby_subscribers,
+        combos,
+    );
 }
 
 /// Runs the AI continuation of a human transition whose publication waited on
@@ -20989,6 +21285,7 @@ async fn finish_full_ai_continuation(
     game_code: String,
     kind: &'static str,
     lock_start: Instant,
+    is_saying: bool,
     draft_spectators: &SharedDraftSpectators,
     lobby_subscribers: &SharedLobbySubscribers,
     db: &SharedDb,
@@ -21022,7 +21319,8 @@ async fn finish_full_ai_continuation(
                 session.state.eliminated_players.clone(),
                 session.rewind_options(),
             );
-            let source = game_executor::StateUpdateSource::from_result(&human_result, revision);
+            let source = game_executor::StateUpdateSource::from_result(&human_result, revision)
+                .saying(is_saying);
             let guarded = if has_followup {
                 source.without_decision()
             } else {
@@ -21098,7 +21396,8 @@ async fn finish_full_ai_continuation(
     let code = game_code.clone();
     publisher = executor
         .run(move || {
-            let source = game_executor::StateUpdateSource::from_result(&human_result, revision);
+            let source = game_executor::StateUpdateSource::from_result(&human_result, revision)
+                .saying(is_saying);
             let source = if has_followup {
                 source.without_decision()
             } else {
@@ -21121,7 +21420,9 @@ async fn finish_full_ai_continuation(
             publisher
         })
         .await;
-    publisher = publisher.publish_ai(executor, ai.transitions).await;
+    publisher = publisher
+        .publish_ai(executor, ai.transitions, is_saying)
+        .await;
     broadcast_ai_failure(connections, &game_code, ai.fault).await;
     publisher.deliver_terminal(deliveries.unwrap_or_default());
     publisher.finish(executor).await;
@@ -21669,6 +21970,7 @@ async fn seat_guest_and_start(
                                 eliminated_players: Vec::new(),
                                 log_entries: Vec::new(),
                                 spell_costs: HashMap::new(),
+                                saying: false,
                                 legal_actions_by_object: HashMap::new(),
                                 // CR 117.1b: before the game, no player has
                                 // priority to activate an ability.
@@ -21814,6 +22116,7 @@ fn build_resync_state_message(
                 state: &session.state,
                 events: std::borrow::Cow::Borrowed(&[]),
                 log_entries: &[],
+                saying: false,
                 decision: decision.as_ref().map(Into::into),
             };
             source.admissible()?;
@@ -21980,6 +22283,480 @@ fn admit_client_deck_printings(message: &mut ClientMessage) {
                 },
         } => admit_validated_deck_printings(&mut deck.printings),
         _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// The epoch-millisecond instant of a server ingress observation.
+///
+/// `received_at` is monotonic; subtracting its age from the current wall clock
+/// recovers the receipt instant even after the command waited behind earlier
+/// work. No client-controlled timestamp enters this value.
+fn epoch_ms_at_ingress(received_at: Instant) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    now.saturating_sub(received_at.elapsed().as_millis() as u64)
+}
+
+/// The live timed spoken payment of a session, read under its lock:
+/// The semantic payer, payment ID and deadline for a live spoken payment:
+/// `(payer, payment id, deadline)`.
+///
+/// Un-card (no CR entry): Toy Boat's one-second gap is observed by the host
+/// that owns the clock. This read is hosting-agnostic; [`claim_say_phrase_expiry`]
+/// decides who times it.
+fn live_say_phrase_payment(session: &GameSession) -> Option<(PlayerId, u64, u64)> {
+    let payment = session.state.say_payment.as_deref()?;
+    let deadline_ms = payment.deadline_ms?;
+    let engine::types::game_state::WaitingFor::UnlessPayment { player, .. } =
+        &session.state.waiting_for
+    else {
+        return None;
+    };
+    Some((*player, payment.id, deadline_ms))
+}
+
+/// Resolves and revalidates the authorized submitter and token for `payer`
+/// under turn-control authority (e.g. Mindslaver).
+fn live_say_phrase_submitter(session: &GameSession, payer: PlayerId) -> Option<(PlayerId, String)> {
+    let submitter =
+        engine::game::turn_control::authorized_submitter_for_player(&session.state, payer);
+    let token = session.player_tokens.get(submitter.0 as usize)?;
+    if token.is_empty() {
+        return None;
+    }
+    Some((submitter, token.clone()))
+}
+
+/// The one live server-clock lapse observation of a Full session's timed
+/// spoken payment, claimed under the session lock before its task exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SayPhraseExpiryClaim {
+    pub(crate) payer: PlayerId,
+    pub(crate) payment_id: u64,
+    pub(crate) deadline_ms: u64,
+    pub(crate) claim_id: u64,
+}
+
+/// Claim the server's lapse observation for the live timed spoken payment.
+///
+/// The client may report the lapse too, but it cannot be the only timer: a
+/// reloaded or skewed payer would otherwise hold the payment open forever.
+/// The claim is taken against the payment that is live under this same lock,
+/// so a task is only ever spawned for the current payment, and at most one
+/// task owns a payment: `None` when nothing is timed or a task already owns
+/// it. A single-user sidecar is timed by its native P2P host instead
+/// (`ClientMessage::SayPhraseExpiry`), which alone can order the lapse after
+/// the sayings still crossing its WebRTC ingress.
+pub(crate) fn claim_say_phrase_expiry(session: &mut GameSession) -> Option<SayPhraseExpiryClaim> {
+    if session.hosting() == server_core::session::HostingMode::SingleUser {
+        return None;
+    }
+    let (payer, payment_id, deadline_ms) = live_say_phrase_payment(session)?;
+    let _ = live_say_phrase_submitter(session, payer)?;
+    let claim_id = session.claim_say_phrase_expiry(payment_id)?;
+    Some(SayPhraseExpiryClaim {
+        payer,
+        payment_id,
+        deadline_ms,
+        claim_id,
+    })
+}
+
+/// Whether `claim` still owns its session's live payment, and that payment's
+/// current deadline. A saying accepted while the owner slept moves the
+/// deadline; a lapse, a rekey or another payment ends the claim.
+fn owned_say_phrase_deadline(session: &GameSession, claim: &SayPhraseExpiryClaim) -> Option<u64> {
+    if session.active_say_expiry_claim
+        != Some(server_core::session::ActiveSayPhraseExpiryClaim {
+            payment_id: claim.payment_id,
+            claim_id: claim.claim_id,
+        })
+    {
+        return None;
+    }
+    match live_say_phrase_payment(session) {
+        Some((payer, payment_id, deadline_ms))
+            if payer == claim.payer && payment_id == claim.payment_id =>
+        {
+            Some(deadline_ms)
+        }
+        _ => None,
+    }
+}
+
+/// Test-only observation of each payer-ingress drain an expiry owner performs,
+/// so tests can prove a payment's lapse is attempted by exactly one owner.
+#[cfg(test)]
+pub(crate) static SAY_EXPIRY_DRAINS: std::sync::Mutex<Vec<(String, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Test-only pause inside a game's payer-ingress drain: `(reached, release)`.
+/// The drain signals `reached` and waits for `release`, so a test can change
+/// the table (replace the host's socket, let an AI seat reply) at exactly the
+/// moment the expiry authority has let go of the session lock.
+#[cfg(test)]
+pub(crate) type SayExpiryDrainGate = (
+    String,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<tokio::sync::Notify>,
+);
+
+#[cfg(test)]
+pub(crate) static SAY_EXPIRY_DRAIN_GATES: std::sync::Mutex<Vec<SayExpiryDrainGate>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Drain the submitter's already-received frames so a timely saying still in
+/// that seat's ingress is applied before the lapse is judged. A submitter with no
+/// attached route has nothing in flight.
+async fn drain_say_phrase_submitter(
+    connections: &SharedConnections,
+    game_code: &str,
+    submitter: PlayerId,
+    payment_id: u64,
+) {
+    #[cfg(test)]
+    SAY_EXPIRY_DRAINS
+        .lock()
+        .unwrap()
+        .push((game_code.to_string(), payment_id));
+    #[cfg(test)]
+    {
+        let gate = SAY_EXPIRY_DRAIN_GATES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(code, _, _)| code == game_code)
+            .map(|(_, reached, release)| (reached.clone(), release.clone()));
+        if let Some((reached, release)) = gate {
+            reached.notify_one();
+            release.notified().await;
+        }
+    }
+    #[cfg(not(test))]
+    let _ = payment_id;
+    let submitter_tx = {
+        let routes = connections.lock().await;
+        routes
+            .get(game_code)
+            .and_then(|seats| seats.get(&submitter))
+            .cloned()
+    };
+    if let Some(submitter_tx) = submitter_tx {
+        submitter_tx.drain_ingress().await;
+    }
+}
+
+/// Arm the claimed server-clock lapse observation for a live spoken payment.
+///
+/// The task owns its claim from before it is spawned until it retires: it
+/// checks ownership before every drain, judges and applies the lapse under one
+/// session lock, and releases only its own claim afterwards. The lapse
+/// re-enters the ordinary Full submission path under the authorized submitter's
+/// authority, so it gets the same authority gate, publication, persistence and AI
+/// continuation as any other action.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn schedule_say_phrase_expiry(
+    claim: Option<SayPhraseExpiryClaim>,
+    executor: &game_executor::GameExecutor,
+    state: &SharedState,
+    db: &SharedDb,
+    draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
+    connections: &SharedConnections,
+    game_db: &SharedGameDb,
+    game_spectators: &SharedGameSpectators,
+    game_code: &str,
+    draft_spectators: &SharedDraftSpectators,
+    lobby_subscribers: &SharedLobbySubscribers,
+    combos: &SharedComboTable,
+) {
+    let Some(claim) = claim else {
+        return;
+    };
+    let executor = executor.clone();
+    let state = state.clone();
+    let db = db.clone();
+    let draft_state = draft_state.clone();
+    let lobby = lobby.clone();
+    let tournament_hosting = tournament_hosting.clone();
+    let connections = connections.clone();
+    let game_db = game_db.clone();
+    let game_spectators = game_spectators.clone();
+    let game_code = game_code.to_string();
+    let draft_spectators = draft_spectators.clone();
+    let lobby_subscribers = lobby_subscribers.clone();
+    let combos = combos.clone();
+    tokio::spawn(async move {
+        let mut deadline_ms = claim.deadline_ms;
+        loop {
+            let now = epoch_ms_at_ingress(Instant::now());
+            tokio::time::sleep(Duration::from_millis(deadline_ms.saturating_sub(now) + 1)).await;
+            // Only the owner drains: a task whose claim ended retires first.
+            let mut session = match lock_session(&state, &game_code).await {
+                Ok(session) => session,
+                Err(_) => return,
+            };
+            if owned_say_phrase_deadline(&session, &claim).is_none() {
+                session.release_say_phrase_expiry(claim.payment_id, claim.claim_id);
+                return;
+            }
+            let Some((submitter, _)) = live_say_phrase_submitter(&session, claim.payer) else {
+                session.release_say_phrase_expiry(claim.payment_id, claim.claim_id);
+                return;
+            };
+            drop(session);
+            drain_say_phrase_submitter(&connections, &game_code, submitter, claim.payment_id).await;
+            let mut session = match lock_session(&state, &game_code).await {
+                Ok(session) => session,
+                Err(_) => return,
+            };
+            let Some(live_deadline) = owned_say_phrase_deadline(&session, &claim) else {
+                session.release_say_phrase_expiry(claim.payment_id, claim.claim_id);
+                return;
+            };
+            let Some((submitter, submitter_token)) =
+                live_say_phrase_submitter(&session, claim.payer)
+            else {
+                session.release_say_phrase_expiry(claim.payment_id, claim.claim_id);
+                return;
+            };
+            let received_at = Instant::now();
+            // The digital deadline is inclusive. Report expiry only after it passes.
+            if live_deadline >= epoch_ms_at_ingress(received_at) {
+                deadline_ms = live_deadline;
+                continue;
+            }
+            // Judged and applied under the same lock, still owned.
+            submit_say_phrase_lapse(
+                session,
+                &game_code,
+                submitter,
+                &submitter_token,
+                claim.payment_id,
+                Some(claim.claim_id),
+                received_at,
+                &executor,
+                &state,
+                &db,
+                &draft_state,
+                &lobby,
+                &tournament_hosting,
+                &connections,
+                &game_db,
+                &game_spectators,
+                &draft_spectators,
+                &lobby_subscribers,
+                &combos,
+            )
+            .await;
+            return;
+        }
+    });
+}
+
+/// Submit the host-observed lapse of `payment_id` for the engine-owned payer.
+///
+/// The observation is an `Expiry` report, never a saying; it is stamped with
+/// the host's own clock at `received_at` and applied under the authorized submitter's
+/// token with a detached reply, so no seat's socket or presence is involved.
+#[allow(clippy::too_many_arguments)]
+async fn submit_say_phrase_lapse(
+    session: OwnedMutexGuard<GameSession>,
+    game_code: &str,
+    submitter: PlayerId,
+    submitter_token: &str,
+    payment_id: u64,
+    claim_id: Option<u64>,
+    received_at: Instant,
+    executor: &game_executor::GameExecutor,
+    state: &SharedState,
+    db: &SharedDb,
+    draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
+    connections: &SharedConnections,
+    game_db: &SharedGameDb,
+    game_spectators: &SharedGameSpectators,
+    draft_spectators: &SharedDraftSpectators,
+    lobby_subscribers: &SharedLobbySubscribers,
+    combos: &SharedComboTable,
+) {
+    let (detached_tx, _) = socket_mailbox::channel();
+    let reply = detached_tx.for_completion(None);
+    let action = GameAction::SayPhrase {
+        payment: payment_id,
+        seq: 0,
+        at_ms: 0,
+        report: engine::types::un_actions::SayPhraseReport::Expiry,
+    };
+    apply_and_publish_full_submission(
+        session,
+        GameSubmission::Action(action),
+        submitter_token,
+        submitter,
+        None,
+        epoch_ms_at_ingress(received_at),
+        &reply,
+        executor,
+        state,
+        db,
+        draft_state,
+        lobby,
+        tournament_hosting,
+        connections,
+        game_db,
+        game_spectators,
+        game_code.to_string(),
+        "say_phrase_expiry",
+        Instant::now(),
+        false,
+        claim_id.map(|cid| (payment_id, cid)),
+        draft_spectators,
+        lobby_subscribers,
+        combos,
+    )
+    .await;
+}
+
+/// The native P2P host's bounded expiry authority (`ClientMessage::SayPhraseExpiry`).
+///
+/// Only the authenticated host seat of a single-user sidecar is answered. With
+/// `lapse`, the payer's ingress is drained and the lapse is judged and applied
+/// under one session lock when that payment is still live and past its
+/// deadline on this clock. The answer is the live payment afterwards.
+#[allow(clippy::too_many_arguments)]
+async fn handle_native_say_phrase_expiry(
+    request_id: u64,
+    lapse: Option<u64>,
+    identity: &SocketIdentity,
+    tx: &crate::socket_mailbox::Sender,
+    executor: &game_executor::GameExecutor,
+    state: &SharedState,
+    db: &SharedDb,
+    draft_state: &SharedDraftState,
+    lobby: &SharedLobby,
+    tournament_hosting: &SharedTournamentHosting,
+    connections: &SharedConnections,
+    game_db: &SharedGameDb,
+    game_spectators: &SharedGameSpectators,
+    draft_spectators: &SharedDraftSpectators,
+    lobby_subscribers: &SharedLobbySubscribers,
+    combos: &SharedComboTable,
+) -> ServerMessage {
+    let failed = |message: &str| ServerMessage::SayPhraseExpiryFailed {
+        request_id,
+        message: message.to_string(),
+    };
+    let game_code = match (identity.game_code.as_deref(), identity.player_id) {
+        (Some(game_code), Some(PlayerId(0))) => game_code,
+        (Some(_), Some(_)) => return failed("Only the game host times spoken payments"),
+        _ => return failed("Not in a game"),
+    };
+    let read = |session: &GameSession| {
+        live_say_phrase_payment(session).map(|(payer, payment, deadline_ms)| {
+            let submitter =
+                engine::game::turn_control::authorized_submitter_for_player(&session.state, payer);
+            server_core::protocol::SayPhraseExpiryTarget {
+                payer,
+                submitter,
+                payment,
+                deadline_ms,
+            }
+        })
+    };
+    let Ok(session) = lock_session(state, game_code).await else {
+        return failed("Game session is no longer available");
+    };
+    if !full_socket_is_current_while_state_locked(&session, connections, identity, tx).await {
+        return failed(FULL_SOCKET_AUTHORITY_REJECTION);
+    }
+    if session.hosting() != server_core::session::HostingMode::SingleUser {
+        return failed("Spoken payments are timed by this server, not a local host");
+    }
+    let live = live_say_phrase_payment(&session);
+    let Some(payment_id) = lapse else {
+        return ServerMessage::SayPhraseExpiry {
+            request_id,
+            target: read(&session),
+        };
+    };
+    let Some((payer, _, _)) = live.filter(|(_, live_payment, _)| *live_payment == payment_id)
+    else {
+        return ServerMessage::SayPhraseExpiry {
+            request_id,
+            target: read(&session),
+        };
+    };
+    let Some((submitter, _)) = live_say_phrase_submitter(&session, payer) else {
+        return ServerMessage::SayPhraseExpiry {
+            request_id,
+            target: read(&session),
+        };
+    };
+    drop(session);
+    // The host's own frames are already ordered ahead of this request on its
+    // socket; any other submitter's received frames are applied first.
+    if submitter != PlayerId(0) {
+        drain_say_phrase_submitter(connections, game_code, submitter, payment_id).await;
+    }
+    let Ok(session) = lock_session(state, game_code).await else {
+        return failed("Game session is no longer available");
+    };
+    if !full_socket_is_current_while_state_locked(&session, connections, identity, tx).await {
+        return failed(FULL_SOCKET_AUTHORITY_REJECTION);
+    }
+    let received_at = Instant::now();
+    let lapsed = live_say_phrase_payment(&session).is_some_and(|(live_payer, live, deadline)| {
+        live_payer == payer && live == payment_id && deadline < epoch_ms_at_ingress(received_at)
+    });
+    if lapsed {
+        let Some((submitter, submitter_token)) = live_say_phrase_submitter(&session, payer) else {
+            return ServerMessage::SayPhraseExpiry {
+                request_id,
+                target: read(&session),
+            };
+        };
+        submit_say_phrase_lapse(
+            session,
+            game_code,
+            submitter,
+            &submitter_token,
+            payment_id,
+            None,
+            received_at,
+            executor,
+            state,
+            db,
+            draft_state,
+            lobby,
+            tournament_hosting,
+            connections,
+            game_db,
+            game_spectators,
+            draft_spectators,
+            lobby_subscribers,
+            combos,
+        )
+        .await;
+    } else {
+        drop(session);
+    }
+    match lock_session(state, game_code).await {
+        Ok(session) => {
+            if !full_socket_is_current_while_state_locked(&session, connections, identity, tx).await
+            {
+                return failed(FULL_SOCKET_AUTHORITY_REJECTION);
+            }
+            ServerMessage::SayPhraseExpiry {
+                request_id,
+                target: read(&session),
+            }
+        }
+        Err(_) => failed("Game session is no longer available"),
     }
 }
 
@@ -22421,6 +23198,29 @@ async fn handle_client_message(
             let _ = tx.send(response);
         }
 
+        ClientMessage::SayPhraseExpiry { request_id, lapse } => {
+            let response = handle_native_say_phrase_expiry(
+                request_id,
+                lapse,
+                identity,
+                tx,
+                &context.game_executor,
+                state,
+                db,
+                draft_state,
+                lobby,
+                tournament_hosting,
+                connections,
+                game_db,
+                game_spectators,
+                draft_spectators,
+                lobby_subscribers,
+                combos,
+            )
+            .await;
+            let _ = tx.send(response);
+        }
+
         ClientMessage::PreviewInteraction { request } => {
             handle_preview_interaction(
                 request,
@@ -22448,6 +23248,7 @@ async fn handle_client_message(
                 game_db,
                 game_spectators,
                 identity,
+                received_at,
                 draft_spectators,
                 lobby_subscribers,
                 combos,
@@ -22473,10 +23274,10 @@ async fn handle_client_message(
             }
         }
 
-        ClientMessage::Interaction { submission } => {
+        ClientMessage::Interaction { submission, at_ms } => {
             handle_full_game_submission(
                 socket.command_id(),
-                GameSubmission::Interaction(submission),
+                GameSubmission::Interaction { submission, at_ms },
                 &context.game_executor,
                 state,
                 db,
@@ -22488,6 +23289,7 @@ async fn handle_client_message(
                 game_db,
                 game_spectators,
                 identity,
+                received_at,
                 draft_spectators,
                 lobby_subscribers,
                 combos,
@@ -23964,7 +24766,7 @@ async fn handle_client_message(
             } else {
                 (guard, Vec::new(), None)
             };
-            let (guard, (rewind_targets, eliminated, full_key)) = context
+            let (mut guard, (rewind_targets, eliminated, full_key)) = context
                 .game_executor
                 .with_session(guard, move |session| {
                     // Capture live affordances after every AI continuation, under the same
@@ -24054,7 +24856,28 @@ async fn handle_client_message(
                     }
                 }
             }
+            // A vote's resolution can leave a timed spoken payment live again:
+            // a rollback rekeys it, and a declined or cancelled vote leaves the
+            // payment whose expiry the pending vote refused. Re-arm the server's
+            // lapse observation so the payer need not act for it to lapse.
+            let expiry = claim_say_phrase_expiry(&mut guard);
             drop(guard);
+            schedule_say_phrase_expiry(
+                expiry,
+                &context.game_executor,
+                state,
+                db,
+                draft_state,
+                lobby,
+                tournament_hosting,
+                connections,
+                game_db,
+                game_spectators,
+                &game_code,
+                draft_spectators,
+                lobby_subscribers,
+                combos,
+            );
         }
 
         ClientMessage::RespondTakeback { approve } => {
@@ -24110,7 +24933,7 @@ async fn handle_client_message(
             } else {
                 (guard, Vec::new(), None)
             };
-            let (guard, (rewind_targets, eliminated, full_key)) = context
+            let (mut guard, (rewind_targets, eliminated, full_key)) = context
                 .game_executor
                 .with_session(guard, move |session| {
                     if approved {
@@ -24183,7 +25006,28 @@ async fn handle_client_message(
                     }
                 }
             }
+            // A vote's resolution can leave a timed spoken payment live again:
+            // a rollback rekeys it, and a declined or cancelled vote leaves the
+            // payment whose expiry the pending vote refused. Re-arm the server's
+            // lapse observation so the payer need not act for it to lapse.
+            let expiry = claim_say_phrase_expiry(&mut guard);
             drop(guard);
+            schedule_say_phrase_expiry(
+                expiry,
+                &context.game_executor,
+                state,
+                db,
+                draft_state,
+                lobby,
+                tournament_hosting,
+                connections,
+                game_db,
+                game_spectators,
+                &game_code,
+                draft_spectators,
+                lobby_subscribers,
+                combos,
+            );
         }
 
         ClientMessage::CancelTakeback => {
@@ -24213,7 +25057,7 @@ async fn handle_client_message(
                 return;
             }
             let guard = session.expect("the gate above proved the session is present");
-            let (guard, result) = context
+            let (mut guard, result) = context
                 .game_executor
                 .with_session(guard, move |session| session.cancel_takeback(player_id))
                 .await;
@@ -24245,7 +25089,28 @@ async fn handle_client_message(
                     }
                 }
             }
+            // A vote's resolution can leave a timed spoken payment live again:
+            // a rollback rekeys it, and a declined or cancelled vote leaves the
+            // payment whose expiry the pending vote refused. Re-arm the server's
+            // lapse observation so the payer need not act for it to lapse.
+            let expiry = claim_say_phrase_expiry(&mut guard);
             drop(guard);
+            schedule_say_phrase_expiry(
+                expiry,
+                &context.game_executor,
+                state,
+                db,
+                draft_state,
+                lobby,
+                tournament_hosting,
+                connections,
+                game_db,
+                game_spectators,
+                &game_code,
+                draft_spectators,
+                lobby_subscribers,
+                combos,
+            );
         }
 
         ClientMessage::SpectatorJoin { game_code } => {
@@ -27076,6 +27941,7 @@ mod interaction_preview_route_tests {
                 interaction_id: request.interaction_id.clone(),
                 response: request.response.clone(),
             },
+            at_ms: None,
         };
 
         assert!(reject_if_disabled(&preview, ServerMode::Full).is_none());
@@ -27667,7 +28533,9 @@ mod full_socket_authority_tests {
             activation_epoch: persisted.activation_epoch,
         });
         let mut restored_manager = SessionManager::new();
-        restored_manager.restore_session(restored);
+        restored_manager
+            .restore_session(restored)
+            .expect("install restored Full session");
         let state: SharedState = Arc::new(Mutex::new(restored_manager));
         let connections: SharedConnections = Arc::new(Mutex::new(HashMap::new()));
         let (tx, _rx) = crate::socket_mailbox::channel();
@@ -30242,6 +31110,13 @@ mod issue_4548_full_create_tests {
             &app_state.game_db,
             &app_state.db,
             &app_state.combos,
+            &app_state.context,
+            &app_state.draft_sessions,
+            &app_state.tournament_hosting,
+            &app_state.connections,
+            &app_state.game_spectators,
+            &app_state.draft_spectators,
+            &app_state.lobby_subscribers,
         )
         .await;
         settle_restored_pods(&scheduler, &test_match_context(&app_state), None).await;
@@ -43441,6 +44316,23 @@ mod game_submission_tests {
     use tokio_tungstenite::MaybeTlsStream;
     use tokio_tungstenite::WebSocketStream;
 
+    /// The receipt instant must survive the application queue. A handler that
+    /// finally runs after earlier publication, broadcast and AI work must not
+    /// stamp the observation with its own later clock, or two timely packets
+    /// can be judged late.
+    #[test]
+    fn ingress_instant_survives_a_delayed_handler() {
+        let received_at = std::time::Instant::now()
+            .checked_sub(Duration::from_secs(30))
+            .expect("the test clock supports a 30s interval");
+        let stamped = epoch_ms_at_ingress(received_at);
+        let handler_time = epoch_ms_at_ingress(std::time::Instant::now());
+        assert!(
+            handler_time.saturating_sub(stamped) >= 29_000,
+            "queued work kept the receipt instant: stamped={stamped}, handler={handler_time}"
+        );
+    }
+
     #[test]
     fn zero_count_debug_create_is_the_only_submission_no_op() {
         let create_card = |count| {
@@ -47872,9 +48764,12 @@ mod game_submission_tests {
         };
 
         // (i) an oversized interaction answers on the benign channel.
-        let handler_rejection = match *GameSubmission::Interaction(oversized.clone())
-            .payload_rejection()
-            .expect_err("an oversized interaction is refused")
+        let handler_rejection = match *(GameSubmission::Interaction {
+            submission: oversized.clone(),
+            at_ms: None,
+        })
+        .payload_rejection()
+        .expect_err("an oversized interaction is refused")
         {
             ServerMessage::ActionRejected { rejection } => rejection,
             ref other => panic!("an oversized paste must not tear the session down: {other:?}"),
@@ -47892,6 +48787,7 @@ mod game_submission_tests {
         // (iii) both layers agree, in variant *and* in reason string.
         let wire_interaction = ClientMessage::Interaction {
             submission: oversized,
+            at_ms: None,
         };
         let wire_reason =
             guard_client_message_before_dispatch(&wire_interaction, ServerMode::Full).unwrap_err();
@@ -47912,13 +48808,14 @@ mod game_submission_tests {
 
         // Reach guard: without it, a `payload_rejection` that always errored
         // would satisfy (i) and (ii).
-        assert!(
-            GameSubmission::Interaction(submission(InteractionResponse::Choose {
+        assert!(GameSubmission::Interaction {
+            submission: submission(InteractionResponse::Choose {
                 choice_id: InteractionChoiceId("a".to_string()),
-            }))
-            .payload_rejection()
-            .is_ok()
-        );
+            }),
+            at_ms: None,
+        }
+        .payload_rejection()
+        .is_ok());
         assert!(GameSubmission::Action(GameAction::PassPriority)
             .payload_rejection()
             .is_ok());
@@ -47945,6 +48842,7 @@ mod game_submission_tests {
                 submission: submission(InteractionResponse::Choose {
                     choice_id: InteractionChoiceId("no-such-choice".to_string()),
                 }),
+                at_ms: None,
             };
             socket
                 .send(WsMessage::Text(
@@ -47981,6 +48879,7 @@ mod game_submission_tests {
 
             let frame = ClientMessage::Interaction {
                 submission: oversized_submission(),
+                at_ms: None,
             };
             socket
                 .send(WsMessage::Text(
@@ -48001,6 +48900,7 @@ mod game_submission_tests {
                 submission: submission(InteractionResponse::Choose {
                     choice_id: InteractionChoiceId("no-such-choice".to_string()),
                 }),
+                at_ms: None,
             };
             socket
                 .send(WsMessage::Text(
@@ -48068,6 +48968,7 @@ mod game_submission_tests {
                 submission: submission(InteractionResponse::Choose {
                     choice_id: InteractionChoiceId("a".to_string()),
                 }),
+                at_ms: None,
             };
             socket
                 .send(WsMessage::Text(
@@ -48397,6 +49298,7 @@ mod mode_gate_tests {
                             choice_id: engine::types::interaction::InteractionChoiceId("c".to_string()),
                         },
                     },
+                    at_ms: None,
                 },
                 "disabled".to_string(),
             ),
@@ -48531,6 +49433,7 @@ mod mode_gate_tests {
                     choice_id: engine::types::interaction::InteractionChoiceId("a".to_string()),
                 },
             },
+            at_ms: None,
         }
     }
 
@@ -54206,6 +55109,7 @@ mod pt_projection_tests {
             events: events.as_slice().into(),
             log_entries: &[],
             decision: None,
+            saying: false,
         }
         .guarded("PTPROJ")
         .unwrap();
@@ -54291,6 +55195,7 @@ mod auto_pass_refusal_wire_tests {
             events: std::borrow::Cow::Borrowed(&[]),
             log_entries: &[],
             decision: Some((&decision).into()),
+            saying: false,
         };
         let full_key = server_core::FullSessionKey {
             game_code: "REFUSE".to_string(),

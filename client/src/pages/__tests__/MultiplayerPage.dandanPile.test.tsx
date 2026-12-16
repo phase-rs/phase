@@ -266,6 +266,10 @@ describe("MultiplayerPage — host-supplied pile, hosting", () => {
     await submitHostSetup(URL_B, { aiSeats });
     expect(vi.mocked(saveActiveGame).mock.calls.map(([meta]) => meta.pile)).toEqual(["Pile A", undefined]);
     const [named, standard] = gameNavigations();
+    const launches = harness.navigate.mock.calls.filter(([url]) => String(url).startsWith("/game/"));
+    for (const [url, options] of launches) {
+      expect(options.state.freshAiGameId).toBe(new URL(url, window.location.href).pathname.split("/").at(-1));
+    }
     expect(named).toContain("mode=ai");
     expect(named).toContain("pile=Pile%20A");
     expect(standard).toContain("mode=ai");

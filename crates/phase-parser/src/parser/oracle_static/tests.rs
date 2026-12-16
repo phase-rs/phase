@@ -4042,7 +4042,7 @@ fn cant_be_blocked_static_split_keeps_chosen_color_filter() {
             TargetFilter::Typed(tf)
                 if tf.properties
                     .iter()
-                    .any(|prop| matches!(prop, FilterProp::IsChosenColor))
+                    .any(|prop| matches!(prop, FilterProp::IsChosenColor { .. }))
         ),
         "expected IsChosenColor blocker filter, got {filter:?}"
     );
@@ -8694,7 +8694,7 @@ fn static_creature_spells_of_chosen_type_cost_less_carries_chosen_creature_type(
     assert!(
         tf.properties
             .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenCreatureType)),
+            .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })),
         "creature chosen-type reduction must carry IsChosenCreatureType, got {:?}",
         tf.properties
     );
@@ -17306,7 +17306,7 @@ fn continuous_mods_grant_chosen_color_hexproof_and_block_restriction() {
     assert!(
         tf.properties
             .iter()
-            .any(|prop| matches!(prop, FilterProp::IsChosenColor)),
+            .any(|prop| matches!(prop, FilterProp::IsChosenColor { .. })),
         "missing IsChosenColor filter prop in {tf:?}"
     );
 }
@@ -26816,7 +26816,7 @@ fn cant_cast_spells_of_chosen_color() {
         Some(TargetFilter::Typed(tf)) => assert!(
             tf.properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenColor)),
+                .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
             "chosen-color cast prohibition must scope to the chosen color; got {:?}",
             tf.properties
         ),
@@ -28365,7 +28365,7 @@ fn static_chosen_color_pump() {
         Some(TargetFilter::Typed(tf)) => {
             assert_eq!(tf.controller, Some(ControllerRef::You));
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenColor),
+                tf.properties.contains(&FilterProp::CHOSEN_COLOR),
                 "Expected IsChosenColor property"
             );
         }
@@ -28383,7 +28383,7 @@ fn static_chosen_type_pump() {
         Some(TargetFilter::Typed(tf)) => {
             assert_eq!(tf.controller, Some(ControllerRef::Opponent));
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "Expected IsChosenCreatureType property"
             );
         }
@@ -28409,7 +28409,7 @@ fn all_creatures_engineered_plague_preserves_chosen_type_shape() {
     assert_eq!(
         def.affected,
         Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType])
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
         ))
     );
 }
@@ -28466,7 +28466,7 @@ fn all_creatures_synthetic_artist_qualifier_does_not_widen_shape() {
     assert_eq!(
         recognized.affected,
         Some(TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType])
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
         ))
     );
 }
@@ -34192,7 +34192,7 @@ fn top_of_library_cast_permission_realmwalker() {
             assert!(tf
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenCreatureType)));
+                .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })));
         }
         other => panic!("expected Typed filter, got {other:?}"),
     }

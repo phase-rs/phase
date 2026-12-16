@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Placement order",
+    "top": "Position 1 ends up on top of the library.",
+    "bottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of its owner’s library.",
+    "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
+  },
   "priorZoneChoices": {
     "heading": "Previous choices",
     "declined": "Declined",
@@ -1455,6 +1461,9 @@
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
       "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "hostCheckpointMismatch": "The hosted game and its checkpoint do not match. Try reopening the game.",
+      "turnHistoryUnavailable": "Could not read the saved turn history. Try reopening the game.",
+      "concedeDiscardFailed": "Could not discard the conceded game. Try leaving again.",
       "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
@@ -1611,7 +1620,7 @@
     "dig": {
       "titleReorder": "Reorder Cards",
       "title": "Choose Cards",
-      "subtitleReorder": "Select all {{count}} cards in top-to-bottom order",
+      "subtitleReorder": "Arrange cards in top-to-bottom order",
       "subtitleExact_one": "Select {{count}} card to put {{destination}}",
       "subtitleExact_other": "Select {{count}} cards to put {{destination}}",
       "subtitleUpTo_one": "Select up to {{count}} card to put {{destination}}",
@@ -2445,6 +2454,18 @@
     "pay": "Pay",
     "creatureFallback": "Creature {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Choose which effect to apply next.",
+    "redirect": "Redirect {{total}} damage",
+    "destination": "Redirect to {{target}}",
+    "remaining": "Choose which damage to redirect. {{remaining}} remaining.",
+    "object": "{{name}} #{{id}}",
+    "hit": "Hit #{{occurrence}} on {{recipient}}",
+    "amount": "{{incoming}} damage from {{source}} · Max {{max}}",
+    "unknownSource": "an unknown source",
+    "origin": "Original recipient · {{target}}",
+    "via": "Redirected by {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Assign the remaining {{count}} to {{target}}",
@@ -2549,6 +2570,7 @@
     "searchPlaceholder": "Search by name...",
     "noCardsFound": "No cards found",
     "buttonSubtitle": "Select one option",
+    "delegatedSubtitle": "Choose for {{player}}.",
     "numberSubtitle": "Enter a whole number {{min}} or greater",
     "filterPlaceholder": "Filter options...",
     "noOptionsMatch": "No options match"
@@ -2710,9 +2732,7 @@
     "appliedEarlier": "Applied earlier",
     "appliedLater": "Applied later",
     "composesNote": "Every effect applies — the order changes how they combine.",
-    "moveUpNamed": "Move {{name}} earlier",
-    "moveDownNamed": "Move {{name}} later",
-    "dragHandleNamed": "Drag {{name}} to reorder",
+    "dragHandleAtPosition": "Drag {{card}} at position {{position}} to reorder",
     "positionAnnounce": "Position {{position}} of {{total}}"
   },
   "retargetChoice": {
@@ -2766,8 +2786,6 @@
     "confirmOrder": "Confirm Order",
     "resolvesLast": "Resolves last (bottom of stack)",
     "resolvesFirst": "Resolves first (top of stack)",
-    "moveUp": "Move up",
-    "moveDown": "Move down",
     "triggerFallback": "Trigger {{number}}"
   },
   "costReductionOrder": {
@@ -2785,8 +2803,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirm Order",
     "cancel": "Cancel",
-    "moveUp": "Move up",
-    "moveDown": "Move down",
     "reductionFallback": "Reduction {{number}}",
     "floor": "Can't reduce the cost below {{count}} mana"
   },
@@ -3175,6 +3191,9 @@
     "sayPhrase": {
       "title": "Say it to stop the effect",
       "say": "Say “{{phrase}}”",
+      "sayTimes": "Say “{{phrase}}” {{count}} times",
+      "progress": "{{said}} of {{required}} said",
+      "quickly": "Don't pause and don't fumble it — each click must land within a second!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

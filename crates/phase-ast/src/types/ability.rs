@@ -35,6 +35,7 @@ use super::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticM
 use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
+use super::un_actions::PhrasePace;
 use super::zones::{EtbTapState, Zone};
 use crate::types::object_data::{BackFaceData, DisplayIdentity};
 
@@ -8069,6 +8070,34 @@ impl AttachmentReferent {
     }
 }
 
+/// CR 105.4 + CR 110.2: whose named color an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenColorBy {
+    #[default]
+    Source,
+    ObjectController,
+}
+
+impl ChosenColorBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
+/// CR 205.3e + CR 205.3m: whose named creature type an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenCreatureTypeBy {
+    #[default]
+    Source,
+    AnyPlayer,
+}
+
+impl ChosenCreatureTypeBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
 /// Individual filter properties that can be combined in a Typed filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -8425,7 +8454,10 @@ pub enum FilterProp {
     },
     /// Matches objects whose subtypes include the source object's chosen creature type.
     /// Used for "of the chosen type" patterns (Cavern of Souls, Metallic Mimic).
-    IsChosenCreatureType,
+    IsChosenCreatureType {
+        #[serde(default, skip_serializing_if = "ChosenCreatureTypeBy::is_source")]
+        chosen_by: ChosenCreatureTypeBy,
+    },
     /// CR 205.3m + CR 701.23a: Matches creature cards whose creature type is
     /// tied for the highest count among creature cards in the named player's
     /// named zone. CR 205.3m defines the creature subtype set being counted;
@@ -8447,7 +8479,10 @@ pub enum FilterProp {
     /// Matches objects whose colors include the source object's chosen color.
     /// Used for "of the chosen color" patterns (Hall of Triumph, Runed Stalactite).
     /// Reads `ChosenAttribute::Color` from the source permanent.
-    IsChosenColor,
+    IsChosenColor {
+        #[serde(default, skip_serializing_if = "ChosenColorBy::is_source")]
+        chosen_by: ChosenColorBy,
+    },
     /// Matches objects whose core type includes the source object's chosen card type.
     /// Used for "spells of the chosen type" patterns (Archon of Valor's Reach).
     /// Reads `ChosenAttribute::CardType` from the source permanent.
@@ -8833,6 +8868,13 @@ pub enum FilterProp {
 }
 
 impl FilterProp {
+    pub const CHOSEN_COLOR: Self = Self::IsChosenColor {
+        chosen_by: ChosenColorBy::Source,
+    };
+    pub const CHOSEN_CREATURE_TYPE: Self = Self::IsChosenCreatureType {
+        chosen_by: ChosenCreatureTypeBy::Source,
+    };
+
     /// Returns true if `self` and `other` are the same enum variant (ignoring inner values).
     /// Used by `distribute_properties_to_or` to avoid duplicating property kinds.
     pub fn same_kind(&self, other: &Self) -> bool {
@@ -8923,9 +8965,9 @@ impl FilterProp {
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -10202,9 +10244,9 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10469,9 +10511,9 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10774,9 +10816,9 @@ pub fn filter_prop_grammar_any(
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -11092,7 +11134,7 @@ pub fn retarget_chosen_card_type_to_creature_type(filter: &mut TargetFilter) -> 
         &mut |_, _, _| {},
         &mut |prop| {
             if matches!(prop, FilterProp::IsChosenCardType) {
-                *prop = FilterProp::IsChosenCreatureType;
+                *prop = FilterProp::CHOSEN_CREATURE_TYPE;
             }
         },
         &mut |_| {},
@@ -11455,9 +11497,9 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -14078,8 +14120,8 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -20228,9 +20270,9 @@ impl StaticCondition {
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
-    /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
+    /// Short-circuiting projection of `walk_leaves`. Combinator nodes
     /// are never passed to `predicate`.
-    fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
         self.walk_leaves(&mut |leaf| {
             if predicate(leaf) {
                 ControlFlow::Break(())
@@ -21523,6 +21565,15 @@ pub enum AbilityCost {
     /// (`un_actions::player_can_say_phrases`).
     SayPhrase {
         phrase: String,
+        /// How the phrase must be delivered: at the payer's own pace, or (Toy
+        /// Boat's "Say \"Toy Boat\" quickly") within a fixed gap per repetition.
+        #[serde(default)]
+        pace: PhrasePace,
+        /// CR 702.24a: how many times the phrase must be said. `PerCounter`
+        /// expansion multiplies it by the age counters (Toy Boat: "say \"Toy
+        /// Boat\" once for each age counter on it").
+        #[serde(default = "default_say_repetitions")]
+        repetitions: u32,
     },
     Sacrifice(SacrificeCost),
     /// CR 119.4: Pay life as an activation or additional cost. `amount` is a
@@ -21778,6 +21829,23 @@ pub enum AbilityCost {
     Unimplemented {
         description: String,
     },
+}
+
+/// Un-card (no CR entry): a say-it cost is said once; `expand_per_counter`
+/// (CR 702.24a) raises the count for a per-age-counter upkeep.
+fn default_say_repetitions() -> u32 {
+    1
+}
+
+impl AbilityCost {
+    /// Un-card (no CR entry): a spoken payment said once, at the payer's pace.
+    pub fn say_phrase(phrase: impl Into<String>) -> Self {
+        Self::SayPhrase {
+            phrase: phrase.into(),
+            pace: PhrasePace::Said,
+            repetitions: 1,
+        }
+    }
 }
 
 /// CR 608.2d: choices made while applying an effect must be legal; CR 118.12:
@@ -22508,6 +22576,11 @@ impl AbilityCost {
             // folded by `expand_per_counter` and paid by the `remaining`
             // re-prompt loop in `handle_unless_payment` end-to-end.
             | AbilityCost::Discard { .. } => true,
+            // CR 702.24a + Un-card (no CR entry): Toy Boat's "Cumulative
+            // upkeep—Say \"Toy Boat\" quickly". The phrase costs no resource, so
+            // the per-counter expansion only raises the repetition count and the
+            // ordinary unless-payment prompt pays it for an opted-in player.
+            | AbilityCost::SayPhrase { .. } => true,
             // CR 702.24a: Thought Lash-style "exile the top card of your
             // library" is payable as a deterministic top-library cost. Other
             // exile costs still need interactive object selection and stay
@@ -31788,9 +31861,9 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -32039,9 +32112,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -47974,6 +48047,15 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// A permanent spell also covers the permanent it becomes on resolution.
+    /// Older shields have no recorded incarnation to recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_damage_source: Option<ObjectIncarnationRef>,
+    /// CR 614.9 + CR 400.7: the legal object destination at resolution.
+    /// A player destination is represented entirely by `redirect_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_destination: Option<ObjectIncarnationRef>,
     /// CR 700.1: how often the prevention's additional effect applies within
     /// a damage event. The source filter independently determines eligibility.
     #[serde(
@@ -48349,6 +48431,8 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            chosen_damage_source: None,
+            redirect_destination: None,
             prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
@@ -54601,6 +54685,22 @@ mod tests {
     }
 
     #[test]
+    fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+        let legacy = serde_json::to_value(&definition).unwrap();
+        assert!(legacy.get("chosen_damage_source").is_none());
+        assert!(legacy.get("redirect_destination").is_none());
+        let restored: ReplacementDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, definition);
+
+        definition.chosen_damage_source = Some(ObjectIncarnationRef::of(ObjectId(3), 2));
+        definition.redirect_destination = Some(ObjectIncarnationRef::of(ObjectId(5), 4));
+        let json = serde_json::to_string(&definition).unwrap();
+        let restored: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, definition);
+    }
+
+    #[test]
     fn prevention_formula_keeps_legacy_fixed_json_shape() {
         let legacy = r#"{"type":"PreventionMinus","value":2}"#;
         let formula: DamageModification = serde_json::from_str(legacy).unwrap();
@@ -59762,5 +59862,25 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod chosen_quality_serde_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_chosen_quality_filters_default_to_source() {
+        for (tag, expected) in [
+            ("IsChosenColor", FilterProp::CHOSEN_COLOR),
+            ("IsChosenCreatureType", FilterProp::CHOSEN_CREATURE_TYPE),
+        ] {
+            let legacy = serde_json::json!({ "type": tag });
+            assert_eq!(
+                serde_json::from_value::<FilterProp>(legacy.clone()).unwrap(),
+                expected
+            );
+            assert_eq!(serde_json::to_value(expected).unwrap(), legacy);
+        }
     }
 }

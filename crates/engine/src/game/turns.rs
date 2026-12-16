@@ -4135,6 +4135,9 @@ pub(super) fn team_order_prompt(
     choices: impl Iterator<Item = PlayerId>,
 ) -> WaitingFor {
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         player: super::topology::normalize_shared_turn_recipient(state, member),
         choice_type: crate::types::ability::ChoiceType::player(),
         options: choices.map(|seat| seat.0.to_string()).collect(),
@@ -5043,7 +5046,7 @@ pub(super) fn deliver_cleanup_discards_before_sba(
 /// CR 805 shared-team-turns can be used by other multiplayer variants.
 /// 2HG Commander is a Two-Headed Giant game (two teams of two per CR 810.1),
 /// so its starting team skips too.
-fn first_player_skips_first_draw(state: &GameState) -> bool {
+pub fn first_player_skips_first_draw(state: &GameState) -> bool {
     state.format_config.format.is_two_headed_giant_family() || state.players.len() == 2
 }
 

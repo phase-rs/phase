@@ -1024,8 +1024,12 @@ fn renamed(
             ability_index: *ability_index,
             payment_mode: *payment_mode,
         },
-        GameAction::TapLandForMana { selection } => GameAction::TapLandForMana {
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode,
+        } => GameAction::TapLandForMana {
             selection: selected(selection),
+            payment_mode: *payment_mode,
         },
         GameAction::ActivateManaSource { selection } => GameAction::ActivateManaSource {
             selection: selected(selection),
@@ -7843,6 +7847,7 @@ mod tests {
             source_id,
             source_name: source_name.to_string(),
             description: String::new(),
+            damage: None,
         };
         let prompt =
             |kind, candidates: Vec<ReplacementCandidateSummary>| WaitingFor::ReplacementChoice {
@@ -9117,6 +9122,9 @@ mod tests {
         let named = |options: &[&str], free_entry: Option<FreeEntry>| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::NamedChoice {
+                purpose: None,
+                prior_quality_choices: vec![],
+                substituted_quality: None,
                 decision_subject_id: None,
                 free_entry,
                 player: PlayerId(0),
@@ -9130,6 +9138,7 @@ mod tests {
         let zone = |cards: Vec<ObjectId>, count: usize, up_to: bool, is_cost_payment: bool| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards,

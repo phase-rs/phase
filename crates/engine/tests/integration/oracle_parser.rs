@@ -655,7 +655,7 @@ fn steely_resolve_grants_shroud_keyword_to_chosen_type_creatures() {
             assert!(filter.type_filters.contains(&TypeFilter::Creature));
             assert!(filter
                 .properties
-                .contains(&FilterProp::IsChosenCreatureType));
+                .contains(&FilterProp::CHOSEN_CREATURE_TYPE));
         }
         other => panic!("expected chosen-type creature filter, got {other:?}"),
     }

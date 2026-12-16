@@ -42,6 +42,7 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use engine::types::ResolvedRulesJournalError;
 
 const HOBGOBLIN: &str = "Other Goblins you control get +1/+1.\n{R}, {T}: This creature deals \
 damage equal to the number of Goblins that entered the battlefield under your control this turn \
@@ -1606,6 +1607,27 @@ fn legacy_payment_checkpoint_refuses_unrecoverable_entry_token_status() {
         Err(PersistedRestoreError::UnrecoverableBattlefieldEntryTokenStatus { object_id })
             if object_id == missing
     ));
+}
+
+/// The recovery checkpoint becomes the game when its payment settles, so its own
+/// exhausted journal refuses the save although the outer journal is usable.
+#[test]
+fn legacy_payment_checkpoint_refuses_an_exhausted_checkpoint_journal() {
+    let (mut save, _, _, _) = legacy_payment_checkpoint_save();
+    let next_command = save["state"]["payment_transaction"]["recovered"]["state"]
+        .get_mut("resolved_rules_journal")
+        .and_then(|journal| journal.get_mut("next_command_ordinal"))
+        .expect("the checkpoint saves its journal");
+    *next_command = serde_json::json!(u64::MAX);
+    let result = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state();
+    assert_eq!(
+        result.err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            ResolvedRulesJournalError::CommandOrdinalOverflow
+        ))
+    );
 }
 
 #[test]

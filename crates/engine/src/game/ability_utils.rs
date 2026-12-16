@@ -35,9 +35,9 @@ use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    ChainStep, DistributionScope, DistributionUnit, GameState, PtDirection, RetargetSlotAddress,
-    StackEntryKind, TargetEffectDetail, TargetSelectionConstraint, TargetSelectionProgress,
-    TargetSelectionSlot,
+    ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
+    RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
+    TargetSelectionProgress, TargetSelectionSlot,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
@@ -4991,20 +4991,24 @@ pub(crate) fn resolution_time_division(
 
 /// Which of the legal recipients a submitted division must name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DistributionCoverage {
+pub(crate) enum DistributionCoverage<'a> {
     /// CR 601.2d: "Each of these targets must receive at least one of whatever
     /// is being divided" — an announce-time division names every target.
     EveryRecipient,
     /// CR 608.2d: a resolution-time division among candidates the chooser may
     /// leave unchosen, so any subset of the legal recipients is a division.
     AnySubset,
+    /// CR 614.9 + CR 614.5: separate incoming portions can have the same
+    /// recipient but different replacement histories. Keep even zero shares.
+    Occurrences(&'a [DamageRow]),
 }
 
-impl DistributionCoverage {
-    pub(crate) fn of(scope: &crate::types::game_state::DistributionScope) -> Self {
+impl<'a> DistributionCoverage<'a> {
+    pub(crate) fn of(scope: &'a DistributionScope) -> Self {
         match scope {
             DistributionScope::AnnouncedTargets => Self::EveryRecipient,
             DistributionScope::ResolutionCandidates { .. } => Self::AnySubset,
+            DistributionScope::DamageReplacement { rows, .. } => Self::Occurrences(rows),
         }
     }
 }
@@ -5019,16 +5023,15 @@ pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> 
 }
 
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
-/// division, shared by both `DistributionScope`s. Each entry names a distinct
-/// legal recipient and receives at least one, the portions sum to the whole
-/// amount, and `coverage` says whether every legal recipient must be named.
+/// division. Target and subset divisions require distinct, positive entries.
+/// CR 614.9: a redirection instead assigns bounded shares in occurrence order.
 /// An empty submission for a positive total fails the sum check. The sum is
 /// checked so a submitted budget cannot wrap past the required total.
 pub(crate) fn validate_distribution(
     distribution: &[(TargetRef, u32)],
     total: u32,
     legal: &[TargetRef],
-    coverage: DistributionCoverage,
+    coverage: DistributionCoverage<'_>,
 ) -> Result<(), crate::types::ability::EffectError> {
     let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
@@ -5036,6 +5039,27 @@ pub(crate) fn validate_distribution(
         return Err(EffectError::InvalidParam(format!(
             "Distribution total {actual_total} != required {total}"
         )));
+    }
+    if let DistributionCoverage::Occurrences(rows) = coverage {
+        if distribution.len() != rows.len() || legal.len() != rows.len() {
+            return Err(EffectError::InvalidParam(
+                "Expected one share per damage occurrence".to_string(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(rows.len());
+        for ((row, target), (recipient, amount)) in rows.iter().zip(legal).zip(distribution) {
+            if !seen.insert(row.occurrence) || target != &row.recipient || recipient != target {
+                return Err(EffectError::InvalidParam(
+                    "Distribution does not match the damage occurrences".to_string(),
+                ));
+            }
+            if *amount > row.max || *amount > row.incoming {
+                return Err(EffectError::InvalidParam(
+                    "Share exceeds the damage occurrence limit".to_string(),
+                ));
+            }
+        }
+        return Ok(());
     }
     let mut seen = std::collections::HashSet::with_capacity(distribution.len());
     for (recipient, amount) in distribution {
@@ -7836,9 +7860,9 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -34071,6 +34095,34 @@ mod tests {
         assert!(
             validate_distribution(&partial, 3, &legal, DistributionCoverage::AnySubset).is_ok()
         );
+
+        // CR 614.5 + CR 614.9: a redirected child can converge on the same
+        // recipient as an original portion. Only the occurrence must be unique.
+        let recipient = legal[0].clone();
+        let row = DamageRow {
+            occurrence: 1,
+            source: Some(ObjectId(1)),
+            origin: recipient.clone(),
+            additional_origins: vec![],
+            recipient: recipient.clone(),
+            via: vec![],
+            incoming: 2,
+            max: 2,
+        };
+        let mut rows = [row.clone(), row];
+        let repeated = [recipient.clone(), recipient.clone()];
+        let shares = [(recipient.clone(), 0), (recipient, 2)];
+        let validate = |rows: &[DamageRow]| {
+            validate_distribution(
+                &shares,
+                2,
+                &repeated,
+                DistributionCoverage::Occurrences(rows),
+            )
+        };
+        assert!(validate(&rows).is_err());
+        rows[1].occurrence = 2;
+        assert!(validate(&rows).is_ok());
     }
 
     thread_local! {

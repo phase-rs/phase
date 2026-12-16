@@ -407,6 +407,7 @@ pub fn resolve(
                 return Ok(());
             }
             state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: choosing_player,
                 cards: eligible,
@@ -469,6 +470,7 @@ pub fn resolve(
     // than the placement count allows, prompt before auto-picking the first.
     if collected_targets.len() > expected && expected > 0 {
         state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: ability.controller,
             cards: collected_targets,

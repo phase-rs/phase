@@ -24,9 +24,9 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, GameState,
-    MulliganDecisionPhase, PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress,
-    TargetSelectionSlot, WaitingFor,
+    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, DamageRow,
+    DistributionScope, GameState, MulliganDecisionPhase, PayCostKind, PendingMulliganAction,
+    RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -34,6 +34,7 @@ use crate::types::mana::ManaType;
 use crate::types::match_config::DeckCardCount;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::un_actions::SayPhraseReport;
 use crate::types::zones::Zone;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3103,6 +3104,43 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             )))
             .collect(),
+        // Un-card (no CR entry) + CR 118.12a: a TIMED spoken payment (Toy
+        // Boat's "Say \"Toy Boat\" quickly") is paid by host-stamped
+        // `GameAction::SayPhrase` observations. Offer the next saying and the
+        // explicit decline. The projected saying is a pure function of state —
+        // it never reads a clock, so the payload (and its interaction action
+        // id) is identical on every read and the projection runs on hosts with
+        // no `std` clock (browser WASM). `at_ms` is a placeholder: the
+        // authoritative submission boundary stamps the instant the action is
+        // submitted (`GameAction::stamped_by_host`). The sequence continues
+        // from the last ACCEPTED one, not from the count of sayings, so a
+        // number skipped by a lost attempt never makes the next saying stale.
+        WaitingFor::UnlessPayment { player, cost, .. }
+            if crate::game::un_actions::is_timed_saying(cost) =>
+        {
+            let payment = state.say_payment.as_ref();
+            let payment_id = payment.map_or(0, |p| p.id);
+            let next_seq = payment
+                .and_then(|p| p.last_seq)
+                .map_or(1, |seq| seq.saturating_add(1));
+            vec![
+                candidate(
+                    GameAction::SayPhrase {
+                        payment: payment_id,
+                        seq: next_seq,
+                        at_ms: 0,
+                        report: SayPhraseReport::Saying,
+                    },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+                candidate(
+                    GameAction::PayUnlessCost { pay: false },
+                    TacticalClass::Selection,
+                    Some(*player),
+                ),
+            ]
+        }
         // CR 118.12: "Counter unless pays" — opponent chooses pay or decline.
         WaitingFor::UnlessPayment { player, .. } => {
             let mut answers = vec![candidate(
@@ -3747,27 +3785,32 @@ pub fn candidate_actions_broad_with_probe(
             scope,
             ..
         } => {
-            use crate::types::game_state::DistributionScope;
-            let distributions = match scope {
-                DistributionScope::ResolutionCandidates { .. } => {
+            let (class, distributions) = match scope {
+                DistributionScope::DamageReplacement { rows, .. } => (
+                    TacticalClass::Replacement,
+                    redirect_distributions(*total, rows),
+                ),
+                DistributionScope::ResolutionCandidates { .. } => (
+                    TacticalClass::Selection,
                     resolution_division_distributions(
                         state,
                         *total,
                         targets,
                         *player,
                         &mut DivisionDamage::pending(state, scope),
-                    )
-                }
-                DistributionScope::AnnouncedTargets => {
-                    announced_division_distributions(state, *total, targets)
-                }
+                    ),
+                ),
+                DistributionScope::AnnouncedTargets => (
+                    TacticalClass::Selection,
+                    announced_division_distributions(state, *total, targets),
+                ),
             };
             distributions
                 .into_iter()
                 .map(|distribution| {
                     candidate(
                         GameAction::DistributeAmong { distribution },
-                        TacticalClass::Selection,
+                        class,
                         Some(*player),
                     )
                 })
@@ -4288,8 +4331,13 @@ fn semantic_candidate_actions_with_probe(
     }
 
     let allows_cancel_cast = state.waiting_for.allows_cancel_cast()
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some());
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state.pending_cast.is_some());
     // `allows ⟹ has` for every cast state, so a `has_pending_cast` conjunct
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
@@ -5836,21 +5884,11 @@ pub(super) fn suspend_payment_candidates_are_exhaustive(
         WaitingFor::ManaPayment {
             convoke_mode: None, ..
         } => actions.iter().all(|action| match action {
-            // Candidate mana activations use Auto. A nested mana leg can have
-            // a different manually funded route that this list doesn't offer.
-            GameAction::ActivateAbility { .. } => {
+            // Candidate mana activations, land taps included, use Auto. A nested
+            // mana leg can have a different manually funded route that this
+            // list doesn't offer.
+            GameAction::ActivateAbility { .. } | GameAction::TapLandForMana { .. } => {
                 casting::activates_mana_ability_without_mana_payment(state, action)
-            }
-            GameAction::TapLandForMana { selection } => {
-                selection.ability_index.is_none_or(|ability_index| {
-                    state
-                        .objects
-                        .get(&selection.source.object_id)
-                        .and_then(|source| source.abilities.get(ability_index))
-                        .is_some_and(|ability| {
-                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
-                        })
-                })
             }
             GameAction::PassPriority | GameAction::CancelCast => true,
             _ => false,
@@ -7217,6 +7255,48 @@ fn division_creature_id(state: &GameState, target: &TargetRef) -> Option<ObjectI
         .core_types
         .contains(&CoreType::Creature)
         .then_some(*id)
+}
+
+/// CR 614.9: enumerate bounded shares in occurrence order, including zeros.
+/// Each prefix leaves enough capacity for the remainder. Iterative backtracking
+/// bounds the work even with many simultaneous recipients or a large shield.
+fn redirect_distributions(total: u32, rows: &[DamageRow]) -> Vec<Vec<(TargetRef, u32)>> {
+    const LIMIT: usize = 32;
+    let mut suffix = vec![0u32; rows.len() + 1];
+    for (index, row) in rows.iter().enumerate().rev() {
+        suffix[index] = suffix[index + 1].saturating_add(row.max);
+    }
+    if total == 0 || total > suffix[0] {
+        return Vec::new();
+    }
+
+    let mut distributions = Vec::new();
+    let mut shares = Vec::with_capacity(rows.len());
+    let mut remaining = total;
+    loop {
+        // Extend the prefix with the smallest feasible value at every row.
+        for (index, row) in rows.iter().enumerate().skip(shares.len()) {
+            let share = remaining.saturating_sub(suffix[index + 1]);
+            shares.push((row.recipient.clone(), share));
+            remaining -= share;
+        }
+        distributions.push(shares.clone());
+        if distributions.len() == LIMIT {
+            return distributions;
+        }
+        // Advance the rightmost row with room for one more point.
+        loop {
+            let Some((target, share)) = shares.pop() else {
+                return distributions;
+            };
+            remaining += share;
+            if share < remaining.min(rows[shares.len()].max) {
+                shares.push((target, share + 1));
+                remaining -= share + 1;
+                break;
+            }
+        }
+    }
 }
 
 /// CR 608.2d + CR 704.5g: legal alternatives for an untargeted resolution-time
@@ -9537,6 +9617,9 @@ mod tests {
         names.extend((0..10_000).map(|i| format!("Bulk Card {i}")));
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9561,6 +9644,9 @@ mod tests {
     fn card_name_prompt(mut state: GameState, names: Vec<String>) -> GameState {
         state.all_card_names = names.into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -9670,6 +9756,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let cards: Vec<ObjectId> = (1..=20).map(ObjectId).collect();
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards,
@@ -10267,14 +10354,14 @@ mod tests {
         assert!(actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island
             )
         }));
         assert!(!actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == blank_land
             )
         }));
@@ -11754,6 +11841,7 @@ mod tests {
             ],
         };
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             privacy_zones: None,
             player: PlayerId(0),
