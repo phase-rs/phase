@@ -621,6 +621,47 @@ fn activation_preview_shows_only_the_public_grant_on_a_face_down_permanent() {
 }
 
 #[test]
+fn activation_preview_compares_the_grant_only_with_a_visible_manifested_card() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let summons = printed(&mut scenario, P0, "Soul Summons", Zone::Hand);
+    let petal = printed(&mut scenario, P0, "Lotus Petal", Zone::Library);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = [KITESAIL, "Soul Summons", "Lotus Petal"]
+        .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+    let image = runner.state().objects[&petal].printed_ref.clone().unwrap();
+
+    // CR 701.40a: manifest puts the top card onto the battlefield face down.
+    runner.cast(summons).resolve();
+    let manifested = &runner.state().objects[&petal];
+    assert_eq!(manifested.zone, Zone::Battlefield);
+    assert!(manifested.face_down);
+    assert!(manifested.abilities.is_empty());
+
+    resolve_kitesail(&mut runner, kitesail, &[petal], petal);
+    let state = runner.state();
+    // CR 708.5: only the controller can see Lotus Petal's printed mana ability here.
+    let controller = ClientGameStateRef::wrap(state, Some(P0));
+    let visible = &controller.state().objects[&petal];
+    assert!(visible.face_down && visible.display_visible_to_viewer);
+    assert_eq!(visible.printed_ref.as_ref(), Some(&image));
+
+    let opponent = ClientGameStateRef::wrap(state, Some(P1));
+    let hidden = &opponent.state().objects[&petal];
+    assert!(hidden.face_down && !hidden.display_visible_to_viewer);
+    assert_eq!(hidden.name, HIDDEN_CARD_NAME);
+    assert!(hidden.printed_ref.is_none());
+    let wire = serde_json::to_value(opponent).unwrap();
+    assert_eq!(
+        wire["derived"]["activation_preview_text"][petal.0.to_string()],
+        serde_json::json!({"0": TREASURE_TEXT})
+    );
+    assert_eq!(mana_preview(state, petal), serde_json::Value::Null);
+}
+
+#[test]
 fn activation_preview_keeps_the_grant_compact_on_a_treasure_image() {
     let mut scenario = table(2, Phase::PreCombatMain);
     let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);

@@ -2124,8 +2124,8 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
     // Resolve art only for objects with a description to compare. A known
     // textless image is distinct from an image we could not look up.
     let image = LazyCell::new(|| {
-        // CR 708.5: a controller may see the underlying card, but its text is private.
-        if obj.face_down {
+        // CR 708.5: compare the underlying card only when the viewer may see it.
+        if obj.face_down && !obj.display_visible_to_viewer {
             return None;
         }
         let identity = obj.display_identity();
