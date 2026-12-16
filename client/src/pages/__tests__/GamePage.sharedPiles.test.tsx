@@ -6,8 +6,12 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import type { GameAction, GameState } from "../../adapter/types.ts";
-import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
+import type { GameAction, GameObject, GameState } from "../../adapter/types.ts";
+import {
+  buildGameObject,
+  buildObjectMap,
+  gameObjectFactory,
+} from "../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
   buildManaPaymentWaitingFor,
@@ -132,6 +136,12 @@ function seed(
   });
 }
 
+const instantCard = (id: number, owner: number, name: string): GameObject =>
+  gameObjectFactory.instant().named(name).ownedBy(owner).withId(id).inGraveyard().build();
+
+const creatureCard = (id: number, owner: number, name: string): GameObject =>
+  gameObjectFactory.creature().named(name).ownedBy(owner).withId(id).inGraveyard().build();
+
 function pileState({
   shared,
   waitingFor = buildPriorityWaitingFor(),
@@ -139,8 +149,8 @@ function pileState({
   shared: boolean;
   waitingFor?: GameState["waiting_for"];
 }): GameState {
-  const gy0 = buildGameObject({ id: 101, owner: 0, zone: "Graveyard" });
-  const gy1 = buildGameObject({ id: 102, owner: 1, zone: "Graveyard" });
+  const gy0 = instantCard(101, 0, "Lightning Bolt");
+  const gy1 = instantCard(102, 1, "Shock");
   const lib0 = buildGameObject({ id: 11, owner: 0, zone: "Library" });
   const lib1 = buildGameObject({ id: 21, owner: 1, zone: "Library" });
   const ex0 = buildGameObject({ id: 301, owner: 0, zone: "Exile", display_visible_to_viewer: true });
@@ -158,6 +168,33 @@ function pileState({
     waiting_for: waitingFor,
     ...(shared ? { derived: SHARED } : {}),
   });
+}
+
+/** `card` after it was exiled to pay for delve. */
+const exiled = (card: GameObject): GameObject => ({
+  ...card,
+  zone: "Exile",
+  display_visible_to_viewer: true,
+});
+
+/** Two separate graveyards holding exactly `cards`, except those already exiled. */
+function graveyardState(waitingFor: GameState["waiting_for"], cards: GameObject[]): GameState {
+  const state = pileState({ shared: false, waitingFor });
+  const otherObjects = Object.values(state.objects).filter((obj) => obj.zone !== "Graveyard");
+  return {
+    ...state,
+    objects: buildObjectMap(...otherObjects, ...cards),
+    players: state.players.map((player) => ({
+      ...player,
+      graveyard: cards
+        .filter((card) => card.zone === "Graveyard" && card.owner === player.id)
+        .map((card) => card.id),
+    })),
+    exile: [
+      ...state.exile,
+      ...cards.filter((card) => card.zone === "Exile").map((card) => card.id),
+    ],
+  };
 }
 
 const anchors = (attr: string) =>
@@ -178,15 +215,45 @@ function bothGraveyardsPrompt() {
   });
 }
 
-function ownGraveyardPrompt() {
+/**
+ * Slimefoot and Squee, "{1}{B}{R}{G}, Sacrifice a Saproling: Return this card
+ * and up to one other target creature card from your graveyard to the
+ * battlefield.", activated from seat 0's graveyard with two Saprolings to choose
+ * from.
+ */
+function slimefootState(waitingFor: GameState["waiting_for"]): GameState {
+  return withSaprolings(
+    graveyardState(waitingFor, [
+      creatureCard(101, 0, "Grizzly Bears"),
+      creatureCard(104, 0, "Slimefoot and Squee"),
+    ]),
+  );
+}
+
+function slimefootTargetPrompt() {
+  const legalTargets = [{ Object: 101 }];
   return buildTargetSelectionWaitingFor({
     data: {
       player: 0,
-      pending_cast: buildPendingCast(),
-      target_slots: [buildTargetSelectionSlot({ legal_targets: [{ Object: 101 }] })],
-      selection: buildTargetSelectionProgress({ current_legal_targets: [{ Object: 101 }] }),
+      pending_cast: buildPendingCast({ object_id: 104 }),
+      target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets, optional: true })],
+      selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
     },
   });
+}
+
+function withSaprolings(state: GameState): GameState {
+  const saprolings = [401, 402].map((id) =>
+    gameObjectFactory.creature(1, 1).named("Saproling").ownedBy(0).withId(id).onBattlefield().build({
+      card_types: { subtypes: ["Saproling"] },
+      is_token: true,
+    }),
+  );
+  return {
+    ...state,
+    objects: { ...state.objects, ...buildObjectMap(...saprolings) },
+    battlefield: [401, 402],
+  };
 }
 
 /**
@@ -197,9 +264,8 @@ function ownGraveyardPrompt() {
 function twoGraveyardTargetsState(currentSlot: 0 | 1): GameState {
   const firstSlot = [{ Object: 101 }, { Object: 103 }, { Object: 102 }];
   const secondSlot = [{ Object: 103 }, { Object: 102 }];
-  const state = pileState({
-    shared: false,
-    waitingFor: buildTargetSelectionWaitingFor({
+  return graveyardState(
+    buildTargetSelectionWaitingFor({
       data: {
         player: 0,
         pending_cast: buildPendingCast(),
@@ -214,35 +280,26 @@ function twoGraveyardTargetsState(currentSlot: 0 | 1): GameState {
         }),
       },
     }),
-  });
-  const secondCard = buildGameObject({ id: 103, owner: 0, zone: "Graveyard" });
-  return {
-    ...state,
-    objects: { ...state.objects, ...buildObjectMap(secondCard) },
-    players: state.players.map((player) =>
-      player.id === 0 ? { ...player, graveyard: [101, 103] } : player,
-    ),
-  };
+    [
+      instantCard(101, 0, "Lightning Bolt"),
+      instantCard(103, 0, "Giant Growth"),
+      creatureCard(102, 1, "Grizzly Bears"),
+    ],
+  );
 }
 
 /**
- * Seat 0 casts with Teval, Arbiter of Virtue ("Spells you cast have delve.") and
- * 101 and 103 in the graveyard: either can be targeted, and either can then pay
- * generic mana (CR 702.66a).
+ * Regrowth, "Return target card from your graveyard to your hand.", cast with
+ * Teval, Arbiter of Virtue ("Spells you cast have delve.") in play: either card
+ * can be targeted, and either can then pay generic mana (CR 702.66a).
  */
-function tevalState(waitingFor: GameState["waiting_for"]): GameState {
-  const state = pileState({ shared: false, waitingFor });
-  const fuel = buildGameObject({ id: 103, owner: 0, zone: "Graveyard" });
-  return {
-    ...state,
-    objects: { ...state.objects, ...buildObjectMap(fuel) },
-    players: state.players.map((player) =>
-      player.id === 0 ? { ...player, graveyard: [101, 103] } : player,
-    ),
-  };
+function regrowthState(waitingFor: GameState["waiting_for"]): GameState {
+  return graveyardState(waitingFor, [
+    instantCard(101, 0, "Lightning Bolt"),
+    instantCard(103, 0, "Giant Growth"),
+  ]);
 }
 
-/** Regrowth, "Return target card from your graveyard to your hand." */
 function regrowthTargetPrompt() {
   const legalTargets = [{ Object: 101 }, { Object: 103 }];
   return buildTargetSelectionWaitingFor({
@@ -255,6 +312,61 @@ function regrowthTargetPrompt() {
   });
 }
 
+/**
+ * Rise from the Grave, "Put target creature card from a graveyard onto the
+ * battlefield under your control.", cast with Teval in play: the targets are in
+ * seat 1's graveyard, the only card that can pay for delve is in seat 0's.
+ */
+function riseFromTheGraveState(waitingFor: GameState["waiting_for"]): GameState {
+  return graveyardState(waitingFor, [
+    instantCard(101, 0, "Lightning Bolt"),
+    creatureCard(102, 1, "Grizzly Bears"),
+    creatureCard(105, 1, "Llanowar Elves"),
+  ]);
+}
+
+function riseFromTheGraveTargetPrompt() {
+  const legalTargets = [{ Object: 102 }, { Object: 105 }];
+  return buildTargetSelectionWaitingFor({
+    data: {
+      player: 0,
+      pending_cast: buildPendingCast(),
+      target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
+      selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
+    },
+  });
+}
+
+const delvePayment = () =>
+  buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } });
+
+/**
+ * Exhume puts a Gravedigger onto the battlefield for each player: "When this
+ * creature enters, you may return target creature card from your graveyard to
+ * your hand." Seat 0 chooses its target, then seat 1 chooses from its own
+ * graveyard.
+ */
+function gravediggerState(chooser: 0 | 1): GameState {
+  const legalTargets =
+    chooser === 0 ? [{ Object: 101 }, { Object: 103 }] : [{ Object: 102 }, { Object: 105 }];
+  return graveyardState(
+    buildTriggerTargetSelectionWaitingFor({
+      data: {
+        player: chooser,
+        target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
+        selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
+      },
+    }),
+    [
+      creatureCard(101, 0, "Grizzly Bears"),
+      creatureCard(103, 0, "Llanowar Elves"),
+      gameObjectFactory.sorcery().named("Exhume").ownedBy(0).withId(106).inGraveyard().build(),
+      creatureCard(102, 1, "Runeclaw Bear"),
+      creatureCard(105, 1, "Elvish Mystic"),
+    ],
+  );
+}
+
 const exileForDelve = (objectId: number): GameAction => ({
   type: "TapForConvoke",
   data: { object_id: objectId, mana_type: "Colorless" },
@@ -262,8 +374,16 @@ const exileForDelve = (objectId: number): GameAction => ({
 
 /**
  * Unmake the Graves, "Convoke" and "Return up to two target creature cards from
- * your graveyard to your hand.", at its second target with 101 already chosen.
+ * your graveyard to your hand.", cast with Teval in play.
  */
+function unmakeTheGravesState(waitingFor: GameState["waiting_for"]): GameState {
+  return graveyardState(waitingFor, [
+    creatureCard(101, 0, "Grizzly Bears"),
+    creatureCard(103, 0, "Llanowar Elves"),
+  ]);
+}
+
+/** The second target, with 101 already chosen for the first. */
 function unmakeTheGravesSecondTargetPrompt() {
   const slot = buildTargetSelectionSlot({
     legal_targets: [{ Object: 101 }, { Object: 103 }],
@@ -290,12 +410,13 @@ function unmakeTheGravesSecondTargetPrompt() {
  */
 function exilePileState(waitingFor: GameState["waiting_for"]): GameState {
   const state = pileState({ shared: false, waitingFor });
-  const secondCard = buildGameObject({
-    id: 303, owner: 1, zone: "Exile", display_visible_to_viewer: true,
-  });
+  const otherObjects = Object.values(state.objects).filter((obj) => obj.zone !== "Exile");
+  const creatures = [302, 303].map((id) =>
+    gameObjectFactory.creature().ownedBy(1).withId(id).inExile().build({ display_visible_to_viewer: true }),
+  );
   return {
     ...state,
-    objects: { ...state.objects, ...buildObjectMap(secondCard) },
+    objects: buildObjectMap(...otherObjects, ...creatures),
     exile: [302, 303],
   };
 }
@@ -349,19 +470,8 @@ function openOwnGraveyard() {
 
 function sacrificeCostPrompt() {
   return payCostWaitingForFactory.build({
-    data: { player: 0, kind: { type: "Sacrifice" }, choices: [401], count: 1, min_count: 1 },
+    data: { player: 0, kind: { type: "Sacrifice" }, choices: [401, 402], count: 1, min_count: 1 },
   });
-}
-
-/** The state after the graveyard target is chosen: a Saproling waits to be sacrificed. */
-function sacrificeCostState(): GameState {
-  const state = pileState({ shared: false, waitingFor: sacrificeCostPrompt() });
-  const saproling = buildGameObject({ id: 401, owner: 0, zone: "Battlefield", name: "Saproling" });
-  return {
-    ...state,
-    objects: { ...state.objects, ...buildObjectMap(saproling) },
-    battlefield: [401],
-  };
 }
 
 describe("GamePage shared piles", () => {
@@ -437,12 +547,13 @@ describe("GamePage shared piles", () => {
   });
 
   it("closes the graveyard viewer when its target is chosen and a sacrifice cost follows", async () => {
-    seed(pileState({ shared: false, waitingFor: ownGraveyardPrompt() }), 0);
+    seed(slimefootState(slimefootTargetPrompt()), 0);
     render(gamePageTree());
     expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
 
-    seed(sacrificeCostState(), 0);
+    clickViewerCard(101, () => seed(slimefootState(sacrificeCostPrompt()), 0));
 
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(chooseTarget(101));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
     );
@@ -469,13 +580,11 @@ describe("GamePage shared piles", () => {
   });
 
   it("keeps the graveyard viewer open for delve payment, and closes it once the spell is paid for", async () => {
-    seed(tevalState(regrowthTargetPrompt()), 0);
+    seed(regrowthState(regrowthTargetPrompt()), 0);
     render(gamePageTree());
     const viewer = await screen.findByRole("dialog", { name: /Graveyard/ });
 
-    const payment = tevalState(
-      buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
-    );
+    const payment = regrowthState(delvePayment());
     clickViewerCard(101, () =>
       seed(payment, 0, { 101: [exileForDelve(101)], 103: [exileForDelve(103)] }),
     );
@@ -487,19 +596,75 @@ describe("GamePage shared piles", () => {
     expect(dispatchMock).toHaveBeenLastCalledWith(exileForDelve(103));
     expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBe(viewer);
 
-    seed(tevalState(buildPriorityWaitingFor()), 0);
+    // Paying the cost exiles the selected card.
+    seed(
+      graveyardState(buildPriorityWaitingFor(), [
+        instantCard(101, 0, "Lightning Bolt"),
+        exiled(instantCard(103, 0, "Giant Growth")),
+      ]),
+      0,
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("closes the opponent's graveyard once its target is chosen, though delve payment is offered from your own", async () => {
+    seed(riseFromTheGraveState(riseFromTheGraveTargetPrompt()), 0);
+    render(gamePageTree());
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    clickViewerCard(102, () =>
+      seed(riseFromTheGraveState(delvePayment()), 0, { 101: [exileForDelve(101)] }),
+    );
+
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(chooseTarget(102));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
+    // Reach-guard: payment is still live, and seat 0's pile offers its card for it.
+    expect(useGameStore.getState().waitingFor?.type).toBe("ManaPayment");
+    expect(document.querySelector('[data-graveyard-pile="0"]')).toHaveClass("ring-2");
+  });
+
+  it("closes your graveyard once its last delve card is selected, while the spell is still being paid for", async () => {
+    const payment = riseFromTheGraveState(delvePayment());
+    seed(payment, 0, { 101: [exileForDelve(101)] });
+    render(gamePageTree());
+    openOwnGraveyard();
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    // The selected card stays in the graveyard until the cost is paid; the engine
+    // just stops offering it.
+    clickViewerCard(101, () => seed(payment, 0));
+
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(exileForDelve(101));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
+    );
+    expect(useGameStore.getState().waitingFor?.type).toBe("ManaPayment");
+  });
+
+  it("closes the graveyard viewer when the next choice is the opponent's", async () => {
+    seed(gravediggerState(0), 0);
+    render(gamePageTree());
+    expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+
+    clickViewerCard(101, () => seed(gravediggerState(1), 0));
+
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(chooseTarget(101));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument(),
     );
   });
 
   it("keeps the graveyard viewer open for delve payment when the spell also has convoke", async () => {
-    seed(tevalState(unmakeTheGravesSecondTargetPrompt()), 0);
+    seed(unmakeTheGravesState(unmakeTheGravesSecondTargetPrompt()), 0);
     render(gamePageTree());
     const viewer = await screen.findByRole("dialog", { name: /Graveyard/ });
 
     // With Teval, the engine reports convoke's mode and still offers delve.
-    const payment = tevalState(
+    const payment = unmakeTheGravesState(
       buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Convoke" } }),
     );
     clickViewerCard(103, () =>
@@ -514,8 +679,11 @@ describe("GamePage shared piles", () => {
 
   // "Convoke" is the mode of a spell with convoke and delve (Unmake the Graves
   // with Teval): its delve payment is offered there too.
-  it.each(["Delve", "Convoke"] as const)("glows the graveyard for delve payment in %s mode without opening the viewer", (mode) => {
-    const payment = tevalState(
+  it.each([
+    { mode: "Delve", stateFor: regrowthState },
+    { mode: "Convoke", stateFor: unmakeTheGravesState },
+  ] as const)("glows the graveyard for delve payment in $mode mode without opening the viewer", ({ mode, stateFor }) => {
+    const payment = stateFor(
       buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: mode } }),
     );
     seed(payment, 0, {
@@ -541,15 +709,45 @@ describe("GamePage shared piles", () => {
   });
 
   it("leaves a graveyard the player is browsing open when an unrelated prompt arrives", async () => {
-    seed(pileState({ shared: false }), 0);
+    // Spawning Pit, "Sacrifice a creature: Put a charge counter on this
+    // artifact.", offers the battlefield only.
+    seed(withSaprolings(pileState({ shared: false })), 0);
     render(gamePageTree());
     openOwnGraveyard();
     expect(await screen.findByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
 
-    seed(sacrificeCostState(), 0);
+    seed(withSaprolings(pileState({ shared: false, waitingFor: sacrificeCostPrompt() })), 0);
 
     // Reach-guard: the unrelated prompt itself rendered.
     expect(screen.getByText("Sacrifice 1 permanent")).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBeInTheDocument();
+  });
+
+  it("leaves the opponent's graveyard you are browsing open when your own stops offering delve", async () => {
+    // Rise from the Grave with one creature to target: the engine chooses it, so
+    // the cast goes straight to payment, which seat 0 then makes with mana alone.
+    const cards = [instantCard(101, 0, "Lightning Bolt"), creatureCard(102, 1, "Grizzly Bears")];
+    seed(graveyardState(delvePayment(), cards), 0, { 101: [exileForDelve(101)] });
+    render(gamePageTree());
+    fireEvent.click(document.querySelector('[data-graveyard-pile="1"]')!);
+    const viewer = await screen.findByRole("dialog", { name: /Graveyard/ });
+    expect(viewer.querySelector('[data-object-id="102"]')).not.toBeNull();
+    expect(document.querySelector('[data-graveyard-pile="0"]')).toHaveClass("ring-2");
+
+    seed(graveyardState(buildPriorityWaitingFor(), cards), 0);
+
+    // Reach-guard: seat 0's graveyard no longer offers its card.
+    expect(document.querySelector('[data-graveyard-pile="0"]')).not.toHaveClass("ring-2");
+    expect(screen.getByRole("dialog", { name: /Graveyard/ })).toBe(viewer);
+  });
+
+  it("opens the clicked seat's exile while the graveyard is shared", async () => {
+    seed(pileState({ shared: true }), 1);
+    render(gamePageTree());
+    fireEvent.click(document.querySelector('[data-exile-pile="1"]')!);
+
+    const viewer = await screen.findByRole("dialog", { name: /Exile/ });
+    expect(viewer.querySelector('[data-object-id="302"]')).not.toBeNull();
+    expect(viewer.querySelector('[data-object-id="301"]')).toBeNull();
   });
 });
