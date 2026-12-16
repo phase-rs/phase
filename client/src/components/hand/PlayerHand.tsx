@@ -664,8 +664,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     ui.endTouchHold(id);
     const target = restingPreview.current;
     const next = useUiStore.getState();
-    if (!target || target.id === id || !target.stillOver() || next.inspectedObjectId != null
-      || next.deliberateInspection || next.previewRequestMark() !== ui.touchHoldMark) return;
+    // endTouchHold keeps a newer deliberate inspection. A transient
+    // battlefield hover that has already closed no longer owns the view.
+    if (!target || target.id === id || !target.stillOver()) return;
+    if (next.inspectedObjectId != null || next.deliberateInspection) return;
     inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
 
@@ -894,7 +896,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
               onDragStop={handleDragStop}
               onMouseEnter={handleMouseEnter}
               onMouseLeave={handleMouseLeave}
-                onTouchRelease={releaseTouchPreview}
+              onTouchRelease={releaseTouchPreview}
             />
           );
         })}
