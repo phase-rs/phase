@@ -1253,14 +1253,14 @@ describe("multiplayerStore", () => {
   );
 
 // displayName is a user-facing string; a non-string persisted value (number,
-// object, null, etc.) must fall back to the initial empty string rather than
-// reaching host/join/tournament flows where a truthy non-string would pass
+// object, null, etc.) must keep the current name (which starts empty) rather
+// than reaching host/join/tournament flows where a truthy non-string would pass
 // falsy-only guards and cause downstream .trim() crashes.
 it.each([
   ["a number", 42],
   ["an object", { not: "a string" }],
   ["null", null],
-  ["undefined", undefined],
+  ["a missing key", undefined],
   ["an array", ["not", "a", "string"]],
 ])("hydrates %s displayName as empty string", async (_label, stored) => {
   localStorage.setItem(
