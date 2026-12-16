@@ -158,6 +158,7 @@ pub mod planechase;
 #[path = "planechase_tests.rs"]
 mod planechase_tests;
 pub mod planeswalker;
+pub(crate) mod player_damage_history;
 pub mod players;
 pub(crate) mod pre_entry_view;
 pub(crate) mod precast_copy_shortcut;

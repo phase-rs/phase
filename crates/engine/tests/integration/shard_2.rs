@@ -193,6 +193,7 @@ mod bolas_dragon_god_grants;
 mod bombur_gentle_dreamer_conditional_untap;
 mod boneyard_parley_pile_separation;
 mod boon_reflection_gain_life_drain;
+mod booster_player_damage_history;
 mod booster_tutor_open_pack;
 mod borderland_explorer_relative_discard;
 mod borg_cube_assimilate;
