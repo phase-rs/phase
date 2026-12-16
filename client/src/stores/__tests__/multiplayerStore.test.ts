@@ -1252,7 +1252,53 @@ describe("multiplayerStore", () => {
     },
   );
 
-  it("persists the remembered pod listing choice", () => {
+// displayName is a user-facing string; a non-string persisted value (number,
+// object, null, etc.) must fall back to the initial empty string rather than
+// reaching host/join/tournament flows where a truthy non-string would pass
+// falsy-only guards and cause downstream .trim() crashes.
+it.each([
+  ["a number", 42],
+  ["an object", { not: "a string" }],
+  ["null", null],
+  ["undefined", undefined],
+  ["an array", ["not", "a", "string"]],
+])("hydrates %s displayName as empty string", async (_label, stored) => {
+  localStorage.setItem(
+    "phase-multiplayer",
+    JSON.stringify({ state: { displayName: stored }, version: 7 }),
+  );
+
+  await useMultiplayerStore.persist.rehydrate();
+
+  expect(useMultiplayerStore.getState().displayName).toBe("");
+  expect(typeof useMultiplayerStore.getState().displayName).toBe("string");
+});
+
+it.each([
+  ["a valid name", "TestPlayer"],
+  ["an empty string", ""],
+  ["a name with spaces", "Test Player"],
+  ["a unicode name", "Tëst Pläyer"],
+])("hydrates %s displayName correctly", async (_label, stored) => {
+  localStorage.setItem(
+    "phase-multiplayer",
+    JSON.stringify({ state: { displayName: stored }, version: 7 }),
+  );
+
+  await useMultiplayerStore.persist.rehydrate();
+
+  expect(useMultiplayerStore.getState().displayName).toBe(stored);
+  expect(typeof useMultiplayerStore.getState().displayName).toBe("string");
+});
+
+it("persists displayName", () => {
+  act(() => useMultiplayerStore.getState().setDisplayName("PersistedName"));
+
+  const persisted = JSON.parse(localStorageItems.get("phase-multiplayer") ?? "null");
+  expect(persisted?.state?.displayName).toBe("PersistedName");
+});
+
+it("persists the remembered pod listing choice", () => {
     act(() => useMultiplayerStore.getState().rememberPodListingPublic(false));
 
     const persisted = JSON.parse(localStorageItems.get("phase-multiplayer") ?? "null");
