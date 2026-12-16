@@ -795,6 +795,39 @@ pub enum ChoiceOutcomeLabel {
     AlwaysDecline,
 }
 
+/// These producers own their own optional prompt, without an ordinary
+/// optional-effect frame. Select the decided unit before reading its context
+/// so a non-trigger never borrows a suspended trigger's identity.
+fn standalone_optional_unit(state: &GameState) -> Option<&crate::types::ability::ResolvedAbility> {
+    use crate::types::game_state::ScopedLibrarySearchPhase;
+
+    let WaitingFor::OptionalEffectChoice {
+        player, source_id, ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if let Some(payment) = state.active_repeated_optional_payment_frame() {
+        return Some(&payment.pending.as_ref()?.payment_unit);
+    }
+    if let Some(search) = &state.pending_scoped_library_search {
+        if matches!(
+            &search.phase,
+            ScopedLibrarySearchPhase::CollectAcceptance { current_player: Some(current), .. }
+                if current == player && search.ability.source_id == *source_id
+        ) {
+            return Some(&search.ability);
+        }
+    }
+    let trigger = state.pending_trigger.as_ref()?;
+    (trigger.source_id == *source_id
+        && trigger.controller == *player
+        && trigger.ability.optional
+        && trigger.modal.is_some()
+        && !trigger.mode_abilities.is_empty())
+    .then_some(&trigger.ability)
+}
+
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
@@ -839,9 +872,14 @@ fn choice_presentation(
             && frame.prompt_owner == OptionalEffectPromptOwner::Frame
             && frame.ability.source_id == source_id
     });
+    let context = frame
+        .map(|frame| frame.ability.as_ref())
+        .or_else(|| standalone_optional_unit(state))
+        .filter(|unit| unit.source_id == source_id)
+        .and_then(|unit| unit.trigger_source.as_ref());
     // CR 400.7: a zone change creates a new object. As on the stack, link
     // only the exact trigger source while it still discloses the captured name.
-    let object = match frame.and_then(|frame| frame.ability.trigger_source.as_ref()) {
+    let object = match context {
         Some(context) => match context.source_read(filtered) {
             TriggerSourceRead::ExactLive(object)
                 if object.id == source_id && name.as_ref().is_none_or(|n| *n == object.name) =>

@@ -808,6 +808,45 @@ fn repeated_payment_has_no_ordinary_owner() {
     r.advance_until_stack_empty();
     assert!(r.state().active_repeated_optional_payment_frame().is_some());
     generic(&r, P0);
+    assert_eq!(
+        choice(&r, P0)["source"],
+        json!({"name":"Hawkeye, Master Marksman","object_id":hawkeye})
+    );
+}
+
+#[test]
+fn repeated_payment_keeps_the_departed_clones_trigger_identity() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island"])
+        .with_library_top(P1, &["Mountain"]);
+    let hawkeye = card(&mut s, P1, "Hawkeye, Master Marksman", Zone::Battlefield);
+    let clone = card(&mut s, P0, "Clone", Zone::Hand);
+    let murder = card(&mut s, P0, "Murder", Zone::Hand);
+    for _ in 0..4 {
+        card(&mut s, P0, "Swamp", Zone::Battlefield);
+    }
+    mana(&mut s, ManaType::Blue, 4);
+    let mut r = build(s);
+    r.cast(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, hawkeye);
+    advance_to_next_p0_turn(&mut r);
+    r.advance_to_combat();
+    r.declare_attackers(&[(clone, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_eq!(r.state().stack.back().unwrap().source_id, clone);
+    r.cast(murder).target_object(clone).commit();
+    r.advance_until_stack_empty();
+    // CR 113.7a + CR 400.7: the trigger survives, but the graveyard Clone is a new object.
+    assert_eq!(r.state().objects[&clone].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&clone].name, "Clone");
+    assert!(r.state().active_repeated_optional_payment_frame().is_some());
+    generic(&r, P0);
+    assert_eq!(
+        choice(&r, P0)["source"],
+        json!({"name":"Hawkeye, Master Marksman","object_id":null})
+    );
 }
 #[test]
 fn optional_modal_trigger_precedes_mode_selection() {
