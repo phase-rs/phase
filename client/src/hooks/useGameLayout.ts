@@ -3,7 +3,7 @@ import { resolveGameLayout } from "../components/flexlayout/gameLayout.ts";
 import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../components/hand/handFanPresentation.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
-import { stackFootprint } from "../components/stack/stackLayout.ts";
+import { COLLAPSED_PEEK_PX, stackFootprint } from "../components/stack/stackLayout.ts";
 import { visibleRect } from "../utils/visibleRect.ts";
 
 // These widgets can cross a stationary stack without resizing the board.
@@ -46,12 +46,16 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
   const [stackBlocker, setStackBlocker] = useState<{ element: Element; panel: DOMRect } | null>(null);
-  const stackOffset = usePreferencesStore((s) => s.flexLayout.widgets.stackPanel);
+  const savedStack = usePreferencesStore((s) => s.flexLayout.widgets.stackPanel);
+  // A collapsed stack always uses the edge tab, even when the expanded
+  // stack is manually placed. Its full wrapper is transparent.
+  const tabOnly = stackWidth === COLLAPSED_PEEK_PX;
+  const stackOffset = tabOnly ? undefined : savedStack;
   const [hand, setHand] = useState<HandDemand>({ count: 0, cardHeight: 0, reach: 0, organizer: false });
   const [sizes, setSizes] = useState(() => ({
     width: window.innerWidth, height: window.innerHeight, scale: screenScale(),
     portrait: window.innerWidth <= window.innerHeight,
-    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0, referenceCardHeight: 0,
+    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0, referenceCardHeight: 0, gestureInset: 0,
     viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
   }));
   useLayoutEffect(() => {
@@ -67,6 +71,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         portrait: window.innerWidth <= window.innerHeight, scale: screenScale(),
         railHeight: rail?.offsetHeight ?? 0, barHeight: bar?.offsetHeight ?? 0,
         referenceCardHeight: reference?.offsetHeight ?? 0,
+        gestureInset: reference?.getBoundingClientRect().width ?? 0,
         pileWidth: piles?.offsetWidth ?? 0, pileHeight: piles?.offsetHeight ?? 0,
         // The frame's own width/height already exclude the log column and any
         // top overlay (they are siblings in the grid, not an inset). The fan's
@@ -159,6 +164,9 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         "[data-permanent-card], [data-command-dock], [data-zone-summary], [data-hand-lift], " +
         HUD_SURFACES + ", [data-action-button-panel], [data-testid=turn-status-line]",
       )) {
+        // Fit the desktop HUD to the tab directly. Reserving a column
+        // for the contact would undo itself as soon as the HUD moved.
+        if (tabOnly && card.closest("[data-player-bar-slot]")) continue;
         if (overlapsPanel(card, p)) {
           setStackBlocker({ element: card, panel: p });
           break;
@@ -202,7 +210,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       cancelAnimationFrame(pending);
       board.removeEventListener("scroll", schedule, true);
     };
-  }, [floatingStack, stackBlocker, stackWidth, stackSide, stackOffset, hand.count]);
+  }, [floatingStack, tabOnly, stackBlocker, stackWidth, stackSide, stackOffset, hand.count]);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth: floatingStack ? 0 : stackWidth, hand, heldReach, previousSideDock, railDocked,
     piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: placedRail,
@@ -223,7 +231,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     return () => window.clearTimeout(timer);
   }, [plan.fanReach, heldReach, held, hand.count, sizes.width, sizes.height]);
   useLayoutEffect(() => setPreviousSideDock(plan.sideDock), [plan.sideDock]);
-  const reservedStackSide = !floatingStack && !mobile && !compact && !split && stackWidth > 0
+  const reservedStackSide = (tabOnly || !floatingStack) && !mobile && !compact && !split && stackWidth > 0
     && !stackOffset?.dx && !stackOffset?.dy && plan.stack.y === 0 ? stackSide : undefined;
   return { root, battlefield, plan, setHand, setStackWidth, floatingStack, reservedStackSide };
 }

@@ -307,11 +307,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         held.style.display = "flex";
         const under = hit && !held.contains(hit) ? hit : null;
         const pressed = gesture.pressed;
-        // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
-        const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
-        const target = follows ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
+        // A drag continues on its owner across other controls. Activation
+        // still requires the hit at click time to match the initial press.
+        const follows = event.type === "pointercancel" || event.type === "pointermove" || event.type === "pointerup";
+        const target = follows ? pressed ?? under : under;
         if (!stillCurrent(gesture.origin, target)) {
-          if (pressed) cancelPress(gesture);
+          if (pressed && event.type !== "click") cancelPress(gesture);
           end(gesture);
           rearm();
           return;
@@ -328,7 +329,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         }
         // What was pressed may have ended the trial itself.
         if (cover !== held) return;
-        if (event.type === "pointerup" && pressed && target && !reaches(target, pressed)) cancelPress(gesture);
         if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") end(gesture);
         if (event.type !== "pointermove") rearm();
       };

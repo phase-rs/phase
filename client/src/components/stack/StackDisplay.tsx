@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
+  COLLAPSED_PEEK_PX,
   STACK_BORDER_PX as PANEL_BORDER_HEIGHT,
   STACK_HEADER_PX as PANEL_HEADER_HEIGHT,
   STACK_MIN_PANEL_PX,
@@ -68,8 +69,6 @@ const STACK_CALLOUT_HOVER_GRACE_MS = 250;
 /** How long the pointer rests on a covered card before it takes the hover (and is raised). */
 const STACK_COVERED_HOVER_REST_MS = 150;
 const PANEL_PADDING_Y = 14;
-// The entire collapsed tab remains on screen at either dock edge.
-const COLLAPSED_PEEK_PX = 44;
 const STACK_RIGHT_OFFSET_PX = 112;
 // Minimum gap kept between the panel and the top/bottom viewport edges so the
 // header controls never clip off-screen on short windows or deep stacks.

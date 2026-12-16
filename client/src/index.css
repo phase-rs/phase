@@ -1093,6 +1093,14 @@ select.select-dark option {
   }
 }
 
+/* WebKit can report a zero safe inset in landscape. The board already
+   excludes the reported inset. Measure only the remaining gesture strip. */
+@media (width < 64rem) and (orientation: landscape) {
+  [data-hand-reference] {
+    width: max(0px, 1.25rem - env(safe-area-inset-bottom));
+  }
+}
+
 /* Portrait uses two clusters in the dedicated row below the hand. */
 @media (width < 64rem) and (orientation: portrait) {
   :root {

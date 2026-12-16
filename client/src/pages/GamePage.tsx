@@ -2146,7 +2146,8 @@ function GamePageContent({
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
-                <MobilePhaseChip compact />
+                {/* The portaled phase sheet must close when its dock becomes inert. */}
+                <MobilePhaseChip key={isReconnecting ? "gated" : "active"} compact />
                 {isMobile && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
@@ -2183,7 +2184,7 @@ function GamePageContent({
               <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <ActionRailStatusRow playerHud={playerHudElement} />
+              <ActionRailStatusRow key={isReconnecting ? "gated" : "active"} playerHud={playerHudElement} />
               <div
                 ref={actionColumnRef}
                 data-testid="action-column"

@@ -37,6 +37,8 @@ export interface GameLayoutInputs extends Size {
   viewportWidth?: number;
   /** Unconstrained card height inherited by the desktop hand anchor. */
   referenceCardHeight?: number;
+  /** Extra landscape clearance beyond the safe inset already paid by the grid. */
+  gestureInset?: number;
 }
 
 export interface LayoutPlan {
@@ -147,7 +149,8 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // measured card cannot increase the height used to size itself.
   // The bar slot can be taller than its visible 54px plate when controls
   // wrap. Keep the fan on the same baseline across those transitions.
-  const fanLift = bar ? 54 * scale + 6 + (input.referenceCardHeight || hand.cardHeight) / 4 : 0;
+  const fanLift = bar ? 54 * scale + 6 + (input.referenceCardHeight || hand.cardHeight) / 4
+    : mobile && !portrait && hand.count ? input.gestureInset ?? 0 : 0;
   // A floating rail gives up its dock. If it still covers the right end
   // of the fan, keep the cards to its left without narrowing the bar.
   const offset = input.railOffset;

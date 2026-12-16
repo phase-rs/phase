@@ -64,15 +64,26 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
       sizes.observe(el);
     }
     sizes.observe(row);
+    // A chip can outgrow the capped row without resizing the row itself.
+    const chips = new ResizeObserver(measure);
+    const observeChips = () => {
+      chips.disconnect();
+      for (const child of row.children) chips.observe(child);
+      measure();
+    };
+    const children = new MutationObserver(observeChips);
+    children.observe(row, { childList: true });
+    observeChips();
     // The same column can move between the HUD and a portal in the rail.
     moves.observe(playerHud, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-placement"] });
     // The in-flow edit toolbar moves the plate without resizing the widget.
     const field = hud.closest('[data-flex-zone="battlefield"]');
     if (field) sizes.observe(field);
-    measure();
     return () => {
       moves.disconnect();
       sizes.disconnect();
+      children.disconnect();
+      chips.disconnect();
       row.style.removeProperty("max-width");
       row.style.removeProperty("bottom");
     };

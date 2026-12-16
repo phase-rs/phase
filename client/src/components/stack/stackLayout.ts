@@ -1,5 +1,8 @@
 import { screenScale } from "../../utils/screenScale.ts";
 
+// The entire collapsed tab remains on screen at either dock edge.
+export const COLLAPSED_PEEK_PX = 44;
+
 /** The stack retains its expanded wrapper while the contents slide off
  * screen. Only the tab still occupies the board after collapse. */
 export function stackFootprint(widget: Element) {
