@@ -176,6 +176,9 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
 function movesLayout(record: MutationRecord): boolean {
   const target = record.target as Element;
   if (target.closest?.("[data-attack-arrow]")) return false;
+  // A combat swing writes `translate`/`scale`/`rotate`/`filter` every frame and restores them all when it lands: it moves no layout,
+  // and measuring the swinging card mid-flight would read it past the line and take its attack step away.
+  if (record.type === "attributes" && record.attributeName === "style" && target.closest?.("[data-slamming]")) return false;
   if (record.type !== "attributes" || record.attributeName !== "style") return true;
   const own = target.hasAttribute("data-permanent-card") ? /(?<![\w-])(translateY\([^)]*\)|scale\([^,)]*\))\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
   const still = (style: string | null) => (style ?? "")

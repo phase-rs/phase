@@ -4,7 +4,7 @@ import type { CardPrinting, PrintedRef } from "../adapter/types.ts";
 import { matchSourcePrinting } from "../services/artSelection.ts";
 import { automaticArtCatalogVersion } from "../services/cardImageLookup.ts";
 import { createOwnerArtCatalogReader, deriveImageUrl, imageUrlSize } from "../services/scryfall.ts";
-import type { ImageSize, OwnerArtCatalogReader, OwnerArtAuthority } from "../services/scryfall.ts";
+import type { ImageSize, OwnerArtCatalogReader, OwnerArtAuthority, PrintingEntry } from "../services/scryfall.ts";
 import { cardCandidateGroups } from "../services/visualPacks/candidateKeys.ts";
 import { VisualPackRepository } from "../services/visualPacks/repository.ts";
 import type { VisualCandidateGroup } from "../services/visualPacks/repository.ts";
@@ -106,6 +106,37 @@ function ownerExactGroups(id: string, faceIndex: number, language: string, size:
   }));
 }
 
+/** The admitted printing's remote image, built synchronously from catalog data already in memory. */
+function ownerRemoteImage(
+  reader: OwnerArtCatalogReader,
+  printing: PrintingEntry,
+  authority: OwnerArtAuthority,
+  oracleId: string,
+  input: OwnerInput,
+): { src: string; rungs?: ImageRungs } | null {
+  const src = reader.imageUrl(printing, authority.faceIndex, input.size, input.language, oracleId);
+  if (!src) return null;
+  const rungs = input.size !== "art_crop" && imageUrlSize(src) !== null
+    ? { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") }
+    : undefined;
+  return { src, rungs };
+}
+
+/**
+ * Whether the face shown is the one the owner named. The catalog can arrive before the name-to-face index; in that window `read()`
+ * falls back to the renderer's index, which can be the front when the projected reference is the back. The owner's image ladder
+ * still shows, but proof is withheld until the named face resolves.
+ */
+function ownerFaceVerified(
+  reader: OwnerArtCatalogReader,
+  input: OwnerInput,
+  authority: OwnerArtAuthority,
+  printing: PrintingEntry,
+): boolean {
+  return !input.faceName || printing.faces.length <= 1
+    || reader.read({ ...input, faceIndex: -1 }).faceIndex === authority.faceIndex;
+}
+
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
   if (!authority.oracleId) return null;
   return matchSourcePrinting(authority.printings ?? [], input)
@@ -154,7 +185,24 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       const revision = ownerRepository?.currentRevision() ?? "0";
       currentKey = JSON.stringify([input.key, authority.key, printing.id, revision]);
       const cached = ownerPresentations.get(currentKey);
-      if (cached?.settled) warm = cached;
+      if (cached?.settled) {
+        warm = cached;
+      } else if (!input.offline && authority.oracleId) {
+        // A first sight of this printing at this size (a fresh hover preview of a basic land with varied art) shows
+        // its remote image at once, rather than the ordinary art until the visual-pack repository has answered
+        // twice. It carries the same face proof the effect gives it, so the foil surface keeps its image element when the effect
+        // settles; only an installed copy from a pack replaces it.
+        const remote = ownerRemoteImage(readerRef.current, printing, authority, authority.oracleId, input);
+        if (remote) {
+          warm = {
+            key: currentKey, oracleId: authority.oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
+            faceVerified: ownerFaceVerified(readerRef.current, input, authority, printing), hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
+            sources: [{ kind: "remote", ...remote }, { kind: "fallback", src: null }],
+            index: 0, failed: new Set(), remoteDone: false, settled: false,
+            isRotated: authority.isRotated, isFlip: authority.isFlip,
+          };
+        }
+      }
     }
   }
 
@@ -206,12 +254,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       if (!current()) return;
       unlistenRepository = repository.subscribe(reconcile);
       const cached = ownerPresentations.get(key);
-      // The catalog can arrive before the name-to-face index. In that window
-      // read() falls back to the renderer's index, which can be the front when
-      // the projected reference is the back. Keep showing the owner's image
-      // ladder while withholding proof until the named face resolves.
-      const faceVerified = !activeInput.faceName || printing.faces.length <= 1
-        || reader.read({ ...activeInput, faceIndex: -1 }).faceIndex === authority.faceIndex;
+      const faceVerified = ownerFaceVerified(reader, activeInput, authority, printing);
       let state: OwnerPresentation = cached ? {
         ...cached, failed: new Set(cached.failed),
       } : {
@@ -232,14 +275,10 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       const continueRemote = async () => {
         if (remoteStarted || state.remoteDone || !current()) return;
         remoteStarted = true;
-        const src = reader.imageUrl(printing, authority.faceIndex, activeInput.size, activeInput.language, oracleId);
-        let rungs: ImageRungs | undefined;
-        if (src && activeInput.size !== "art_crop" && imageUrlSize(src) !== null) {
-          rungs = { small: deriveImageUrl(src, "small"), normal: deriveImageUrl(src, "normal") };
-        }
+        const remote = ownerRemoteImage(reader, printing, authority, oracleId, activeInput);
         if (!current()) return;
         const result = await repository.resolve({
-          groups, rung: activeInput.size, allowRemote: true, remote: src ? { src, rungs } : null,
+          groups, rung: activeInput.size, allowRemote: true, remote,
         });
         if (!current()) return;
         state.sources = result.sources.filter((source) => !source.src || !state.failed.has(source.src));

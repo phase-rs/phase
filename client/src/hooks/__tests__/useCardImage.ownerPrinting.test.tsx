@@ -391,7 +391,8 @@ describe("owner printing non-gating overlay", () => {
     const warm = mount();
     expect(warm.result.current.src).toBe("/owner-one.jpg");
     warm.rerender({ pair: secondOwner });
-    expect(warm.result.current.src).toBe("/viewer.jpg");
+    // A first sight shows the admitted printing's remote image at once, never the viewer's printing; the installed copy follows.
+    expect(warm.result.current.src).toBe(`https://img.example/${O2}-front.jpg`);
     await waitFor(() => expect(warm.result.current.src).toBe("/owner-two.jpg"));
   });
 

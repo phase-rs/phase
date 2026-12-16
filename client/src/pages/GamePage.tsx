@@ -214,6 +214,7 @@ import {
   useGameStore,
 } from "../stores/gameStore.ts";
 import { CONFIRM_ACTIVATION_GUARD_MS, PLAYER_ID } from "../constants/game";
+import { useAnimationStore } from "../stores/animationStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import {
@@ -1150,6 +1151,9 @@ function GamePageContent({
 
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
+  // The results wait for the board to finish telling how the game ended: an online, P2P or native game delivers its end
+  // straight to the store while the lethal update's steps are still playing.
+  const endingPresented = useAnimationStore((s) => !s.isPlaying && s.queue.length === 0);
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
@@ -2165,7 +2169,7 @@ function GamePageContent({
         </div>
 
         {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield" data-tap-through>
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-col has-[[data-slamming]]:z-[32]" data-flex-zone="battlefield" data-tap-through>
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
@@ -3042,7 +3046,7 @@ function GamePageContent({
             </>
           )}
 
-          {gameOver && (
+          {gameOver && endingPresented && (
             <GameOverScreen
               winner={waitingFor.data.winner}
               mode={mode}

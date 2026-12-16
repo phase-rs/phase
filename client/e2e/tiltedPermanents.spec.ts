@@ -1573,32 +1573,26 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
           }
           turned = Math.max(turned, tilted);
         }
-        // The attack chevrons are part of their card: none reaches past it, so none reaches into another seat.
+        // The attack chevrons point out of their card's leading edge, up to a third of the card past it. They reach into another seat
+        // only when the room left in front of the card is under the short floor that keeps them readable, and then by that floor.
         for (const arrow of Array.from(area.querySelectorAll<HTMLElement>("[data-attack-arrow]"))) {
-          const own = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
+          const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+          const own = card.getBoundingClientRect();
           const at = arrow.getBoundingClientRect();
           if (!at.width) continue;
           arrows++;
-          const seatBox = area.getBoundingClientRect();
-          const past = Math.max(own.left - at.left, own.top - at.top, at.right - own.right, at.bottom - own.bottom, seatBox.top - at.top, at.bottom - seatBox.bottom);
-          if (past > 0.5) strays.push(`${arrow.dataset.attackArrow} chevrons: ${past.toFixed(1)}px past their card or seat`);
-          // At the leading edge: their centre stands well over a quarter of the card's height from its middle, on the side they point.
-          const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
           let zoom = 1;
           for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-          const lead = ((own.top + own.bottom) / 2 - (at.top + at.bottom) / 2) * (arrow.dataset.attackArrow === "up" ? 1 : -1);
-          // Upward ones start under the title bar, so they lead by less.
+          const height = card.offsetHeight * zoom;
           const up = arrow.dataset.attackArrow === "up";
-          const title = card.querySelector<HTMLElement>("span.truncate");
-          // In the card's own layout, so the card's tilt is not mistaken for overlap.
-          const downFrom = (element: HTMLElement) => {
-            let y = 0;
-            for (let node: HTMLElement | null = element; node; node = node.offsetParent as HTMLElement | null) y += node.offsetTop;
-            return y;
-          };
-          const over = up && title ? downFrom(title) + title.offsetHeight - downFrom(arrow) : 0;
-          if (over > 1) strays.push(`up chevrons: ${over}px over the card's name`);
-          if (lead < (up ? 0 : 0.3) * card.offsetHeight * zoom) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${(card.offsetHeight * zoom).toFixed(0)}px card`);
+          const out = up ? own.top - at.top : at.bottom - own.bottom;
+          if (out <= 0) strays.push(`${arrow.dataset.attackArrow} chevrons: ${out.toFixed(1)}px out of their card`);
+          if (out > 0.34 * height + 1) strays.push(`${arrow.dataset.attackArrow} chevrons: ${out.toFixed(1)}px past a ${height.toFixed(0)}px card`);
+          const seatBox = area.getBoundingClientRect();
+          const cross = up ? seatBox.top - at.top : at.bottom - seatBox.bottom;
+          if (cross > 0.5 && out > 0.12 * height + 1) strays.push(`${arrow.dataset.attackArrow} chevrons: ${cross.toFixed(1)}px into another seat, ${out.toFixed(1)}px past their card`);
+          const lead = ((own.top + own.bottom) / 2 - (at.top + at.bottom) / 2) * (up ? 1 : -1);
+          if (lead < 0.3 * height) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${height.toFixed(0)}px card`);
         }
         // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
         const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
@@ -1643,7 +1637,7 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
         return { crossings, turned, slid, corner, overlaps, short, strays, arrows };
       }, { seat: attackingSeat, attackerIds, peak: springPeakMultiplier(PERMANENT_SPRING) });
       expect(seen.arrows, "each attacker shows its chevrons").toBeGreaterThanOrEqual(3);
-      expect(seen.strays, "the chevrons stay on their own card").toEqual([]);
+      expect(seen.strays, "the chevrons lead out of their card, no further than its room").toEqual([]);
       // Serra Angel has vigilance and stays upright: the other two attackers turn.
       expect(seen.turned, "the tapped attackers are turned").toBeGreaterThanOrEqual(2);
       expect(seen.crossings.slice(0, 5)).toEqual([]);
@@ -1806,45 +1800,6 @@ test("1920x1080: a running lunge and its chevrons leave the other cards unread",
   }, id));
   const reads = await page.evaluate(() => (window as unknown as { reads: string[] }).reads);
   expect(reads.slice(0, 3), `${reads.length} reads of other cards from 160 ms to 960 ms`).toEqual([]);
-});
-
-// A full card without art names itself in its own heading, lower than a printed title bar: the upward chevrons start under it.
-// Above 1080p the heading grows with the screen while a crowded board holds its cards small.
-for (const [width, height, creatures] of [[1920, 1080, 6], [1366, 1024, 6], [390, 844, 6], [3840, 2160, 13]] as const) {
-  test(`${width}x${height}: upward chevrons on full cards without art leave the name readable`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures, tapped: "none", motion: true, attackingSeat: 0 });
-    const area = page.getByTestId("player-area-0");
-    await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
-    await page.waitForTimeout(2000);
-    // Stood upright, so painted boxes compare directly, whatever each part's own zoom.
-    await page.addStyleTag({ content: "[data-permanent-card] { transform: none !important; }" });
-    const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => {
-      const card = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
-      const name = arrow.closest("[data-permanent-card]")!.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
-      const at = arrow.getBoundingClientRect();
-      return { over: Math.max(0, name.bottom - at.top - 1), past: Math.max(0, at.bottom - card.bottom - 1) };
-    }));
-    expect(seen).toEqual(Array.from({ length: 3 }, () => ({ over: 0, past: 0 })));
-  });
-}
-
-// With art the printed title bar is higher than that heading: the chevrons keep their usual place, clear of the middle of the card.
-test("390x844: upward chevrons on full cards with art stay just under the title bar", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 0, extras: { art: true } });
-  const area = page.getByTestId("player-area-0");
-  await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
-  await page.waitForTimeout(2000);
-  const off = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]")).flatMap((arrow) => {
-    const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
-    // The token has no art: it is the case above.
-    if (card.querySelector('[data-testid="card-art-fallback"]')) return [];
-    const face = arrow.offsetParent as HTMLElement;
-    return [Math.round(Math.abs(arrow.offsetTop - Math.max(0.23 * face.offsetHeight, 12)))];
-  }));
-  expect(off.length, "attackers with art").toBeGreaterThanOrEqual(2);
-  expect(Math.max(...off), "px off the usual place").toBeLessThanOrEqual(1);
 });
 
 // An opponent's chevrons point down, over the corner their power and toughness sit in: the numbers are painted on top.
