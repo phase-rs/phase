@@ -1679,10 +1679,11 @@ fn build_prompt_input(
         }
         WaitingFor::DigChoice { .. } => unsupported_prompt(waiting_for, "local.dig-unsupported"),
         // CR 701.9a: Discard N cards from hand — a bounded selection over a
-        // known card set, which is exactly `ChooseCardsInput`. `up_to` (CR
-        // 701.9b "discard up to N") lowers the floor to the prompt's
-        // `min_count` (0 for "any number", CR 107.1c; 1 for "one or more") rather than
-        // needing a distinct prompt family.
+        // known card set, which is exactly `ChooseCardsInput`. CR 701.9b: the
+        // discarding player chooses the cards. `up_to` lowers the floor to the
+        // prompt's `min_count` rather than needing a distinct prompt family:
+        // 0 for "up to N" / "any number" (CR 107.1c: "any number" includes
+        // zero), 1 for the card's own "one or more" wording.
         WaitingFor::DiscardChoice {
             count,
             cards,

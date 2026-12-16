@@ -28166,7 +28166,9 @@ pub enum WaitingFor {
         cards: Vec<ObjectId>,
         source_id: ObjectId,
         effect_kind: crate::types::ability::EffectKind,
-        /// CR 701.9b: When true, the player may discard 0..=count cards ("discard up to N").
+        /// When true, the player may discard `min_count..=count` cards rather
+        /// than exactly `count`, as the card's own wording allows ("up to N",
+        /// "any number of", "one or more"); `min_count` holds the floor.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
         /// CR 701.9b: the discarding player chooses the cards. When `up_to`,
