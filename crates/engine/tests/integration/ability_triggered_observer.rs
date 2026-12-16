@@ -32,10 +32,12 @@
 //! process, in the next repetition. Each board is built from its cards'
 //! verbatim Oracle text.
 //!
-//! A targeted reflexive ability (CR 603.12) in these tests joins the shared
-//! pending-trigger queue and is offered in the same CR 603.3b ordering choice as
-//! the other first-part abilities that triggered during its resolution, before
-//! its targets are chosen through the normal placement path.
+//! A non-modal targeted reflexive ability (CR 603.12) in these tests joins the
+//! shared pending-trigger queue and is offered in the same CR 603.3b ordering
+//! choice as the other first-part abilities that triggered during its
+//! resolution, before its targets are chosen through the normal placement path.
+//! A modal reflexive ability (e.g. Caesar, Legion's Emperor) keeps the
+//! pre-existing direct-push placement and is not ordered with earlier triggers.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -4214,7 +4216,9 @@ fn choose_draw_and_damage(runner: &mut GameRunner) {
 
 /// CR 603.3b + CR 603.12 + CR 700.2b + CR 700.13: Caesar's reflexive ability
 /// (modes chosen as it is put on the stack, its damage mode targeting P1) and
-/// Doomed Dissenter's dies trigger go on in either order (see the module note);
+/// Doomed Dissenter's dies trigger go on in either order (the modal reflexive
+/// keeps the pre-existing direct-push placement; the module note covers the
+/// non-modal targeted path);
 /// Deepmuck Desperado's crime
 /// trigger goes on after both, with no order to choose.
 #[test]
