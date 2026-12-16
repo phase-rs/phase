@@ -597,6 +597,10 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             .departed_activated_abilities_this_game
             .insert((key, departed_incarnation), count);
     }
+    // CR 400.7 + CR 701.26a: the taps counted this turn belong to the old
+    // object. The returned object's first tap is its first, so a "first time it
+    // becomes tapped" reading must not see the departed object's taps.
+    state.object_tap_count_this_turn.remove(&object_id);
     retire_damage_history_on_zone_change(state, object_id, from, to);
     // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
     // belongs to the old object. Clear it on any zone change so a card that

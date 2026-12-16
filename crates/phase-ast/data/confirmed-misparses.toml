@@ -2082,7 +2082,6 @@ face = [
   { key = "t.a.p.p.e.r.", class = "cost_wrong", clauses = ["{T}, Tap an untapped creature you control that has a hat: Tap target creature."] },
   { key = "taigam's strike", class = "target_wrong", clauses = ["and can't be blocked this turn."] },
   { key = "tainted adversary", class = "missing_effect", clauses = ["When this creature enters, you may pay {2}{B} any number of times.", "When you pay this cost one or more times, put that many +1/+1 counters on this creature, then create twice that many 2/2 black Zombie creature tokens with decayed."] },
-  { key = "tale of katara and toph", class = "dropped_qualifier", clauses = ["Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\""] },
   { key = "tale of momo", class = "extra_effect", clauses = ["Search your library and/or graveyard for an Ally creature card, reveal it, and put it into your hand.", "If you search your library this way, shuffle."] },
   { key = "tam, mindful first-year", class = "other", clauses = ["Each other creature you control has hexproof from each of its colors."] },
   { key = "tamiyo meets the story circle", class = "wrong_count", clauses = ["I — Until your next turn, whenever a creature attacks you or a planeswalker you control, it gets -2/-0 until end of turn.", "II — Discard any number of cards, then investigate twice for each card discarded this way."] },
