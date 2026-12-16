@@ -778,6 +778,71 @@ fn ertai_modal_trigger_with_one_other_ability_assigns_it_without_a_prompt() {
     );
 }
 
+/// V5(c) (revert-failing): Ertai alone, with an empty stack and an opposing
+/// creature on the battlefield. The counter mode's only candidate would be the
+/// trigger itself (CR 115.5), so that mode can't be chosen (CR 603.3c); the
+/// destroy mode stays available and resolves.
+#[test]
+fn ertai_alone_offers_only_the_destroy_mode() {
+    let mut scenario = main_phase();
+    let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let ertai = add_ertai(&mut scenario);
+    scenario.with_library_top(P1, &["Island"]);
+    let mut runner = scenario.build();
+    let p1_hand = hand_size(&runner, P1);
+
+    cast(&mut runner, ertai);
+    pass_until_prompt(&mut runner);
+    let WaitingFor::AbilityModeChoice {
+        player,
+        source_id,
+        mode_abilities,
+        unavailable_modes,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Ertai's AbilityModeChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0, "Ertai's controller chooses the mode");
+    assert_eq!(*source_id, ertai);
+    assert_eq!(
+        mode_abilities.len(),
+        2,
+        "reach-guard: both modes are listed"
+    );
+    assert_eq!(
+        unavailable_modes,
+        &vec![0],
+        "CR 115.5 + CR 603.3c: the counter mode's only candidate is the trigger itself"
+    );
+
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("the destroy mode must be accepted");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        open_trigger_prompt(&runner, P0, ertai);
+        assert_set_eq(&offer(&runner), &[bear], "the only other creature");
+        choose(&mut runner, Some(bear));
+    }
+    finish(&mut runner);
+    assert_eq!(
+        runner.state().objects[&bear].zone,
+        Zone::Graveyard,
+        "the destroy mode resolved"
+    );
+    assert_eq!(
+        hand_size(&runner, P1),
+        p1_hand + 1,
+        "the destroyed creature's controller (P1) drew a card"
+    );
+}
+
 // --- V6 / V7: activated abilities and spells are unchanged ---
 
 /// V6 (preservation): Azorius Guildmage's "{2}{U}: Counter target activated

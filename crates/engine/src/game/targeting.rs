@@ -4874,13 +4874,17 @@ fn stack_spell_target_candidates<'a>(
 }
 
 /// CR 115.5: "A spell or ability on the stack is an illegal target for itself."
-/// The stack objects whose own targets this enumeration chooses.
+/// The stack objects this enumeration never offers.
 #[derive(Clone, Copy)]
 struct TargetingStackObjects {
-    /// CR 115.7d: a stack entry whose targets are being changed; CR 601.2a:
-    /// a spell being cast (its object id is its entry id). CR 400.7: if the
-    /// ability's source has moved zones, `source_id` names a new object, so
-    /// the entry is not announced.
+    /// The stack entry named by the enumeration's source: CR 115.7d, a stack
+    /// entry whose targets are being changed; CR 601.2a, a spell being cast
+    /// (its object id is its entry id); CR 603.12 + CR 608.2n, the instant or
+    /// sorcery spell whose resolution created a reflexive trigger (the
+    /// trigger's source), which leaves the stack as the final part of its
+    /// resolution, before that trigger is put on the stack.
+    /// CR 400.7: if the ability's source has moved zones, `source_id` names a
+    /// new object, so no entry is named.
     announced: Option<ObjectId>,
     /// CR 603.3 + CR 603.3d: a triggered ability is the topmost stack object
     /// while its targets are chosen (push-first construction).
