@@ -17,7 +17,7 @@ use crate::types::ability::{
     QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
     ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
     ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind, SplitDamagePortion,
-    TapStateChange, TargetFilter, TargetRef,
+    StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -10648,6 +10648,24 @@ fn damage_prevention_disabled(
     target: &TargetRef,
     is_combat: bool,
 ) -> bool {
+    damage_prevention_disabled_with_statics(
+        state,
+        source,
+        source_incarnation,
+        target,
+        is_combat,
+        None,
+    )
+}
+
+fn damage_prevention_disabled_with_statics(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    target: &TargetRef,
+    is_combat: bool,
+    prepared: Option<&[DamageStatic<'_>]>,
+) -> bool {
     use crate::types::ability::{GameRestriction, RestrictionScope};
 
     state
@@ -10666,8 +10684,11 @@ fn damage_prevention_disabled(
             GameRestriction::ProhibitActivity { .. }
             | GameRestriction::CantEnterBattlefieldFrom { .. } => false,
         })
-        || (static_kind_present(state, StaticModeKind::DamagePreventionDisabled)
-            && game_active_statics(state).any(|(host, definition)| {
+        || any_damage_static(
+            state,
+            prepared,
+            StaticModeKind::DamagePreventionDisabled,
+            |(host, definition)| {
                 let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
                     return false;
                 };
@@ -10693,7 +10714,8 @@ fn damage_prevention_disabled(
                             None => matches_target_filter(state, source, filter, &context),
                         }
                     })
-            }))
+            },
+        )
 }
 
 /// CR 702.16e + CR 615.12: check whether protection prevents pending damage
@@ -14144,9 +14166,14 @@ fn find_applicable_replacements_on_entry_board(
         let spent = one_shots_spent_by_compound(state, &views);
         let mut union = Vec::new();
         for view in &views {
-            for rid in
-                find_applicable_replacements_for_batch(state, view, registry, entry_board, &spent)
-            {
+            for rid in find_applicable_replacements_for_batch(
+                state,
+                view,
+                registry,
+                entry_board,
+                &spent,
+                None,
+            ) {
                 if !union.contains(&rid) {
                     union.push(rid);
                 }
@@ -14154,7 +14181,7 @@ fn find_applicable_replacements_on_entry_board(
         }
         return union;
     }
-    find_applicable_replacements_for_batch(state, event, registry, entry_board, &[])
+    find_applicable_replacements_for_batch(state, event, registry, entry_board, &[], None)
 }
 
 /// The applicable replacements for one event that is not a compound token
@@ -14168,6 +14195,7 @@ fn find_applicable_replacements_for_batch(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     entry_board: Option<&GameState>,
     spent_by_event: &[ReplacementId],
+    damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
     // CR 614.17c: "If an event can't happen, it can only be replaced by a
     // self-replacement effect (see rule 614.15). Other replacement and/or
@@ -14238,6 +14266,7 @@ fn find_applicable_replacements_for_batch(
         source_id,
         source_name,
         source_incarnation,
+        is_combat,
         ..
     } = event
     {
@@ -14246,7 +14275,16 @@ fn find_applicable_replacements_for_batch(
         // virtual protection candidates, mirroring the definition-matcher
         // `is_prevention_disabled` suppression (no riders are lost: protection
         // carries no riders).
-        if *amount > 0 && !is_prevention_disabled(state, event) {
+        if *amount > 0
+            && !damage_prevention_disabled_with_statics(
+                state,
+                *source_id,
+                *source_incarnation,
+                target,
+                *is_combat,
+                damage_statics,
+            )
+        {
             let applicable = match target {
                 TargetRef::Object(object_id) => {
                     match state.objects.get(object_id) {
@@ -15356,6 +15394,8 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplacementWork {
+    /// Game-wide active-static iterations, including those outside the pipeline.
+    pub static_walks: u64,
     pub pipeline_entries: u64,
     pub index_rebuilds: u64,
     pub blocking_refreshes: u64,
@@ -16553,8 +16593,15 @@ fn actor_view_admits_candidate(
     offered
         .applied_set_mut()
         .remove(&AppliedReplacementKey::for_event(view, rid));
-    find_applicable_replacements_for_batch(state, &offered, replacement_registry(), None, spent)
-        .contains(&rid)
+    find_applicable_replacements_for_batch(
+        state,
+        &offered,
+        replacement_registry(),
+        None,
+        spent,
+        None,
+    )
+    .contains(&rid)
 }
 
 /// The live input a rule-derived candidate's applier needs, in
@@ -17859,7 +17906,7 @@ fn token_batch_admits(
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     spent: &[ReplacementId],
 ) -> bool {
-    find_applicable_replacements_for_batch(state, view, registry, None, spent).contains(&rid)
+    find_applicable_replacements_for_batch(state, view, registry, None, spent, None).contains(&rid)
 }
 
 /// CR 614.5 + CR 608.2f: the consume-on-apply replacements this compound token
@@ -21822,12 +21869,30 @@ pub fn replace_event(
     replace_event_on_entry_board(state, proposed, events, None)
 }
 
+pub(crate) type DamageStatic<'a> = (&'a GameObject, &'a StaticDefinition);
+
+/// CR 120.4b + CR 120.4c: only independent forecasts on the unchanged
+/// board can share discovery. The predicate still reads each proposed hit.
+pub(crate) fn any_damage_static(
+    state: &GameState,
+    prepared: Option<&[DamageStatic<'_>]>,
+    kind: StaticModeKind,
+    matches: impl FnMut(DamageStatic<'_>) -> bool,
+) -> bool {
+    static_kind_present(state, kind)
+        && match prepared {
+            Some(candidates) => candidates.iter().copied().any(matches),
+            None => game_active_statics(state).any(matches),
+        }
+}
+
 /// The immutable starting board for independent damage probes. A replacement
 /// index belongs to one board and is intentionally reset by GameState::clone.
 /// Only this owner can seed a probe from its own pristine snapshot.
 pub(crate) struct PreparedDamageReplacements<'a> {
     original: &'a GameState,
     snapshot: Option<Box<GameState>>,
+    statics: std::cell::OnceCell<Vec<DamageStatic<'a>>>,
 }
 
 impl<'a> PreparedDamageReplacements<'a> {
@@ -21835,7 +21900,39 @@ impl<'a> PreparedDamageReplacements<'a> {
         Self {
             original,
             snapshot: None,
+            statics: Default::default(),
         }
+    }
+
+    pub(crate) fn damage_statics(&self) -> &[DamageStatic<'a>] {
+        self.statics.get_or_init(|| {
+            let modes = [
+                StaticModeKind::DamagePreventionDisabled,
+                StaticModeKind::DamageAsThoughSourceHad,
+            ];
+            if !modes
+                .iter()
+                .any(|&mode| static_kind_present(self.original, mode))
+            {
+                return Vec::new();
+            }
+            game_active_statics(self.original)
+                .filter(|(_, definition)| modes.contains(&definition.mode.kind()))
+                .collect()
+        })
+    }
+
+    pub(crate) fn damage_has_replacement(&self, proposed: &ProposedEvent) -> bool {
+        debug_assert!(matches!(proposed, ProposedEvent::Damage { .. }));
+        !find_applicable_replacements_for_batch(
+            self.board(),
+            proposed,
+            replacement_registry(),
+            None,
+            &[],
+            Some(self.damage_statics()),
+        )
+        .is_empty()
     }
 
     pub(crate) fn prepare(&mut self) -> &GameState {

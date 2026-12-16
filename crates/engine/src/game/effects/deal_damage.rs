@@ -742,7 +742,7 @@ fn forecast_damage_delivery(
     else {
         return Some((target.clone(), 0));
     };
-    if !event_has_replacement(state, &proposed) {
+    if !replacements.damage_has_replacement(&proposed) {
         return Some((target.clone(), amount));
     }
     // try_forecast admits an uncached hit only with a probe in reserve.
@@ -1430,7 +1430,7 @@ pub fn damage_would_result_in_counters(
     projected_object: Option<&crate::game::game_object::GameObject>,
 ) -> bool {
     let projected_source = projected_object.filter(|object| object.id == source);
-    classify_damage_result(state, target, projected_object, |keyword| {
+    classify_damage_result(state, target, projected_object, None, |keyword| {
         let kind = match keyword {
             DamageResultKeyword::Infect => KeywordKind::Infect,
             DamageResultKeyword::Wither => KeywordKind::Wither,
@@ -1490,7 +1490,7 @@ pub fn stack_damage_would_result_in_counters(
     target: &TargetRef,
 ) -> bool {
     source.map_or_else(
-        || classify_damage_result(state, target, None, |_| false),
+        || classify_damage_result(state, target, None, None, |_| false),
         |snapshot| damage_results_in_counters(state, &snapshot.into(), target),
     )
 }
@@ -1500,7 +1500,16 @@ pub(crate) fn damage_results_in_counters(
     ctx: &DamageContext,
     target: &TargetRef,
 ) -> bool {
-    classify_damage_result(state, target, None, |kind| match kind {
+    damage_results_in_counters_with_statics(state, ctx, target, None)
+}
+
+fn damage_results_in_counters_with_statics(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    classify_damage_result(state, target, None, statics, |kind| match kind {
         DamageResultKeyword::Infect => ctx.has_infect,
         DamageResultKeyword::Wither => ctx.has_wither,
     })
@@ -1512,6 +1521,7 @@ fn classify_damage_result(
     state: &GameState,
     target: &TargetRef,
     projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
     source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
 ) -> bool {
     let projected_recipient =
@@ -1536,43 +1546,46 @@ fn classify_damage_result(
         return true;
     }
 
-    use crate::game::functioning_abilities::{game_active_statics, static_kind_present};
-    if !static_kind_present(state, StaticModeKind::DamageAsThoughSourceHad) {
-        return false;
-    }
-    game_active_statics(state).any(|(source, definition)| {
-        let StaticMode::DamageAsThoughSourceHad { keyword } = definition.mode else {
-            return false;
-        };
-        let changes_result = match keyword {
-            DamageResultKeyword::Wither => creature,
-            DamageResultKeyword::Infect => true,
-        };
-        if !changes_result {
-            return false;
-        }
-        definition
-            .affected
-            .as_ref()
-            .is_none_or(|affected| match target {
-                TargetRef::Object(id) => {
-                    let ctx = filter::FilterContext::from_source(state, source.id);
-                    projected_recipient.map_or_else(
-                        || filter::matches_target_filter(state, *id, affected, &ctx),
-                        |object| {
-                            filter::matches_target_filter_on_object(state, object, affected, &ctx)
-                        },
-                    )
-                }
-                TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
-                    state,
-                    affected,
-                    *player,
-                    Some(source.controller),
-                    Some(source.id),
-                ),
-            })
-    })
+    replacement::any_damage_static(
+        state,
+        statics,
+        StaticModeKind::DamageAsThoughSourceHad,
+        |(source, definition)| {
+            let StaticMode::DamageAsThoughSourceHad { keyword } = definition.mode else {
+                return false;
+            };
+            let changes_result = match keyword {
+                DamageResultKeyword::Wither => creature,
+                DamageResultKeyword::Infect => true,
+            };
+            if !changes_result {
+                return false;
+            }
+            definition
+                .affected
+                .as_ref()
+                .is_none_or(|affected| match target {
+                    TargetRef::Object(id) => {
+                        let ctx = filter::FilterContext::from_source(state, source.id);
+                        projected_recipient.map_or_else(
+                            || filter::matches_target_filter(state, *id, affected, &ctx),
+                            |object| {
+                                filter::matches_target_filter_on_object(
+                                    state, object, affected, &ctx,
+                                )
+                            },
+                        )
+                    }
+                    TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
+                        state,
+                        affected,
+                        *player,
+                        Some(source.controller),
+                        Some(source.id),
+                    ),
+                })
+        },
+    )
 }
 
 /// CR 120.3d + CR 120.4c: infect or wither damage to a creature
@@ -7601,6 +7614,7 @@ impl<'a> DivisionDamage<'a> {
     }
 
     pub(crate) fn probe_budget_spent(&self) -> bool {
+        use crate::game::functioning_abilities::static_kind_present;
         use crate::types::replacements::ReplacementEvent;
 
         if self.probes_left == 0 {
@@ -7613,7 +7627,12 @@ impl<'a> DivisionDamage<'a> {
         // life-loss and counter buckets, plus floating replacements. After
         // the first hit, discovery always uses this scope's prepared index.
         let board = self.replacements.board();
-        !board.pending_damage_replacements.is_empty()
+        // Keep the cap when other static checks can still walk the board,
+        // or the prepared candidate list itself would take unbounded work.
+        static_kind_present(board, StaticModeKind::Other)
+            || static_kind_present(board, StaticModeKind::LethalDamageDeterminedByPower)
+            || self.replacements.damage_statics().len() > MAX_DIVISION_PROBES
+            || !board.pending_damage_replacements.is_empty()
             || board.replacement_index.by_event.keys().any(|event| {
                 matches!(
                     event,
@@ -7644,6 +7663,24 @@ impl<'a> DivisionDamage<'a> {
         }
         if self.probe_budget_spent() {
             return None;
+        }
+        // Life locks and loyalty removal have separate static discovery.
+        if self.forecasts.len() >= MAX_DIVISION_PROBES {
+            let board = self.replacements.board();
+            match target {
+                TargetRef::Player(_) => return None,
+                TargetRef::Object(id)
+                    if board.objects.get(id).is_some_and(|object| {
+                        object
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Planeswalker)
+                    }) =>
+                {
+                    return None
+                }
+                TargetRef::Object(_) => {}
+            }
         }
         // One-off targeting hits with no replacement need no scratch copy.
         // Prepare before repeat discovery, even if the first hit was clear.
@@ -7681,7 +7718,14 @@ impl<'a> DivisionDamage<'a> {
         match target {
             TargetRef::Player(player) => {
                 // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
-                if delivered == 0 || damage_results_in_counters(state, source, target) {
+                if delivered == 0
+                    || damage_results_in_counters_with_statics(
+                        state,
+                        source,
+                        target,
+                        Some(replacements.damage_statics()),
+                    )
+                {
                     return Some(result);
                 }
                 let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
@@ -7707,7 +7751,13 @@ impl<'a> DivisionDamage<'a> {
                     return Some(result);
                 };
                 if object.card_types.core_types.contains(&CoreType::Creature) {
-                    let hit = Self::creature_damage(state, source, object, delivered, probes_left)?;
+                    let hit = Self::creature_damage(
+                        replacements,
+                        source,
+                        object,
+                        delivered,
+                        probes_left,
+                    )?;
                     result.kills_creature = hit.kills(state, object);
                     result.creature_damage = Some(hit);
                 }
@@ -7742,15 +7792,21 @@ impl<'a> DivisionDamage<'a> {
     }
 
     fn creature_damage(
-        state: &GameState,
+        replacements: &replacement::PreparedDamageReplacements<'_>,
         source: &DamageContext,
         object: &crate::game::game_object::GameObject,
         delivered: u32,
         probes_left: &mut usize,
     ) -> Option<CreatureDamageForecast> {
+        let state = replacements.board();
         let deathtouch = delivered > 0 && source.has_deathtouch;
         if delivered == 0
-            || !damage_results_in_counters(state, source, &TargetRef::Object(object.id))
+            || !damage_results_in_counters_with_statics(
+                state,
+                source,
+                &TargetRef::Object(object.id),
+                Some(replacements.damage_statics()),
+            )
         {
             return Some(CreatureDamageForecast {
                 marked: delivered,

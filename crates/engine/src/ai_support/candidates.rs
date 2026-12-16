@@ -7970,54 +7970,138 @@ mod tests {
         }
     }
 
+    fn rolling_thunder_prompt(
+        count: usize,
+        x: usize,
+        setup: impl FnOnce(&mut crate::game::scenario::GameScenario),
+    ) -> (crate::game::scenario::GameRunner, ObjectId) {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::game_state::{DistributionScope, DistributionUnit};
+        use crate::types::mana::parse_mtgjson_mana_cost;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); x + 2],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Rolling Thunder",
+                false,
+                "Rolling Thunder deals X damage divided as you choose among any number of targets.",
+            )
+            .with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}"))
+            .id();
+        let targets: Vec<_> = (0..count)
+            .map(|_| TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id()))
+            .collect();
+        setup(&mut scenario);
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Rolling Thunder");
+        runner
+            .act(GameAction::ChooseX { value: x as u32 })
+            .expect("choose X");
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("declare all creatures");
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::DistributeAmong {
+            player: P0, total, targets: declared, unit: DistributionUnit::Damage,
+            scope: DistributionScope::AnnouncedTargets,
+        } if *total == x as u32 && declared == &targets)
+        );
+        (runner, spell)
+    }
+
+    #[test]
+    fn rolling_thunder_bounds_torment_static_discovery() {
+        use crate::ai_support::{legal_actions_full, CandidateFilter, SimulationFilter};
+        use crate::game::replacement::measure_replacement_work;
+        use crate::game::scenario::P0;
+        use crate::types::counter::CounterType;
+
+        let (mut runner, spell) = rolling_thunder_prompt(40, 80, |scenario| {
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        });
+        let state = runner.state();
+        let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+        let candidates = candidate_actions(state);
+        assert_eq!(published.len(), candidates.len());
+        let ((), validation) = measure_replacement_work(|| {
+            for candidate in &candidates {
+                assert!(SimulationFilter.accept(state, candidate));
+            }
+        });
+        assert_eq!(full.pipeline_entries, validation.pipeline_entries);
+        assert_eq!(
+            full.static_walks,
+            validation.static_walks + 1,
+            "{full:?} vs {validation:?}"
+        );
+
+        // CR 601.2d: one point per target leaves enough to kill twenty Watchwolves.
+        let allocation = published
+            .iter()
+            .find_map(|action| match action {
+                GameAction::DistributeAmong { distribution }
+                    if distribution.iter().filter(|(_, share)| *share == 3).count() == 20
+                        && distribution.iter().filter(|(_, share)| *share == 1).count() == 20 =>
+                {
+                    Some(distribution)
+                }
+                _ => None,
+            })
+            .expect("published lethal-first allocation");
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: allocation.clone(),
+            })
+            .expect("divide damage");
+        assert_eq!(runner.state().stack.last().unwrap().id, spell);
+        runner.resolve_top();
+        // CR 120.3d + CR 704.5f: wither shrinks each survivor and kills the 0/0s.
+        for (target, share) in allocation {
+            let TargetRef::Object(id) = target else {
+                panic!("creature target")
+            };
+            let object = &runner.state().objects[id];
+            if *share == 3 {
+                assert_eq!(object.zone, Zone::Graveyard);
+            } else {
+                assert_eq!(object.zone, Zone::Battlefield);
+                assert_eq!(object.damage_marked, 0);
+                assert_eq!(object.counters.get(&CounterType::Minus1Minus1), Some(&1));
+            }
+        }
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
     /// CR 601.2d: every offer must cover all declared targets, even when
     /// the server has room to validate only one complete allocation.
     #[test]
     fn rolling_thunder_bounds_announced_divisions() {
         use crate::ai_support::legal_actions_full;
-        use crate::game::scenario::{GameScenario, P0, P1};
-        use crate::types::game_state::{DistributionScope, DistributionUnit};
-        use crate::types::mana::parse_mtgjson_mana_cost;
 
         for count in [40, 65, 8] {
-            let x = 2 * count + 1;
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            scenario.with_mana_pool(
-                P0,
-                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); x + 2],
-            );
-            let spell = scenario.add_spell_to_hand_from_oracle(
-                P0, "Rolling Thunder", false,
-                "Rolling Thunder deals X damage divided as you choose among any number of targets.",
-            ).with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}")).id();
-            let targets: Vec<_> = (0..count)
-                .map(|_| TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id()))
-                .collect();
-            let mut runner = scenario.build();
-            runner
-                .act(GameAction::CastSpell {
-                    object_id: spell,
-                    card_id: runner.state().objects[&spell].card_id,
-                    targets: vec![],
-                    payment_mode: Default::default(),
-                })
-                .expect("announce Rolling Thunder");
-            runner
-                .act(GameAction::ChooseX { value: x as u32 })
-                .expect("choose X");
-            runner
-                .act(GameAction::SelectTargets {
-                    targets: targets.clone(),
-                })
-                .expect("declare all creatures");
-            assert!(
-                matches!(&runner.state().waiting_for, WaitingFor::DistributeAmong {
-                player: P0, total, targets: declared, unit: DistributionUnit::Damage,
-                scope: DistributionScope::AnnouncedTargets,
-            } if *total == x as u32 && declared == &targets)
-            );
-
+            let (mut runner, spell) = rolling_thunder_prompt(count, 2 * count + 1, |_| {});
             let (actions, _, _) = legal_actions_full(runner.state());
             let offers: Vec<_> = actions
                 .iter()
