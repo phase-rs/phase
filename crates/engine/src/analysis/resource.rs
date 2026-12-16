@@ -3582,8 +3582,9 @@ impl ResourceVector {
         out
     }
 
-    /// CR 119.3 + CR 401.2: this delta without the life the relieved mill observers gained, and
-    /// less the life the hidden firings are assumed to cost.
+    /// CR 119.3 + CR 122.1a + CR 401.2: this delta without the life the relieved mill observers
+    /// gained and the counters the relieved writers gained, and less the life the hidden firings
+    /// are assumed to cost.
     pub(crate) fn relieved_by(&self, certified: &CertifiedInstructedDeparture) -> Self {
         let mut out = self.clone();
         let charge = (certified.proposer, certified.identity_charge);
@@ -3597,6 +3598,13 @@ impl ResourceVector {
             *entry -= change;
             if *entry == 0 {
                 out.life.remove(&player);
+            }
+        }
+        for (class, growth) in &certified.relieved_counters {
+            let entry = out.counters.entry(*class).or_insert(0);
+            *entry -= growth;
+            if *entry == 0 {
+                out.counters.remove(class);
             }
         }
         out
@@ -4648,6 +4656,9 @@ pub(crate) struct CertifiedInstructedDeparture {
     pub(crate) per_victim: BTreeMap<PlayerId, i64>,
     /// CR 119.3: per controller, the life the relieved mill observers gain across the period.
     pub(crate) relieved_life: BTreeMap<PlayerId, i64>,
+    /// CR 122.1a: per (counter, object) class, the +1/+1 counters the relieved writers gained
+    /// across the period.
+    pub(crate) relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64>,
     /// The seat the offer is proposed by.
     pub(crate) proposer: PlayerId,
     /// CR 401.2: the proposer's life the admitted observers' firings on hidden departed cards
@@ -4886,6 +4897,10 @@ pub(crate) fn certify_instructed_library_departure(
             || admitted_departure_loss(source, def).is_some()
             || (def.valid_card == Some(crate::types::ability::TargetFilter::SelfRef)
                 && source.zone != Zone::Library)
+            // CR 401.2 + CR 732.2a: an observer whose only act is a fixed +1/+1 write on its own
+            // source is admitted; its growth is relieved below.
+            || (crate::game::ability_scan::own_counter_write(def).is_some()
+                && source.zone == Zone::Battlefield)
     }) {
         return None;
     }
@@ -4908,6 +4923,74 @@ pub(crate) fn certify_instructed_library_departure(
             *relieved_life.entry(source.controller).or_insert(0) += gain * fired as i64;
         }
     }
+    // CR 401.2 + CR 603.3a: the own-counter writers whose firings follow the departed cards,
+    // directly or through the relieved life their controller gains.
+    let mut writer_ids: Vec<ObjectId> = Vec::new();
+    for (source, def) in functioning_board_triggers(current_order) {
+        if crate::game::ability_scan::own_counter_write(def).is_none()
+            || source.zone != Zone::Battlefield
+            || writer_ids.contains(&source.id)
+        {
+            continue;
+        }
+        let observes_departure = !class.excludes(def);
+        let observes_relieved_life = crate::game::trigger_index::keys_from_trigger_def(def)
+            .0
+            .contains(&crate::types::triggers::TriggerEventKey::LifeChanged)
+            && relieved_life.contains_key(&source.controller);
+        if observes_departure || observes_relieved_life {
+            writer_ids.push(source.id);
+        }
+    }
+    let mut relieved_counters: BTreeMap<(CounterClass, ObjectClass), i64> = BTreeMap::new();
+    if !writer_ids.is_empty() {
+        if counter_growth_is_observed(current_order, &writer_ids) {
+            return None;
+        }
+        // CR 400.7 + CR 704.5q: each writer persists as the same object, and only its +1/+1
+        // counters move, upward.
+        let plus_one = |object: &GameObject| {
+            i64::from(
+                object
+                    .counters
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
+        let other_counters = |object: &GameObject| -> HashMap<CounterType, u32> {
+            object
+                .counters
+                .iter()
+                .filter(|(kind, count)| **kind != CounterType::Plus1Plus1 && **count > 0)
+                .map(|(kind, count)| (kind.clone(), *count))
+                .collect()
+        };
+        for id in &writer_ids {
+            let (Some(before), Some(after)) =
+                (prior_order.objects.get(id), current_order.objects.get(id))
+            else {
+                return None;
+            };
+            if before.zone != Zone::Battlefield
+                || after.zone != Zone::Battlefield
+                || before.incarnation != after.incarnation
+                || other_counters(before) != other_counters(after)
+                || plus_one(after) < plus_one(before)
+            {
+                return None;
+            }
+            let growth = plus_one(after) - plus_one(before);
+            if growth != 0 {
+                *relieved_counters
+                    .entry((
+                        CounterClass::Plus1Plus1,
+                        object_class(&after.card_types.core_types),
+                    ))
+                    .or_insert(0) += growth;
+            }
+        }
+    }
     // CR 401.2: which hidden cards a take mills decides how often these fire, so nothing may
     // read the life they write.
     if !relieved_life.is_empty() {
@@ -4924,14 +5007,14 @@ pub(crate) fn certify_instructed_library_departure(
                 (Some(before), Some(after)) if after - before == gain
             )
         });
-        if !only_these_writes || life_growth_is_observed(current_order) {
+        if !only_these_writes || life_growth_is_observed(current_order, &writer_ids) {
             return None;
         }
     }
     let charge = identity_charge(&class, current, proposer);
     // CR 401.2: hidden firings write life nothing may read, at a price nothing may change.
     if charge != 0
-        && (life_growth_is_observed(current_order)
+        && (life_growth_is_observed(current_order, &writer_ids)
             || identity_charge_is_scaled(current_order, proposer, &class))
     {
         return None;
@@ -4953,6 +5036,7 @@ pub(crate) fn certify_instructed_library_departure(
         departed,
         per_victim,
         relieved_life,
+        relieved_counters,
         proposer,
         identity_charge: charge,
     })
@@ -7870,6 +7954,21 @@ impl<'a> FireTimeSurface<'a> {
         }
     }
 
+    /// CR 603.4 + CR 611.2b: whether this surface is a condition or duration, not a body.
+    fn is_condition(self) -> bool {
+        match self {
+            Self::TriggerCondition(_)
+            | Self::ReplacementCondition(_)
+            | Self::StaticCondition(_)
+            | Self::Duration(_) => true,
+            Self::Definition(..)
+            | Self::ReplacementRider(_)
+            | Self::Modification(_)
+            | Self::DelayedTrigger(_)
+            | Self::PendingStore => false,
+        }
+    }
+
     /// Whether this surface is part of the triggered ability `def`.
     fn of_trigger(self, def: &crate::types::ability::TriggerDefinition) -> bool {
         match self {
@@ -8052,13 +8151,15 @@ enum Differing {
     Kinds(crate::game::filter::CharacteristicKinds),
     /// The member itself, present in one frame only.
     Whole,
+    /// CR 122.1a + CR 613.4c: its +1/+1 counters and the power and toughness they change.
+    PlusOneCounters,
 }
 
 impl Differing {
     fn meets(self, read: crate::game::filter::CharacteristicKinds) -> bool {
         match self {
             Differing::Kinds(kinds) => kinds.intersects(read),
-            Differing::Whole => true,
+            Differing::Whole | Differing::PlusOneCounters => true,
         }
     }
 }
@@ -8071,9 +8172,21 @@ fn grown_member_read(
     differing: Differing,
     skip: &[crate::types::ability::TriggerDefinitionRef],
 ) -> bool {
+    member_read_on_surfaces(state, member, differing, skip, |_| true)
+}
+
+/// [`grown_member_read`] over the surfaces `surfaces` admits.
+fn member_read_on_surfaces(
+    state: &GameState,
+    member: ObjectId,
+    differing: Differing,
+    skip: &[crate::types::ability::TriggerDefinitionRef],
+    surfaces: impl Fn(FireTimeSurface<'_>) -> bool,
+) -> bool {
     let skipped = skipped_triggers(state, skip);
     fire_time_surfaces(state, &mut |source, surface| {
-        !skipped.iter().any(|def| surface.of_trigger(def))
+        surfaces(surface)
+            && !skipped.iter().any(|def| surface.of_trigger(def))
             && sibling_reads_live(state, source, &surface.sibling_reads(), member, differing)
     })
 }
@@ -8146,12 +8259,24 @@ fn sibling_reads_live(
         SiblingReads::Any => true,
         SiblingReads::Reads(reads) => reads.iter().any(|read| match *read {
             SiblingRead::Filtered { filter, aggregate } => source.is_none_or(|source| {
-                matches_target_filter(
-                    state,
-                    member,
-                    filter,
-                    &crate::game::filter::FilterContext::from_source(state, source),
-                ) && differing.meets(target_filter_characteristic_reads(filter).union(aggregate))
+                let ctx = crate::game::filter::FilterContext::from_source(state, source);
+                match differing {
+                    // CR 122.1a: no input to the match is the member's counters or the P/T they
+                    // change, and any match counts, since a counter aggregate records no kind.
+                    Differing::PlusOneCounters => matches_target_filter(
+                        state,
+                        member,
+                        &crate::game::filter::retain_filter_properties(filter, &|p| {
+                            !crate::game::filter::filter_prop_varies_with_counters(p)
+                        }),
+                        &ctx,
+                    ),
+                    Differing::Kinds(_) | Differing::Whole => {
+                        matches_target_filter(state, member, filter, &ctx)
+                            && differing
+                                .meets(target_filter_characteristic_reads(filter).union(aggregate))
+                    }
+                }
             }),
             SiblingRead::Scoped { scope, aggregate } => {
                 (!matches!(scope, crate::types::ability::ObjectScope::Source)
@@ -9406,12 +9531,85 @@ pub(crate) fn board_has_active_replacement_among(
 /// both stores, so every axis answers its own question from its own walk.
 ///
 /// AXIS-SPECIFIC: a counter observer does NOT make life growth observed.
-pub(crate) fn life_growth_is_observed(state: &GameState) -> bool {
+///
+/// CR 122.1a: an own-counter writer among `relieved_readers` reads the gain only to grow, and
+/// that growth is the counter axis's question ([`counter_growth_is_observed`]).
+pub(crate) fn life_growth_is_observed(state: &GameState, relieved_readers: &[ObjectId]) -> bool {
     use crate::types::triggers::TriggerEventKey;
     fire_time_conditions_read_projected_resource(state)
         || state.stack.iter().any(stack_entry_reads_projected_resource)
-        || board_has_keyed_trigger(state, &TriggerEventKey::LifeChanged)
+        || functioning_board_triggers(state).any(|(source, def)| {
+            crate::game::trigger_index::keys_from_trigger_def(def)
+                .0
+                .contains(&TriggerEventKey::LifeChanged)
+                && !(relieved_readers.contains(&source.id)
+                    && crate::game::ability_scan::own_counter_write(def).is_some())
+        })
         || board_has_active_replacement_among(state, &[ReplacementEvent::GainLife])
+}
+
+/// CR 603.2 + CR 603.4 + CR 614.1a + CR 401.2: can anything read the +1/+1 counters `writers`
+/// gain, so that what it does would rest on which hidden cards a take departs? True iff any:
+/// - (a) a functioning trigger keyed on a counter being added;
+/// - (b) a functioning `AddCounter` replacement, from either store;
+/// - (c) a trigger, replacement, static or duration condition that names a writer, judged without
+///   its power, toughness and counters;
+/// - (d) a continuous effect keyed on counters or power and toughness that can apply to a writer
+///   ([`counter_keyed_effect_reaches`]).
+fn counter_growth_is_observed(state: &GameState, writers: &[ObjectId]) -> bool {
+    use crate::types::triggers::TriggerEventKey;
+    board_has_keyed_trigger(state, &TriggerEventKey::CounterAdded)
+        || loop_window_replacement_defs(state)
+            .any(|(_, _, def)| def.event == ReplacementEvent::AddCounter)
+        || writers.iter().any(|&writer| {
+            member_read_on_surfaces(state, writer, Differing::PlusOneCounters, &[], |surface| {
+                surface.is_condition()
+            })
+        })
+        || counter_keyed_effect_reaches(state, writers)
+}
+
+/// CR 613.1d + CR 613.1f + CR 613.4c: whether a continuous effect keyed on counters or power and
+/// toughness can apply to a writer.
+fn counter_keyed_effect_reaches(state: &GameState, writers: &[ObjectId]) -> bool {
+    use crate::game::filter::{
+        filter_prop_varies_with_counters, matches_target_filter, retain_filter_properties,
+        FilterContext,
+    };
+    // CR 109.5 + CR 611.3a: a static's set follows its current controller and is never fixed.
+    let statics = state
+        .objects
+        .values()
+        .filter(|obj| !obj.is_phased_out())
+        .flat_map(|obj| {
+            obj.static_definitions
+                .iter_all()
+                .filter(move |def| {
+                    crate::game::functioning_abilities::static_functions_in_zone(obj, def)
+                })
+                .filter_map(move |def| {
+                    let affected = def.affected.as_ref()?;
+                    Some((affected, FilterContext::from_source(state, obj.id)))
+                })
+        });
+    // CR 611.2c: a set fixed when the effect began does not follow counters.
+    let transients = state
+        .transient_continuous_effects
+        .iter()
+        .filter(|tce| tce.fixed_affected_set.is_none())
+        .map(|tce| {
+            (
+                &tce.affected,
+                FilterContext::from_source_with_controller(tce.source_id, tce.controller),
+            )
+        });
+    statics.chain(transients).any(|(affected, ctx)| {
+        let relaxed = retain_filter_properties(affected, &|p| !filter_prop_varies_with_counters(p));
+        relaxed != *affected
+            && writers
+                .iter()
+                .any(|&writer| matches_target_filter(state, writer, &relaxed, &ctx))
+    })
 }
 
 /// CR 614.1a: a replacement's BODY (not its `condition`) can read a projected
@@ -19839,7 +20037,7 @@ mod tests {
             let mut state = GameState::new_two_player(7);
             let id = bf_object(&mut state, 100);
             set(state.objects.get_mut(&id).unwrap());
-            life_growth_is_observed(&state)
+            life_growth_is_observed(&state, &[])
         };
 
         assert!(!observed_with(|o| o.trigger_definitions =
@@ -22711,19 +22909,19 @@ mod tests {
         let quiet = two_player_board_with_one_bare_permanent();
         assert_only_the_life_replacement_half_can_speak(&quiet);
         assert!(
-            !life_growth_is_observed(&quiet),
+            !life_growth_is_observed(&quiet, &[]),
             "f7-1c-neg: a quiet board must NOT observe life growth"
         );
         let mut board = two_player_board_with_one_bare_permanent();
         install_board_replacement(&mut board, 300, floating_life_doubler_def());
         assert!(
-            life_growth_is_observed(&board),
+            life_growth_is_observed(&board, &[]),
             "f7-1c-pos: the same def object-attached is observed"
         );
         let mut floating = two_player_board_with_one_bare_permanent();
         install_floating_replacement(&mut floating, floating_life_doubler_def());
         assert!(
-            life_growth_is_observed(&floating),
+            life_growth_is_observed(&floating, &[]),
             "F7-1c: a GainLife doubler in pending_damage_replacements MUST be observed"
         );
     }
@@ -22742,7 +22940,7 @@ mod tests {
         assert!(
             !board_has_active_replacement_among(&off_axis, &[ReplacementEvent::CreateToken])
                 && !board_has_active_replacement_among(&off_axis, &[ReplacementEvent::AddCounter])
-                && !life_growth_is_observed(&off_axis),
+                && !life_growth_is_observed(&off_axis, &[]),
             "f7-2a: a floating Draw replacement is not an observer on ANY growth axis"
         );
         // (b) CROSS-AXIS DISCIPLINE: a floating token doubler must not move the counter/life axes.
@@ -22750,7 +22948,7 @@ mod tests {
         install_floating_replacement(&mut token_only, floating_token_doubler_def());
         assert!(
             !board_has_active_replacement_among(&token_only, &[ReplacementEvent::AddCounter])
-                && !life_growth_is_observed(&token_only),
+                && !life_growth_is_observed(&token_only, &[]),
             "f7-2b: the floating union must preserve the family's axis discipline"
         );
         // (c) LIVENESS GATE mirrors production: find_applicable_replacements skips `is_consumed`.
@@ -23107,7 +23305,7 @@ mod tests {
                 "reach-guard: one functioning battlefield `GainLife` replacement is installed"
             );
             assert_only_the_life_replacement_half_can_speak(&state);
-            life_growth_is_observed(&state)
+            life_growth_is_observed(&state, &[])
         };
 
         assert!(
@@ -23134,13 +23332,13 @@ mod tests {
         let projected = phase_gated_observer_board(TriggerCondition::GainedLife { minimum: 1 });
         assert_eq!(projected.phase, Phase::PreCombatMain);
         assert!(
-            life_growth_is_observed(&projected),
+            life_growth_is_observed(&projected, &[]),
             "G6-1: the life router must stay byte-identical for the same reason"
         );
 
         // PAIRED NEGATIVE: a board with no observer at all reports NOT observed.
         let benign = GameState::new_two_player(7);
-        assert!(!life_growth_is_observed(&benign));
+        assert!(!life_growth_is_observed(&benign, &[]));
     }
 
     /// CR 732.2a — `PeriodicDelta` rides `WaitingFor::LoopShortcut` over the wire, so the
@@ -25147,6 +25345,288 @@ mod tests {
             ),
             (None, Some(-1))
         );
+    }
+
+    /// Slogurk, the Overslime's "Whenever a land card is put into your graveyard from anywhere, put
+    /// a +1/+1 counter on Slogurk." trigger.
+    fn slogurk_writer() -> crate::types::ability::TriggerDefinition {
+        crate::parser::parse_oracle_text(
+            "Trample\nWhenever a land card is put into your graveyard from anywhere, put a +1/+1 \
+             counter on Slogurk.\nRemove three +1/+1 counters from Slogurk: Return it to its \
+             owner's hand.\nWhen Slogurk leaves the battlefield, return up to three target land \
+             cards from your graveyard to your hand.",
+            "Slogurk, the Overslime",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        )
+        .triggers
+        .into_iter()
+        .find(|def| crate::game::ability_scan::own_counter_write(def).is_some())
+        .expect("Slogurk writes its own counter")
+    }
+
+    /// A one-card departure beside a creature carrying Slogurk's writer with `before` counters,
+    /// which `edit` changes in the departed frame.
+    fn writer_frames(
+        before: &[(CounterType, u32)],
+        edit: impl FnOnce(&mut GameObject),
+    ) -> (GameState, GameState) {
+        let mut prior = GameState::new_two_player(7);
+        let card = cert_library_card(&mut prior, 900, CERT_VICTIM);
+        let writer = bf_object_owned_by(&mut prior, 100, CERT_VICTIM);
+        let object = prior.objects.get_mut(&writer).expect("the writer");
+        object.card_types.core_types = vec![CoreType::Creature];
+        object.trigger_definitions = vec![slogurk_writer()].into();
+        object.counters = before.iter().cloned().collect();
+        let mut current = prior.clone();
+        cert_depart(&mut current, card, Zone::Graveyard);
+        edit(current.objects.get_mut(&writer).expect("the writer"));
+        (prior, current)
+    }
+
+    fn add_counter(object: &mut GameObject, kind: CounterType, n: u32) {
+        *object.counters.entry(kind).or_insert(0) += n;
+    }
+
+    /// CR 122.1a + CR 401.2: a persisting writer's +1/+1 growth is relieved, so the published
+    /// period omits it; CR 400.7 + CR 704.5q: a new object, other counter motion, or a falling
+    /// count refuses.
+    #[test]
+    fn a_persisting_writers_growth_is_relieved_counters() {
+        let key = (CounterClass::Plus1Plus1, ObjectClass::Creature);
+        let (prior, grown) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1)
+        });
+        let certified = certify(&prior, &grown).expect("a persisting writer certifies");
+        assert_eq!(certified.relieved_counters, BTreeMap::from([(key, 1)]));
+        let delta = ResourceVector::period(&prior, &grown);
+        assert_eq!(delta.counters.get(&key), Some(&1), "reach: the period grew");
+        assert_eq!(delta.relieved_by(&certified).counters.get(&key), None);
+
+        let (prior, reborn) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+            writer.incarnation += 1;
+        });
+        assert!(certify(&prior, &reborn).is_none(), "a new incarnation");
+
+        let (prior, shrunk) = writer_frames(&[], |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+            add_counter(writer, CounterType::Minus1Minus1, 1);
+        });
+        assert!(certify(&prior, &shrunk).is_none(), "a -1/-1 counter");
+
+        let two = [(CounterType::Plus1Plus1, 2)];
+        let (prior, fell) = writer_frames(&two, |writer| {
+            writer.counters.insert(CounterType::Plus1Plus1, 1);
+        });
+        assert!(certify(&prior, &fell).is_none(), "the count fell");
+        let (prior, rose) = writer_frames(&two, |writer| {
+            add_counter(writer, CounterType::Plus1Plus1, 1);
+        });
+        assert_eq!(
+            certify(&prior, &rose).map(|certified| certified.relieved_counters),
+            Some(BTreeMap::from([(key, 1)])),
+            "the same frames rising certify"
+        );
+    }
+
+    /// A printed permanent built from its verbatim Oracle text: name, creature P/T (`None` for an
+    /// enchantment), text.
+    type OracleCard = (&'static str, Option<(i32, i32)>, &'static str);
+
+    const AJANIS_PRIDEMATE: OracleCard = (
+        "Ajani's Pridemate",
+        Some((2, 2)),
+        "Whenever you gain life, put a +1/+1 counter on this creature.",
+    );
+    const SLOGURK: OracleCard = (
+        "Slogurk, the Overslime",
+        Some((3, 3)),
+        "Trample\nWhenever a land card is put into your graveyard from anywhere, put a +1/+1 \
+         counter on Slogurk.\nRemove three +1/+1 counters from Slogurk: Return it to its owner's \
+         hand.\nWhen Slogurk leaves the battlefield, return up to three target land cards from \
+         your graveyard to your hand.",
+    );
+    const ABZAN_FALCONER: OracleCard = (
+        "Abzan Falconer",
+        Some((2, 3)),
+        "Outlast {W} ({W}, {T}: Put a +1/+1 counter on this creature. Outlast only as a \
+         sorcery.)\nEach creature you control with a +1/+1 counter on it has flying.",
+    );
+
+    fn add_oracle_card(
+        scenario: &mut crate::game::scenario::GameScenario,
+        seat: PlayerId,
+        (name, pt, text): OracleCard,
+    ) -> ObjectId {
+        match pt {
+            Some((power, toughness)) => scenario
+                .add_creature_from_oracle(seat, name, power, toughness, text)
+                .id(),
+            None => scenario.add_enchantment_from_oracle(seat, name, text).id(),
+        }
+    }
+
+    /// The board with `writer` under P0 and each reader under its seat, and the writer's id.
+    fn writer_board(
+        writer: OracleCard,
+        readers: &[(PlayerId, OracleCard)],
+    ) -> (GameState, ObjectId) {
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        let id = add_oracle_card(&mut scenario, PlayerId(0), writer);
+        for &(seat, reader) in readers {
+            add_oracle_card(&mut scenario, seat, reader);
+        }
+        (scenario.build().state().clone(), id)
+    }
+
+    /// CR 603.2 + CR 614.1a + CR 613.1f + CR 613.4c + CR 401.2: each reader leg sees a writer's
+    /// +1/+1 growth from its own surface, judged without the writer's counters and P/T; a board
+    /// with no such reader, or one whose reader cannot reach the writer, does not.
+    #[test]
+    fn counter_growth_is_observed_by_each_reader_leg() {
+        let p0 = PlayerId(0);
+        let observed = |writer: OracleCard, readers: &[(PlayerId, OracleCard)]| {
+            let (state, id) = writer_board(writer, readers);
+            counter_growth_is_observed(&state, &[id])
+        };
+        let read = [
+            (
+                "(a) Exemplar of Light",
+                AJANIS_PRIDEMATE,
+                (
+                    "Exemplar of Light",
+                    Some((3, 3)),
+                    "Flying\nWhenever you gain life, put a +1/+1 counter on this \
+                     creature.\nWhenever you put one or more +1/+1 counters on this creature, \
+                     draw a card. This ability triggers only once each turn.",
+                ),
+            ),
+            (
+                "(b) Hardened Scales",
+                AJANIS_PRIDEMATE,
+                (
+                    "Hardened Scales",
+                    None,
+                    "If one or more +1/+1 counters would be put on a creature you control, that \
+                     many plus one +1/+1 counters are put on it instead.",
+                ),
+            ),
+            (
+                "(c) Bristlepack Sentry",
+                SLOGURK,
+                (
+                    "Bristlepack Sentry",
+                    Some((3, 3)),
+                    "Defender\nAs long as you control a creature with power 4 or greater, this \
+                     creature can attack as though it didn't have defender.",
+                ),
+            ),
+            (
+                "(c) Foundry Hornet",
+                AJANIS_PRIDEMATE,
+                (
+                    "Foundry Hornet",
+                    Some((2, 3)),
+                    "Flying\nWhen this creature enters, if you control a creature with a +1/+1 \
+                     counter on it, creatures your opponents control get -1/-1 until end of turn.",
+                ),
+            ),
+            ("(d) Abzan Falconer", SLOGURK, ABZAN_FALCONER),
+            (
+                "(d) Delney, Streetwise Lookout",
+                AJANIS_PRIDEMATE,
+                (
+                    "Delney, Streetwise Lookout",
+                    Some((2, 2)),
+                    "Creatures you control with power 2 or less can't be blocked by creatures with \
+                     power 3 or greater.\nIf a triggered ability of a creature you control with \
+                     power 2 or less triggers, that ability triggers an additional time.",
+                ),
+            ),
+        ];
+        let unobserved: Vec<&str> = read
+            .into_iter()
+            .filter(|&(_, writer, reader)| !observed(writer, &[(p0, reader)]))
+            .map(|(leg, ..)| leg)
+            .collect();
+        assert_eq!(unobserved, Vec::<&str>::new());
+        assert!(
+            observed(
+                (
+                    "Voice of the Blessed",
+                    Some((2, 2)),
+                    "Whenever you gain life, put a +1/+1 counter on this creature.\nAs long as \
+                     this creature has four or more +1/+1 counters on it, it has flying and \
+                     vigilance.\nAs long as this creature has ten or more +1/+1 counters on it, \
+                     it has indestructible.",
+                ),
+                &[],
+            ),
+            "(c) Voice of the Blessed reads its own counters"
+        );
+
+        assert!(!observed(AJANIS_PRIDEMATE, &[]), "Ajani's Pridemate alone");
+        assert!(
+            !observed(
+                (
+                    "Countryside Crusher",
+                    Some((3, 3)),
+                    "At the beginning of your upkeep, reveal the top card of your library. If \
+                     it's a land card, put it into your graveyard and repeat this \
+                     process.\nWhenever a land card is put into your graveyard from anywhere, put \
+                     a +1/+1 counter on this creature.",
+                ),
+                &[],
+            ),
+            "Countryside Crusher's own upkeep body is not a condition"
+        );
+        assert!(
+            !observed(SLOGURK, &[(PlayerId(1), ABZAN_FALCONER)]),
+            "Abzan Falconer under the other seat"
+        );
+
+        // CR 611.2c: a resolved effect keyed as Abzan Falconer's follows counters only while its
+        // set is not fixed.
+        use crate::game::game_object::ObjectIncarnationRefExt;
+        let falconer = crate::parser::parse_oracle_text(
+            ABZAN_FALCONER.2,
+            ABZAN_FALCONER.0,
+            &[],
+            &["Creature".to_string()],
+            &[],
+        )
+        .statics
+        .into_iter()
+        .find(|def| def.affected.is_some())
+        .expect("Abzan Falconer grants flying");
+        let with_transient = |fixed: bool| {
+            let (mut state, writer) = writer_board(SLOGURK, &[]);
+            let fixed_affected_set = fixed.then(|| {
+                vec![
+                    crate::types::identifiers::ObjectIncarnationRef::from_object(
+                        &state.objects[&writer],
+                    ),
+                ]
+            });
+            state.add_transient_continuous_effect_with_bindings(
+                writer,
+                p0,
+                crate::types::ability::Duration::UntilEndOfTurn,
+                falconer.affected.clone().expect("affected"),
+                falconer.modifications.clone(),
+                None,
+                crate::types::game_state::TransientContinuousEffectBindings {
+                    fixed_affected_set,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(state.transient_continuous_effects.len(), 1, "reach");
+            counter_growth_is_observed(&state, &[writer])
+        };
+        assert!(with_transient(false), "a set that follows counters");
+        assert!(!with_transient(true), "a set fixed when it began");
     }
 
     /// **C2's shape arm refuses a "from anywhere into a graveyard" observer, and the

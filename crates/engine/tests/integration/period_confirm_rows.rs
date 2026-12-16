@@ -16879,6 +16879,43 @@ fn a_shuffle_back_ends_a_liliana_take_segment_and_the_next_is_measured_afresh() 
     }
 }
 
+/// CR 701.17a + CR 603.3b + CR 732.2a: Slogurk, the Overslime ("Whenever a land card is put into
+/// your graveyard from anywhere, put a +1/+1 counter on Slogurk.") under P0 grows by one for each
+/// Swamp Liliana mills, so the offer stands; the repetition that mills Emrakul, the Aeons Torn
+/// ("When Emrakul is put into a graveyard from anywhere, its owner shuffles their graveyard into
+/// their library.") puts both triggers on the stack together, an order P0 chooses that the
+/// accepted sequence never answered, so the take stops before it.
+#[test]
+fn a_counter_writer_beside_a_shuffle_back_stops_the_take_before_it() {
+    let Some(db) = shared_card_db() else { return };
+    for depth in [8usize, 16] {
+        let (mut runner, pair, placed) = board_l(
+            db,
+            &["Slogurk, the Overslime"],
+            &[],
+            &[("Emrakul, the Aeons Torn", depth)],
+        );
+        assert!(drive_board_l(&mut runner, pair), "{depth}: offered");
+        let slogurk = |state: &GameState| {
+            card_counters(state, "Slogurk, the Overslime", CounterType::Plus1Plus1)
+        };
+        let before = slogurk(runner.state());
+        let (state, split) = taken_split(&runner, 15);
+        assert_eq!(split, (depth as u32 / 2, depth, 0), "{depth}");
+        assert_eq!(
+            state.players[0].library.index_of(&placed[0]),
+            Some(0),
+            "{depth}: Emrakul is the top card"
+        );
+        assert_eq!(slogurk(&state) - before, depth as u32, "{depth}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+            "{depth}: {:?}",
+            state.waiting_for
+        );
+    }
+}
+
 /// CR 701.24a + CR 732.1b: an Emrakul milled in the take's third repetition reorders the library
 /// early; the segment after the shuffle still batches.
 #[test]
@@ -16980,6 +17017,59 @@ fn a_syr_konrad_liliana_period_is_offered_and_its_milled_creature_cards_tally() 
     let (state, (delivered, ..)) = taken_split(&runner, 9);
     assert_eq!((delivered, state.players[1].life), (9, 0), "reach");
     assert!(state.game_end.is_some(), "reach: P1 dies in repetition 9");
+}
+
+/// CR 401.2 + CR 122.1a + CR 120.3a + CR 704.5a: beside Syr Konrad, the Grim, Glowing One
+/// ("Whenever a player mills a nonland card, you gain 1 life.") and Ajani's Pridemate ("Whenever
+/// you gain life, put a +1/+1 counter on this creature.") under P0 grow by what the hidden cards
+/// Liliana mills are, so the offered period states no counter growth. Every milled card is a
+/// Swamp, so a take of 6 gains no life and puts no counter on the Pridemate, and P1 at 18 loses 2
+/// a repetition.
+#[test]
+fn a_relieved_counter_writer_is_published_on_no_axis() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, pair, _) = board_l(
+        db,
+        &["Syr Konrad, the Grim", "Glowing One", "Ajani's Pridemate"],
+        &[],
+        &[],
+    );
+    assert!(
+        drive_board_l(&mut runner, pair),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let (count, _, certificate) = offered_parts(&runner);
+    assert_eq!(
+        (count, lives(runner.state())),
+        (IterationCount::Fixed(9), vec![20, 18])
+    );
+    let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
+        certificate
+            .per_cycle
+            .as_ref()
+            .expect("the offer carries its period");
+    let axis = (CounterClass::Plus1Plus1, ObjectClass::Creature);
+    assert_eq!(period.delta.counters.get(&axis), None, "{period:?}");
+    assert_eq!(
+        period.delta.life,
+        std::collections::BTreeMap::from([(P1, -2)]),
+        "reach"
+    );
+    assert!(
+        !certificate
+            .unbounded
+            .contains(&ResourceAxis::Counter(axis.0, axis.1)),
+        "{:?}",
+        certificate.unbounded
+    );
+    let (state, split) = taken_split(&runner, 6);
+    assert_eq!(split, (6, 3, 3));
+    assert_eq!(lives(&state), [20, 6]);
+    assert_eq!(
+        card_counters(&state, "Ajani's Pridemate", CounterType::Plus1Plus1),
+        0
+    );
 }
 
 /// CR 603.2 + CR 732.2a: Narcomoeba ("When this card is put into your graveyard from your library,

@@ -5305,23 +5305,14 @@ pub fn trigger_definition_functions_in_zone(def: &TriggerDefinition, zone: Zone)
 /// CR 701.17a + CR 119.3: the life a per-card mill observer gains its controller each time it
 /// fires, when that fixed gain is the only thing its resolution can do.
 pub(crate) fn milled_observer_life_gain(def: &TriggerDefinition) -> Option<i64> {
-    let execute = def.execute.as_deref()?;
     let Effect::GainLife {
         amount: QuantityExpr::Fixed { value },
         player: TargetFilter::Controller,
-    } = *execute.effect
+    } = *crate::game::ability_scan::bare_trigger_effect(def)?
     else {
         return None;
     };
-    let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
-    bare.description = execute.description.clone();
-    (def.mode == TriggerMode::Milled
-        && !def.batched
-        && !def.optional
-        && def.unless_pay.is_none()
-        && value > 0
-        && bare == *execute)
-        .then_some(i64::from(value))
+    (def.mode == TriggerMode::Milled && value > 0).then_some(i64::from(value))
 }
 
 /// CR 701.17a: a mill puts a card from the top of a library into a graveyard; CR 614.6
@@ -71157,6 +71148,14 @@ mod milled_observer_life_gain_tests {
                         payer: TargetFilter::Controller,
                     })
                 }),
+            ),
+            (
+                "condition",
+                edited(|def| def.condition = Some(TriggerCondition::LostLife)),
+            ),
+            (
+                "constraint",
+                edited(|def| def.constraint = Some(TriggerConstraint::OncePerGame)),
             ),
             (
                 "MilledOnce",
