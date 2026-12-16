@@ -35,10 +35,10 @@ use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     is_any_target_filter, AbilityCondition, AggregateFunction, AttachmentReferent,
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
-    CommanderOwnership, Comparator, ControllerRef, CountScope, CyclingHistoryWindow, DamageChannel,
-    DamageGroupKey, DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
+    CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
+    DamageKindFilter, FilterProp, NumberQuality, ObjectProperty, ObjectScope, Parity, PlayerFilter,
+    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope, QuantityExpr,
+    QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
     TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
@@ -235,7 +235,7 @@ fn parse_current_turn_cycling_condition(input: &str) -> OracleResult<'_, StaticC
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::CardsCycled {
                     scope: CountScope::Controller,
-                    window: CyclingHistoryWindow::ThisTurn,
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     name: None,
                 },
             },
@@ -30394,8 +30394,6 @@ mod intervening_if_state_condition_tests {
 #[cfg(test)]
 #[test]
 fn named_cycling_guard_requires_a_complete_whole_game_minimum() {
-    use crate::types::ability::CyclingHistoryWindow;
-
     for (guard, name, minimum) in [
         (
             "you've cycled a card named Yidaro, Wandering Monster four or more times this game",
@@ -30418,7 +30416,7 @@ fn named_cycling_guard_requires_a_complete_whole_game_minimum() {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope: CountScope::Controller,
-                        window: CyclingHistoryWindow::ThisGame,
+                        window: crate::types::ability::HistoryWindow::ThisGame,
                         name: Some(name.into()),
                     },
                 },
@@ -30468,7 +30466,7 @@ fn unrestricted_cycling_guard_requires_a_complete_current_turn_minimum() {
                     lhs: QuantityExpr::Ref {
                         qty: QuantityRef::CardsCycled {
                             scope: CountScope::Controller,
-                            window: CyclingHistoryWindow::ThisTurn,
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             name: None,
                         },
                     },

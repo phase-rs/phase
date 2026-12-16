@@ -29255,6 +29255,7 @@ fn trigger_tymna_the_weaver_pays_and_draws_bound_x() {
     let bound_qty = QuantityExpr::Ref {
         qty: QuantityRef::PlayerCount {
             filter: PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
 

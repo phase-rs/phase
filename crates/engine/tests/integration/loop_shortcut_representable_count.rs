@@ -559,3 +559,152 @@ fn a_restored_budget_only_offer_saturates_life_past_the_limit() {
         "the representable count is still taken"
     );
 }
+
+/// CR 732.2a: an offer whose repetition statement is too large to publish still publishes its
+/// count window, and a count other than the suggested one is declared through it and taken.
+#[test]
+fn an_offer_whose_statement_is_too_large_keeps_its_count_window() {
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+    };
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::interaction::{
+        InteractionAvailability, InteractionOpportunityResponse, InteractionResponse,
+        InteractionResponseSpec, InteractionSessionId, InteractionShortcutCountSpec,
+        InteractionShortcutDecision, InteractionSubmission, ViewerInteraction,
+        MAX_INTERACTION_LIST_LEN,
+    };
+    use engine::types::mana::{ManaType, ManaUnit};
+
+    // Secure the Wastes: "Create X 1/1 white Warrior creature tokens."
+    let db = shared_card_db().expect("required Feeder/Archangel/Secure the Wastes fixtures");
+    let mut board = board(20, db, &[(P0, "Secure the Wastes", Zone::Hand)]);
+    let wastes = *board.runner.state().players[0]
+        .hand
+        .iter()
+        .find(|id| board.runner.state().objects[id].name == "Secure the Wastes")
+        .expect("Secure the Wastes is in P0's hand");
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, Vec::new());
+    let state = board.runner.state_mut();
+    state.add_mana_to_pool(P0, mana(ManaType::White));
+    for _ in 0..100 {
+        state.add_mana_to_pool(P0, mana(ManaType::Colorless));
+    }
+    board.runner.cast(wastes).x(100).resolve();
+
+    assert_eq!(
+        drive_to_offer(&mut board),
+        (IterationCount::Fixed(BUDGET), BUDGET)
+    );
+    let at_offer = life(board.runner.state());
+    let project = |state: &mut GameState| -> ViewerInteraction {
+        bind_interaction_authority(state, InteractionSessionId("p0".to_string()))
+            .expect("binds over the live offer");
+        derive_viewer_interaction(state, &filter_state_for_viewer(state, P0), P0)
+    };
+    let shortcut = |view: &ViewerInteraction| {
+        let Some(InteractionOpportunityResponse::Schema {
+            spec: spec @ InteractionResponseSpec::Shortcut { .. },
+            ..
+        }) = view
+            .opportunities
+            .first()
+            .map(|opportunity| &opportunity.response)
+        else {
+            panic!("P0 is offered a shortcut schema");
+        };
+        spec.clone()
+    };
+
+    let state = board.runner.state_mut();
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("the loop is offered");
+    };
+    let stated = certificate.period_objects.clone();
+    let sources: Vec<_> = (stated.sources.iter())
+        .map(|id| state.objects[id].name.as_str())
+        .collect();
+    assert_eq!(sources, ["Spike Feeder", "Archangel of Thune"]);
+    assert_eq!(
+        stated.changes.len(),
+        101,
+        "Archangel of Thune and the 100 Warriors"
+    );
+    assert!(stated
+        .changes
+        .iter()
+        .all(|changed| changed.object != board.feeder
+            && changed.change
+                == engine::analysis::resource::ObjectChange::Counters {
+                    counter_type: CounterType::Plus1Plus1,
+                    amount: 1,
+                }));
+    let InteractionResponseSpec::Shortcut { period, .. } = shortcut(&project(&mut state.clone()))
+    else {
+        unreachable!("a shortcut spec")
+    };
+    assert_eq!(period.map(|period| period.changes.len()), Some(101));
+
+    // The offer's own measured entries, repeated past what one published list may carry.
+    let WaitingFor::LoopShortcut { certificate, .. } = &mut state.waiting_for else {
+        unreachable!("the loop is offered")
+    };
+    certificate.period_objects.changes = (stated.changes.iter().cycle())
+        .take(MAX_INTERACTION_LIST_LEN + 1)
+        .cloned()
+        .collect();
+    let view = project(state);
+    assert_eq!(view.availability, InteractionAvailability::InputRequired);
+    let InteractionResponseSpec::Shortcut { count, period, .. } = shortcut(&view) else {
+        unreachable!("a shortcut spec")
+    };
+    assert_eq!(
+        count,
+        InteractionShortcutCountSpec::Fixed {
+            min: 1,
+            max: BUDGET,
+            suggested: BUDGET,
+        }
+    );
+    assert_eq!(period, None);
+    let wire = |state: &GameState| serde_json::to_string(state).expect("a state serializes");
+    assert!(wire(state).contains("period_objects"));
+    for viewer in [
+        filter_state_for_viewer(state, P0),
+        filter_state_for_viewer(state, P1),
+        engine::game::visibility::filter_state_for_unseated_viewer(state),
+    ] {
+        assert!(matches!(
+            viewer.waiting_for,
+            WaitingFor::LoopShortcut { .. }
+        ));
+        assert!(!wire(&viewer).contains("period_objects"));
+    }
+
+    submit_interaction(
+        state,
+        P0,
+        InteractionSubmission {
+            interaction_id: view.opportunities[0].interaction_id.clone(),
+            response: InteractionResponse::Shortcut {
+                decision: InteractionShortcutDecision::Fixed { iterations: 3 },
+                pins: Vec::new(),
+            },
+        },
+    )
+    .expect("a count inside the window is accepted");
+    let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for else {
+        panic!("the declaration opened the response window");
+    };
+    assert_eq!(proposal.count, IterationCount::Fixed(3));
+    board
+        .runner
+        .act(GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        })
+        .expect("P1's accept takes the shortcut");
+    assert_eq!(
+        life(board.runner.state()),
+        at_offer + 3 * GAIN_PER_REPETITION
+    );
+}

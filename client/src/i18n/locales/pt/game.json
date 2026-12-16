@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordem de colocação",
+    "top": "A carta na posição 1 fica no topo do grimório.",
+    "bottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do grimório de seu dono.",
+    "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
+  },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
     "declined": "Não escolheu nenhum",
@@ -48,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Uma repetição:",
+    "periodTitleSuggested": "Uma repetição, para os alvos sugeridos:",
+    "periodTitleSuggestedDefender": "Uma repetição, para os defensores sugeridos:",
+    "periodNoChange": "Nenhuma mudança líquida.",
+    "periodDamageMarked": "{{name}}: {{amount}} de dano marcado",
+    "periodCounters_one": "{{name}}: {{count}} marcador {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} marcadores {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} marcadores {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} marcadores {{counter}}",
+    "periodRemade": "{{name}} é gasto e criado novamente",
+    "periodSources": "Composto de:",
+    "manaColor": "Cor de mana:",
     "allocationTitle": "Distribua as repetições entre os alvos:",
     "allocationTitleDefender": "Distribua as declarações de ataque do atalho entre os defensores:",
     "allocationAria": "Repetições para {{subject}}",
@@ -1414,6 +1432,9 @@
       "connectionFailed": "Falha na conexão. Tente novamente ou altere o servidor nas Configurações.",
       "eliminatedSpectating": "Você foi eliminado. Agora está assistindo.",
       "retainedTerminalUnreadable": "Não foi possível ler a entrega retida do resultado final",
+      "hostCheckpointMismatch": "A partida hospedada e o ponto de controle não correspondem. Tente reabrir a partida.",
+      "turnHistoryUnavailable": "Não foi possível ler o histórico de turnos salvo. Tente reabrir a partida.",
+      "concedeDiscardFailed": "Não foi possível excluir a partida abandonada. Tente sair novamente.",
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
@@ -1562,7 +1583,7 @@
     "dig": {
       "titleReorder": "Reordenar Cartas",
       "title": "Escolher Cartas",
-      "subtitleReorder": "Selecione todas as {{count}} cartas em ordem do topo para o fundo",
+      "subtitleReorder": "Organize as cartas do topo para o fundo",
       "subtitleExact_one": "Selecione {{count}} carta para colocar {{destination}}",
       "subtitleExact_other": "Selecione {{count}} cartas para colocar {{destination}}",
       "subtitleUpTo_one": "Selecione até {{count}} carta para colocar {{destination}}",
@@ -2404,6 +2425,18 @@
     "pay": "Pagar",
     "creatureFallback": "Criatura {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Escolha o próximo efeito a aplicar.",
+    "redirect": "Redirecionar {{total}} de dano",
+    "destination": "Redirecionar para {{target}}",
+    "remaining": "Escolha qual dano redirecionar. Dano restante: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Impacto nº {{occurrence}} em {{recipient}}",
+    "amount": "Dano: {{incoming}} · Fonte: {{source}} · Máx. {{max}}",
+    "unknownSource": "fonte desconhecida",
+    "origin": "Destinatário original · {{target}}",
+    "via": "Dano redirecionado por {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Atribuir os {{count}} restantes a {{target}}",
@@ -2670,9 +2703,7 @@
     "appliedEarlier": "Aplicado antes",
     "appliedLater": "Aplicado depois",
     "composesNote": "Todos os efeitos se aplicam — a ordem muda como se combinam.",
-    "moveUpNamed": "Mover {{name}} antes",
-    "moveDownNamed": "Mover {{name}} depois",
-    "dragHandleNamed": "Arraste {{name}} para reordenar",
+    "dragHandleAtPosition": "Arraste {{card}} na posição {{position}} para reordenar",
     "positionAnnounce": "Posição {{position}} de {{total}}"
   },
   "retargetChoice": {
@@ -2726,8 +2757,6 @@
     "confirmOrder": "Confirmar Ordem",
     "resolvesLast": "Resolve por último (fundo da pilha)",
     "resolvesFirst": "Resolve primeiro (topo da pilha)",
-    "moveUp": "Mover para cima",
-    "moveDown": "Mover para baixo",
     "triggerFallback": "Gatilho {{number}}"
   },
   "costReductionOrder": {
@@ -2745,8 +2774,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmar Ordem",
     "cancel": "Cancelar",
-    "moveUp": "Mover para cima",
-    "moveDown": "Mover para baixo",
     "reductionFallback": "Redução {{number}}",
     "floor": "Não pode reduzir o custo abaixo de {{count}} de mana"
   },
@@ -3175,7 +3202,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Diga “{{phrase}}”",
+      "sayTimes": "Diga “{{phrase}}” {{count}} vezes",
+      "progress": "{{said}} de {{required}} ditas",
+      "quickly": "Sem pausas nem tropeços: cada clique tem de chegar dentro de um segundo!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

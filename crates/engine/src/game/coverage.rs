@@ -2374,8 +2374,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             name,
         } => {
             let window = match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => "this turn",
-                crate::types::ability::CyclingHistoryWindow::ThisGame => "this game",
+                crate::types::ability::HistoryWindow::ThisTurn => "this turn",
+                crate::types::ability::HistoryWindow::ThisGame => "this game",
             };
             match name {
                 None => format!("cards cycled {window} ({scope:?})"),
@@ -2534,6 +2534,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         // and "damage from three distinct Pirates" into one signature, which
         // makes a real semantic change invisible in the coverage receipt.
         PlayerFilter::OpponentDealtDamage {
+            window,
             kind,
             source,
             min_sources,
@@ -2561,7 +2562,10 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
             if *min_sources > 1 {
                 rendered.push_str(&format!(" by {min_sources} distinct sources"));
             }
-            rendered.push_str(" this turn");
+            rendered.push_str(match window {
+                crate::types::ability::HistoryWindow::ThisTurn => " this turn",
+                crate::types::ability::HistoryWindow::ThisGame => " this game",
+            });
             return rendered;
         }
         PlayerFilter::OpponentAttacked { subject, scope } => match (subject, scope) {
@@ -3237,6 +3241,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 match recipient {
                     EachDamageRecipient::Shared(filter) => fmt_target(filter),
                     EachDamageRecipient::EachController => "its controller".into(),
+                    EachDamageRecipient::Itself => "itself".into(),
                     EachDamageRecipient::OtherBatchSource { source_filters } => format!(
                         "the other batch source of ({}, {})",
                         fmt_target(&source_filters[0]),
@@ -5101,6 +5106,10 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     }
     if let Some(dur) = &def.duration {
         d.push(("duration".into(), fmt_duration(dur)));
+    }
+    // Limit this receipt change to damage-history scopes in either window.
+    if let Some(scope @ PlayerFilter::OpponentDealtDamage { .. }) = &def.player_scope {
+        d.push(("player_scope".into(), fmt_player_filter(scope)));
     }
     // CR 608.2c: a lifted "[once] for each ⟨set⟩" repeat multiplier is an
     // `AbilityDefinition` field. Surface it in the per-card parse-diff signature ONLY
@@ -18776,6 +18785,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_history_scope_reaches_the_phase_trigger_receipt() {
+        use crate::types::ability::{HistoryWindow, PlayerFilter};
+
+        let db = crate::test_support::gollum_db();
+        let name = "Gollum, Obsessed Stalker";
+        let mut face = db.get_face_by_name(name).unwrap().clone();
+        let scope = |face: &CardFace| {
+            let items = build_parse_details_for_face(face);
+            let trigger = items
+                .iter()
+                .find(|item| item.category == ParseCategory::Trigger && item.label == "Phase")
+                .unwrap();
+            let loss = trigger
+                .children
+                .iter()
+                .find(|item| item.label == "LoseLife")
+                .unwrap();
+            let scopes: Vec<_> = loss
+                .details
+                .iter()
+                .filter(|(key, _)| key == "player_scope")
+                .collect();
+            assert_eq!(scopes.len(), 1);
+            scopes[0].1.clone()
+        };
+        let lifetime = scope(&face);
+        assert!(
+            lifetime.starts_with("each opponent who was dealt combat damage from "),
+            "{lifetime}"
+        );
+        assert!(
+            lifetime.contains("creature") && lifetime.contains(&format!("named \"{name}\"")),
+            "{lifetime}"
+        );
+        assert!(lifetime.ends_with(" this game"), "{lifetime}");
+
+        // Change only the window on the parsed instruction.
+        let Some(PlayerFilter::OpponentDealtDamage { window, .. }) =
+            &mut face.triggers[0].execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *window = HistoryWindow::ThisTurn;
+        assert_eq!(scope(&face), lifetime.replace("this game", "this turn"));
+    }
+
     /// The coverage receipt exists so a reviewer can see a parser/semantic
     /// change at card granularity. A formatter that drops a behavior-bearing
     /// field silently defeats that: two predicates the runtime treats
@@ -18806,6 +18862,7 @@ mod tests {
             min_sources: u32,
         ) -> PlayerFilter {
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind,
                 source: source.map(Box::new),
                 min_sources,
@@ -32100,7 +32157,7 @@ mod typed_protection_fence_tests {
 #[cfg(test)]
 mod cycling_quantity_coverage_tests {
     use super::*;
-    use crate::types::ability::CyclingHistoryWindow;
+    use crate::types::ability::HistoryWindow;
 
     #[test]
     fn phase3_v3_v4_cycling_quantity_support_is_context_sensitive() {
@@ -32112,10 +32169,7 @@ mod cycling_quantity_coverage_tests {
             extract_quantity_features(&QuantityExpr::Ref { qty }, &mut features);
             features[&ResolverFeatureFamily::QuantityRef.key(key)]
         };
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             let cycle = |name| QuantityRef::CardsCycled {
                 scope: CountScope::ScopedPlayer,
                 window,

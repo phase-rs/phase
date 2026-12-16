@@ -79,7 +79,7 @@ pub(super) fn named_game_cycling_quantity(name: &str) -> Option<QuantityExpr> {
     Some(QuantityExpr::Ref {
         qty: QuantityRef::CardsCycled {
             scope: CountScope::Controller,
-            window: crate::types::ability::CyclingHistoryWindow::ThisGame,
+            window: crate::types::ability::HistoryWindow::ThisGame,
             name: Some(name),
         },
     })

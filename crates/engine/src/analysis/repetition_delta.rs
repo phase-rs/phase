@@ -57,10 +57,10 @@ use crate::types::game_state::{
     TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, GameRng, GameState, InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext,
-    MayTriggerAutoChoiceKey, PendingCast, PendingManaAbility, PendingTriggerSummary,
-    ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
-    TargetSelectionSlot, WaitingFor,
+    CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
+    InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
+    PendingCast, PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
+    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -783,6 +783,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
         damage_dealt_last_turn,
+        player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn,
@@ -832,6 +833,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_die_roll_instruction,
         may_trigger_auto_choices,
         un_actions,
+        say_payment,
         replacement_auto_choices,
         replacement_auto_choice_tail,
         decision_templates,
@@ -955,6 +957,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
         legacy_unrecorded_damage_last_turn,
+        missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
         ring_level,
@@ -1028,6 +1031,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
         damage_dealt_last_turn,
+        player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
         payment_transaction_replay, payment_transaction_just_handled,
@@ -1041,7 +1045,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_single_discard, pending_exile_from_top_until, pending_mass_library_order_choice,
         pending_scoped_library_search, pending_library_search_delivery,
         completed_hidden_search_audiences, pending_search_found_batch, pending_die_roll_instruction,
-        may_trigger_auto_choices, un_actions, replacement_auto_choices,
+        may_trigger_auto_choices, un_actions, say_payment, replacement_auto_choices,
         replacement_auto_choice_tail, decision_templates, priority_yields,
         pending_begin_game_abilities, resolving_begin_game_abilities, last_named_choice,
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
@@ -1118,6 +1122,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
+        legacy_unmarked_placement_queue,
+        missing_player_damage_history,
     );
     compare!(by_render:
         pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
@@ -4218,6 +4224,7 @@ impl AdvanceOperands for SpellContext {
             delayed_watch_incarnation,
             settled_damage_guards: _,
             parked_damage_batch: _,
+            joined_damage_run: _,
             face_down_in_exile: _,
             discard_cause: _,
             granting_object,
@@ -4734,6 +4741,8 @@ impl AdvanceOperands for ReplacementDefinition {
             choice_authority: _,
             valid_card: _,
             triggering_spell,
+            chosen_damage_source,
+            redirect_destination,
             description: _,
             condition: _,
             destination_zone: _,
@@ -4771,6 +4780,8 @@ impl AdvanceOperands for ReplacementDefinition {
             purpose: _,
         } = self;
         triggering_spell.operands(f);
+        chosen_damage_source.operands(f);
+        redirect_destination.operands(f);
         source_object.operands(f);
         granting_object.operands(f);
     }
@@ -5380,6 +5391,21 @@ impl AdvanceOperands for WaitingFor {
             } => {
                 candidates.operands(f);
             }
+            WaitingFor::DistributeAmong {
+                player: _,
+                total: _,
+                targets,
+                unit: _,
+                scope,
+            } => match scope {
+                DistributionScope::DamageReplacement { destination, rows } => {
+                    targets.operands(f);
+                    destination.operands(f);
+                    rows.operands(f);
+                }
+                DistributionScope::AnnouncedTargets
+                | DistributionScope::ResolutionCandidates { .. } => {}
+            },
             WaitingFor::OptionalCostChoice {
                 player: _,
                 cost: _,
@@ -5446,6 +5472,7 @@ impl AdvanceOperands for WaitingFor {
                 duration: _,
                 performed_by: _,
                 privacy_zones: _,
+                prior_choices: _,
             } => {
                 cards.operands(f);
                 source_id.operands(f);
@@ -5611,7 +5638,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::CopyRetarget { .. }
             | WaitingFor::AssignCombatDamage { .. }
             | WaitingFor::AssignBlockerDamage { .. }
-            | WaitingFor::DistributeAmong { .. }
             | WaitingFor::MoveCountersDistribution { .. }
             | WaitingFor::RemoveCountersChoice { .. }
             | WaitingFor::PayAmountChoice { .. }
@@ -5625,7 +5651,7 @@ impl AdvanceOperands for WaitingFor {
 impl AdvanceOperands for GameAction {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            GameAction::TapLandForMana { selection } => selection.operands(f),
+            GameAction::TapLandForMana { selection, .. } => selection.operands(f),
             GameAction::ActivateManaSource { selection } => selection.operands(f),
             GameAction::UntapLandForMana { object_id } => object_id.operands(f),
             GameAction::SelectCards { cards } => cards.operands(f),
@@ -5716,6 +5742,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::RespondToSpliceOffer { .. }
             | GameAction::DecideOptionalEffectAndRemember { .. }
             | GameAction::PayUnlessCost { .. }
+            | GameAction::SayPhrase { .. }
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::ChooseActivationCostBranch { .. }
             | GameAction::PayCombatTax { .. }
@@ -5863,8 +5890,38 @@ impl AdvanceOperands for ReplacementCandidateSummary {
             source_id,
             source_name: _,
             description: _,
+            damage,
         } = self;
         source_id.operands(f);
+        damage.operands(f);
+    }
+}
+
+impl AdvanceOperands for DamageOption {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { rows, destination } = self;
+        rows.operands(f);
+        destination.operands(f);
+    }
+}
+
+impl AdvanceOperands for DamageRow {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            occurrence: _, // Local to the batch, independent of object allocation.
+            source,
+            origin,
+            additional_origins,
+            recipient,
+            via,
+            incoming: _,
+            max: _,
+        } = self;
+        source.operands(f);
+        origin.operands(f);
+        additional_origins.operands(f);
+        recipient.operands(f);
+        via.operands(f);
     }
 }
 
@@ -15730,6 +15787,70 @@ mod tests {
         });
     }
 
+    /// CR 400.7 + CR 614.9: both pins and both public projections carry object
+    /// identities. The occurrence numbers and damage amounts stay batch-local.
+    #[test]
+    fn damage_replacement_operands_advance_without_renumbering_hits() {
+        use crate::types::game_state_kinds::DistributionUnit;
+
+        let records = |[source, origin, other, recipient, via, destination]: [ObjectId; 6]| {
+            let mut shield = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+            shield.chosen_damage_source = Some(ObjectIncarnationRef::of(source, 3));
+            shield.redirect_destination = Some(ObjectIncarnationRef::of(destination, 4));
+            let rows = vec![
+                DamageRow {
+                    occurrence: 7,
+                    source: Some(source),
+                    origin: TargetRef::Object(recipient),
+                    additional_origins: vec![],
+                    recipient: TargetRef::Object(recipient),
+                    via: vec![],
+                    incoming: 4,
+                    max: 2,
+                },
+                DamageRow {
+                    occurrence: 8,
+                    source: Some(source),
+                    origin: TargetRef::Object(origin),
+                    additional_origins: vec![TargetRef::Object(other)],
+                    recipient: TargetRef::Object(recipient),
+                    via: vec![via],
+                    incoming: 2,
+                    max: 2,
+                },
+            ];
+            let candidate = ReplacementCandidateSummary {
+                source_id: ObjectId(0),
+                source_name: String::new(),
+                description: String::new(),
+                damage: Some(Box::new(DamageOption {
+                    rows: rows.clone(),
+                    destination: Some(TargetRef::Object(destination)),
+                })),
+            };
+            let prompt = WaitingFor::DistributeAmong {
+                player: PlayerId(1),
+                total: 2,
+                targets: vec![TargetRef::Object(recipient); 2],
+                unit: DistributionUnit::Damage,
+                scope: DistributionScope::DamageReplacement {
+                    destination: TargetRef::Object(destination),
+                    rows,
+                },
+            };
+            (shield, candidate, prompt)
+        };
+        let original = [7, 8, 9, 10, 11, 12].map(ObjectId);
+        let advanced = [17, 18, 19, 20, 21, 22].map(ObjectId);
+        let (mut shield, mut candidate, mut prompt) = records(original);
+        for (from, to) in original.into_iter().zip(advanced) {
+            advance_object(&mut shield, from, to);
+            advance_object(&mut candidate, from, to);
+            advance_object(&mut prompt, from, to);
+        }
+        assert_eq!((shield, candidate, prompt), records(advanced));
+    }
+
     /// Each id-sorted vector an advance rewrites is id-sorted again once restored, as its live
     /// capture is.
     #[test]
@@ -15927,6 +16048,36 @@ mod tests {
             .iter()
             .map(ToString::to_string)
             .collect()
+    }
+
+    #[test]
+    fn damage_replay_changes_lifetime_history_only_for_new_facts() {
+        let (mut state, bear) = board();
+        let cause = state.current_or_begin_rules_execution_node();
+        let hit = |expected_len, amount| ResolvedLedgerEditCommand {
+            cause,
+            edit: ResolvedLedgerEdit::DamageDealt {
+                expected_len,
+                record: Box::new(DamageRecord {
+                    source_id: bear,
+                    target: TargetRef::Player(PlayerId(1)),
+                    amount,
+                    ..Default::default()
+                }),
+            },
+        };
+        crate::game::ledger::apply_resolved_ledger_edit(&mut state, &hit(0, 2)).unwrap();
+        let mut missing = state.clone();
+        missing.player_damage_history = Default::default();
+        assert_eq!(reported(&missing, &state), ["player_damage_history"]);
+        assert!(!repetition_states_equal(&missing, &state));
+
+        let first = state.clone();
+        crate::game::ledger::apply_resolved_ledger_edit(&mut state, &hit(1, 3)).unwrap();
+        assert_eq!(reported(&first, &state), ["damage_dealt_this_turn"]);
+        assert_eq!(state.damage_dealt_this_turn[0].amount, 2);
+        assert_eq!(state.damage_dealt_this_turn[1].amount, 3);
+        assert_eq!(state.player_damage_history, first.player_damage_history);
     }
 
     #[test]
@@ -16905,11 +17056,17 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 })
                 .expect("the engine authors the land's mana selection");
-            act(runner, GameAction::TapLandForMana { selection });
+            act(
+                runner,
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
+            );
         }
         fn cast(runner: &mut GameRunner, object_id: ObjectId) {
             let card_id = runner.state().objects[&object_id].card_id;

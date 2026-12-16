@@ -24,10 +24,11 @@ use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_return_to_hand_destination,
 };
 use super::super::oracle_quantity::{
-    parse_cda_quantity, parse_cda_quantity_with_context, parse_event_context_quantity,
-    parse_event_context_quantity_with_context, parse_for_each_clause, parse_for_each_clause_expr,
-    parse_for_each_clause_expr_with_context, parse_for_each_grouped_clause_expr,
-    parse_for_each_short_of_clause_expr, parse_player_attribute_attr_clause, parse_quantity_ref,
+    parse_cda_quantity, parse_cda_quantity_with_context, parse_damage_kind_literal,
+    parse_damage_source, parse_event_context_quantity, parse_event_context_quantity_with_context,
+    parse_for_each_clause, parse_for_each_clause_expr, parse_for_each_clause_expr_with_context,
+    parse_for_each_grouped_clause_expr, parse_for_each_short_of_clause_expr,
+    parse_player_attribute_attr_clause, parse_quantity_ref,
 };
 use super::super::oracle_target::{
     exclude_last_created_from_others, parse_bare_was_dealt_damage_suffix,
@@ -7667,16 +7668,17 @@ pub(crate) fn strip_player_scope_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_player_scope_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 pub(super) fn strip_player_scope_subject_with_discard_antecedent(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
-) -> (Option<PlayerFilter>, String) {
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
     let (scope, stripped) = strip_linked_exile_owner_subject(text);
     if scope.is_some() {
-        return (scope, stripped);
+        return Ok((scope, stripped));
     }
     strip_each_player_subject_with_discard_antecedent(
         text,
@@ -7772,9 +7774,70 @@ pub(super) fn strip_each_player_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_each_player_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 fn strip_each_player_subject_with_discard_antecedent(
+    text: &str,
+    target_anchor_in_scope: bool,
+    discard_antecedent_in_scope: bool,
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
+    if let Some((kind, rest)) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        preceded(tag("each opponent dealt "), parse_damage_kind_literal).parse(i)
+    }) {
+        return strip_player_damage_history_subject(rest, kind)
+            .map(|(scope, body)| (Some(scope), body))
+            .ok_or("player_damage_history_subject");
+    }
+    Ok(strip_each_player_subject_fallback(
+        text,
+        target_anchor_in_scope,
+        discard_antecedent_in_scope,
+    ))
+}
+
+/// CR 608.2i + CR 201.2a: "each opponent dealt <kind> damage this game by a
+/// creature named <name> <predicate>" (Gollum, Obsessed Stalker), read in its
+/// printed window-then-source order. Only the damage-time creature-and-name
+/// source is admitted; any other source after this head is a strict gap.
+fn strip_player_damage_history_subject(
+    text: &str,
+    kind: crate::types::ability::DamageKindFilter,
+) -> Option<(PlayerFilter, String)> {
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
+
+    let ((), source_text) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        value(
+            (),
+            terminated(tag(" this game by "), peek(tag("a creature named "))),
+        )
+        .parse(i)
+    })?;
+    let (predicate, source) = parse_damage_source(source_text).ok()?;
+    let supported_source = lifetime_damage_source_name(Some(&source), 1).is_some();
+    if !supported_source {
+        return None;
+    }
+    // The stripped subject must be followed by its conjugated verb. A
+    // remaining controller clause begins with its own subject instead.
+    let predicate = predicate.trim();
+    let body = subject::deconjugate_verb(predicate);
+    if body == predicate || !super::sequence::starts_clause_text(&body) {
+        return None;
+    }
+    Some((
+        PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        },
+        body,
+    ))
+}
+
+fn strip_each_player_subject_fallback(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
@@ -20321,6 +20384,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             // "three or more Pirates" → the count threshold is
@@ -20405,6 +20469,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             min_sources: 1,

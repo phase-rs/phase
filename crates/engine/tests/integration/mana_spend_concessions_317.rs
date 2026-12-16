@@ -414,7 +414,10 @@ fn contamination_prevents_shimmering_grotto_from_paying_z() {
                 })
                 .expect("Grotto's free tap ability is offered");
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                })
                 .unwrap();
         }
         let mana_type = if contaminated {
@@ -501,6 +504,7 @@ fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() 
     runner
         .act(GameAction::TapLandForMana {
             selection: tap.semantic_selection(runner.state()).unwrap(),
+            payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
     assert!(runner.state().objects[&marvin].tapped);

@@ -686,7 +686,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
             bound_list("SetPhaseStops.stops", stops.len())?;
         }
         GameAction::SetPriorityPassingMode { .. } => {}
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. } | GameAction::ActivateManaSource { selection } => {
             guard_mana_source_selection_payload(selection)?;
         }
         GameAction::DistributeAmong { distribution, .. } => {
@@ -794,6 +794,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::ChooseResolutionOptionalPaymentBranch { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
