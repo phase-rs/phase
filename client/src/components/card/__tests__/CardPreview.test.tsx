@@ -8,6 +8,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
@@ -857,9 +858,10 @@ describe("CardPreview unbounded counters", () => {
 });
 
 describe("CardPreview activate labels", () => {
-  function inspect(object: GameObject, abilityIndexes: number[]) {
-    useGameStore.setState({
-      gameState: gameStateWithObject(object),
+  function inspect(object: GameObject, abilityIndexes: number[], text?: Record<number, string>) {
+    const state = gameStateFactory.withObjects(object);
+    setGameStoreForTest({
+      gameState: text ? state.withActivationPreviewText({ [object.id]: text }).build() : state.build(),
       legalActionsByObject: {
         [String(object.id)]: abilityIndexes.map((ability_index) => ({
           type: "ActivateAbility" as const,
@@ -871,6 +873,54 @@ describe("CardPreview activate labels", () => {
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
     return render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
   }
+
+  it("shows Likeness Looter's retained activation including its timing on Grizzly Bears", () => {
+    const description = "{X}: ~ becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
+    const bears = gameObjectFactory.onBattlefield().named("Grizzly Bears").build({
+      abilities: [{ kind: "Activated", description }],
+    });
+    const { container } = inspect(bears, [0], { 0: description });
+
+    expect(screen.getByAltText("X")).toBeInTheDocument();
+    expect(screen.getByText(/Activate/)).toHaveTextContent(
+      ": Grizzly Bears becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.",
+    );
+    expect(container.textContent).not.toContain("~");
+  });
+
+  it("shows the Treasure mana effect on Twitching Doll until the engine drops the text", () => {
+    const description = "{T}, Sacrifice ~: Add one mana of any color";
+    const doll = gameObjectFactory.onBattlefield().named("Twitching Doll").build({
+      abilities: [{ kind: "Activated", is_mana_ability: true, description }],
+    });
+    const { container } = inspect(doll, [0], { 0: description });
+
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+    expect(screen.getByText(/Activate/)).toHaveTextContent("Sacrifice Twitching Doll: Add one mana of any color");
+    expect(container.textContent).not.toMatch(/~|Spider/);
+
+    const gameState = useGameStore.getState().gameState!;
+    setGameStoreForTest({ gameState: { ...gameState, derived: undefined } });
+    expect(screen.getByText(/Activate/)).toHaveTextContent(/Sacrifice Twitching Doll$/);
+  });
+
+  it("keeps the printed tap cost separate from Paradise Mantle and ignores unoffered slots", () => {
+    const granted = "{T}: Add one mana of any color.";
+    const spider = "{T}, Sacrifice ~: Create a 2/2 green Spider creature token with reach for each counter on ~. Activate only as a sorcery.";
+    const doll = gameObjectFactory.onBattlefield().named("Twitching Doll").build({
+      abilities: [
+        { kind: "Activated", description: "{T}: Add one mana of any color. Put a nest counter on ~." },
+        { kind: "Activated", description: spider },
+        { kind: "Activated", description: granted },
+      ],
+    });
+    const { container } = inspect(doll, [0, 2], { 1: spider, 2: granted });
+
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(screen.getAllByAltText("T")).toHaveLength(2);
+    expect(screen.getByText(/Add one mana of any color\./)).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/~|Spider|nest counter/);
+  });
 
   // CR 201.5: the engine ships the self-reference as `~`; the hover panel must show the
   // card's own name. Live defect on the reported Kilo board: Pentad Prism read

@@ -5185,6 +5185,9 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::room_half_identities`.
    */
   room_half_identities?: Record<string, RoomHalvesView>;
+  /** Full activation text missing from the image, by object and live ability index.
+   *  Mirrors `engine::game::derived_views::DerivedViews::activation_preview_text`. */
+  activation_preview_text?: Record<string, Record<string, string>>;
   /**
    * Player-affecting continuous conditions (can't gain life, can't cast, etc.)
    * the HUD renders as status icons. Engine-aggregated from static abilities +

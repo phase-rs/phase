@@ -1,16 +1,20 @@
+use engine::ai_support::legal_actions_for_viewer;
 use engine::game::ability_utils::{declared_targets_in_chain, validate_targets_in_chain};
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::token_presets::known_token_preset_by_id;
 use engine::types::ability::{
-    AbilityCost, Effect, EffectKind, ManaProduction, ResolvedAbility, SacrificeCost, TargetFilter,
-    TargetRef,
+    AbilityCost, AbilityProvenance, Effect, EffectKind, ManaProduction, ResolvedAbility,
+    SacrificeCost, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, ConvokeMode, ManaChoice, ShardChoice, TargetSelectionSlot, WaitingFor,
+    CastPaymentMode, ConvokeMode, GameState, ManaChoice, ShardChoice, TargetSelectionSlot,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -18,7 +22,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{install_synthetic_card_db, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 const AFTERLIFE: &str = "Afterlife from the Loam";
@@ -490,6 +494,133 @@ fn assert_treasure_rider(chosen: &GameObject) {
                 AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
             ],
         })
+    );
+}
+
+const TREASURE_TEXT: &str = "{T}, Sacrifice ~: Add one mana of any color";
+
+fn resolve_kitesail(
+    runner: &mut GameRunner,
+    kitesail: ObjectId,
+    eligible: &[ObjectId],
+    chosen: ObjectId,
+) {
+    cast(runner, kitesail);
+    announce_trigger(runner);
+    assert_slots(runner, &[(P0, eligible)]);
+    choose_seats(runner, &[(P0, Some(chosen))]);
+    let (entry, picks) = targets(runner, kitesail);
+    assert_eq!(picks, [TargetRef::Object(chosen)]);
+    assert!(resolved(&complete(runner), entry));
+    // CR 113.10 + CR 613.1f: the single remaining activation is a grant.
+    let obj = &runner.state().objects[&chosen];
+    assert_treasure_rider(obj);
+    assert_eq!(
+        obj.activated_ability_provenance(0),
+        AbilityProvenance::Granted
+    );
+    assert_eq!(obj.abilities[0].description.as_deref(), Some(TREASURE_TEXT));
+}
+
+fn mana_preview(state: &GameState, id: ObjectId) -> serde_json::Value {
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let actions = legal_actions_for_viewer(state, P0).2;
+    assert!(
+        actions[&id].iter().any(|action| matches!(action,
+            GameAction::ActivateAbility { source_id, ability_index: 0, .. } if *source_id == id
+        )),
+        "expected an offered mana activation on {id:?}"
+    );
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(state, Some(P0))).unwrap();
+    wire["derived"]["activation_preview_text"][id.0.to_string()].clone()
+}
+
+#[test]
+fn activation_preview_explains_only_the_chosen_doll_while_kitesail_remains() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let spare = printed(&mut scenario, P0, "Twitching Doll", Zone::Battlefield);
+    let chosen = printed(&mut scenario, P0, "Twitching Doll", Zone::Battlefield);
+    let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = [KITESAIL, "Twitching Doll", "Lightning Bolt"]
+        .map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+    let image = runner.state().objects[&chosen].printed_ref.clone().unwrap();
+    let printed = faces[1].abilities.as_slice();
+    assert_eq!(printed.len(), 2);
+    assert!(mana_preview(runner.state(), chosen).is_null());
+
+    resolve_kitesail(&mut runner, kitesail, &[spare, chosen], chosen);
+    for id in [chosen, spare] {
+        assert_eq!(
+            runner.state().objects[&id].printed_ref.as_ref(),
+            Some(&image)
+        );
+    }
+    assert_eq!(runner.state().objects[&spare].abilities.as_slice(), printed);
+    assert!(mana_preview(runner.state(), spare).is_null());
+    assert_eq!(
+        mana_preview(runner.state(), chosen),
+        serde_json::json!({"0": TREASURE_TEXT})
+    );
+
+    // CR 704.5g + CR 611.2a: lethal damage removes the source and ends the grant.
+    runner.cast(bolt).target_object(kitesail).resolve();
+    assert_eq!(runner.state().objects[&kitesail].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&chosen].abilities.as_slice(),
+        printed
+    );
+    assert!(mana_preview(runner.state(), chosen).is_null());
+}
+
+#[test]
+fn activation_preview_keeps_the_grant_compact_on_a_treasure_image() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let rich = printed(&mut scenario, P0, "Strike It Rich", Zone::Hand);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces = [KITESAIL, "Strike It Rich"].map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+
+    runner.cast(rich).resolve();
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(state.battlefield.len(), 1);
+    let treasure = state.battlefield[0];
+    let token = &state.objects[&treasure];
+    assert!(token.is_token && !token.tapped);
+    let image = token.token_image_ref.clone().unwrap();
+    let preset = known_token_preset_by_id(&image.preset_id).unwrap();
+    assert_eq!(preset.token_image_ref.as_ref(), Some(&image));
+    // CR 111.10a: the Treasure's image already describes this mana ability.
+    assert_eq!(
+        preset.rules_text.as_deref(),
+        Some("{T}, Sacrifice this token: Add one mana of any color.")
+    );
+    resolve_kitesail(&mut runner, kitesail, &[treasure], treasure);
+    assert_eq!(
+        runner.state().objects[&treasure].token_image_ref.as_ref(),
+        Some(&image)
+    );
+    assert!(mana_preview(runner.state(), treasure).is_null());
+
+    let mut no_image = runner.state().clone();
+    no_image.objects.get_mut(&treasure).unwrap().token_image_ref = None;
+    assert_eq!(
+        mana_preview(&no_image, treasure),
+        serde_json::json!({"0": TREASURE_TEXT})
     );
 }
 

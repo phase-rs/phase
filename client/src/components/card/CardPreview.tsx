@@ -385,6 +385,9 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attackTarget: useGameStore((s) =>
       key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
     ),
+    activationPreviewText: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.activation_preview_text?.[key],
+    ),
     gameId: useGameStore((s) => s.gameId),
     gameMode: useGameStore((s) => s.gameMode),
   };
@@ -1561,7 +1564,7 @@ function CardImagePreview({
   // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
   // view, which already IS that face. All of these come from `gameReads`, which holds the
   // game the preview opened in.
-  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject, activationPreviewText } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1570,11 +1573,11 @@ function CardImagePreview({
       if (action.type !== "ActivateAbility") continue;
       const ability = obj.abilities[action.data.ability_index];
       if (!ability) continue;
-      // CR 201.5: the engine ships `~` as the self-reference token; substitute the host
-      // object's name BEFORE the `seen` dedup below so the dedup key stays 1:1 with what
-      // renders. Today Pentad Prism's hover preview reads
-      // "Activate — Remove a charge counter from ~".
-      const rawLabel = renderDescription(abilityLabel(ability), obj.name);
+      // CR 201.5: bind self-references to the host before deduplicating the visible labels.
+      const rawLabel = renderDescription(
+        activationPreviewText?.[action.data.ability_index] ?? abilityLabel(ability),
+        obj.name,
+      );
       if (!rawLabel || seen.has(rawLabel)) continue;
       seen.add(rawLabel);
       // CR 606.1: a Loyalty ability cost renders as a mana-font badge; strip
@@ -1587,7 +1590,7 @@ function CardImagePreview({
       });
     }
     return result;
-  }, [legalActionsByObject, obj]);
+  }, [activationPreviewText, legalActionsByObject, obj]);
   const castManaZones: Zone[] = ["Hand", "Command", "Exile", "Graveyard", "Library"];
   const showCastManaCost =
     !showOtherFace && obj != null && castManaZones.includes(obj.zone);
