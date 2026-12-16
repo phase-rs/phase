@@ -378,6 +378,21 @@ describe("slim hand drag band", () => {
     vi.useRealTimers();
   });
 
+  it("drops the old hover pose on a refused drag without waiting for pointerleave", () => {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+    const layer = card.closest("[data-hand-peek]")!;
+    vi.useFakeTimers();
+    fireEvent.pointerEnter(card, { pointerType: "mouse", pointerId: 1, buttons: 0 });
+    act(() => vi.advanceTimersByTime(100));
+    expect(layer).toHaveAttribute("data-hand-peek", "active");
+    // Pointer capture can keep the moving card under the pointer all the
+    // way through release. Its return destination must already be home.
+    drag(HAND[1], pan(500, 100, -450));
+    expect(layer).toHaveAttribute("data-hand-peek", "resting");
+  });
+
   it("keeps another card's held view when the dragged card is refused", () => {
     // A card with no engine offer, flicked past the play line.
     setHand();
