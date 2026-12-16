@@ -479,6 +479,31 @@ describe("slim hand drag band", () => {
       expect(useUiStore.getState().previewSticky).toBe(false);
     });
 
+    it("retires the scrub owner without losing a newer wing mouse inspection", () => {
+      const { container, card, wing } = holdACard();
+      const target = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
+      fireEvent.pointerEnter(target, mouse);
+      fireEvent.mouseEnter(target);
+      fireEvent.pointerDown(target, mouse);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().previewSticky).toBe(true);
+      expect(useUiStore.getState().inspectedObjectId).toBe(wing.id);
+      fireEvent.pointerUp(card, finger);
+      expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+      expect(useUiStore.getState().inspectedObjectId).toBe(wing.id);
+      fireEvent.pointerUp(target, mouse);
+      fireEvent.pointerLeave(target, mouse);
+      fireEvent.mouseLeave(target);
+      act(() => vi.advanceTimersByTime(100));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      fireEvent.pointerEnter(target, mouse);
+      fireEvent.mouseEnter(target);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBe(wing.id);
+      expect(useUiStore.getState().previewSticky).toBe(false);
+    });
+
     it("leaves the newer wing pen hold intact when the original scrub ends", () => {
       const { container, card, wing } = holdACard();
       const target = container.querySelector<HTMLElement>(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!;
