@@ -29979,6 +29979,65 @@ fn rebind_revealed_hand_consumer(
     }))
 }
 
+/// CR 108.3 + CR 608.2c + CR 701.23a + CR 701.24a: The owner whose zones are
+/// searched also performs the following shuffle. Bind that player before the
+/// search result replaces the original object, including when it finds nothing.
+#[inline(never)]
+fn rebind_named_search_owner_shuffle(
+    state: &GameState,
+    search: &ResolvedAbility,
+    delivery: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    let Effect::SearchLibrary {
+        filter: name_filter @ TargetFilter::Typed(_),
+        target_player: Some(TargetFilter::Typed(player_filter)),
+        split: None,
+        ..
+    } = &search.effect
+    else {
+        return None;
+    };
+    if !matches!(player_filter.controller, Some(ControllerRef::ParentTargetOwner))
+        || !filter_refs_same_name_as_parent_target(name_filter)
+        // An already bound player takes precedence in resolve_library_owner.
+        || search.targets.iter().any(|target| matches!(target, TargetRef::Player(_)))
+        || !matches!(
+            delivery.effect,
+            Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Exile,
+                target: TargetFilter::Any,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let shuffle = delivery.sub_ability.as_deref()?;
+    if shuffle.sub_link != SubAbilityLink::SequentialSibling
+        || !matches!(
+            shuffle.effect,
+            Effect::Shuffle {
+                target: TargetFilter::ParentTargetOwner,
+            }
+        )
+    {
+        return None;
+    }
+
+    let id = crate::game::targeting::resolve_effect_player_ref(
+        state,
+        search,
+        &TargetFilter::ParentTargetOwner,
+    )?;
+    Some(rebound_ability(delivery, |owned| {
+        let shuffle = owned.sub_ability.as_deref_mut().expect("matched shuffle");
+        shuffle.effect = Effect::Shuffle {
+            target: TargetFilter::SpecificPlayer { id },
+        };
+    }))
+}
+
 /// CR 608.2c: bind every reveal-population reference in a reveal-until's
 /// continuation to the reveal's own population. Called on the `RevealUntil`
 /// node itself; visits its `sub_ability` / `else_ability` descendants (the
@@ -35113,6 +35172,8 @@ fn resolve_chain_body(
             bind_inherited_search_delivery(&mut delivery, searcher, &[]).then_some(delivery)
         });
         let sub = rebound_search_delivery.as_ref().unwrap_or(sub);
+        let rebound_search_shuffle = rebind_named_search_owner_shuffle(state, ability, sub);
+        let sub = rebound_search_shuffle.as_ref().unwrap_or(sub);
         let rebound_hand_consumer =
             rebind_revealed_hand_consumer(ability, sub, &events[events_before..]);
         let sub = rebound_hand_consumer.as_ref().unwrap_or(sub);

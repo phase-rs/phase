@@ -23,6 +23,7 @@ use engine::types::zones::Zone;
 
 const OWNER_AXIS_ALL_CARDS_NAME_HATE_ORACLE: &str = "Choose target card in a graveyard. Search its owner's graveyard, hand, and library for all cards with the same name as that card and exile them. Then that player shuffles.";
 const SURGICAL_EXTRACTION: &str = "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.";
+const DEADLY_COVER_UP: &str = "As an additional cost to cast this spell, you may collect evidence 6.\nDestroy all creatures. If evidence was collected, exile a card from an opponent's graveyard. Then search its owner's graveyard, hand, and library for any number of cards with that name and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.";
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
@@ -214,6 +215,9 @@ fn surgical_extraction_phyrexian_payment_uses_team_life_and_seat_mana() {
         let target = scenario
             .add_spell_to_graveyard(P2, "Lightning Bolt", true)
             .id();
+        let other = scenario
+            .add_spell_to_graveyard(P3, "Counterspell", true)
+            .id();
         let mut runner = scenario.build();
         let before = runner.state();
         let opposing_life = (before.players[2].life, before.players[3].life);
@@ -221,7 +225,7 @@ fn surgical_extraction_phyrexian_payment_uses_team_life_and_seat_mana() {
         assert_eq!(team_life_total(before, P0), 1 + teammate_life);
         assert_eq!(team_life_total(before, P1), 1 + teammate_life);
         assert_eq!(before.players[0].mana_pool.total(), 1);
-        announce_extraction(&mut runner, spell, target, &[target], &[], choice);
+        announce_extraction(&mut runner, spell, target, &[target, other], &[], choice);
 
         // CR 107.4f + CR 118.3 + CR 810.9: Pay from the caster's pool or deduct
         // two from the caster's stored life and the team's shared life total.
@@ -509,6 +513,83 @@ fn surgical_extraction_allows_zero_cards_and_still_shuffles_the_owner() {
     search.assert_offer();
     // CR 107.1c: An "any number" choice includes zero, even when matches exist.
     search.select_and_assert_resolution(&[]);
+}
+
+#[test]
+fn deadly_cover_up_shuffles_the_owner_when_no_copies_remain_to_find() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Deadly Cover-Up", false, DEADLY_COVER_UP)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let evidence = scenario
+        .add_spell_to_graveyard(P0, "Farewell", false)
+        .with_mana_cost(ManaCost::generic(6))
+        .id();
+    let seed = scenario
+        .add_spell_to_graveyard(P1, "Lightning Bolt", true)
+        .id();
+    scenario.add_spell_to_library_top(P1, "Counterspell", true);
+    scenario.add_spell_to_library_top(P1, "Opt", true);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    // CR 601.2b + CR 701.59a: Elect the additional cost and exile six mana value.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::CollectEvidenceChoice { player: P0, minimum_mana_value: 6, cards, .. }
+            if cards.as_slice() == [evidence]
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![evidence],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&evidence].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+
+    let mut events = runner.pass_holding_team().unwrap();
+    events.extend(runner.pass_holding_team().unwrap());
+    if let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for {
+        assert_eq!(*player, P0);
+        assert_eq!(cards.as_slice(), [seed]);
+        events.extend(
+            runner
+                .act(GameAction::SelectCards { cards: vec![seed] })
+                .unwrap()
+                .events,
+        );
+    }
+
+    // CR 108.3 + CR 608.2c + CR 701.23a + CR 701.24a: Exile removes the only
+    // match before the search starts, but its owner still shuffles once.
+    assert_eq!(runner.state().objects[&seed].zone, Zone::Exile);
+    assert!(events.iter().any(|event| matches!(event,
+        GameEvent::EffectResolved { source_id, kind: EffectKind::SearchLibrary, .. } if *source_id == spell
+    )));
+    assert!(matches!(shuffle_events(&events).as_slice(), [(_, P1)]));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().resolution_stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 
 #[test]
