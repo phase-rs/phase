@@ -324,6 +324,8 @@ test("short desktop: the carried hand card paints above a selected higher-index 
 });
 
 test("4-player 4K: the moving return paints above the fan but below the overlapping slim bar", async ({ page }) => {
+  // Step the glide frame by frame so even a busy 4K runner samples the bar.
+  await page.clock.install();
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadHand(page, 4);
   const [, , spell] = await shownHand(page);
@@ -332,6 +334,11 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   const before = await restingBox(page, spell);
   const from = await pointOn(page, spell);
   await page.mouse.move(from.x, from.y);
+  // Let hover lift the card before pickup. Returning to that raised pose
+  // and then dropping to the resting layer would put it under a neighbour
+  // while it was still moving home.
+  const layer = card.locator("..");
+  await expect(layer).toHaveAttribute("data-hand-peek", "active");
   await page.mouse.down();
   // Held back over the bar, the carried card paints above it.
   await page.mouse.move(from.x, from.y - 40, { steps: 4 });
@@ -357,10 +364,11 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   await page.mouse.move(from.x, from.y - 900, { steps: 12 });
   await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(500);
 
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const frames = await card.evaluateHandle((el, homeY) => {
     const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
     const face = el.querySelector("[data-hand-card-face]")!;
-    const seen = { overlappingBar: false, overlappingFan: false, wrongOrder: false };
+    const seen = { overlappingBar: false, overlappingFan: false, aboveBar: false, belowFan: false };
     document.addEventListener("pointerup", () => {
       let lastY = el.getBoundingClientRect().y;
       const deadline = performance.now() + 3000;
@@ -386,7 +394,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
               const barIndex = layers.findIndex((node) => bar.contains(node));
               if (barIndex >= 0) {
                 seen.overlappingBar = true;
-                if (barIndex > moving) seen.wrongOrder = true;
+                if (barIndex > moving) seen.aboveBar = true;
               }
               const neighbor = layers.findIndex((node) => {
                 const handFace = node.closest("[data-hand-card-face]");
@@ -394,7 +402,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
               });
               if (neighbor >= 0 && !home) {
                 seen.overlappingFan = true;
-                if (neighbor < moving) seen.wrongOrder = true;
+                if (neighbor < moving) seen.belowFan = true;
               }
             }
           }
@@ -408,8 +416,20 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   }, before.y);
 
   await page.mouse.up();
-  await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
-  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, wrongOrder: false });
+  // Motion defers drag end to the next frame. The shake uses the native
+  // timeline, so finish it before stepping through the return.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return layer.evaluate(el => getComputedStyle(el).zIndex);
+  }).not.toBe("45");
+  await card.evaluate(async el => {
+    const shake = el.getAnimations().find(({ effect }) =>
+      effect instanceof KeyframeEffect && effect.getKeyframes().some(frame => "translate" in frame));
+    await shake?.finished;
+  });
+  await page.clock.runFor(1200);
+  expect(Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
+  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, aboveBar: false, belowFan: false });
 });
 
 test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
