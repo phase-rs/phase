@@ -60,6 +60,7 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         creature_type_vocabulary,
         valid_subtypes: _,
         card_names: _,
+        damage_readers: _,
     } = expected;
     assert!(!face_index.is_empty(), "face_index is empty");
     assert!(!name_alias_index.is_empty(), "name_alias_index is empty");
@@ -164,6 +165,7 @@ fn overlay_parser_backed_fixture_card(
     );
     // The face set changed, so drop any cached name list with the other derived indexes.
     db.card_names = OnceLock::new();
+    db.damage_readers = Default::default();
     db
 }
 
@@ -183,6 +185,16 @@ pub(crate) fn shared_card_db() -> &'static CardDatabase {
         };
         overlay_parser_backed_fixture_card(db, &parser_backed_card_db())
     })
+}
+
+pub(crate) fn gollum_db() -> std::sync::Arc<CardDatabase> {
+    std::sync::Arc::new(
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/player_damage/gollum.json"),
+        )
+        .unwrap(),
+    )
 }
 
 #[cfg(test)]

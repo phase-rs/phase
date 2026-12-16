@@ -21652,7 +21652,7 @@ mod referent_owner_tests {
 #[cfg(test)]
 #[test]
 fn named_cycling_split_commits_at_the_first_structural_suffix() {
-    use crate::types::ability::CyclingHistoryWindow;
+    use crate::types::ability::HistoryWindow;
 
     // No printed card has these adversarial shapes. Yidaro, Wandering Monster
     // is the nearest printed case.
@@ -21675,7 +21675,7 @@ fn named_cycling_split_commits_at_the_first_structural_suffix() {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope: crate::types::ability::CountScope::Controller,
-                        window: CyclingHistoryWindow::ThisGame,
+                        window: HistoryWindow::ThisGame,
                         name: Some("yidaro, wandering monster".into()),
                     },
                 },

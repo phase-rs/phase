@@ -8428,6 +8428,8 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // how `ControlsCount` / `TrackedSetPossessor` fold their nested filters
         // below and how `ability_scan::scan_player_filter` recurses.
         PlayerFilter::OpponentDealtDamage {
+            // The same damage delivery writes both windows.
+            window: _,
             source,
             kind: _,
             min_sources: _,
@@ -12078,7 +12080,7 @@ mod poison_condition_rw_tests {
 #[cfg(test)]
 mod cycling_quantity_rw_tests {
     use super::*;
-    use crate::types::ability::{Comparator, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, HistoryWindow};
     use crate::types::{identifiers::ObjectId, player::PlayerId};
 
     #[test]
@@ -12103,8 +12105,8 @@ mod cycling_quantity_rw_tests {
             ]
         };
         for (window, name) in [
-            (CyclingHistoryWindow::ThisGame, Some(name)),
-            (CyclingHistoryWindow::ThisTurn, None),
+            (HistoryWindow::ThisGame, Some(name)),
+            (HistoryWindow::ThisTurn, None),
         ] {
             for (scope, bound) in [
                 (CountScope::Controller, false),

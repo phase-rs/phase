@@ -58101,11 +58101,22 @@ fn parse_effect_chain_ir_body(
                     })
                     .is_some();
                     let (scope, stripped) =
-                        lower::strip_player_scope_subject_with_discard_antecedent(
+                        match lower::strip_player_scope_subject_with_discard_antecedent(
                             &text,
                             chain_prior_targeted_player(builder.clauses()),
                             has_optional_scoped_discard_antecedent(builder.clauses()),
-                        );
+                        ) {
+                            Ok(stripped) => stripped,
+                            Err(gap) => {
+                                unimplemented_clause(
+                                    &mut builder,
+                                    gap,
+                                    normalized_text,
+                                    chunk.boundary_after,
+                                );
+                                continue;
+                            }
+                        };
                     let subject_worded_exile = subject_worded && scope.is_some();
                     (scope, stripped, subject_worded_exile)
                 }
