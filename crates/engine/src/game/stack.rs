@@ -96,6 +96,7 @@ pub(super) fn finish_resolving_stack_entry(
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
     let entry = state.resolving_stack_entry.take();
+    state.arranged_libraries_this_resolution = Default::default();
     if entry.is_some() {
         super::effects::choose::clear_player_quality_choices(state, None);
     }

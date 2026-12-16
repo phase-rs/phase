@@ -267,54 +267,56 @@ pub(super) fn start_with_completion(
     }
 }
 
-/// Returns `true` only when the current optional prompt belongs to this
-/// protocol. The ordinary optional-effect handler must continue to own every
-/// other `OptionalEffectChoice`.
-pub(crate) fn handle_optional_decision(
-    state: &mut GameState,
-    accept: bool,
-    events: &mut Vec<GameEvent>,
-) -> Result<bool, EffectError> {
+pub(crate) fn acceptance_offer(state: &GameState) -> Option<(PlayerId, &ResolvedAbility)> {
     // CR 608.2c: A regular optional effect owns its direct-choice frame until
     // its answer is consumed. The scoped protocol has no such frame, so it
     // must not claim a coincidentally matching player/source prompt and leave
     // that ordinary frame orphaned.
     if state.active_optional_effect_frame().is_some() {
-        return Ok(false);
+        return None;
     }
-    let Some(pending) = state.pending_scoped_library_search.as_ref() else {
-        return Ok(false);
+    let pending = state.pending_scoped_library_search.as_ref()?;
+    let WaitingFor::OptionalEffectChoice {
+        player, source_id, ..
+    } = &state.waiting_for
+    else {
+        return None;
     };
-    let (player, source_id) = match &state.waiting_for {
-        WaitingFor::OptionalEffectChoice {
-            player, source_id, ..
-        } => (*player, *source_id),
-        _ => return Ok(false),
+    let ScopedLibrarySearchPhase::CollectAcceptance {
+        current_player: Some(current),
+        ..
+    } = &pending.phase
+    else {
+        return None;
     };
-    if pending.current_player() != Some(player) || pending.ability.source_id != source_id {
-        return Ok(false);
-    }
+    (current == player && pending.ability.source_id == *source_id)
+        .then_some((*player, &pending.ability))
+}
 
-    let mut pending = state
+pub(crate) fn handle_optional_decision(
+    state: &mut GameState,
+    player: PlayerId,
+    accept: bool,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let pending = state
         .pending_scoped_library_search
-        .take()
-        .expect("pending scoped search checked above");
+        .as_mut()
+        .expect("acceptance offer owns a pending scoped search");
     let ScopedLibrarySearchPhase::CollectAcceptance {
         accepted_players,
         current_player,
         ..
     } = &mut pending.phase
     else {
-        return Ok(false);
+        unreachable!("acceptance offer owns the acceptance phase");
     };
     if accept {
         accepted_players.push(player);
     }
     *current_player = None;
-    state.pending_scoped_library_search = Some(pending);
     set_priority(state, player);
-    advance_acceptance(state, events)?;
-    Ok(true)
+    advance_acceptance(state, events)
 }
 
 /// CR 701.23b + CR 701.23i: Validate and collect one private search selection. The normal

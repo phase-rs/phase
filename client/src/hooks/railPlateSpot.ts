@@ -7,6 +7,12 @@ export const PLATE_MIN_SCALE = 0.9;
 
 export type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
 
+export function resetPlateAdjustment(plate: HTMLElement) {
+  plate.style.removeProperty("--rail-shift");
+  plate.style.removeProperty("--rail-drop");
+  plate.style.removeProperty("scale");
+}
+
 /** A move from where the parts sit now: `left` and `up` in the boxes' own pixels. */
 export interface PlateSpot {
   left: number;
@@ -18,16 +24,17 @@ const touches = (parts: Box[], obstacles: Box[]) => parts.some((part) => obstacl
   box.left < part.right && box.right > part.left && box.top < part.bottom && box.bottom > part.top));
 
 /** The nearest gap between the obstacles at the parts' height that holds them, shrinking a little if it must. */
-function gap(parts: Box[], obstacles: Box[], areaLeft: number): PlateSpot | null {
+function gap(parts: Box[], obstacles: Box[], areaLeft: number, areaRight?: number): PlateSpot | null {
   const left = Math.min(...parts.map((part) => part.left));
   const width = Math.max(...parts.map((part) => part.right)) - left;
   const centre = left + width / 2;
   const level = obstacles
-    .filter((box) => parts.some((part) => box.top < part.bottom && box.bottom > part.top))
+    .filter((box) => (areaRight === undefined || box.left < areaRight) && parts.some((part) => box.top < part.bottom && box.bottom > part.top))
     .sort((a, b) => a.left - b.left);
   const spots: PlateSpot[] = [];
   let from = areaLeft;
-  // Only gaps with something on their right: past the last card is the rail.
+  // In portrait the rail sits below the board, leaving the final gap available.
+  if (areaRight !== undefined) level.push({ left: areaRight, right: areaRight, top: 0, bottom: 0 });
   for (const box of level) {
     const scale = Math.min(1, (box.left - from - 2 * PLATE_GAP_PX) / width);
     if (scale >= PLATE_MIN_SCALE) {
@@ -42,20 +49,22 @@ function gap(parts: Box[], obstacles: Box[], areaLeft: number): PlateSpot | null
 /**
  * Every spot is tried against the battlefield and the hand together: where the parts are, a gap at
  * that height, then the same two at each higher level where a part gets above a card, the smallest
- * lift first, never higher than the lift that clears the whole hand. Only where nothing is clear of
+ * lift first, bounded by the seat in portrait or the hand with a side rail. Only where nothing is clear of
  * both does the battlefield alone decide (the plate then lies on the hand, as it does without the
  * rail's room). Null when no spot is clear of the battlefield either.
  */
-export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLeft: number): PlateSpot | null {
+export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLeft: number,
+  portrait?: Pick<Box, "top" | "right">): PlateSpot | null {
   const here: PlateSpot = { left: 0, up: 0, scale: 1 };
-  const clear = (from: Box[], obstacles: Box[]) => (touches(from, obstacles) ? gap(from, obstacles, areaLeft) : here);
+  const clear = (from: Box[], obstacles: Box[]) => (touches(from, obstacles) ? gap(from, obstacles, areaLeft, portrait?.right) : here);
   const everything = [...cards, ...hand];
   const level = clear(parts, everything);
   if (level) return level;
   const top = Math.min(...parts.map((part) => part.top));
   const bottom = Math.max(...parts.map((part) => part.bottom));
-  // The plate stays in its own band: it need never rise past the top of the hand, nor off the screen.
-  const highest = Math.min(top, bottom - Math.min(...hand.map((box) => box.top)));
+  // In portrait the board can run out of height even with the hand already below the plate.
+  const room = top - Math.max(0, portrait?.top ?? 0);
+  const highest = portrait ? room : Math.min(room, bottom - Math.min(...hand.map((box) => box.top)));
   // What overlaps changes only as a part's bottom passes something's top, so these are all the levels.
   const lifts = [...new Set(parts.flatMap((part) => everything.map((box) => part.bottom - box.top)))]
     .filter((up) => up > 0 && up <= highest)
