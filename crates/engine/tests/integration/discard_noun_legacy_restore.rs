@@ -38,7 +38,10 @@
 //!
 //! Every save is a real game paused through public actions, serialized as the
 //! engine persists it; the legacy save is that JSON with `noun` removed, the
-//! shape the released writer produced.
+//! shape the released writer produced. The Faun saves are current-writer
+//! fixtures: the released parser did not reach Faun's discard prompt, so they
+//! exercise the same missing-`noun` path without being saves a released writer
+//! could have produced.
 
 use std::collections::VecDeque;
 
