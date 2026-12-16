@@ -2440,10 +2440,13 @@ for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape
   await page.getByRole("button", { name: /Dock stack on the/ }).click({ trial: true });
   const piles = page.locator('[data-flex-zone="playerPiles"] button');
   await expect(piles).toHaveCount(3);
+  // Only the public piles open in this scene. The library is face down.
   for (const button of await piles.all()) {
-    await button.click({ trial: true });
+    await button.scrollIntoViewIfNeeded();
     expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(19);
   }
+  await page.locator('[data-exile-pile="0"]').click({ trial: true });
+  await page.locator('[data-graveyard-pile="0"]').click({ trial: true });
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
   await collapse.click();
   await expect(viewport).toHaveCSS("overflow-x", "hidden");
