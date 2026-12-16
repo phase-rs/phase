@@ -3755,7 +3755,7 @@ pub fn candidate_actions_broad_with_probe(
                         *total,
                         targets,
                         *player,
-                        &DivisionDamage::pending(state, scope),
+                        &mut DivisionDamage::pending(state, scope),
                     )
                 }
                 DistributionScope::AnnouncedTargets => {
@@ -7244,7 +7244,7 @@ fn resolution_division_distributions(
     total: u32,
     candidates: &[TargetRef],
     chooser: PlayerId,
-    damage: &DivisionDamage,
+    damage: &mut DivisionDamage<'_>,
 ) -> Vec<Vec<(TargetRef, u32)>> {
     if candidates.is_empty() || total == 0 {
         return Vec::new();
@@ -7253,7 +7253,7 @@ fn resolution_division_distributions(
         .iter()
         .filter_map(|target| {
             let id = division_creature_id(state, target)?;
-            Some((id, damage.lethal_share(state, target, total)))
+            Some((id, damage.lethal_share(target, total)))
         })
         .collect();
     let need = |target: &TargetRef| match target {
@@ -7457,7 +7457,7 @@ fn lethal_first_distribution(
     }
     let mut shares = vec![1u32; targets.len()];
     let mut remainder = total - count;
-    let damage = match &state.waiting_for {
+    let mut damage = match &state.waiting_for {
         WaitingFor::DistributeAmong {
             unit: crate::types::game_state::DistributionUnit::Damage,
             scope,
@@ -7487,9 +7487,9 @@ fn lethal_first_distribution(
         let Some(id) = division_creature_id(state, target) else {
             continue;
         };
-        let needed = match &damage {
+        let needed = match &mut damage {
             Some(damage) => {
-                let Some(needed) = damage.lethal_share(state, target, remainder + 1) else {
+                let Some(needed) = damage.lethal_share(target, remainder + 1) else {
                     continue;
                 };
                 needed
@@ -8009,7 +8009,7 @@ mod tests {
             total,
             candidates,
             chooser,
-            &DivisionDamage(Some(source)),
+            &mut DivisionDamage::new(state, Some(source)),
         );
         assert!(!divisions.is_empty(), "reach guard: divisions are offered");
         for (index, division) in divisions.iter().enumerate() {

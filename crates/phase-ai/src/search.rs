@@ -5696,7 +5696,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     if divisions.len() < 2 {
         return None;
     }
-    let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+    let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
     #[derive(Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
     struct AnnouncedResults {
         lethal_players: i64,
@@ -5712,7 +5712,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
         let mut score = 0.0;
         let mut results = AnnouncedResults::default();
         for (target, share) in distribution {
-            let hit = damage.forecast(state, target, *share);
+            let hit = damage.forecast(target, *share);
             match scope {
                 DistributionScope::AnnouncedTargets => {
                     let controller = match target {
@@ -18511,10 +18511,10 @@ mod tests {
         let state = runner.state();
         let creature = TargetRef::Object(recipient);
         let scope = &DistributionScope::AnnouncedTargets;
-        let damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
-        assert!(!damage.kills(state, &creature, 1));
+        let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(state, scope);
+        assert!(!damage.kills(&creature, 1));
         assert_eq!(
-            damage.kills(state, &creature, 2),
+            damage.kills(&creature, 2),
             lethal_to_creature,
             "two-point kill credit"
         );
@@ -18649,15 +18649,13 @@ mod tests {
                     if protected { 2 } else { 1 },
                 );
                 let state = runner.state();
-                let damage = engine::game::effects::deal_damage::DivisionDamage::pending(
+                let mut damage = engine::game::effects::deal_damage::DivisionDamage::pending(
                     state,
                     &DistributionScope::AnnouncedTargets,
                 );
-                assert!(damage.kills(state, &TargetRef::Object(tajic), 2));
+                assert!(damage.kills(&TargetRef::Object(tajic), 2));
                 assert_eq!(
-                    damage
-                        .forecast(state, &TargetRef::Player(P1), 2)
-                        .lethal_to_player,
+                    damage.forecast(&TargetRef::Player(P1), 2).lethal_to_player,
                     !protected
                 );
                 runner.act(chosen).expect("submit the chosen division");

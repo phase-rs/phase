@@ -264,6 +264,7 @@ pub(crate) fn pending_damage_to_object(
     ctx: &PolicyContext<'_>,
     target_id: ObjectId,
 ) -> PendingDamage {
+    let mut dealers = std::collections::HashMap::new();
     let mut outcome = DamageOutcome::default();
     let mut found = false;
     let mut uncertain_counters = false;
@@ -291,8 +292,10 @@ pub(crate) fn pending_damage_to_object(
                 }
                 // CR 120.4b + CR 120.4c: aggregate only results the engine
                 // forecasts at this recipient after replacements.
-                let Some(hit) = DivisionDamage::from_source(ctx.state, source_id)
-                    .forecast(ctx.state, &TargetRef::Object(target_id), amount)
+                let Some(hit) = dealers
+                    .entry(source_id)
+                    .or_insert_with(|| DivisionDamage::from_source(ctx.state, source_id))
+                    .forecast(&TargetRef::Object(target_id), amount)
                     .creature_damage
                 else {
                     return PendingDamage::Unresolved;
@@ -437,10 +440,10 @@ fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths
 /// needs from the damage SOURCE, hoisted ONCE per candidate so the per-share
 /// scans below never repeat a keyword lookup.
-struct DividedDamageFacts {
+struct DividedDamageFacts<'a> {
     /// CR 601.2d: the WHOLE pool being divided, not a per-target share.
     total: u32,
-    damage: DivisionDamage,
+    damage: DivisionDamage<'a>,
 }
 
 /// CR 601.2d: the divided-damage pool and its source facts for the effect that
@@ -448,10 +451,10 @@ struct DividedDamageFacts {
 /// itself — a player candidate has no object to match). `None` when no modelled
 /// damage effect applies or the source is unresolvable (CR 120.3) —
 /// the caller then stays neutral rather than scoring a guess.
-fn divided_damage_facts(
-    ctx: &PolicyContext<'_>,
+fn divided_damage_facts<'a>(
+    ctx: &PolicyContext<'a>,
     target_id: Option<ObjectId>,
-) -> Option<DividedDamageFacts> {
+) -> Option<DividedDamageFacts<'a>> {
     ctx.effects().into_iter().find_map(|effect| {
         let Effect::DealDamage {
             amount,
@@ -482,8 +485,7 @@ fn divided_damage_facts(
 /// `target`, or `Ok(None)` when no share within `budget` does.
 /// Uncertain damage delivery or counter placement makes the requirement unknown.
 fn divided_lethal_requirement(
-    state: &GameState,
-    facts: &DividedDamageFacts,
+    facts: &mut DividedDamageFacts<'_>,
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
@@ -491,11 +493,11 @@ fn divided_lethal_requirement(
         return Ok(None);
     }
     let recipient = TargetRef::Object(target.id);
-    if let Some(share) = facts.damage.lethal_share(state, &recipient, budget) {
+    if let Some(share) = facts.damage.lethal_share(&recipient, budget) {
         return Ok(Some(share));
     }
     // Do not veto a target or commit its reserve on an unresolved result.
-    let hit = facts.damage.forecast(state, &recipient, budget);
+    let hit = facts.damage.forecast(&recipient, budget);
     hit.creature_damage
         .and_then(|hit| hit.minus_counters)
         .ok_or(())?;
@@ -517,7 +519,7 @@ fn divided_lethal_requirement(
 fn declared_targets_reserve(
     ctx: &PolicyContext<'_>,
     declared: &[TargetRef],
-    facts: &DividedDamageFacts,
+    facts: &mut DividedDamageFacts<'_>,
 ) -> Option<u32> {
     declared.iter().try_fold(0u32, |total, target| {
         let creature = match target {
@@ -529,7 +531,7 @@ fn declared_targets_reserve(
             TargetRef::Player(_) => None,
         };
         let reserved = match creature {
-            Some(creature) => divided_lethal_requirement(ctx.state, facts, creature, facts.total)
+            Some(creature) => divided_lethal_requirement(facts, creature, facts.total)
                 .ok()?
                 .unwrap_or(1),
             None => 1,
@@ -569,11 +571,11 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
     if declared.is_empty() {
         return None;
     }
-    let facts = divided_damage_facts(ctx, None)?;
+    let mut facts = divided_damage_facts(ctx, None)?;
     Some(
         facts
             .total
-            .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)?),
+            .saturating_sub(declared_targets_reserve(ctx, &declared, &mut facts)?),
     )
 }
 
@@ -598,13 +600,13 @@ pub(crate) fn divided_damage_verdict(
     if !pending_ability_distributes_damage(ctx) {
         return None;
     }
-    let facts = divided_damage_facts(ctx, Some(target_id))?;
+    let mut facts = divided_damage_facts(ctx, Some(target_id))?;
     let declared = bound_target_slice(ctx);
     let remaining = facts
         .total
-        .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)?);
+        .saturating_sub(declared_targets_reserve(ctx, &declared, &mut facts)?);
     Some(
-        if divided_lethal_requirement(ctx.state, &facts, target, remaining)
+        if divided_lethal_requirement(&mut facts, target, remaining)
             .ok()?
             .is_some()
         {
@@ -2638,7 +2640,7 @@ mod tests {
         let mut runner = scenario.build();
         engine::game::layers::evaluate_layers(runner.state_mut());
         let state = runner.state();
-        let facts = DividedDamageFacts {
+        let mut facts = DividedDamageFacts {
             total: 5,
             damage: DivisionDamage::from_source(state, hellkite),
         };
@@ -2648,7 +2650,7 @@ mod tests {
             engine::types::keywords::KeywordKind::Deathtouch,
         ));
         assert_eq!(
-            divided_lethal_requirement(state, &facts, &state.objects[&bears], facts.total),
+            divided_lethal_requirement(&mut facts, &state.objects[&bears], 5),
             Ok(Some(1)),
         );
     }

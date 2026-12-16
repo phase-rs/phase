@@ -6250,11 +6250,18 @@ fn single_damage_source(
 /// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
 /// division. Bind once per prompt, using the same live or last-known source
 /// characteristics as resolution (CR 608.2h).
-pub struct DivisionDamage(pub(crate) Option<DamageContext>);
+pub struct DivisionDamage<'a> {
+    state: &'a GameState,
+    source: Option<DamageContext>,
+    // The board and dealer are fixed for this scope. Cache even unresolved
+    // hits so a follow-up certainty check never replays replacements.
+    forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
+}
 
 /// CR 120.3d + CR 120.3e: contributions of one hit to a creature.
 /// A prohibited or unresolved counter placement gives no reliable counter
 /// count, but the delivered hit can still carry deathtouch (CR 702.2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreatureDamageForecast {
     pub marked: u32,
     pub minus_counters: Option<u32>,
@@ -6263,7 +6270,7 @@ pub struct CreatureDamageForecast {
 
 /// CR 120.4c: guaranteed results at the announced recipient. A permanent
 /// can be both a creature and a planeswalker.
-#[derive(Default)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DivisionDamageForecast {
     pub creature_damage: Option<CreatureDamageForecast>,
     pub kills_creature: bool,
@@ -6273,13 +6280,21 @@ pub struct DivisionDamageForecast {
     pub life_loss: u32,
 }
 
-impl DivisionDamage {
-    /// Bind a live dealer while its spell or ability is selecting targets.
-    pub fn from_source(state: &GameState, source_id: ObjectId) -> Self {
-        Self(DamageContext::from_source(state, source_id))
+impl<'a> DivisionDamage<'a> {
+    pub(crate) fn new(state: &'a GameState, source: Option<DamageContext>) -> Self {
+        Self {
+            state,
+            source,
+            forecasts: HashMap::new(),
+        }
     }
 
-    pub fn pending(state: &GameState, scope: &DistributionScope) -> Self {
+    /// Bind a live dealer while its spell or ability is selecting targets.
+    pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
+        Self::new(state, DamageContext::from_source(state, source_id))
+    }
+
+    pub fn pending(state: &'a GameState, scope: &DistributionScope) -> Self {
         let ability = match scope {
             DistributionScope::AnnouncedTargets => state
                 .pending_cast
@@ -6295,34 +6310,46 @@ impl DivisionDamage {
                 Some(pending_effect.as_ref())
             }
         };
-        Self(ability.and_then(|ability| {
-            let Effect::DealDamage { damage_source, .. } = &ability.effect else {
-                return None;
-            };
-            // Multi-source damage never pauses for a division.
-            if matches!(damage_source, Some(DamageSource::EachTarget)) {
-                return None;
-            }
-            single_damage_source(state, ability, *damage_source)
-        }))
+        Self::new(
+            state,
+            ability.and_then(|ability| {
+                let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+                    return None;
+                };
+                // Multi-source damage never pauses for a division.
+                if matches!(damage_source, Some(DamageSource::EachTarget)) {
+                    return None;
+                }
+                single_damage_source(state, ability, *damage_source)
+            }),
+        )
     }
 
     /// CR 120.3d + CR 120.3e + CR 120.4c: forecast a positive share of damage
     /// dealt to a creature, accounting for replacements of the resulting counters.
-    pub fn kills(&self, state: &GameState, target: &TargetRef, share: u32) -> bool {
-        self.forecast(state, target, share).kills_creature
+    pub fn kills(&mut self, target: &TargetRef, share: u32) -> bool {
+        self.forecast(target, share).kills_creature
     }
 
     /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
     /// each independent result. Credit only damage reaching this recipient.
-    pub fn forecast(
-        &self,
+    pub fn forecast(&mut self, target: &TargetRef, share: u32) -> DivisionDamageForecast {
+        let Some(source) = &self.source else {
+            return DivisionDamageForecast::default();
+        };
+        *self
+            .forecasts
+            .entry((target.clone(), share))
+            .or_insert_with(|| Self::forecast_uncached(self.state, source, target, share))
+    }
+
+    fn forecast_uncached(
         state: &GameState,
+        source: &DamageContext,
         target: &TargetRef,
         share: u32,
     ) -> DivisionDamageForecast {
         let mut result = DivisionDamageForecast::default();
-        let Some(source) = &self.0 else { return result };
         let Some((recipient, delivered)) = forecast_damage_delivery(state, source, target, share)
         else {
             return result;
@@ -6448,23 +6475,23 @@ impl DivisionDamage {
 
     /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
     /// as for pricing the offered shares.
-    pub fn lethal_share(&self, state: &GameState, target: &TargetRef, budget: u32) -> Option<u32> {
+    pub fn lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
         let TargetRef::Object(id) = target else {
             return None;
         };
-        let object = state.objects.get(id)?;
+        let object = self.state.objects.get(id)?;
         if !object.card_types.core_types.contains(&CoreType::Creature) {
             return None;
         }
         // Search the whole affordable range. Partial prevention can push the
         // lethal threshold above toughness, and amplification can lower it.
-        if !self.kills(state, target, budget) {
+        if !self.kills(target, budget) {
             return None;
         }
         let (mut low, mut high) = (1, budget);
         while low < high {
             let mid = low + (high - low) / 2;
-            if self.kills(state, target, mid) {
+            if self.kills(target, mid) {
                 high = mid;
             } else {
                 low = mid + 1;
@@ -6507,7 +6534,7 @@ impl CreatureDamageForecast {
 /// CR 702.2b: read the same dealer as the division's damage forecast.
 pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
     DivisionDamage::pending(state, scope)
-        .0
+        .source
         .is_some_and(|source| source.has_deathtouch)
 }
 
@@ -8252,6 +8279,52 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn division_forecasts_reuse_amplified_and_substituted_hits() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        for substitute in [false, true] {
+            let mut scenario = GameScenario::new();
+            let dealer = scenario.add_creature(P0, "Dealer", 2, 2).id();
+            let target = if substitute {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                ).id()
+            } else {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Furnace of Rath",
+                    "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+                );
+                scenario.add_creature(P1, "Recipient", 3, 5).id()
+            };
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            let mut damage = DivisionDamage::from_source(state, dealer);
+            let recipient = TargetRef::Object(target);
+            let lethal = if substitute { None } else { Some(3) };
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            let entries = damage.forecasts.len();
+            assert_eq!(entries, if substitute { 1 } else { 3 });
+            for amount in [4, 2, 3, 4] {
+                let expected = DivisionDamage::forecast_uncached(
+                    state,
+                    damage.source.as_ref().unwrap(),
+                    &recipient,
+                    amount,
+                );
+                assert_eq!(
+                    expected.creature_damage.map(|hit| hit.marked),
+                    (!substitute).then_some(2 * amount)
+                );
+                assert_eq!(damage.forecast(&recipient, amount), expected);
+            }
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            assert_eq!(damage.forecasts.len(), 3);
+        }
+    }
 
     #[test]
     fn damage_ownership_keeps_one_repeated_prefix_and_excludes_same_source_child() {
@@ -14669,14 +14742,11 @@ mod tests {
                 panic!("expected the dealer's controller to divide three damage")
             };
             assert_eq!(targets.len(), 2);
-            let damage = DivisionDamage::pending(state, scope);
+            let mut damage = DivisionDamage::pending(state, scope);
             for wolf in wolves {
                 let target = TargetRef::Object(wolf);
                 assert!(targets.contains(&target));
-                assert_eq!(
-                    damage.lethal_share(state, &target, 3),
-                    deathtouch.then_some(1)
-                );
+                assert_eq!(damage.lethal_share(&target, 3), deathtouch.then_some(1));
             }
             let spread = vec![(targets[0].clone(), 1), (targets[1].clone(), 2)];
             let offers_spread = crate::ai_support::build_decision_context(state).candidates.iter().any(|candidate| {
