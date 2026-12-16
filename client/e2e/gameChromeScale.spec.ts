@@ -2139,6 +2139,9 @@ test("scrolling the enlarged action dock keeps Manual and Undo independently rea
   const manual = page.getByTestId("action-rail-status-row").getByRole("button", { name: "Manual", exact: true });
   await expect(undo).toBeVisible();
   await expect(manual).toBeVisible();
+  // Let the pass, chip entry and delayed seat refit finish. A resize from
+  // any of them during the scroll would mask a missing scroll listener.
+  await page.waitForTimeout(1800);
   const origin = (await undo.boundingBox())!;
   const ownsCentre = (control: Locator) => control.evaluate(el => {
     const b = el.getBoundingClientRect();
@@ -2149,7 +2152,10 @@ test("scrolling the enlarged action dock keeps Manual and Undo independently rea
   for (const top of [-40, -60, -40]) {
     await dock.evaluate((el, y) => { el.scrollTop = y; }, top);
     await expect.poll(() => dock.evaluate(el => el.scrollTop)).toBe(top);
-    await expect.poll(async () => [await ownsCentre(undo), await ownsCentre(manual)]).toEqual([true, true]);
+    await expect.poll(async () => {
+      const b = (await manual.boundingBox())!;
+      return [await ownsCentre(undo), await ownsCentre(manual), b.y + b.height <= origin.y];
+    }).toEqual([true, true, true]);
     expect(await undo.boundingBox()).toEqual(origin);
   }
 });
