@@ -1122,7 +1122,6 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
         legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
-        legacy_unmarked_placement_queue,
         missing_player_damage_history,
     );
     compare!(by_render:
