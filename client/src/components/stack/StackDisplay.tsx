@@ -225,19 +225,18 @@ interface StackPileScrollerProps {
  */
 function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight" | "scrollTarget"> | null>(null);
+  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight"> | null>(null);
   const following = useRef(true);
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const shown = shownRef.current;
-    shownRef.current = { nextToResolveId, pileHeight, scrollTarget };
-    // A resize can clamp a manual position exactly onto the old target.
-    // Preserve the reader's choice from before layout, and also check
-    // the current position in case a scroll event is still pending.
-    const changed = !shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight;
-    if (changed || (following.current && Math.abs(scroller.scrollTop - Math.min(scrollEnd, shown.scrollTarget)) <= 1)) {
+    shownRef.current = { nextToResolveId, pileHeight };
+    // Read the user's choice from the last scroll event. The browser can
+    // clamp scrollTop onto the old target or restore an earlier position
+    // while a resize is still moving the edges of the panel.
+    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight || following.current) {
       following.current = true;
       scroller.scrollTop = scrollTarget;
     }

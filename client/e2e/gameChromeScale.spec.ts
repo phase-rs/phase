@@ -2483,7 +2483,10 @@ for (const manual of [false, true]) {
     const read = () => pile.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight - el.clientHeight }));
     await expect.poll(read).toMatchObject({ height: 49, top: 397 });
     if (manual) {
-      await pile.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await pile.evaluate(el => new Promise<void>(resolve => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop = el.scrollHeight;
+      }));
       await expect.poll(read).toMatchObject({ top: 517 });
     }
     // The browser clamps 517 to 397, exactly the previous follow target.
