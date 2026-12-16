@@ -691,6 +691,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   }, [inspectObject]);
   const handleMouseLeave = useCallback((id: number) => {
     if (restingPreview.current?.id === id) restingPreview.current = null;
+    // During a refusal leaveInspect retires the named owner immediately.
+    // A mouse crossing the held card does not own the finger's inspection.
+    const ui = useUiStore.getState();
+    if (ui.touchHoldObjectId === id && ui.deliberateInspection?.mark === ui.touchHoldMark) return;
     leaveInspect(id);
   }, [leaveInspect]);
   const releaseTouchPreview = useCallback((id: number) => {
