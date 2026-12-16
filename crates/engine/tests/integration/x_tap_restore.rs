@@ -1,5 +1,6 @@
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::engine::EngineError;
 use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
@@ -143,16 +144,43 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
             .contains("tap X prompt"));
 
         let mut cancelled = restore(snapshot.clone());
-        cancelled.act(GameAction::CancelCast).unwrap();
+        let before_cancel = cancelled.state().clone();
+        assert!(matches!(
+            cancelled.act(GameAction::CancelCast),
+            Err(EngineError::ActionNotAllowed(message))
+                if message == "Cannot cancel an activation after a cost is paid"
+        ));
+        assert_eq!(cancelled.state().waiting_for, before_cancel.waiting_for);
         assert!(matches!(
             cancelled.state().waiting_for,
-            WaitingFor::Priority { player: P0 }
+            WaitingFor::PayCost {
+                player: P0,
+                kind: PayCostKind::TapCreatures { mode: Fixed },
+                count: 2,
+                min_count: 2,
+                ..
+            }
         ));
         assert!(cancelled.state().stack.is_empty());
         assert!(!cancelled.state().objects[&source].tapped);
         assert!(helpers
             .iter()
             .all(|id| !cancelled.state().objects[id].tapped));
+        assert_eq!(
+            cancelled.state().players[P0.0 as usize].mana_pool,
+            before_cancel.players[P0.0 as usize].mana_pool
+        );
+        assert_eq!(
+            cancelled.state().players[P0.0 as usize].life,
+            before_cancel.players[P0.0 as usize].life
+        );
+        for (id, object) in &before_cancel.objects {
+            assert_eq!(
+                cancelled.state().objects[id].tapped,
+                object.tapped,
+                "rejected cancel must not change tapped state of {id:?}"
+            );
+        }
 
         let mut restored = restore(snapshot);
         assert_eq!(
