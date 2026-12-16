@@ -1947,11 +1947,15 @@ pub fn candidate_actions_broad_with_probe(
             let mut by_power = eligible.clone();
             by_power.sort_by_key(power);
             let mut greedy = Vec::new();
-            let mut total = 0i32;
+            // CR 107.1b: negative power counts, so the running total is signed and
+            // exact (i64, as `arithmetic::sum_exact_i64` adds): later positive powers
+            // cancel earlier negative ones even past the i32 limits. The action check
+            // (`choose_and_sacrifice_rest::total_power`) sums the same powers exactly
+            // and narrows once, so it accepts every subset offered here.
+            let mut total = 0i64;
             for id in by_power {
-                // CR 107.1: the running total saturates instead of wrapping under the cap.
-                let next = total.saturating_add(power(&id));
-                if next <= *cap {
+                let next = total.saturating_add(i64::from(power(&id)));
+                if next <= i64::from(*cap) {
                     total = next;
                     greedy.push(id);
                 }

@@ -1,30 +1,39 @@
 //! CR 107.1: totals of power and/or toughness never overflow. i32 readers
 //! (thresholds, comparisons, P/T, crew and saddle totals) saturate at the i32
-//! limits. These amounts receive a power/toughness total exactly, up to
-//! u32::MAX (0 if negative, CR 107.1b): the life an effect makes a player lose
-//! or gain (CR 119.3), the damage one damage instruction deals to its target
+//! limits. Slaughter the Strong's kept-set candidates add powers exactly, so a
+//! negative power cancels a positive one past those limits (CR 107.1b). These
+//! amounts receive a power/toughness total exactly, up to u32::MAX (0 if
+//! negative, CR 107.1b): the life an effect makes a player lose or gain
+//! (CR 119.3), the damage one damage instruction deals to its target
 //! (CR 120.1), the count of a resolving `PutCounter` shared by all its
 //! recipients (CR 122.1), the count of an enters-with-counters `PutCounter`
 //! (CR 614.1c), and the charge counters one Station activation places
 //! (CR 702.184a + CR 702.184c). A single damage event can carry more than
-//! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280). "That
-//! much"/"that many" of a triggering event's damage, prevented damage or
-//! counters (CR 603.2c, CR 615.5) is read whole when it is one of those
-//! amounts, so Night Dealings, Selfless Squire, Tamanoa and Simic Ascendancy
-//! receive 2,684,354,560; an i32 reader of it reads i32::MAX. The other readers
-//! of a damage event saturate, except the combat-damage-to-a-player threshold,
-//! which this PR does not change: "N or more damage" thresholds read i32::MAX,
-//! and marked damage from a spell or ability and damage-dealt-this-turn totals
-//! stop at u32::MAX. Every test reaches its numbers with printed cards. Most double P0's life total
-//! with Beacon of Immortality ("Double target player's life total. …"), 20
-//! doubled 26 times being 1,342,177,280, and read it through Serra Avatar
+//! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280). "That much",
+//! "that many" and "the damage dealt" of a triggering event's damage,
+//! prevented damage or counters (CR 603.2c, CR 615.5) is read whole when it is
+//! one of those amounts, so Night Dealings, Selfless Squire, Tamanoa, Simic
+//! Ascendancy and Boros Reckoner receive 2,684,354,560 and Primo, the
+//! Unbounded's Fractal gets 2,147,483,648 counters from one combat hit; an i32
+//! reader of it reads i32::MAX. The other readers of a damage event saturate,
+//! except the combat-damage-to-a-player threshold, which this PR does not
+//! change: "N or more damage" thresholds read i32::MAX, and marked damage from
+//! a spell or ability and damage-dealt-this-turn totals stop at u32::MAX.
+//! Every test reaches its numbers with printed cards. Most double P0's life
+//! total with Beacon of Immortality ("Double target player's life total. …"),
+//! 20 doubled 26 times being 1,342,177,280, and read it through Serra Avatar
 //! ("Serra Avatar's power and toughness are each equal to your life total.
-//! …"). The damage tests double a Fling of that Avatar with Furnace of Rath,
-//! and the Station test reaches past i32::MAX with Bristly Bill's doubling.
+//! …"). The damage tests double a Fling of that Avatar with Furnace of Rath, or
+//! with Fire Servant for Boros Reckoner's reflected hit. Bristly Bill's
+//! doubling takes the Station test past i32::MAX and Primo to 2^30 counters,
+//! whose combat hit Furnace of Rath doubles; Zopandrel, Hunger Dominus doubles
+//! the creatures Slaughter the Strong keeps to the i32 limits over 31 combats
+//! from Aggravated Assault.
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::casting::legal_target_slots_for_castable_spell;
+use engine::game::combat::AttackTarget;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, preview_interaction,
 };
@@ -883,6 +892,190 @@ fn slaughter_the_strong_rejects_a_kept_total_past_i32() {
     assert_ne!(zone(&runner, second), Zone::Battlefield);
 }
 
+/// Pass priority through one combat phase of P0's turn in which P0 declares no
+/// attackers (CR 508.8 skips the declare blockers and combat damage steps),
+/// resolving the beginning-of-combat triggers on the way. Stops at P0's
+/// priority with an empty stack in the main phase that follows (CR 505.1a).
+fn combat_without_attacks(runner: &mut GameRunner) {
+    let begun = runner
+        .state()
+        .steps_started_this_turn
+        .count(Phase::BeginCombat);
+    for _ in 0..40 {
+        let state = runner.state();
+        if state.steps_started_this_turn.count(Phase::BeginCombat) == begun + 1
+            && state.phase == Phase::PostCombatMain
+            && state.stack.is_empty()
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareAttackers { player, .. } => {
+                assert_eq!(player, P0, "P0 declares attackers on its own turn");
+                runner
+                    .declare_attackers(&[])
+                    .expect("P0 declares no attackers");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("pass priority");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("expected a combat or main-phase window, got {other:?}"),
+        }
+    }
+    panic!("the combat phase did not end within 40 steps");
+}
+
+/// Slaughter the Strong: "Each player chooses any number of creatures they
+/// control with total power 4 or less, then sacrifices all other creatures
+/// they control." Ruling: "If a creature's power is somehow less than 0, it
+/// subtracts from the total power of the other creatures its controller
+/// chooses."
+///
+/// Zopandrel, Hunger Dominus: "Reach\nAt the beginning of each combat, double
+/// the power and toughness of each creature you control until end of
+/// turn.\n{G/P}{G/P}, Sacrifice two other creatures: Put an indestructible
+/// counter on Zopandrel. ({G/P} can be paid with either {G} or 2 life.)"
+/// Aggravated Assault: "{3}{R}{R}: Untap all creatures you control. After this
+/// main phase, there is an additional combat phase followed by an additional
+/// main phase. Activate only as a sorcery." Char-Rumbler: "Double
+/// strike\n{R}: This creature gets +1/+0 until end of turn." Llanowar Elves:
+/// "{T}: Add {G}." Heartless Act: "Choose one —\n• Destroy target creature
+/// with no counters on it.\n• Remove up to three counters from target
+/// creature."
+///
+/// Over 31 combats Zopandrel takes each Char-Rumbler to i32::MIN and each
+/// Llanowar Elves to i32::MAX; the four total −2.
+#[test]
+fn slaughter_the_strong_offers_negative_powers_that_cancel_past_i32() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let zopandrel =
+        scenario.add_real_card(P0, "Zopandrel, Hunger Dominus", Zone::Battlefield, db());
+    let assault = scenario.add_real_card(P0, "Aggravated Assault", Zone::Battlefield, db());
+    let rumblers = [
+        scenario.add_real_card(P0, "Char-Rumbler", Zone::Battlefield, db()),
+        scenario.add_real_card(P0, "Char-Rumbler", Zone::Battlefield, db()),
+    ];
+    let elves = [
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db()),
+        scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db()),
+    ];
+    let slaughter = scenario.add_real_card(P0, "Slaughter the Strong", Zone::Hand, db());
+    let heartless_act = scenario.add_real_card(P0, "Heartless Act", Zone::Hand, db());
+    let mut runner = scenario.build();
+    let mut four: Vec<ObjectId> = rumblers.iter().chain(&elves).copied().collect();
+    four.sort();
+
+    // CR 500.8: each activation adds a combat phase and a main phase after
+    // this main phase, so the turn has 31 combats.
+    for _ in 0..30 {
+        add_mana(&mut runner, ManaType::Red, 5);
+        runner.activate(assault, 0).resolve();
+    }
+    for _ in 0..31 {
+        combat_without_attacks(&mut runner);
+    }
+    assert_eq!(
+        runner
+            .state()
+            .steps_started_this_turn
+            .count(Phase::BeginCombat),
+        31,
+        "reach guard: 31 combats began this turn"
+    );
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+
+    // Zopandrel is P0's creature too, and at i32::MAX it would tie with an Elf.
+    // CR 611.2a: Zopandrel's doublings last until end of turn, so they stay
+    // after it leaves.
+    add_mana(&mut runner, ManaType::Black, 2);
+    runner
+        .cast(heartless_act)
+        .modes(&[0])
+        .target_object(zopandrel)
+        .resolve();
+    assert_eq!(zone(&runner, zopandrel), Zone::Graveyard);
+    mark_layers_full(runner.state_mut());
+    flush_layers(runner.state_mut());
+    // CR 701.10c: −1 doubled 31 times is exactly −2^31.
+    for rumbler in rumblers {
+        assert_eq!(
+            runner.state().objects[&rumbler].power,
+            Some(i32::MIN),
+            "reach guard: each Char-Rumbler is at i32::MIN"
+        );
+    }
+    for elf in elves {
+        assert_eq!(
+            runner.state().objects[&elf].power,
+            Some(i32::MAX),
+            "reach guard: each Llanowar Elves is at i32::MAX"
+        );
+    }
+
+    add_mana(&mut runner, ManaType::White, 3);
+    let card_id = runner.state().objects[&slaughter].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: slaughter,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Slaughter the Strong");
+    runner.resolve_top();
+    match &runner.state().waiting_for {
+        WaitingFor::KeepWithinTotalPowerChoice {
+            player,
+            cap,
+            eligible,
+            ..
+        } => {
+            assert_eq!((*player, *cap), (P0, 4), "P0 chooses what to keep");
+            let mut eligible = eligible.clone();
+            eligible.sort();
+            assert_eq!(eligible, four, "the four creatures P0 still controls");
+        }
+        other => panic!("expected the kept-creature choice, got {other:?}"),
+    }
+
+    // CR 107.1b: 2 × i32::MIN + 2 × i32::MAX is −2, which is 4 or less, so the
+    // largest kept set is all four.
+    let mut offers: Vec<Vec<ObjectId>> = legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseKeptCreatures { mut kept } => {
+                kept.sort();
+                Some(kept)
+            }
+            _ => None,
+        })
+        .collect();
+    offers.sort();
+    assert_eq!(
+        offers,
+        vec![Vec::new(), four.clone()],
+        "CR 107.1b: the negative powers cancel the positive ones"
+    );
+
+    runner
+        .act(GameAction::ChooseKeptCreatures { kept: four.clone() })
+        .expect("the four total −2, which is 4 or less");
+    runner.advance_until_stack_empty();
+    for id in &four {
+        assert_eq!(zone(&runner, *id), Zone::Battlefield);
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 /// Circle of Elders: "Vigilance\nFormidable — {T}: Add {C}{C}{C}. Activate
 /// only if creatures you control have total power 8 or greater." Ghalta,
 /// Primal Hunger ("This spell costs {X} less to cast, where X is the total
@@ -1104,7 +1297,7 @@ fn simic_ascendancy_reads_the_entering_counters_whole_as_that_many() {
 }
 
 /// One Fling at a Serra Avatar's power of 1,342,177,280, doubled by Furnace
-/// of Rath.
+/// of Rath or by Fire Servant.
 const DOUBLED_HIT: u32 = 2_684_354_560;
 
 /// A main-phase game for P0 with Furnace of Rath ("If a source would deal
@@ -1315,6 +1508,217 @@ fn tamanoa_gains_the_whole_doubled_hit_as_that_much() {
         runner.state().players[0].life_gained_this_turn - gained_before,
         DOUBLED_HIT
     );
+}
+
+/// Boros Reckoner: "Whenever this creature is dealt damage, it deals that much
+/// damage to any target.\n{R/W}: This creature gains first strike until end of
+/// turn." Ruling: "Boros Reckoner's first ability will trigger even if it is
+/// dealt lethal damage." Fire Servant: "If a red instant or sorcery spell you
+/// control would deal damage, it deals double that damage instead." Platinum
+/// Angel ("Flying\nYou can't lose the game and your opponents can't win the
+/// game.") keeps P1 in the game. P0 flings a Serra Avatar at the Reckoner;
+/// Fire Servant doubles that hit, and the Reckoner deals that much to P1.
+#[test]
+fn boros_reckoner_reflects_a_doubled_hit_past_i32_as_that_much() {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    let avatar = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Fire Servant", Zone::Battlefield, db());
+    let reckoner = scenario.add_real_card(P0, "Boros Reckoner", Zone::Battlefield, db());
+    let fling = scenario.add_real_card(P0, "Fling", Zone::Hand, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+    let lost_before = life_lost(&runner, P1);
+
+    // The object intent fills Fling's target slot (the driver prefers
+    // declared objects); the player intent answers the Reckoner trigger's
+    // "any target".
+    let outcome = runner
+        .cast(fling)
+        .target_object(reckoner)
+        .target_player(P1)
+        .sacrifice_with(&[avatar])
+        .try_resolve()
+        .expect("Fling resolves");
+    let hits: Vec<(ObjectId, TargetRef, u32)> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } => Some((*source_id, target.clone(), *amount)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        hits.first(),
+        Some(&(fling, TargetRef::Object(reckoner), DOUBLED_HIT)),
+        "reach guard: CR 614.1a, Fire Servant doubles Fling's hit"
+    );
+    assert_eq!(
+        zone(&runner, reckoner),
+        Zone::Graveyard,
+        "reach guard: CR 704.5g, the Reckoner is dealt lethal damage and still triggers"
+    );
+    // CR 120.1 + CR 603.2c: the Reckoner deals that much, the whole
+    // 2,684,354,560; Fire Servant doubles only a red instant or sorcery spell,
+    // so the reflected hit is not doubled.
+    assert_eq!(
+        hits.get(1),
+        Some(&(reckoner, TargetRef::Player(P1), DOUBLED_HIT)),
+        "the reflected hit, got {hits:?}"
+    );
+    assert_eq!(hits.len(), 2, "two damage events, got {hits:?}");
+    // CR 120.3a: P1 loses that much life.
+    assert_eq!(life_lost(&runner, P1) - lost_before, DOUBLED_HIT);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// Primo, the Unbounded: "Trample\nPrimo enters with twice X +1/+1 counters on
+/// it.\nWhenever one or more creatures you control with base power 0 deal
+/// combat damage to a player, create a 0/0 green and blue Fractal creature
+/// token. Put a number of +1/+1 counters on it equal to the damage dealt."
+/// Bristly Bill, Spine Sower: "Landfall — Whenever a land you control enters,
+/// put a +1/+1 counter on target creature.\n{3}{G}{G}: Double the number of
+/// +1/+1 counters on each creature you control." Furnace of Rath: "If a source
+/// would deal damage to a permanent or player, it deals double that damage to
+/// that permanent or player instead." Fervor: "Creatures you control have
+/// haste. (They can attack and {T} as soon as they come under your control.)"
+/// Platinum Angel: "Flying\nYou can't lose the game and your opponents can't
+/// win the game." Primo with 2^30 counters attacks unblocked, and Furnace of
+/// Rath doubles its hit to 2^31.
+#[test]
+fn primo_fractal_counts_a_combat_hit_past_i32() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bill = scenario.add_real_card(P0, "Bristly Bill, Spine Sower", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Fervor", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db());
+    let primo = scenario.add_real_card(P0, "Primo, the Unbounded", Zone::Hand, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    let p1p1 = CounterType::Plus1Plus1;
+
+    add_mana(&mut runner, ManaType::Green, 3);
+    add_mana(&mut runner, ManaType::Blue, 1);
+    runner.cast(primo).x(1).resolve();
+    // CR 614.1c: Primo enters with twice X counters.
+    assert_eq!(
+        counter_count(&runner, primo, &p1p1),
+        2,
+        "reach guard: twice X"
+    );
+    // CR 701.10e: 29 doublings of 2 counters.
+    for _ in 0..29 {
+        add_mana(&mut runner, ManaType::Green, 5);
+        runner.activate(bill, 0).resolve();
+    }
+    assert_eq!(
+        counter_count(&runner, primo, &p1p1),
+        1 << 30,
+        "reach guard: 2^30 counters"
+    );
+    mark_layers_full(runner.state_mut());
+    flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&primo].power, Some(1 << 30));
+
+    runner.advance_to_combat();
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareAttackers { player, .. } => assert_eq!(*player, P0),
+        other => panic!("expected P0's attack declaration, got {other:?}"),
+    }
+    runner
+        .declare_attackers(&[(primo, AttackTarget::Player(P1))])
+        .expect("CR 702.10b: Fervor gives Primo haste");
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            break;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "expected priority before blockers, got {:?}",
+            runner.state().waiting_for
+        );
+        runner.pass_holding_team().expect("pass priority");
+    }
+    // CR 509.1a: the defending player chooses blockers.
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(*player, P1),
+        other => panic!("expected P1's block declaration, got {other:?}"),
+    }
+    runner
+        .declare_blockers(&[])
+        .expect("P1 declares no blockers");
+
+    let combat = runner.combat_damage();
+    // CR 510.2 + CR 614.1a: Furnace of Rath doubles the 2^30 hit.
+    assert!(
+        combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(P1),
+                is_combat: true,
+                amount: 2_147_483_648,
+                ..
+            } if *source_id == primo
+        )),
+        "reach guard: Primo deals the doubled combat hit to P1"
+    );
+    assert!(
+        combat.events().iter().any(|event| matches!(
+            event,
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: P1,
+                total_damage: 2_147_483_648,
+                ..
+            }
+        )),
+        "reach guard: the combat damage to P1 totals 2^31"
+    );
+
+    runner.advance_until_stack_empty();
+    let fractals: Vec<ObjectId> = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &runner.state().objects[id];
+            object.is_token
+                && object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Fractal")
+        })
+        .collect();
+    assert_eq!(fractals.len(), 1, "Primo creates one Fractal");
+    // CR 603.2c + CR 122.1: a number of +1/+1 counters equal to the damage
+    // dealt, the whole 2,147,483,648.
+    assert_eq!(counter_count(&runner, fractals[0], &p1p1), 2_147_483_648);
+    assert_eq!(
+        counter_count(&runner, primo, &p1p1),
+        1 << 30,
+        "the counters go on the Fractal, not Primo"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }
 
 /// Boarded Window: "Creatures attacking you get -1/-0.\nAt the beginning of
