@@ -18,6 +18,10 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionPresentationSurface, InteractionShortcutObjectChangeKind,
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
+};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -136,6 +140,44 @@ fn an_out_only_charge_growth_loop_is_offered_not_marked() {
     assert!(!events
         .iter()
         .any(|e| matches!(e, GameEvent::GameOver { .. })));
+    // CR 122.1: P1's Black Market outlasts each repetition and gains one charge counter in it,
+    // while the Dragon and Animate Dead each come back a new object (CR 400.7).
+    let period = crate::loop_period_remade_token_source::p0_period(runner.state())
+        .expect("the offer states its period");
+    assert_eq!(
+        period.entries,
+        Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Counters,
+            player: None,
+            amount: 1,
+        }])
+    );
+    assert_eq!(
+        crate::loop_period_remade_token_source::names(&period.sources),
+        ["Worldgorger Dragon", "Animate Dead", "Black Market"]
+    );
+    let [changed] = &period.changes[..] else {
+        panic!("one change: {period:?}")
+    };
+    assert_eq!(
+        changed.change,
+        InteractionShortcutObjectChangeKind::Counters {
+            counter_type: "charge".to_string(),
+            amount: 1,
+        }
+    );
+    assert!(
+        matches!(
+            &changed.object,
+            InteractionPresentationSurface::Object {
+                reference,
+                name: Some(name),
+                controller: Some(1),
+                ..
+            } if *reference == rider.0.to_string() && name == "Black Market"
+        ),
+        "{changed:?}"
+    );
 
     runner
         .act(GameAction::DeclareShortcut {

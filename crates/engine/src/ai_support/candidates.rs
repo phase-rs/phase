@@ -4119,12 +4119,8 @@ pub fn candidate_actions_broad_with_probe(
             period,
             ..
         } => {
-            let unprovable = schema.headroom
-                == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-                && certificate.per_cycle.is_none()
-                && period.is_empty()
-                && schema.iteration_count
-                    != crate::analysis::decision_template::IterationCount::WithoutEnd;
+            let unprovable =
+                crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period);
             // Emit only the quantity choices the offer can actually take. A bounded offer gets
             // `Fixed` at the published capacity below when its pin set permits a
             // `template: None` declaration; where neither applies, `DeclineShortcut` really is
@@ -8434,6 +8430,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: crate::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,
@@ -11597,6 +11594,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,

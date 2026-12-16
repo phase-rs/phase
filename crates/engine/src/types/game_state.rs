@@ -21239,12 +21239,7 @@ pub fn normalize_restored_loop_shortcut_offer(state: &mut GameState) {
         ..
     } = &state.waiting_for
     {
-        if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-            && certificate.per_cycle.is_none()
-            && period.is_empty()
-            && schema.iteration_count
-                != crate::analysis::decision_template::IterationCount::WithoutEnd
-        {
+        if crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period) {
             let player = *proposer;
             // Retiring a loop negotiation records no transition and needs no ordinals.
             state.set_waiting_for(WaitingFor::Priority { player });
