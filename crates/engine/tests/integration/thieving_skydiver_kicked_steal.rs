@@ -1,5 +1,5 @@
-//! Thieving Skydiver — census row `"thieving skydiver"` (`wrong_object`),
-//! clauses "X can't be 0." and "If that artifact is an Equipment, attach it to
+//! Thieving Skydiver — formerly census row `"thieving skydiver"` (`wrong_object`,
+//! retired by this module's fixes), clauses "X can't be 0." and "If that artifact is an Equipment, attach it to
 //! this creature.".
 //!
 //! Thieving Skydiver prints "Kicker {X}. X can't be 0.". CR 702.33a makes the
