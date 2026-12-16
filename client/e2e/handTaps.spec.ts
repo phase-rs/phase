@@ -410,6 +410,18 @@ test.describe("the hand's own gestures, iPad portrait", () => {
   });
 });
 
+test("the landscape hand stays above the gesture strip with a zero safe inset", async ({ page }) => {
+  await page.setViewportSize({ width: 812, height: 375 });
+  await loadBoard(page, 7);
+  const hand = page.locator('[data-flex-zone="playerHandRow"]');
+  await expect(hand.locator("[data-hand-card]")).toHaveCount(7);
+  const clearance = await hand.evaluate((el) => {
+    const clip = el.parentElement!.getBoundingClientRect();
+    return (innerHeight - clip.bottom) / parseFloat(getComputedStyle(document.documentElement).fontSize);
+  });
+  expect(clearance).toBeGreaterThanOrEqual(1.25);
+});
+
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx; GamePage.bracketViolation.test.tsx proves
 // the page adds and removes them). Nothing the tap-through rule switches on may take input then.
 const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];

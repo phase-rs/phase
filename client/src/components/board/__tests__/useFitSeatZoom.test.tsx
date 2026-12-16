@@ -318,6 +318,22 @@ describe("useFitSeatZoom", () => {
       vi.unstubAllGlobals();
     });
 
+    it("replays a mouse drag across another control without transferring the click", async () => {
+      const { hold, live, seen } = await setup();
+      const other = live.parentElement!.appendChild(document.createElement("button"));
+      const activated = vi.fn();
+      other.onclick = activated;
+      live.addEventListener("pointermove", () => seen.push("move"));
+      vi.mocked(document.elementFromPoint).mockImplementation((x) => x > 50 ? other : live);
+      const button = hold()!.querySelector("button")!;
+      for (const type of ["pointerdown", "pointermove", "pointerup", "click"]) {
+        button.dispatchEvent(new Touch(type, { bubbles: true, pointerId: 81, clientX: type === "pointerdown" ? 5 : 90 }));
+      }
+      await pass(160);
+      expect(seen).toEqual(["pointerdown:81", "move", "pointerup:81"]);
+      expect(activated).not.toHaveBeenCalled();
+    });
+
     it.each(["same", "seat", "object", "prompt", "prompt after up"] as const)(
       "checks the captured pointer before native release and click: %s", async (change) => {
         const { seen, live, touch, hold } = await setup();

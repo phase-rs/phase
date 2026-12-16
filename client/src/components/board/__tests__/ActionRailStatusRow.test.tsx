@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -40,6 +40,7 @@ describe("ActionRailStatusRow", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     setViewport(initialViewport.width, initialViewport.height);
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false, playerNames: new Map() });
@@ -74,6 +75,38 @@ describe("ActionRailStatusRow", () => {
       expect(row.style.bottom).toBe("70px");
     } else if (right === 500) expect(row.style.maxWidth).toBe("min(100%, 130px)");
     else expect(row.style.bottom).toBe("30px");
+  });
+
+  it("lifts when just one late chip outgrows the space beside Undo", async () => {
+    const observers = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal("ResizeObserver", class {
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe(element: Element) { observers.set(element, this.callback); }
+      unobserve(element: Element) { observers.delete(element); }
+      disconnect() { observers.clear(); }
+    });
+    const hud = document.createElement("div");
+    hud.dataset.flexZone = "playerHud";
+    const plate = hud.appendChild(document.createElement("div"));
+    const undo = plate.appendChild(document.createElement("button"));
+    undo.dataset.playerHudSideControls = "";
+    undo.dataset.placement = "side";
+    plate.getBoundingClientRect = () => new DOMRect(200, 100, 120, 40);
+    undo.getBoundingClientRect = () => new DOMRect(324, 100, 40, 40);
+    const view = render(<div data-flex-zone="actionRail"><ActionRailStatusRow /></div>);
+    const row = screen.getByTestId("action-rail-status-row");
+    const rail = row.parentElement!;
+    Object.defineProperty(rail, "offsetWidth", { value: 200 });
+    rail.getBoundingClientRect = () => new DOMRect(300, 100, 200, 100);
+    row.getBoundingClientRect = () => new DOMRect(300, 100, 200, 24);
+    view.rerender(<div data-flex-zone="actionRail"><ActionRailStatusRow playerHud={plate} /></div>);
+    expect(row.style.maxWidth).toBe("min(100%, 130px)");
+    const chip = row.appendChild(document.createElement("button"));
+    await Promise.resolve();
+    chip.getBoundingClientRect = () => new DOMRect(350, 100, 150, 24);
+    observers.get(chip)?.([], {} as ResizeObserver);
+    expect(row.style.bottom).toBe("30px");
   });
 
   it("shows compact chips on a short landscape screen and wraps them upward", () => {

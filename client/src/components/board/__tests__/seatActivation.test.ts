@@ -81,7 +81,7 @@ describe("seatActivation compatibility-click scoping", () => {
   // A keyboard Enter/Space activation elsewhere fires a plain `click` with no
   // pointerId too, so the old code's `uniqueRelease` match could consume an
   // utterly unrelated seat's keyboard click and preventDefault/reject it.
-  it("does not consume an unrelated seat's keyboard click while another seat's touch release is pending", () => {
+  it.each([false, true])("keeps the first release through another seat's keyboard click (stale: %s)", (stale) => {
     const a = makeSeat("seat-a");
     const b = makeSeat("seat-b");
     disposers.push(trackSeatActivations(a.content).dispose, trackSeatActivations(b.content).dispose);
@@ -91,16 +91,15 @@ describe("seatActivation compatibility-click scoping", () => {
 
     // A synthetic, pointerId-less click on seat B's own control - exactly what
     // a keyboard activation produces.
-    const keyboardClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    const keyboardClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 });
     b.control.dispatchEvent(keyboardClick);
 
     expect(keyboardClick.defaultPrevented).toBe(false);
 
-    // Seat A's own compatibility click (the real one the touch release was
-    // waiting for) must still be honored afterwards - proof the mismatch
-    // didn't quietly reject or forget it.
+    // Losing the release entirely would also let a stale click through.
+    if (stale) a.control.dataset.objectId = "replacement";
     const realCompatClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
     a.control.dispatchEvent(realCompatClick);
-    expect(realCompatClick.defaultPrevented).toBe(false);
+    expect(realCompatClick.defaultPrevented).toBe(stale);
   });
 });

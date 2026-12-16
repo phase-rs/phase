@@ -2221,6 +2221,29 @@ test("Undo beside a moved HUD keeps the floating stack clear of both controls", 
   await dragFromCentre(page, hud, -dx, -dy);
   await expect.poll(width).toBe(1920);
   await undo.click({ trial: true });
+
+  // Move the expanded stack, then place Undo where the automatically
+  // positioned tab will appear. Only the expanded stack owns the offset.
+  const stack = page.locator('[data-flex-zone="stackPanel"]');
+  await page.mouse.move(free.x + 100, free.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(free.x - 260, free.y + 20, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await stack.boundingBox())!.x).toBeCloseTo(free.x - 360, 0);
+  await dragFromCentre(page, hud, 1848 - home.x - home.width, dy);
+  await page.keyboard.press("Escape");
+  const collapse = panel.getByRole("button", { name: "Collapse stack panel" });
+  await collapse.click();
+  const tab = page.getByTestId("stack-collapsed-tab");
+  await expect.poll(async () => (await tab.boundingBox())?.x).toBeCloseTo(1876, 0);
+  await expect.poll(async () => {
+    const u = (await undo.boundingBox())!;
+    return u.x + u.width;
+  }).toBeLessThanOrEqual(1876);
+  await undo.click({ trial: true });
+  await tab.click();
+  await expect(collapse).toBeVisible();
+  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(free.x - 360, 0);
 });
 
 test("dragging a stack out of the reserved column keeps its drop point", async ({ page }) => {

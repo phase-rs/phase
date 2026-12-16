@@ -610,6 +610,22 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     expect(dock()).not.toHaveAttribute("inert");
   });
 
+  it("closes an open phase-stop sheet when reconnect gates its rail", () => {
+    mockIsMobile.mockReturnValue(true);
+    const state = gameStateFactory.withPlayers(0, 1).build();
+    storeOverrides.gameState = state;
+    storeOverrides.waitingFor = state.waiting_for;
+    renderGamePage();
+    const trigger = document.querySelector<HTMLButtonElement>("[data-mobile-action-left] button[aria-haspopup=dialog]")!;
+    fireEvent.click(trigger);
+    const row = screen.getByRole("button", { name: /First main phase/ });
+    expect(row).toBeEnabled();
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(row).not.toBeInTheDocument();
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(screen.queryByText("Turn phases")).toBeNull();
+  });
+
   it("keeps the reconnect banner above the measured grid without a second top inset", () => {
     renderGamePage();
     const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
