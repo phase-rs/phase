@@ -8929,8 +8929,10 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
         } => once_per_turn.as_ref().map_or(Axes::NONE, |restriction| {
             scan_activation_restriction(restriction, mode)
         }),
-        // CR 702.37a / CR 702.152a / CR 702.42a: the non-mana alternative-cost
-        // wrappers carry a full `AbilityCost`.
+        // The non-mana keyword-cost wrappers carry a full `AbilityCost`.
+        // CR 702.37e: a morph cost is paid to turn the permanent face up.
+        // CR 702.152a: a blitz cost is an alternative cost.
+        // CR 702.42a: an entwine cost is an additional cost.
         Keyword::Morph(MorphCost::Mana(_)) | Keyword::Blitz(BlitzCost::Mana(_)) => Axes::NONE,
         Keyword::Morph(MorphCost::NonMana(cost)) => scan_ability_cost(cost, mode),
         Keyword::Blitz(BlitzCost::NonMana(cost)) => scan_ability_cost(cost, mode),
