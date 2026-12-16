@@ -82,11 +82,11 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, handSize = 6 } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false, handSize = 6, logOpen = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft, logOpen }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -94,14 +94,14 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         boardBackground: "none", battlefieldCardDisplay: display, cardSize: "medium",
         commandZoneDisplay: "inline", collapseSupport, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
-        logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
+        logPanelLastChoice: logOpen ? "open" : "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
           activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "start" } : {},
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft, logOpen });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -1301,9 +1301,9 @@ for (const [width, height] of [[1024, 768], [1366, 1024]] as const) {
   test.describe(`crowded split log-open overlap ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
     test(`stays fixed: ${width}x${height} 6 seats, fresh load, log open`, async ({ page }) => {
-      await loadBoard(page, 6, "art_crop");
+      await loadBoard(page, 6, "art_crop", { logOpen: true });
       await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-      await openLog(page);
+      await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
       const layout = await settledGeometry(page);
       await checkBoardInventory(page, layout, 6);
       expect(layout.cardOverlaps, "card-on-card overlap (the Middle Row containment fix should remove this pattern entirely)").toEqual([]);
