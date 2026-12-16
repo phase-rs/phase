@@ -1331,7 +1331,9 @@
         "commander": "deinen Kommandeur",
         "notOwnedByCaster": "Zaubersprüche, die du nicht besitzt",
         "noAbilities": "Zaubersprüche ohne Fähigkeiten",
-        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten"
+        "withoutXInManaCost": "Zaubersprüche ohne {X} in ihren Manakosten",
+        "noncreature": "Nicht-Kreatur-Zaubersprüche",
+        "kicked": "gekickte Zaubersprüche"
       },
       "impossible": "Dieses Mana kann nicht ausgegeben werden.",
       "convokePayment": "Nur für diese Einberufen-Zahlung.",

@@ -3815,6 +3815,17 @@ pub(super) fn build_spell_meta(
     // no keyword instance granted to this spell cast (Jasmine Boreal of the
     // Seven's "creature spells with no abilities" reading).
     let has_no_abilities = object_has_no_abilities(obj) && keyword_kinds.is_empty();
+    // CR 702.33a + CR 702.33d: kicker is declared during announcement, before
+    // the cost lock and payment, so the live `PendingCast` context is
+    // authoritative for an in-flight cast. Fall back to the object stamp only
+    // when no pending cast owns this object (post-finalization / direct unit
+    // fixtures).
+    let was_kicked = match state.pending_cast.as_deref() {
+        Some(pending) if pending.object_id == object_id => {
+            !pending.ability.context.kickers_paid.is_empty()
+        }
+        _ => !obj.kickers_paid.is_empty(),
+    };
     Some(SpellMeta {
         types: object_type_names(obj),
         subtypes: obj.card_types.subtypes.clone(),
@@ -3862,6 +3873,7 @@ pub(super) fn build_spell_meta(
             SpellCasterRelation::NotOwned
         },
         has_no_abilities,
+        was_kicked,
     })
 }
 
@@ -26237,6 +26249,36 @@ fn prepared_declaration_pending(prepared: &PreparedSpellCast, player: PlayerId) 
     pending_cast_from_prepared(prepared, resolved)
 }
 
+/// CR 702.33a + CR 702.33d + CR 601.2b: An optional kicker declaration can make
+/// an otherwise unpayable cast payable — e.g. restricted mana that may only pay
+/// for kicked spells (Elfhame Druid, Throne of Makindi) and a spell whose base
+/// cost alone cannot use it. Probe the same per-kicker offerability authority
+/// the announcement prompt uses, publishing the kicked preview cast so
+/// `build_spell_meta` sees the declared kicker while judging mana eligibility.
+fn optional_kicker_declaration_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+) -> bool {
+    let Some(additional_cost) = state
+        .objects
+        .get(&prepared.object_id)
+        .and_then(|object| object.additional_cost.clone())
+    else {
+        return false;
+    };
+    if !matches!(additional_cost, AdditionalCost::Kicker { .. }) {
+        return false;
+    }
+    let mut pending = prepared_declaration_pending(prepared, player);
+    pending.additional_cost_flow = Some(additional_cost);
+    let mut scratch = state.clone();
+    casting_costs::next_offerable_kicker_option(&mut scratch, player, &mut pending)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 /// CR 118.9a + CR 601.2b: the granted alternative cost `player` can pay for
 /// `prepared`, a cast that hasn't already elected an alternative cost by its
 /// method or its permission.
@@ -26663,34 +26705,34 @@ fn can_cast_prepared_now_with_probe(
         prepared.casting_variant,
         &prepared.mana_cost,
         probe,
-    ) || target_dependent_reduction_makes_payable(
-        state, player, prepared, probe,
-    ) || cast_mana_totals(
-        state,
-        player,
-        prepared.object_id,
-        CastBase::Announced(&prepared.base_mana_cost),
-        &CastPricing {
-            variant: Some(prepared.casting_variant),
-            permission: prepared.casting_permission_index,
-            ..CastPricing::OFFER
-        },
-    )
-    .with_defiler
-    .is_some_and(|reduced| {
-        // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
-        // a life-for-mana budget can't count it again.
-        let scratch =
-            reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
-        can_feasibly_pay_harmonize_mana_cost_with_probe(
-            scratch.as_ref().unwrap_or(state),
+    ) || optional_kicker_declaration_is_payable(state, player, prepared)
+        || target_dependent_reduction_makes_payable(state, player, prepared, probe)
+        || cast_mana_totals(
+            state,
             player,
             prepared.object_id,
-            prepared.casting_variant,
-            &reduced.cost,
-            probe,
+            CastBase::Announced(&prepared.base_mana_cost),
+            &CastPricing {
+                variant: Some(prepared.casting_variant),
+                permission: prepared.casting_permission_index,
+                ..CastPricing::OFFER
+            },
         )
-    });
+        .with_defiler
+        .is_some_and(|reduced| {
+            // CR 119.4 + CR 601.2h: the Defiler's life is paid before the mana, so
+            // a life-for-mana budget can't count it again.
+            let scratch =
+                reserved_payment_state(state, player, &PaymentReservation::life(reduced.life));
+            can_feasibly_pay_harmonize_mana_cost_with_probe(
+                scratch.as_ref().unwrap_or(state),
+                player,
+                prepared.object_id,
+                prepared.casting_variant,
+                &reduced.cost,
+                probe,
+            )
+        });
     let creature_face_ok = targets_ok && mana_payable;
 
     if creature_face_ok {
@@ -38586,6 +38628,10 @@ pub fn handle_cancel_cast(
         // is never reminted, so nothing can later resolve a targeter to it.
         crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
             stamp.spell_announcement = None;
+            // CR 733.1 + CR 702.33d: the undone cast's kicker declaration is
+            // reversed with the rest of the announcement, so the card in its
+            // origin zone is not marked kicked for a future cast.
+            stamp.kickers_paid.clear();
         });
         // CR 733.1 + CR 400.7: the undone cast's cost links end with its announcement.
         super::exile_links::end_cast_cost_links(state, pending.object_id);

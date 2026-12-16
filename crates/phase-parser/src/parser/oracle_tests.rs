@@ -23111,11 +23111,66 @@ fn mana_spend_restriction_activate_only() {
 fn mana_spend_restriction_noncreature_spells() {
     use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
     use crate::types::ability::ManaSpendRestriction;
+    use crate::types::mana::SpellProperty;
     let result = parse_mana_spend_restriction("spend this mana only to cast noncreature spells");
     assert_eq!(
         result.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
             .then(|| restrictions.pop().expect("one restriction"))),
-        Some(ManaSpendRestriction::SpellType("Noncreature".to_string()))
+        Some(ManaSpendRestriction::SpellProperty(
+            SpellProperty::Noncreature
+        ))
+    );
+    let singular = parse_mana_spend_restriction("spend this mana only to cast a noncreature spell");
+    assert_eq!(
+        singular.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::SpellProperty(
+            SpellProperty::Noncreature
+        ))
+    );
+}
+
+#[test]
+fn mana_spend_restriction_kicked_spells() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::ability::ManaSpendRestriction;
+    use crate::types::mana::SpellProperty;
+    let plural = parse_mana_spend_restriction("spend this mana only to cast kicked spells");
+    assert_eq!(
+        plural.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::SpellProperty(SpellProperty::Kicked))
+    );
+    let singular = parse_mana_spend_restriction("spend this mana only to cast a kicked spell");
+    assert_eq!(
+        singular.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::SpellProperty(SpellProperty::Kicked))
+    );
+}
+
+#[test]
+fn mana_spend_restriction_multicolored_spells() {
+    use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::ability::{Comparator, ManaSpendRestriction};
+    let plural = parse_mana_spend_restriction("spend this mana only to cast multicolored spells");
+    assert_eq!(
+        plural.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::SpellWithColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        })
+    );
+    let singular =
+        parse_mana_spend_restriction("spend this mana only to cast a multicolored spell");
+    assert_eq!(
+        singular.and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::SpellWithColorCount {
+            comparator: Comparator::GE,
+            count: 2,
+        })
     );
 }
 
@@ -23787,17 +23842,24 @@ fn mana_spend_restriction_colors_without_x_curly_apostrophe() {
     );
 }
 
-// CR 106.6: Volshe Tideturner is deferred with the `Kicked` follow-up — its
-// three-clause disjunction fails on the first fragment ("an instant"), so the
-// clause stays a loud gap rather than silently dropping the kicked branch.
+// CR 106.6: Volshe Tideturner combines a type union ("instant or sorcery
+// spell") with a kicked-spell branch; the internal `or` stays inside the type
+// clause and the trailing branch lowers to `SpellProperty::Kicked`.
 #[test]
-fn mana_spend_restriction_volshe_trailing_disjunction_stays_gap() {
+fn mana_spend_restriction_volshe_disjunction_keeps_type_union_and_kicked() {
     use crate::parser::oracle_effect::mana::parse_mana_spend_restriction;
+    use crate::types::ability::ManaSpendRestriction;
+    use crate::types::mana::SpellProperty;
     assert_eq!(
         parse_mana_spend_restriction(
             "spend this mana only to cast an instant or sorcery spell or a kicked spell"
-        ),
-        None
+        )
+        .and_then(|(mut restrictions, _)| (restrictions.len() == 1)
+            .then(|| restrictions.pop().expect("one restriction"))),
+        Some(ManaSpendRestriction::Any(vec![
+            ManaSpendRestriction::SpellType("Instant or Sorcery".to_string()),
+            ManaSpendRestriction::SpellProperty(SpellProperty::Kicked),
+        ]))
     );
 }
 

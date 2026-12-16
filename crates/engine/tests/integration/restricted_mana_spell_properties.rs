@@ -38,7 +38,7 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance, TargetRef,
+    AdditionalCost, CardPlayMode, CastingPermission, Duration, PlayFromExileProvenance, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -900,4 +900,424 @@ fn titans_nest_colors_without_x_gate_rejects_colorless_and_x_spells() {
         "the Nest unit must remain unspent when the printed cost has {{X}}"
     );
     assert!(!spent_sources(&runner, fireball).contains(&nest));
+}
+
+// ---------------------------------------------------------------------------
+// Reality Fracture / spell-property vocabulary rows:
+// - Chandra, Chill of Compliance (FRA) — "noncreature spell"
+// - Obsidian Obelisk — "multicolored spell"
+// - Elfhame Druid — "kicked spells"
+//
+// These used to lower to `SpellType("Noncreature" | "Multicolored" | "Kicked")`,
+// strings no spell ever carries as a card type, so the produced mana was dead
+// in play. They now lower to the typed property/color-count leaves and are
+// proven through the real mana ability, offer predicate and payment.
+// ---------------------------------------------------------------------------
+
+fn noncreature_property() -> ManaRestriction {
+    ManaRestriction::OnlyForSpellProperty(SpellProperty::Noncreature)
+}
+
+fn kicked_property() -> ManaRestriction {
+    ManaRestriction::OnlyForSpellProperty(SpellProperty::Kicked)
+}
+
+fn multicolored_property() -> ManaRestriction {
+    ManaRestriction::OnlyForSpellWithColorCount {
+        comparator: engine::types::ability::Comparator::GE,
+        count: 2,
+    }
+}
+
+const OBSIDIAN_OBELISK_ORACLE: &str = "This artifact enters tapped.\n\
+{T}: Add {C}.\n\
+{T}: Add one mana of any color. Spend this mana only to cast a multicolored spell.";
+
+/// FRA Chandra, Chill of Compliance: the `[+1]` mana ability's "noncreature
+/// spell" restriction pays for a noncreature spell and withholds from a
+/// creature spell, even one payable with the same blue mana.
+#[test]
+fn chandra_chill_of_compliance_noncreature_gate_pays_noncreature_only() {
+    let mut scenario = main_phase();
+    let chandra =
+        scenario.add_real_card(P0, "Chandra, Chill of Compliance", Zone::Battlefield, db());
+    let opt = scenario.add_real_card(P0, "Opt", Zone::Hand, db());
+    let bogle = scenario.add_real_card(P0, "Slippery Bogle", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    runner.activate(chandra, 1).resolve();
+    assert_units_restricted(&runner, &[noncreature_property()], 1);
+    assert!(
+        can_cast_object_now(runner.state(), P0, opt),
+        "Opt is a noncreature spell and may consume Chandra's restricted mana"
+    );
+    assert!(
+        !can_cast_object_now(runner.state(), P0, bogle),
+        "a creature spell must not consume Chandra's noncreature-restricted mana"
+    );
+
+    runner.cast(opt).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "Opt paid its {{U}} with Chandra's restricted mana"
+    );
+    assert!(
+        spent_sources(&runner, opt).contains(&chandra),
+        "Opt's payment must name Chandra"
+    );
+
+    // Control: with an unrestricted Island unit also floating, the creature
+    // spell casts from the Island and leaves Chandra's restricted unit alone.
+    let mut scenario = main_phase();
+    let chandra =
+        scenario.add_real_card(P0, "Chandra, Chill of Compliance", Zone::Battlefield, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let bogle = scenario.add_real_card(P0, "Slippery Bogle", Zone::Hand, db());
+    let mut runner = scenario.build();
+    runner.activate(chandra, 1).resolve();
+    assert_units_restricted(&runner, &[noncreature_property()], 1);
+    activate_fixed(&mut runner, island, 0);
+    assert!(
+        can_cast_object_now(runner.state(), P0, bogle),
+        "the unrestricted Island unit makes the creature spell castable"
+    );
+    runner.cast(bogle).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        1,
+        "the noncreature-restricted Chandra unit must remain unspent"
+    );
+    assert!(
+        !spent_sources(&runner, bogle).contains(&chandra),
+        "a creature spell must not spend Chandra's restricted mana"
+    );
+}
+
+/// Obsidian Obelisk's "multicolored spell" restriction is the CR 105.2b
+/// two-or-more-colors check, NOT a `SpellType("Multicolored")` no spell carries.
+#[test]
+fn obsidian_obelisk_multicolored_gate_pays_multicolored_only() {
+    let mut scenario = main_phase();
+    let obelisk = scenario
+        .add_artifact_from_oracle(P0, "Obsidian Obelisk", OBSIDIAN_OBELISK_ORACLE)
+        .id();
+    let bogle = scenario.add_real_card(P0, "Slippery Bogle", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    activate_and_choose(&mut runner, obelisk, 1, ManaType::Green);
+    assert_units_restricted(&runner, &[multicolored_property()], 1);
+    assert!(
+        can_cast_object_now(runner.state(), P0, bogle),
+        "Slippery Bogle is a hybrid {{G/U}} multicolored spell"
+    );
+    runner.cast(bogle).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "Slippery Bogle paid with the Obelisk's multicolored-restricted mana"
+    );
+    assert!(
+        spent_sources(&runner, bogle).contains(&obelisk),
+        "Slippery Bogle's payment must name Obsidian Obelisk"
+    );
+
+    // Hostile: a monocolored spell cannot spend the restricted unit.
+    let mut scenario = main_phase();
+    let obelisk = scenario
+        .add_artifact_from_oracle(P0, "Obsidian Obelisk", OBSIDIAN_OBELISK_ORACLE)
+        .id();
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db());
+    let mut runner = scenario.build();
+    activate_and_choose(&mut runner, obelisk, 1, ManaType::Green);
+    assert_units_restricted(&runner, &[multicolored_property()], 1);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, elves),
+        "a monocolored creature spell must not consume multicolored-only mana"
+    );
+
+    // Control: a Forest pays for the monocolored spell; the Obelisk unit stays.
+    let mut scenario = main_phase();
+    let obelisk = scenario
+        .add_artifact_from_oracle(P0, "Obsidian Obelisk", OBSIDIAN_OBELISK_ORACLE)
+        .id();
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db());
+    let mut runner = scenario.build();
+    activate_and_choose(&mut runner, obelisk, 1, ManaType::Green);
+    activate_fixed(&mut runner, forest, 0);
+    assert!(can_cast_object_now(runner.state(), P0, elves));
+    runner.cast(elves).commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        1,
+        "the multicolored-restricted Obelisk unit must remain unspent"
+    );
+    assert!(!spent_sources(&runner, elves).contains(&obelisk));
+}
+
+/// Elfhame Druid's "kicked spells" restriction reads CR 702.33a/d kicker
+/// declarations: a kicked Vines of Vastwood is payable with its {G}{G}, an
+/// unkicked cast is not.
+#[test]
+fn elfhame_druid_kicked_gate_pays_kicked_spell_only() {
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let vines = scenario.add_real_card(P0, "Vines of Vastwood", Zone::Hand, db());
+    let mut runner = scenario.build();
+
+    // Reach guard: the Druid's second {T} ability is the restricted one.
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    assert!(
+        can_cast_object_now(runner.state(), P0, vines),
+        "Vines of Vastwood is castable because accepting its {{G}} kicker makes the cost payable"
+    );
+
+    runner
+        .cast(vines)
+        .accept_optional()
+        .target_object(bears)
+        .commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "kicked Vines of Vastwood paid {{G}}{{G}} with the Druid's restricted mana"
+    );
+    assert!(
+        spent_sources(&runner, vines).contains(&druid),
+        "the kicked cast's payment must name Elfhame Druid"
+    );
+    assert!(
+        !runner.state().objects[&vines].kickers_paid.is_empty(),
+        "reach guard: the cast actually declared its kicker"
+    );
+
+    // Negative: declining the kicker leaves only the {G} base cost, which the
+    // kicked-only Druid mana may not pay.
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let vines = scenario.add_real_card(P0, "Vines of Vastwood", Zone::Hand, db());
+    let mut runner = scenario.build();
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    let rejected = runner
+        .cast(vines)
+        .decline_optional()
+        .target_object(bears)
+        .try_resolve();
+    assert!(
+        rejected.is_err(),
+        "an unkicked spell cannot be paid with kicked-spell-only mana"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "the declined kicker must leave both restricted units unspent"
+    );
+}
+
+/// CR 400.7 + CR 702.33d: a kicked spell that leaves the stack must not leak
+/// its declaration stamp into a later unkicked recast of the same card.
+#[test]
+fn elfhame_druid_kicked_stamp_does_not_leak_to_unkicked_recast() {
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let vines = scenario.add_real_card(P0, "Vines of Vastwood", Zone::Hand, db());
+    let regrowth = scenario.add_real_card(P0, "Regrowth", Zone::Hand, db());
+    let forest_a = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let forest_b = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    runner
+        .cast(vines)
+        .accept_optional()
+        .target_object(bears)
+        .commit();
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&vines].zone, Zone::Graveyard);
+    assert!(
+        runner.state().objects[&vines].kickers_paid.is_empty(),
+        "CR 400.7: leaving the stack must clear the kicked declaration stamp"
+    );
+
+    activate_fixed(&mut runner, forest_a, 0);
+    activate_fixed(&mut runner, forest_b, 0);
+    runner.cast(regrowth).target_object(vines).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&vines].zone, Zone::Hand);
+
+    // Setup for the recast: untap the Druid so its kicked-only mana can be
+    // produced again.
+    runner.state_mut().objects.get_mut(&druid).unwrap().tapped = false;
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+
+    let rejected = runner
+        .cast(vines)
+        .decline_optional()
+        .target_object(bears)
+        .try_resolve();
+    assert!(
+        rejected.is_err(),
+        "an unkicked recast must not pay with kicked-only mana from the stale stamp"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "the rejected unkicked recast must leave both kicked-only units unspent"
+    );
+    assert!(
+        runner.state().objects[&vines].kickers_paid.is_empty(),
+        "the later unkicked cast carries no kicked stamp"
+    );
+}
+
+/// CR 733.1 + CR 702.33d: cancelling after declaring a kicker reverses the
+/// declaration stamp as well as the incomplete cast.
+#[test]
+fn canceled_kicked_cast_clears_declaration_stamp() {
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let vines = scenario.add_real_card(P0, "Vines of Vastwood", Zone::Hand, db());
+    let mut runner = scenario.build();
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+
+    let card_id = runner.state().objects[&vines].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: vines,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("start the manual cast");
+    let mut saw_kicker = false;
+    let mut cancelled = false;
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    })
+                    .expect("target Grizzly Bears");
+            }
+            WaitingFor::OptionalCostChoice {
+                cost: AdditionalCost::Kicker { .. },
+                ..
+            } => {
+                assert!(
+                    runner.state().objects[&vines].kickers_paid.is_empty(),
+                    "no kicker stamp exists before the declaration"
+                );
+                runner
+                    .act(GameAction::DecideOptionalCost { index: 0 })
+                    .expect("accept the kicker");
+                saw_kicker = true;
+                assert!(
+                    !runner.state().objects[&vines].kickers_paid.is_empty(),
+                    "CR 702.33d: declaring a kicker stamps the spell kicked"
+                );
+            }
+            WaitingFor::ManaPayment { .. } => {
+                assert!(saw_kicker, "reach guard: the kicker prompt was answered");
+                assert!(
+                    !runner.state().objects[&vines].kickers_paid.is_empty(),
+                    "reach guard: the declaration is still stamped before cancel"
+                );
+                runner
+                    .act(GameAction::CancelCast)
+                    .expect("cancel the kicked cast");
+                cancelled = true;
+                break;
+            }
+            other => panic!("unexpected waiting state during cancelled cast: {other:?}"),
+        }
+    }
+    assert!(saw_kicker, "the kicker prompt must have been exercised");
+    assert!(cancelled, "the cast must have been cancelled at payment");
+    assert_eq!(runner.state().objects[&vines].zone, Zone::Hand);
+    assert!(
+        runner.state().objects[&vines].kickers_paid.is_empty(),
+        "CR 733.1: cancel must reverse the kicker declaration stamp"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "cancel before payment leaves both kicked-only units floating"
+    );
+}
+
+/// CR 400.7 + CR 702.33d: a permanent spell cast with kicker carries its kicker
+/// stamp through entry, but the stamp must clear when the permanent leaves the
+/// battlefield so a bounced card cannot be recast unkicked with kicked-only mana.
+#[test]
+fn elfhame_druid_kicked_stamp_does_not_leak_after_battlefield_bounce() {
+    let mut scenario = main_phase();
+    let druid = scenario.add_real_card(P0, "Elfhame Druid", Zone::Battlefield, db());
+    let kavu = scenario.add_real_card(P0, "Kavu Titan", Zone::Hand, db());
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db());
+    let island = scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let forests: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Forest", Zone::Battlefield, db()))
+        .collect();
+    let mut runner = scenario.build();
+
+    activate_fixed(&mut runner, druid, 1);
+    for forest in &forests {
+        activate_fixed(&mut runner, *forest, 0);
+    }
+    runner.cast(kavu).accept_optional().commit();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "kicked Kavu Titan's {{3}}{{G}}{{G}} cost consumed the whole pool"
+    );
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&kavu].zone, Zone::Battlefield);
+    assert!(
+        !runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "reach guard: the kicked permanent keeps the cast-link stamp while on the battlefield"
+    );
+
+    activate_fixed(&mut runner, island, 0);
+    runner.cast(unsummon).target_object(kavu).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&kavu].zone, Zone::Hand);
+    assert!(
+        runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "CR 400.7: leaving the battlefield must clear the kicked declaration stamp"
+    );
+
+    // Setup for the recast: untap the Druid and float its kicked-only mana.
+    runner.state_mut().objects.get_mut(&druid).unwrap().tapped = false;
+    activate_fixed(&mut runner, druid, 1);
+    assert_units_restricted(&runner, &[kicked_property()], 2);
+    assert!(
+        !can_cast_object_now(runner.state(), P0, kavu),
+        "an unkicked recast must not be offered on kicked-only mana from a stale stamp"
+    );
+    let rejected = runner.cast(kavu).decline_optional().try_resolve();
+    assert!(
+        rejected.is_err(),
+        "an unkicked recast must not pay with kicked-only mana after a battlefield bounce"
+    );
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        2,
+        "the rejected unkicked recast must leave both kicked-only units unspent"
+    );
+    assert!(
+        runner.state().objects[&kavu].kickers_paid.is_empty(),
+        "the later unkicked cast carries no kicked stamp"
+    );
 }

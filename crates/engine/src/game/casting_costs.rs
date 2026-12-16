@@ -3238,6 +3238,15 @@ fn handle_decide_kicker_cost(
 
     pending.ability.context.additional_cost_paid = true;
     pending.ability.context.kickers_paid.push(variant);
+    // CR 702.33d: once the controller declares the intention to pay a kicker
+    // cost, the spell has been "kicked". Stamp it on the spell object now
+    // (before cost payment, when `state.pending_cast` is withheld) so the
+    // payment-time `SpellMeta` snapshot can answer kicked-spell spend
+    // restrictions such as Elfhame Druid's "{G}{G} ... only to cast kicked
+    // spells".
+    crate::game::zones::stamp_cast(state, pending.object_id, |stamp| {
+        stamp.kickers_paid.push(variant);
+    });
     // CR 601.2b + CR 601.2f + CR 702.33d: Kicker is declared before total cost is
     // locked in. Recompute now so "kicked spell" cost reducers see the paid kicker
     // through `state.pending_cast` before mana payment.
@@ -3303,7 +3312,7 @@ fn next_kicker_option(
     None
 }
 
-fn next_offerable_kicker_option(
+pub(crate) fn next_offerable_kicker_option(
     state: &mut GameState,
     player: PlayerId,
     pending: &mut PendingCast,
@@ -18568,10 +18577,9 @@ fn finalize_cast_with_phyrexian_choices_inner(
         // condition. Cast-triggers resolve BEFORE the spell does (CR 603.3), so
         // the permanent-entry stamp in stack.rs is too late for them. The
         // stamped Vec<KickerVariant> also carries multikicker counts
-        // (CR 702.33c).
-        if !kickers_paid.is_empty() {
-            stamp.kickers_paid.clone_from(&kickers_paid);
-        }
+        // (CR 702.33c). Overwrite unconditionally so an unkicked recast can
+        // never retain an earlier declaration's stamp.
+        stamp.kickers_paid.clone_from(&kickers_paid);
         // CR 702.174a: Stamp Gift recipient onto the spell-on-stack object
         // (kickers_paid pattern) so delivery / future permanent ETB consumers
         // can read it after the spell leaves the stack.
