@@ -410,6 +410,33 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
   });
 
+  it.each(["stay", "leave", "inspect", "unmount"])("rechecks a touch handoff when a refusal ends: %s", async (action) => {
+    setHand();
+    const { container, unmount } = render(<PlayerHand slimBar />);
+    const card = (id: number) => container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+    const held = card(HAND[1]);
+    const target = card(HAND[2]);
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    const mouse = { pointerType: "mouse", pointerId: 1, buttons: 0, clientX: 500, clientY: 570 };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(held, finger);
+    act(() => vi.advanceTimersByTime(650));
+    drag(HAND[0], pan(500, 100, -450));
+    fireEvent.pointerEnter(target, mouse);
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+    fireEvent.pointerUp(held, finger);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    if (action === "leave") fireEvent.pointerLeave(target, mouse);
+    if (action === "inspect") act(() => useUiStore.getState().inspectObjectSticky(HAND[0]));
+    if (action === "unmount") unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(useUiStore.getState().inspectedObjectId).toBe(action === "stay" ? HAND[2] : action === "inspect" ? HAND[0] : null);
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
   it("keeps a hold that finishes opening while another card is dragged and refused", async () => {
     setHand();
     const { container } = render(<PlayerHand />);
