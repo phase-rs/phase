@@ -466,6 +466,19 @@ describe("slim hand drag band", () => {
       expect(useUiStore.getState().mobileHandGesture).toBeNull();
     });
 
+    it("resumes a narrow wing mouse preview when a finger stops scrubbing", () => {
+      const { container, card, wing } = holdACard();
+      const target = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
+      fireEvent.pointerEnter(target, mouse);
+      fireEvent.mouseEnter(target);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+      fireEvent.pointerUp(card, finger);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().inspectedObjectId).toBe(wing.id);
+      expect(useUiStore.getState().previewSticky).toBe(false);
+    });
+
     it("leaves the newer wing pen hold intact when the original scrub ends", () => {
       const { container, card, wing } = holdACard();
       const target = container.querySelector<HTMLElement>(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!;

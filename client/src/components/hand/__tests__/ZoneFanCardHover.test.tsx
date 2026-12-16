@@ -177,6 +177,42 @@ describe("castable graveyard/exile wing hover", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("lets a real mouse inspect a narrow wing after a touch hold without reopening on the synthetic mouseenter", () => {
+    vi.useFakeTimers();
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 820 });
+    try {
+      graveyardWingState();
+      const { container } = render(<><PlayerHand /><GameCardPreview /></>);
+      const wing = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
+      const touch = { button: 0, isPrimary: true, pointerId: 72, pointerType: "touch" };
+      fireEvent.pointerDown(wing, touch);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().touchHoldObjectId).toBe(301);
+      fireEvent.pointerUp(wing, touch);
+      fireEvent.mouseEnter(wing);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      simulatePointerOver(wing);
+      const mouse = { pointerType: "mouse", pointerId: 1, buttons: 0 };
+      fireEvent.pointerEnter(wing, mouse);
+      fireEvent.mouseEnter(wing);
+      fireEvent.pointerMove(wing, mouse);
+      act(() => vi.advanceTimersByTime(1500));
+      expect(useUiStore.getState().inspectedObjectId).toBe(301);
+      const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      expect(within(preview).getByAltText("Encore Card")).toBeInTheDocument();
+      vi.restoreAllMocks();
+      fireEvent.pointerLeave(wing, mouse);
+      fireEvent.mouseLeave(wing);
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
+    }
+  });
+
   it("keeps the preview open while the pointer rests on a wing card", () => {
     vi.useFakeTimers();
     graveyardWingState();
