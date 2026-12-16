@@ -23,11 +23,11 @@
 //!
 //! The class (a resolving `Effect::Discard` with a characteristic noun and a
 //! continuation, from a JSON walk of the generated card data): Nantuko
-//! Cultivator, Mind Maggots, Hypothesizzle, Dokuchi Silencer, Tsabo's Decree
-//! and Loamcrafter Faun rely on the noun; Borborygmos and Fblthp, Pack
-//! Guardian, Disciple of Deceit, Serum-Core Chimera, Citystalker Connoisseur,
-//! Draconic Fealty and Brain Pry do not ("this way" heads, "if you do" checks,
-//! or a framed discard). Each relying row's pause kind is covered here: the
+//! Cultivator, Mind Maggots, Hypothesizzle, Dokuchi Silencer, Tsabo's Decree,
+//! Loamcrafter Faun and Citystalker Connoisseur (whose Blood token reads no
+//! count) rely on the noun; Borborygmos and Fblthp, Pack Guardian, Disciple of
+//! Deceit, Serum-Core Chimera, Draconic Fealty and Brain Pry do not ("this
+//! way" heads, "if you do" checks, or a framed discard). Each relying row's pause kind is covered here: the
 //! prompt (Cultivator, Faun), the batch parked after an answered prompt
 //! (Cultivator, Faun), and the forced batch (Hypothesizzle, Tsabo's Decree).
 //! Mind Maggots and Dokuchi Silencer take the same prompt and forced paths
@@ -413,7 +413,8 @@ fn nantuko_cultivator_legacy_discard_prompt_restores_the_land_noun() {
 }
 
 /// CR 701.9c: the fallback. A released save that no longer holds the paused
-/// instruction (its resolving stack entry is gone) cannot tell "land cards"
+/// instruction (its resolving stack entry no longer holds the paused
+/// discard) cannot tell "land cards"
 /// from "cards", and the parked "that many" relies on it: refused.
 #[test]
 fn nantuko_cultivator_legacy_prompt_without_its_instruction_is_refused() {
@@ -555,8 +556,9 @@ fn loamcrafter_faun_legacy_library_of_leng_batch_restores_the_land_noun() {
     );
 }
 
-/// CR 701.9c + CR 603.12: the fallback at the parked batch. Without the
-/// resolving stack entry the save no longer holds the instruction, and the
+/// CR 701.9c + CR 603.12: the fallback at the parked batch. With the
+/// resolving stack entry no longer holding the paused discard the save holds no
+/// instruction, and the
 /// parked "When you do" relies on the noun: refused.
 #[test]
 fn loamcrafter_faun_legacy_batch_without_its_instruction_is_refused() {
