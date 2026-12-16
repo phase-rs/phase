@@ -1410,12 +1410,30 @@ test.describe("middle row fit: stable after settle, no unbounded ResizeObserver 
     await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
     await openLog(page);
     await settledGeometry(page);
-    const readFit = () => page.evaluate(() => {
-      const el = document.querySelector<HTMLElement>("[data-middle-row-fit]");
-      return el ? Number(el.getAttribute("data-middle-row-fit")) : null;
+    // The first row in DOM order need not be the constrained one. Give
+    // one opponent a narrow track and prove full size overflows it before
+    // measuring stability. The containment test covers unmodified columns.
+    const row = page.getByTestId("player-area-1").locator("[data-middle-row-fit]");
+    const naturalOverflow = await row.evaluate((element: HTMLElement) => {
+      element.style.maxWidth = "160px";
+      const saved = element.style.getPropertyValue("--middle-row-fit");
+      element.style.setProperty("--middle-row-fit", "1");
+      const overflow = element.scrollWidth - element.clientWidth;
+      element.style.setProperty("--middle-row-fit", saved);
+      return overflow;
     });
+    expect(naturalOverflow).toBeGreaterThan(1);
+    await settledGeometry(page);
+    const readFit = async () => {
+      const { fit, overflow } = await row.evaluate((element) => ({
+        fit: Number(element.getAttribute("data-middle-row-fit")),
+        overflow: element.scrollWidth - element.clientWidth,
+      }));
+      expect(overflow).toBeLessThanOrEqual(1);
+      return fit;
+    };
     await page.evaluate(() => { (window as unknown as { __roCallbacks: number }).__roCallbacks = 0; });
-    const samples: (number | null)[] = [await readFit()];
+    const samples: number[] = [await readFit()];
     for (let i = 0; i < 4; i++) {
       await page.waitForTimeout(500);
       samples.push(await readFit());
