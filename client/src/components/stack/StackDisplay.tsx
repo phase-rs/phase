@@ -203,8 +203,9 @@ function useStackBoardBounds(panel: HTMLElement | null, inBottomRow: boolean, on
 interface StackPileScrollerProps {
   /** The entry that resolves next, drawn last, at the bottom of the pile. */
   nextToResolveId: ObjectId | undefined;
-  /** The whole pile's height. */
-  pileHeight: number;
+  entryCount: number;
+  /** Explicit scale edits reset the view. Responsive card sizing does not. */
+  userStackScale: number;
   /** Preferred scroll position for the entry that resolves next. */
   scrollTarget: number;
   scrollEnd: number;
@@ -225,9 +226,9 @@ interface StackPileScrollerProps {
  * does. `layoutScroll` lets the entries' layout animations account for the
  * scroll offset.
  */
-function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
+function StackPileScroller({ nextToResolveId, entryCount, userStackScale, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight"> | null>(null);
+  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "entryCount" | "userStackScale"> | null>(null);
   // null follows the next entry. A number is the last manual position,
   // including any clamping forced by a smaller scroll range.
   const manualTop = useRef<number | null>(null);
@@ -236,11 +237,12 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const shown = shownRef.current;
-    shownRef.current = { nextToResolveId, pileHeight };
+    shownRef.current = { nextToResolveId, entryCount, userStackScale };
     // Read the user's choice from the last scroll event. The browser can
     // clamp scrollTop onto the old target or restore an earlier position
     // while a resize is still moving the edges of the panel.
-    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight || manualTop.current === null) {
+    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.entryCount !== entryCount
+      || shown.userStackScale !== userStackScale || manualTop.current === null) {
       manualTop.current = null;
       scroller.scrollTop = scrollTarget;
     } else {
@@ -248,7 +250,7 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
       // the foot. Keep the position the reader actually saw instead.
       scroller.scrollTop = Math.min(manualTop.current, scrollEnd);
     }
-  }, [nextToResolveId, pileHeight, scrollTarget, scrollEnd]);
+  }, [nextToResolveId, entryCount, userStackScale, scrollTarget, scrollEnd]);
 
   const overflowClassName = scrollEnd > 0
     ? "touch-pan-y overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar"
@@ -950,7 +952,8 @@ export function StackDisplay({
 
             <StackPileScroller
               nextToResolveId={displayStack[displayStack.length - 1]?.id}
-              pileHeight={pileHeight}
+              entryCount={displayStack.length}
+              userStackScale={userStackScale}
               scrollTarget={scrollTarget}
               scrollEnd={scrollEnd}
             >

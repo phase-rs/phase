@@ -8,6 +8,7 @@
 // State: the shipped Load Game State UI and the real WASM adapter; printed names, types, costs and Oracle text.
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 function readContract(name: string): Record<string, unknown> {
   const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
@@ -422,27 +423,53 @@ test("the landscape hand stays above the gesture strip with a zero safe inset", 
   expect(clearance).toBeGreaterThanOrEqual(1.25);
 });
 
-// While the page reconnects it gates the board grid with these classes (GamePage.tsx; GamePage.bracketViolation.test.tsx proves
-// the page adds and removes them). Nothing the tap-through rule switches on may take input then.
-const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];
+// Hold the server reply while checking the gated page, independent of the
+// adapter's reconnect delay. Releasing it resumes the same online game.
+async function onlineHand(page: Page) {
+  let resume!: () => void;
+  const reply = new Promise<void>(resolve => { resume = resolve; });
+  const { sockets } = await openOnlineFixture(page, boardState(7, 2), {
+    database, playerCount: 2, resume: reply,
+  });
+  const banner = page.getByText(/^Reconnecting… \(attempt/);
+  const dock = page.locator("[data-action-dock]");
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  return {
+    async disconnect() {
+      expect(sockets).toHaveLength(1);
+      await sockets[0].close();
+      await expect(banner).toBeVisible();
+      await expect(dock).toHaveAttribute("inert", "");
+    },
+    async recover() {
+      resume();
+      await expect.poll(() => sockets.length).toBe(2);
+      await expect(banner).toBeHidden();
+      await expect(dock).not.toHaveAttribute("inert", "");
+    },
+  };
+}
 
 for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, true], ["mouse", { width: 1920, height: 1080 }, false]] as const) {
   test.describe(`the reconnect gate, ${name}`, () => {
     test.use({ viewport, hasTouch: touch, isMobile: touch });
 
     test("enabled rail buttons and tooltip groups yield to the reconnect gate", async ({ page }) => {
-      await loadBoard(page, 7);
+      const connection = await onlineHand(page);
       const grid = page.locator("[data-board-grid]");
       const rail = grid.locator('[data-flex-zone="actionRail"]');
+      // Keep the inert controls in the query during reconnect. Portrait
+      // and landscape render separate copies, only one of which is visible.
+      const button = (name: RegExp) => rail.getByRole("button", { name, includeHidden: true }).filter({ visible: true });
       const triggers = [
-        rail.getByRole("button", { name: /^Begin Combat/ }),
-        rail.getByRole("button", { name: "Pass turn", exact: true }),
+        button(/^Pass Priority/),
+        button(/^Pass turn$/),
         rail.getByTestId("turn-status-line").filter({ visible: true }),
-        rail.getByRole("button", { name: /^View full hand/ }),
+        button(/^View full hand/),
         ...(touch ? [
-          rail.getByRole("button", { name: /^Priority control/ }),
-          rail.getByRole("button", { name: "Manual", exact: true }),
-          rail.getByRole("button", { name: /^Current phase/ }),
+          button(/^Priority control/),
+          button(/^Manual$/),
+          button(/^Current phase/),
         ] : []),
       ];
       // A hint that still works cannot stand in for a missing priority
@@ -450,7 +477,10 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       const checkGate = async (gated: boolean) => {
         for (const trigger of triggers) {
           await expect(trigger).toBeVisible();
-          if (!gated) await expect(trigger).toBeEnabled();
+          if (!gated) {
+            await expect(trigger).toBeEnabled();
+            expect(await trigger.evaluate(el => el.closest("[inert]") === null), trigger.toString()).toBe(true);
+          }
           if (gated) await expect(trigger).toHaveCSS("pointer-events", "none");
           else await expect(trigger).not.toHaveCSS("pointer-events", "none");
         }
@@ -460,15 +490,14 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
         expect(mismatches).toEqual([]);
       };
       await checkGate(false);
-      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      await connection.disconnect();
       await checkGate(true);
-      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      await connection.recover();
       await checkGate(false);
     });
 
     test("an opponent's card and the hand take nothing while gated, and work again after", async ({ page }) => {
-      await loadBoard(page, 7);
-      const grid = page.locator("[data-board-grid]");
+      const connection = await onlineHand(page);
       const card = page.getByTestId("player-area-1").locator("[data-permanent-card]").first();
       const box = (await card.boundingBox())!;
       const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -485,11 +514,11 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       await page.evaluate(() => addEventListener("pointerdown", (event) => {
         document.body.dataset.pressed = (event.target as Element).closest("[data-permanent-card]") ? "card" : "other";
       }, { capture: true }));
-      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      await connection.disconnect();
       expect(await takers()).toEqual({ card: false, hand: false });
       await press();
       await expect(page.locator("body")).toHaveAttribute("data-pressed", "other");
-      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      await connection.recover();
       expect(await takers()).toEqual({ card: true, hand: true });
       await press();
       await expect(page.locator("body")).toHaveAttribute("data-pressed", "card");

@@ -2390,6 +2390,56 @@ test("scrolling an action dock reserves and releases space only for painted cont
   await expect.poll(width).toBe(1920);
 });
 
+test("only the hand badge crosses a floating stack and both controls stay usable", async ({ page }) => {
+  const { panel, board } = await desktopStack(page);
+  await expect(panel).toBeVisible();
+  await openCustomizeLayout(page);
+  const rail = page.locator('[data-flex-zone="actionRail"]');
+  // Isolate painted controls from the stack's separate whole-rail
+  // avoidance. Keep the wrapper below the stack during the drag.
+  await page.addStyleTag({ content: '[data-mobile-action-right] { transform: translateY(-64px); }' });
+  const badge = rail.getByRole("button", { name: /^View full hand/ });
+  const collapse = panel.getByRole("button", { name: "Collapse stack panel", exact: true });
+  const width = async () => (await board.boundingBox())!.width;
+  await expect.poll(width).toBe(1920);
+  await badge.hover({ trial: true });
+  const home = (await badge.boundingBox())!;
+  const floating = (await panel.boundingBox())!;
+  const bottom = floating.y + floating.height;
+  // Put the center of the badge inside the bottom-left corner while
+  // keeping the neighboring status to its left and the buttons below.
+  const dx = floating.x - 24 - home.x;
+  const dy = bottom - 20 - home.y;
+  await dragFromCentre(page, rail, dx, dy);
+  await expect(rail).not.toHaveAttribute("data-widget-dragging", "");
+  const moved = (await badge.boundingBox())!;
+  expect((await rail.boundingBox())!.y).toBeGreaterThan(bottom);
+  expect(moved.x + moved.width / 2).toBeGreaterThan(floating.x);
+  expect(moved.x).toBeLessThan(floating.x + floating.width);
+  expect(moved.y + moved.height / 2).toBeLessThan(bottom);
+  expect(moved.y + moved.height).toBeGreaterThan(floating.y);
+  const status = (await rail.getByTestId("turn-status-line").filter({ visible: true }).boundingBox())!;
+  expect(status.x + status.width).toBeLessThanOrEqual(floating.x);
+  expect((await rail.locator("[data-action-button-panel]").boundingBox())!.y).toBeGreaterThanOrEqual(bottom);
+  await expect.poll(width).toBeLessThan(1920);
+  await page.keyboard.press("Escape");
+  await badge.click();
+  const drawer = page.getByRole("dialog", { name: /^Hand/ });
+  await expect(drawer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await collapse.click();
+  await page.getByTestId("stack-collapsed-tab").click();
+  await expect(collapse).toBeVisible();
+  await openCustomizeLayout(page);
+  await dragFromCentre(page, rail, -dx, -dy);
+  await expect.poll(width).toBe(1920);
+  await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
+  await page.keyboard.press("Escape");
+  await badge.click({ trial: true });
+  await collapse.click({ trial: true });
+});
+
 test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
   const { hud, panel, board } = await desktopStack(page);
   await expect(panel).toBeVisible();
@@ -2694,6 +2744,21 @@ for (const manual of [false, true]) {
     await expect(page.locator("[data-stack-entry]")).toHaveCount(9);
     const read = () => pile.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight - el.clientHeight }));
     await expect.poll(read).toMatchObject({ height: 49, top: 397 });
+    // Widening changes the size of every card without changing the stack.
+    const cardHeight = () => page.locator("[data-stack-entry]").first().evaluate(el => el.clientHeight);
+    await expect.poll(cardHeight).toBe(156);
+    if (manual) {
+      await pile.evaluate(el => new Promise<void>(resolve => {
+        el.addEventListener("scroll", () => resolve(), { once: true });
+        el.scrollTop = 32;
+      }));
+    }
+    await page.setViewportSize({ width: 1600, height: 320 });
+    await expect.poll(cardHeight).toBe(176);
+    await expect.poll(read).toEqual({ top: manual ? 32 : 397, height: 49, end: 537 });
+    await page.setViewportSize({ width: 844, height: 320 });
+    await expect.poll(cardHeight).toBe(156);
+    await expect.poll(read).toEqual({ top: manual ? 32 : 397, height: 49, end: 517 });
     if (manual) {
       await pile.evaluate(el => new Promise<void>(resolve => {
         el.addEventListener("scroll", () => resolve(), { once: true });

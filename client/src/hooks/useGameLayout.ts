@@ -4,6 +4,7 @@ import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../co
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { COLLAPSED_PEEK_PX, stackFootprint } from "../components/stack/stackLayout.ts";
+import { RAIL_PARTS } from "./useRailFootprintReserve.ts";
 import { scrollportRect, visibleRect } from "../utils/visibleRect.ts";
 
 // These widgets can cross a stationary stack without resizing the board.
@@ -174,7 +175,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       if (!p.width || !p.height) return;
       for (const card of frame.querySelectorAll(
         "[data-permanent-card], [data-command-dock], [data-zone-summary], [data-hand-lift], " +
-        HUD_SURFACES + ", [data-action-button-panel], [data-testid=turn-status-line]",
+        HUD_SURFACES + `, [data-flex-zone="actionRail"] :is(${RAIL_PARTS})`,
       )) {
         // Fit the desktop HUD to the tab directly. Reserving a column
         // for the contact would undo itself as soon as the HUD moved.

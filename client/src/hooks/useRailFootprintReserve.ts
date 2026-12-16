@@ -4,7 +4,7 @@ import { choosePlateSpot, resetPlateAdjustment } from "./railPlateSpot.ts";
 import { HAND_FAN_RESTING_Y } from "../components/hand/handFanPresentation.ts";
 
 /** What the action rail draws over the board. */
-const RAIL_PARTS =
+export const RAIL_PARTS =
   "[data-testid='turn-status-line'], button:not(.corner-action-offers button), .corner-action-offers, " +
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
