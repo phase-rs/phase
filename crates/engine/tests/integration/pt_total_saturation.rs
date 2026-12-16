@@ -11,7 +11,7 @@
 //! (CR 702.184a + CR 702.184c). A single damage event can carry more than
 //! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280). "That much",
 //! "that many" and "the damage dealt" of a triggering event's damage,
-//! prevented damage or counters (CR 603.2c, CR 615.5) is read whole when it is
+//! prevented damage or counters (CR 603.2c, CR 615.13) is read whole when it is
 //! one of those amounts, so Night Dealings, Selfless Squire, Tamanoa, Simic
 //! Ascendancy and Boros Reckoner receive 2,684,354,560 and Primo, the
 //! Unbounded's Fractal gets 2,147,483,648 counters from one combat hit; an i32
@@ -1911,7 +1911,7 @@ fn selfless_squire_reads_a_doubled_prevention_past_i32() {
         "reach guard: the shield prevents the doubled hit"
     );
     assert_eq!(runner.life(P0), HUGE_LIFE, "reach guard: P0 loses no life");
-    // CR 615.13 + CR 615.5: "that many" is the whole 2,684,354,560 prevented.
+    // CR 615.13: "that many" is the whole 2,684,354,560 prevented.
     assert_eq!(
         counter_count(&runner, squire, &CounterType::Plus1Plus1),
         2_684_354_560

@@ -1055,8 +1055,9 @@ pub(crate) fn apply_damage_after_replacement(
                 }
             } else if is_creature {
                 if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
-                    // CR 120.3e: Damage to a creature marks damage, saturating at
-                    // u32::MAX instead of overflowing.
+                    // CR 120.3e: damage dealt to a creature is marked on it. The
+                    // engine saturates the marked total at u32::MAX instead of
+                    // overflowing.
                     crate::game::object_state::resolve_and_apply_marked_damage(
                         state,
                         *obj_id,

@@ -8526,7 +8526,7 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
     let aggregated: Option<u32> = match aggregate {
         AggregateFunction::Max => greatest(totals.values().copied()),
         AggregateFunction::Min => least(totals.values().copied()),
-        // CR 120.1: a total past u32::MAX stops at u32::MAX instead of overflowing.
+        // Saturate at the engine's u32 limit instead of overflowing.
         AggregateFunction::Sum => Some(totals.values().copied().fold(0, u32::saturating_add)),
     };
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
@@ -8601,7 +8601,7 @@ fn resolve_damage_dealt_this_turn(
         // No grouping: every matching record is a single bucket, so `aggregate`
         // collapses to a sum (Max/Min/Sum over a one-element set all coincide
         // with the total sum).
-        // CR 120.1: a total past u32::MAX stops at u32::MAX instead of overflowing.
+        // Saturate at the engine's u32 limit instead of overflowing.
         None => u32_to_i32_saturating(
             matching.fold(0u32, |total, record| total.saturating_add(record.amount)),
         ),
@@ -9180,8 +9180,9 @@ fn battlefield_departure_counter_context(
 ///      batched trigger ("one or more <FILTER> <verb>"), set by
 ///      `stack::resolve_top` for the resolution. This is the canonical
 ///      "that many" for Ur-Dragon-style batched triggers; without it
-///      the `extract_amount_from_event_exact` cascade below falls through to
-///      0 on `AttackersDeclared` and similar batched events.
+///      the `extract_amount_from_event_exact` cascade below can read only the
+///      attacker IDs carried by `AttackersDeclared` and similar batched
+///      events, not the filtered subject count.
 ///   2. CR 706.4: `die_result_this_resolution` — die results recorded
 ///      earlier in THIS resolution (no results table) outrank the
 ///      triggering event's own amount, so "roll one or more dice.
