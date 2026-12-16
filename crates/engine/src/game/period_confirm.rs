@@ -841,7 +841,7 @@ pub(crate) struct StatedRepetition {
     after: GameState,
     /// The repetition after `after`, kept only where the unbounded signature reads its growth.
     next: Option<GameState>,
-    sources: ExecutedSources,
+    sources: SourceScan,
     holder: PlayerId,
 }
 
@@ -872,7 +872,7 @@ impl StatedRepetition {
         use crate::analysis::resource::SignatureScope;
         let mut objects = crate::analysis::resource::PeriodObjects::measure(
             frame,
-            &self.sources,
+            &self.sources.first(),
             &self.before,
             &self.after,
         );
@@ -4185,18 +4185,18 @@ fn replay_period(
     })
 }
 
-/// CR 732.2a: the sources a replay carried out, split into those of the first compared
-/// repetition, which its statement names, and the rest.
+/// CR 732.2a: every source a replay carried out, in the order the scan found it, with the
+/// stretches the first compared repetition's frame pairs and events fill, which its statement names.
 #[derive(Debug, Clone, Default)]
 struct SourceScan {
-    first: ExecutedSources,
-    rest: ExecutedSources,
+    sources: Vec<ObjectId>,
+    first: [std::ops::Range<usize>; 2],
 }
 
 impl SourceScan {
     /// Each stack entry's source that left the stack between two of `frames`, and each source an
-    /// activation, replacement or mana ability event names, sorted into `first` when its frame
-    /// pair lies inside `first_frames` or its event inside `first_events`.
+    /// activation, replacement or mana ability event names, bookmarking the stretches the frame
+    /// pairs inside `first_frames` and the events inside `first_events` fill.
     fn of(
         frames: &[GameState],
         events: &[GameEvent],
@@ -4204,17 +4204,17 @@ impl SourceScan {
         first_events: std::ops::Range<usize>,
     ) -> Self {
         let mut scan = Self::default();
+        let (mut pairs, mut named) = (None, None);
         for (at, pair) in frames.windows(2).enumerate() {
-            let into = if first_frames.start <= at && at + 1 < first_frames.end {
-                &mut scan.first
-            } else {
-                &mut scan.rest
-            };
-            into.0.extend(
+            let from = scan.sources.len();
+            scan.sources.extend(
                 (pair[0].stack.iter())
                     .filter(|entry| !pair[1].stack.iter().any(|next| next.id == entry.id))
                     .map(|entry| entry.source_id),
             );
+            if first_frames.start <= at && at + 1 < first_frames.end {
+                pairs.get_or_insert(from..from).end = scan.sources.len();
+            }
         }
         for (at, event) in events.iter().enumerate() {
             let (GameEvent::AbilityActivated { source_id, .. }
@@ -4225,18 +4225,29 @@ impl SourceScan {
             else {
                 continue;
             };
-            let into = if first_events.contains(&at) {
-                &mut scan.first
-            } else {
-                &mut scan.rest
-            };
-            into.0.insert(*source_id);
+            let from = scan.sources.len();
+            scan.sources.push(*source_id);
+            if first_events.contains(&at) {
+                named.get_or_insert(from..from).end = scan.sources.len();
+            }
         }
+        scan.first = [pairs.unwrap_or_default(), named.unwrap_or_default()];
         scan
     }
 
+    /// Every source carried out, once each, as certification reads them.
     fn all(&self) -> ExecutedSources {
-        ExecutedSources(self.first.0.union(&self.rest.0).copied().collect())
+        ExecutedSources(self.sources.iter().copied().collect())
+    }
+
+    /// The first compared repetition's sources, once each, as its statement reads them.
+    fn first(&self) -> ExecutedSources {
+        ExecutedSources(
+            (self.first.iter())
+                .flat_map(|stretch| &self.sources[stretch.clone()])
+                .copied()
+                .collect(),
+        )
     }
 }
 
@@ -4302,11 +4313,12 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         .transpose()?;
     let scan = SourceScan::of(&frames, &events, first_frames, first_from..second_from);
     let executed = scan.all();
-    let stated_as = |next: Option<GameState>| StatedRepetition {
-        before: s_n.clone(),
-        after: s_n1.clone(),
+    let (before, after) = (&s_n, &s_n1);
+    let stated_as = move |next: Option<GameState>| StatedRepetition {
+        before: before.clone(),
+        after: after.clone(),
         next,
-        sources: scan.first.clone(),
+        sources: scan,
         holder,
     };
     // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
@@ -5396,7 +5408,7 @@ impl MandatoryReading {
             );
             let objects = crate::analysis::resource::PeriodObjects::measure(
                 &s0,
-                &SourceScan::of(&frames, &events, 0..frames.len(), 0..events.len()).first,
+                &SourceScan::of(&frames, &events, 0..frames.len(), 0..events.len()).first(),
                 &s0,
                 &s1,
             );
@@ -7319,10 +7331,10 @@ mod tests {
         state
     }
 
-    /// CR 732.2a: a scan's first repetition keeps exactly the frame pairs and events inside its
-    /// ranges, and the rest keeps the others.
+    /// CR 732.2a: a scan lists every pair's and event's sources in order, and its bookmarks span
+    /// exactly the frame pairs and events inside its first ranges.
     #[test]
-    fn a_source_scan_partitions_the_pairs_and_events_by_its_first_ranges() {
+    fn a_source_scan_bookmarks_the_pairs_and_events_of_its_first_ranges() {
         let frame = |ids: &[u64]| {
             let mut state = with_stack(ids);
             for entry in state.stack.iter_mut() {
@@ -7347,10 +7359,12 @@ mod tests {
         ];
         let sources = |ids: &[u64]| ExecutedSources(ids.iter().map(|&id| ObjectId(id)).collect());
         let scan = SourceScan::of(&frames, &events, 1..3, 1..2);
-        assert_eq!(scan.first, sources(&[502, 602]));
-        assert_eq!(scan.rest, sources(&[501, 503, 601, 603]));
+        let listed: Vec<_> = [503, 502, 501, 601, 602, 603].map(ObjectId).into();
+        assert_eq!(scan.sources, listed);
+        assert_eq!(scan.first, [1..2, 4..5]);
+        assert_eq!(scan.first(), sources(&[502, 602]));
         assert_eq!(
-            scan.first,
+            scan.first(),
             SourceScan::of(&frames[1..3], &events[1..2], 0..0, 0..0).all()
         );
         assert_eq!(scan.all(), sources(&[501, 502, 503, 601, 602, 603]));

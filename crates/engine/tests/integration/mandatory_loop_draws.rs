@@ -4432,7 +4432,7 @@ fn a_coin_flip_beside_an_out_is_offered() {
 /// flip. Put a +1/+1 counter on this creature for each flip you won.") beside Simic Ascendancy
 /// ("Whenever one or more +1/+1 counters are put on a creature you control, put that many growth
 /// counters on this enchantment.") acts in the next repetition only if its first flip is won, so
-/// the offer's statement, as each seat sees it, is the same whichever way that flip falls.
+/// neither the offer's certificate nor the statement its proposer is shown names anything.
 #[test]
 fn a_coin_flip_offer_states_nothing_the_next_flip_decides() {
     let statement = |seed| {
@@ -4444,28 +4444,31 @@ fn a_coin_flip_offer_states_nothing_the_next_flip_decides() {
         let run = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)?;
         let state = run.state();
         let won = state.rng.clone().draw(RandomDraw::Outcome).random_bool(0.5);
-        let views = [P0, P1].map(|viewer| {
+        let per_cycle = [P0, P1].map(|viewer| {
             let view = filter_state_for_viewer(state, viewer);
             let WaitingFor::LoopShortcut { certificate, .. } = &view.waiting_for else {
                 panic!("seed {seed}: no offer: {:?}", view.waiting_for)
             };
-            (
-                certificate.per_cycle.clone(),
-                certificate.period_objects.clone(),
-            )
+            certificate.per_cycle.clone()
         });
-        Some((won, views))
+        let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+            unreachable!("seed {seed}: the views saw an offer")
+        };
+        let objects = certificate.period_objects.clone();
+        let period = crate::loop_period_remade_token_source::p0_period(state);
+        Some((won, per_cycle, objects, period))
     };
-    let (Some((won, at_won)), Some((lost, at_lost))) = (statement(1), statement(3)) else {
+    let (Some(at_won), Some(at_lost)) = (statement(1), statement(3)) else {
         return;
     };
     assert!(
-        won && !lost,
+        at_won.0 && !at_lost.0,
         "reach: the next flip is won at one seed, lost at the other"
     );
-    for (per_cycle, objects) in at_won.iter().chain(&at_lost) {
-        assert!(per_cycle.is_none());
-        assert!(objects.is_empty());
+    for (_, per_cycle, objects, period) in [at_won, at_lost] {
+        assert!(per_cycle.iter().all(Option::is_none));
+        assert!(objects.is_empty(), "{objects:?}");
+        assert_eq!(period, None);
     }
 }
 
