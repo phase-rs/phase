@@ -8782,6 +8782,139 @@ fn radiance_color_fanout_lowers_to_damage_all_sub_ability() {
     )), "fan-out must exclude the ParentTarget, got {:?}", fan_tf.properties);
 }
 
+/// The fixed-amount fan-out grammar is shared by same-name and shared-quality
+/// clauses, including spell and activated-ability sources. The secondary
+/// population is explicitly relative to the chosen target; it must not inherit
+/// the ordinary source-relative `Another` property from generic target parsing.
+#[test]
+fn targeted_damage_fanout_covers_homing_lightning_and_staticaster() {
+    for text in [
+        "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.",
+        "This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
+    ] {
+        let clause = parse_effect_clause(text, &mut ParseContext::default());
+        let sub = clause
+            .sub_ability
+            .as_ref()
+            .expect("same-name fan-out must attach a sub-ability");
+        let Effect::DamageAll {
+            target: TargetFilter::Typed(filter),
+            ..
+        } = sub.effect.as_ref()
+        else {
+            panic!("expected DamageAll for {text}, got {:?}", sub.effect);
+        };
+        assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+        assert!(filter
+            .properties
+            .contains(&FilterProp::SameNameAsParentTarget));
+        assert!(filter.properties.iter().any(|property| matches!(
+            property,
+            FilterProp::DistinctFrom { reference }
+                if matches!(**reference, TargetFilter::ParentTarget)
+        )));
+        assert!(!filter.properties.contains(&FilterProp::Another));
+    }
+}
+
+#[test]
+fn targeted_damage_fanout_covers_killer_creature_type_relation() {
+    let clause = parse_effect_clause(
+        "Killer deals 3 damage to target creature and each other creature that shares a creature type with it.",
+        &mut ParseContext::default(),
+    );
+    let Effect::DamageAll {
+        target: TargetFilter::Typed(filter),
+        ..
+    } = clause
+        .sub_ability
+        .as_ref()
+        .expect("shared-type fan-out must attach a sub-ability")
+        .effect
+        .as_ref()
+    else {
+        panic!("expected DamageAll, got {:?}", clause.sub_ability);
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+    assert!(filter.properties.iter().any(|property| matches!(
+        property,
+        FilterProp::SharesQuality {
+            quality: SharedQuality::CreatureType,
+            reference: Some(reference),
+            relation: SharedQualityRelation::Shares,
+        } if matches!(**reference, TargetFilter::ParentTarget)
+    )));
+    assert!(filter.properties.iter().any(|property| matches!(
+        property,
+        FilterProp::DistinctFrom { reference }
+            if matches!(**reference, TargetFilter::ParentTarget)
+    )));
+    assert!(!filter.properties.contains(&FilterProp::Another));
+}
+
+#[test]
+fn targeted_damage_fanout_rejects_mismatched_or_malformed_suffixes() {
+    for text in [
+        "Homing Lightning deals 4 damage to target creature and each other permanent with the same name as that creature.",
+        "Homing Lightning deals 4 damage to target creature and each creature with the same name as that creature.",
+        "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that spell.",
+        "Killer deals 3 damage to target creature and each other creature that shares a creature type",
+    ] {
+        let lower = text.to_lowercase();
+        let (primary, remainder) = try_parse_damage_with_remainder(
+            text,
+            &lower,
+            &mut ParseContext::default(),
+        )
+        .expect("malformed fan-out must still reach the primary damage parser");
+        assert!(matches!(primary, Effect::DealDamage { .. }));
+        assert!(!remainder.trim().is_empty());
+
+        let clause = parse_effect_clause(text, &mut ParseContext::default());
+        assert!(
+            !matches!(
+                clause.sub_ability.as_ref().map(|ability| ability.effect.as_ref()),
+                Some(Effect::DamageAll { .. })
+            ),
+            "malformed fan-out must not lower to DamageAll: {text}"
+        );
+    }
+}
+
+#[test]
+fn targeted_damage_fanout_parses_card_ability_roots() {
+    for (name, text, types, keywords) in [
+        (
+            "Homing Lightning",
+            "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.",
+            &["Instant" as &str],
+            &[] as &[&str],
+        ),
+        (
+            "Izzet Staticaster",
+            "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
+            &["Creature" as &str],
+            &["Flash", "Haste"] as &[&str],
+        ),
+        (
+            "Killer",
+            "Killer deals 3 damage to target creature and each other creature that shares a creature type with it.",
+            &["Sorcery" as &str],
+            &[] as &[&str],
+        ),
+    ] {
+        let parsed = parse_oracle_text(
+            text,
+            name,
+            &keywords.iter().map(|value| (*value).to_string()).collect::<Vec<_>>(),
+            &types.iter().map(|value| (*value).to_string()).collect::<Vec<_>>(),
+            &[],
+        );
+        assert!(outer_gap_names(&parsed).is_empty(), "{name}: {:?}", outer_gap_names(&parsed));
+        assert!(parsed.parse_warnings.is_empty(), "{name}: {:?}", parsed.parse_warnings);
+    }
+}
+
 /// Negative reach-guard for the Radiance recognizer: a plain single-target
 /// damage line ("deals 2 damage to target creature", no fan-out suffix) must
 /// still lower to a bare `DealDamage` with NO DamageAll sub-ability — proving
@@ -8816,10 +8949,28 @@ fn plain_damage_no_radiance_suffix_stays_single_deal_damage() {
 /// recognizer only fires for FIXED-amount Radiance damage.
 #[test]
 fn radiance_fanout_declines_variable_x_amount() {
-    let clause = parse_effect_clause(
-        "Brightflame deals X damage to target creature and each other creature that shares a color with it.",
-        &mut ParseContext::default(),
+    let text =
+        "Brightflame deals X damage to target creature and each other creature that shares a color with it.";
+    let lower = text.to_lowercase();
+    let (primary, remainder) =
+        try_parse_damage_with_remainder(text, &lower, &mut ParseContext::default())
+            .expect("Brightflame's primary damage phrase must still parse");
+    let Effect::DealDamage {
+        amount: QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        },
+        ..
+    } = primary
+    else {
+        panic!("expected variable-X primary damage, got {primary:?}");
+    };
+    assert_eq!(name, "X");
+    assert!(
+        !remainder.trim().is_empty(),
+        "the fan-out suffix must remain for the deferred path"
     );
+
+    let clause = parse_effect_clause(text, &mut ParseContext::default());
     // The X-amount fan-out must NOT produce a DamageAll sub-ability here.
     assert!(
         !matches!(
@@ -8829,6 +8980,33 @@ fn radiance_fanout_declines_variable_x_amount() {
         "X-amount Radiance damage must not lower to the color fan-out (deferred), got {:?}",
         clause.sub_ability
     );
+
+    let parsed = parse_oracle_text(
+        "Radiance — Brightflame deals X damage to target creature and each other creature that shares a color with it. You gain life equal to the damage dealt this way.",
+        "Brightflame",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let root = parsed.abilities.first().expect("Brightflame ability root");
+    assert!(matches!(
+        root.effect.as_ref(),
+        Effect::Unimplemented { name, .. } if name == "unparsed_verb_arguments"
+    ));
+    assert!(matches!(
+        root.sub_ability
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::GainLife {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: crate::types::ability::DamageChannel::Total,
+                    aggregate: crate::types::ability::AggregateFunction::Sum,
+                }
+            },
+            ..
+        })
+    ));
 }
 
 /// Issue #495 — Rite of Consumption. The explicit participle-possessive

@@ -65,16 +65,13 @@ export const PEEK_SQUARE_TOUCH_AREA =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-[min(-5px,calc((100%_-_44px)/2))] pointer-coarse:before:content-['']";
 /** Below `lg` the open game log takes the bottom half of the screen, and on a narrow one the board above
  * it has no free spot: cards and chips fill it and the player strip crosses its top. There the square
- * tab stands on the log itself, at the right end of its view row, past the view buttons. The row's
- * centre is below the header (60px), two borders (2px) and half a view row (28px).
+ * tab stands on the log itself, at the right end of its view row, past the view buttons. PeekRestoreTab
+ * measures the slot against the view buttons and the log's safe bottom edge.
  * Keep the square and its slot on the same 4px spacing scale as the fixed-size labels. */
 export const PEEK_SQUARE_LOG_OPEN = [
   "max-lg:[body:has([data-log-open])_&]:[--spacing:4px]",
   "max-lg:[body:has([data-log-open])_&]:left-auto!",
   "max-lg:[body:has([data-log-open])_&]:right-[calc(12px_+_env(safe-area-inset-right,0px))]",
-  "max-lg:[body:has([data-log-open])_&]:top-[calc(100dvh_-_min(50dvh,28rem)_+_90px)]",
-  // The short log omits the 6px padding above and below the view buttons.
-  "max-lg:[body:has([data-log-open])_&]:[@media(max-height:380px)]:top-[calc(100dvh_-_min(50dvh,28rem)_+_84px)]",
 ].join(" ");
 /** Reserve 12px inset + 36px square + 4px touch extension + 4px gap. Scaling the gaps and
  * padding with the root font squeezed out the 10px labels. Let translated labels wrap

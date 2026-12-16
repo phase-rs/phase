@@ -1615,9 +1615,9 @@ fn every_stashed_portion_carries_the_batch_reading() {
 
 /// The Champion's printed shield and Acolyte's Reward's resolved shield, as the prompt names them.
 const CHAMPION_SHIELD: &str = "If damage would be dealt to ~ while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from ~.";
-const ACOLYTES_REWARD_SHIELD: &str = "Prevent damage";
+const ACOLYTES_REWARD_SHIELD: &str = "Prevent damage with Acolyte's Reward";
 /// The summary Test of Faith's shield shows under the creature it protects.
-const TEST_OF_FAITH_SHIELD: &str = "Prevent damage";
+const TEST_OF_FAITH_SHIELD: &str = "Prevent damage with Test of Faith";
 /// Phytohydra's substitution as its prompt shows it.
 const PHYTOHYDRA_SUBSTITUTION: &str =
     "If damage would be dealt to ~, put that many +1/+1 counters on it instead.";
@@ -1988,7 +1988,7 @@ fn a_capped_redirects_part_offers_protection_beside_a_competing_shield() {
         let pick = if protection_first {
             Pick::Described("Prevent damage with protection from Red")
         } else {
-            Pick::Described("Prevent damage")
+            Pick::Described(TEST_OF_FAITH_SHIELD)
         };
         let prompts = answer(&mut runner, &[pick], knight, &mut events);
 

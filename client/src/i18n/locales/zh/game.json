@@ -1459,6 +1459,18 @@
     "reconnecting": "正在重新连接…剩余<seconds>{{seconds}}秒</seconds>",
     "title": "{{name}}已断开连接"
   },
+  "damageReplacement": {
+    "chooseNext": "选择下一个要生效的效应。",
+    "redirect": "转移{{total}}点伤害",
+    "destination": "转移给{{target}}",
+    "remaining": "选择要转移的伤害。剩余{{remaining}}点",
+    "object": "{{name}} #{{id}}",
+    "hit": "伤害 #{{occurrence}} · 承受者：{{recipient}}",
+    "amount": "来自{{source}}的{{incoming}}点伤害 · 上限{{max}}点",
+    "unknownSource": "未知来源",
+    "origin": "原伤害承受者 · {{target}}",
+    "via": "经由{{path}}转移"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "将剩余的{{count}}分配给{{target}}",
@@ -1801,6 +1813,9 @@
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
       "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "hostCheckpointMismatch": "所主持的对局与存档不匹配。请尝试重新打开对局。",
+      "turnHistoryUnavailable": "无法读取已保存的回合历史。请尝试重新打开对局。",
+      "concedeDiscardFailed": "无法删除已认输的对局。请重试退出。",
       "localSaveFailed": "无法保存当前对局。"
     }
   },

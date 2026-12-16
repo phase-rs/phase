@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import * as fs from "node:fs";
 import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import type { GameAction } from "../src/adapter/types";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The Choose Attack Target dialog is opened from the action rail, which a player can drag or resize (Flex Layout). Wherever the
@@ -34,6 +35,12 @@ const database = {
   "jace beleren": card("Jace Beleren", "Planeswalker", 1, ["Blue", "Blue"]),
   "liliana vess": card("Liliana Vess", "Planeswalker", 3, ["Black", "Black"]),
   "chandra nalaar": card("Chandra Nalaar", "Planeswalker", 3, ["Red", "Red"]),
+  "dralnu, lich lord": card("Dralnu, Lich Lord", "Creature", 3, ["Blue", "Black"], [3, 3]),
+  mountain: card("Mountain", "Land", 0, []),
+  forest: card("Forest", "Land", 0, []),
+  swamp: card("Swamp", "Land", 0, []),
+  island: card("Island", "Land", 0, []),
+  plains: card("Plains", "Land", 0, []),
 };
 
 function boardObject(key: keyof typeof database, id: number, owner: number, overrides: Record<string, unknown> = {}) {
@@ -341,17 +348,36 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-// A real online join, so the connection-lost banner is the app's own surface
-// rather than a probe. The mock speaks the handshake and game frames the
-// adapter parses (see ws-adapter.ts:4142-4317 and services/openPhaseSocket.ts:430-575).
+// The browser joins through its real adapter. Playwright supplies the server frames.
 const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
 
-/** Joins a four-player table over a routed socket and opens the attack target picker. */
-async function joinAttackPicker(page: Page): Promise<WebSocketRoute[]> {
-  const state = attackState(4, 3);
+async function openOnlineFixture(page: Page, initialState: Record<string, unknown>, {
+  playerCount,
+  yourPlayer = 0,
+  resume = false,
+  afterSelectCards,
+}: {
+  playerCount: number;
+  yourPlayer?: number;
+  resume?: boolean;
+  afterSelectCards?: Record<string, unknown>;
+}) {
+  let state = initialState;
   const fullKey = { game_code: "GAME01", generation: 1 };
+  const playerToken = "e2e-player-token";
   let stateRevision = 1;
   const sockets: WebSocketRoute[] = [];
+  const actions: { socket: WebSocketRoute; action: GameAction }[] = [];
+  const sendStarted = (socket: WebSocketRoute) => socket.send(JSON.stringify({
+    type: "GameStarted",
+    data: {
+      state_revision: stateRevision,
+      state,
+      your_player: yourPlayer,
+      player_token: playerToken,
+      full_key: fullKey,
+    },
+  }));
   await page.routeWebSocket(WS_ENDPOINT, (socket) => {
     sockets.push(socket);
     // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
@@ -365,22 +391,15 @@ async function joinAttackPicker(page: Page): Promise<WebSocketRoute[]> {
       },
     }));
     socket.onMessage((raw) => {
-      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string } };
+      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string; action?: GameAction } };
       if (message.type === "JoinGameWithPassword") {
         // The join setup frame: ws-adapter.ts:2274-2283.
         expect(message.data?.game_code).toBe("GAME01");
-        // GameStarted: ws-adapter.ts:4291-4317 (Full key from multiplayerSession.ts:30).
-        socket.send(JSON.stringify({
-          type: "GameStarted",
-          data: {
-            state_revision: stateRevision,
-            state,
-            your_player: 0,
-            player_token: "e2e-player-token",
-            full_key: fullKey,
-          },
-        }));
+        sendStarted(socket);
       } else if (message.type === "Action") {
+        const action = message.data?.action;
+        if (action) actions.push({ socket, action });
+        if (action?.type === "SelectCards" && afterSelectCards) state = afterSelectCards;
         // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
         // submitAction; an uncorrelated StateUpdate settles the pending command
         // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
@@ -391,12 +410,15 @@ async function joinAttackPicker(page: Page): Promise<WebSocketRoute[]> {
           data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
         }));
       } else if (message.type === "Reconnect") {
-        // Error is the reconnect interval's refusal: setupConfirmation.ts:236-247,
-        // and ws-adapter.ts:4939-4952 fails the episode on it.
-        socket.send(JSON.stringify({
-          type: "Error",
-          data: { message: "The game session ended", code: "game_not_found" },
-        }));
+        expect(message.data).toMatchObject({ game_code: "GAME01", player_token: playerToken, full_key: fullKey });
+        if (resume) {
+          sendStarted(socket);
+        } else {
+          socket.send(JSON.stringify({
+            type: "Error",
+            data: { message: "The game session ended", code: "game_not_found" },
+          }));
+        }
       }
     });
   });
@@ -415,20 +437,24 @@ async function joinAttackPicker(page: Page): Promise<WebSocketRoute[]> {
     }));
   });
   await page.goto(
-    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=4`,
+    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=${playerCount}`,
   );
+  return { sockets, actions };
+}
+
+async function joinAttackPicker(page: Page) {
+  const { sockets } = await openOnlineFixture(page, attackState(4, 3), { playerCount: 4 });
   await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
   await expect(dialog).toBeVisible();
   expect(sockets).toHaveLength(1);
-  return sockets;
+  return { sockets, dialog };
 }
 
 test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const sockets = await joinAttackPicker(page);
-  const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
+  const { sockets, dialog } = await joinAttackPicker(page);
 
   // Drop the real transport; the adapter's reconnect is answered with Error.
   await sockets[0].close();
@@ -452,7 +478,7 @@ test("the real connection-lost banner stays above the open picker and its Return
 for (const height of [375, 240]) {
   test(`a moved-aside picker stays clear of the Game Menu button under the connection banner, log open, 812x${height}`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const sockets = await joinAttackPicker(page);
+    const { sockets } = await joinAttackPicker(page);
     await page.getByLabel("Move dialog out of the way").click();
     const menu = page.getByRole("button", { name: "Game menu", exact: true });
     await menu.click();
@@ -477,6 +503,157 @@ for (const height of [375, 240]) {
     await expect(page.getByRole("dialog", { name: "Choose Attack Target" })).toBeVisible();
   });
 }
+
+test.describe("short log behind a connection banner", () => {
+  test.use({ hasTouch: true });
+  for (const [height, top, bottom] of [[160, 0, 0], [212, 32, 21]] as const)
+  test(`Un-actions and Restore keep separate touch targets under the banner at 568x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    const game = attackState(2, 0);
+    const hand = Array.from({ length: 8 }, (_, i) => boardObject("mountain", 200 + i, 0, { zone: "Hand" }));
+    const ids = hand.map(({ id }) => id);
+    const { sockets } = await openOnlineFixture(page, {
+      ...game,
+      phase: "Cleanup",
+      players: game.players.map((p) => p.id === 0 ? { ...p, hand: ids } : p),
+      objects: { ...game.objects, ...Object.fromEntries(hand.map((card) => [card.id, card])) },
+      waiting_for: { type: "DiscardToHandSize", data: { player: 0, count: 1, cards: ids } },
+      un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] },
+    }, { playerCount: 2 });
+    await page.getByLabel("Move dialog out of the way").tap();
+    await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, bottom } });
+    await page.setViewportSize({ width: 568, height });
+    await sockets[0]!.close();
+    await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    const restore = page.getByLabel("Restore dialog");
+    const launcher = page.getByRole("button", { name: "Open Un-actions menu" });
+    await expect(launcher).toBeVisible();
+    await expect(restore).toBeVisible();
+    // The previous hit areas overlapped at this point inside the launcher.
+    await page.touchscreen.tap(53, height / 2 + 15);
+    await expect(page.getByRole("menu")).toBeVisible({ timeout: 3000 });
+    await expect(restore).toHaveCount(1);
+    await page.getByRole("button", { name: "Close Un-actions menu" }).tap();
+    await expect(restore).toBeVisible();
+    // The view row can scroll up into the same strip. Its buttons must
+    // still take their own taps beside the fixed launcher and Restore.
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    const timeline = log.getByRole("button", { name: "Timeline", exact: true });
+    await log.getByRole("button", { name: "Details", exact: true }).tap();
+    await expect(timeline).toHaveAttribute("aria-pressed", "false");
+    await log.evaluate((panel) => { panel.scrollTop = 61; });
+    const view = (await timeline.boundingBox())!;
+    const y = height / 2 + 15;
+    expect(view.y).toBeLessThan(y);
+    expect(view.y + view.height).toBeGreaterThan(y);
+    expect(view.x).toBeGreaterThanOrEqual(108);
+    await page.touchscreen.tap(view.x + 12, y);
+    await expect(timeline).toHaveAttribute("aria-pressed", "true");
+    const box = (await restore.boundingBox())!;
+    const button = (await launcher.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(button.x + button.width);
+    expect(await restore.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const owns = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
+      return Array.from({ length: 44 }, (_, i) => i + 0.5).every((offset) =>
+        owns(r.x + offset, r.y + 22) && owns(r.x + 22, r.y + offset));
+    })).toBe(true);
+    await page.touchscreen.tap(box.x + 42, box.y + 22);
+    await expect(restore).toHaveCount(0);
+    await expect(page.getByLabel("Move dialog out of the way")).toBeInViewport();
+  });
+});
+
+function sacrificeState(extraPriorChoices = 0) {
+  const p0Picks = (["mountain", "forest", "swamp", "island"] as const).map((name, index) =>
+    boardObject(name, 10 + index, 0),
+  );
+  for (let i = 0; i < extraPriorChoices; i++) p0Picks.push(boardObject("mountain", 30 + i, 0));
+  const p1Lands = (["island", "plains", "forest", "swamp"] as const).map((name, index) =>
+    boardObject(name, 20 + index, 1),
+  );
+  const p1Picks = p1Lands.map(({ id }) => id);
+  const objects = [...p0Picks, boardObject("dralnu, lich lord", 14, 0), ...p1Lands, boardObject("dralnu, lich lord", 24, 1)];
+  const state = {
+    ...attackState(2, 0),
+    phase: "PreCombatMain",
+    priority_player: 1,
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.map(({ id }) => id),
+    waiting_for: { type: "EffectZoneChoice", data: {
+      player: 1, cards: [...p1Picks, 24], count: 4, source_id: 24, effect_kind: "Sacrifice", zone: "Battlefield",
+      prior_choices: p0Picks.map(({ id, name }) => ({ player: 0, chosen: { id, public_name: name } })),
+    } },
+  };
+  return { state, p0Picks, p1Picks };
+}
+
+test("long sacrifice history scrolls by wheel and keyboard without blocking choices on a short screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 480 });
+  const { state, p1Picks } = sacrificeState(24);
+  await openOnlineFixture(page, state, { playerCount: 2, yourPlayer: 1 });
+  const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
+  const history = prompt.getByRole("region", { name: "Previous choices" });
+  const rows = history.getByRole("listitem");
+  await expect(rows).toHaveCount(28);
+  await expect(rows.last()).not.toBeInViewport();
+  await history.hover();
+  await page.mouse.wheel(0, 1000);
+  await expect(rows.last()).toBeInViewport({ ratio: 1 });
+  expect(await hittable(rows.last())).toBe(true);
+  await history.press("Home");
+  await expect(rows.first()).toBeInViewport({ ratio: 1 });
+
+  for (const id of p1Picks) await page.locator(`[data-permanent-card="${id}"]`).click();
+  const confirm = prompt.getByRole("button", { name: "Sacrifice (4/4)" });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await confirm.click();
+});
+
+test("the battlefield sacrifice prompt preserves four prior choices across a WebSocket reconnect", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { state, p0Picks, p1Picks } = sacrificeState();
+  const { sockets, actions } = await openOnlineFixture(page, state, {
+    playerCount: 2,
+    yourPlayer: 1,
+    resume: true,
+    afterSelectCards: { ...state, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } } },
+  });
+  const prompt = page.getByRole("dialog", { name: "Sacrifice 4 permanents" });
+  const rows = prompt.getByRole("list", { name: "Previous choices" }).getByRole("listitem");
+  const expected = [
+    "Seat 1 — Mountain · Object #10",
+    "Seat 1 — Forest · Object #11",
+    "Seat 1 — Swamp · Object #12",
+    "Seat 1 — Island · Object #13",
+  ];
+  const permanent = (id: number) => page.locator(`[data-permanent-card="${id}"]`);
+  await expect(rows).toHaveText(expected);
+  await permanent(p1Picks[0]).click();
+  await expect(prompt.getByRole("button", { name: "Sacrifice (1/4)" })).toBeDisabled();
+  expect(sockets).toHaveLength(1);
+
+  await sockets[0].close();
+  const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+  await expect(reconnecting).toBeVisible();
+  await expect.poll(() => sockets.length).toBe(2);
+  await expect(reconnecting).toBeHidden();
+  // The replacement snapshot clears the half-entered selection but carries the public rows.
+  await expect(prompt.getByRole("button", { name: "Sacrifice (0/4)" })).toBeDisabled();
+  await expect(rows).toHaveText(expected);
+  for (const { id } of p0Picks) await expect(permanent(id)).toBeVisible();
+  for (const id of p1Picks) await permanent(id).click();
+  await prompt.getByRole("button", { name: "Sacrifice (4/4)" }).click();
+  await expect.poll(() => actions.filter(({ action }) => action.type === "SelectCards")
+    .map(({ socket, action }) => ({ connection: sockets.indexOf(socket), action }))).toEqual([
+    { connection: 1, action: { type: "SelectCards", data: { cards: p1Picks } } },
+  ]);
+  await expect(prompt).toBeHidden();
+});
 
 for (const rail of ["docked", "dragged"] as const) {
   test(`the picker overlay covers ordinary rail controls with the rail ${rail}`, async ({ page }) => {

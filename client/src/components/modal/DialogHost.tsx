@@ -263,36 +263,50 @@ export function PeekRestoreTab({
   const { t } = useTranslation("game");
   const logOpen = useUiStore((s) => s.logPanelOpen);
   const stacked = useMediaQuery("(width < 64rem)");
-  const [roomInLog, setRoomInLog] = useState(false);
+  const [slotCenter, setSlotCenter] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!stacked || !logOpen) return;
     const panel = document.querySelector<HTMLElement>("[data-game-log-panel]");
     const header = panel?.querySelector<HTMLElement>("[data-log-header]");
-    if (!panel || !header) return;
-    // The short log needs 61px for its header and 44px for the view row.
-    // The content box excludes both the top border and bottom safe padding.
-    // The header's content width already excludes the launcher and safe
-    // edges. Leave three 44px views, two gaps, Jump and the Restore slot.
-    let height = 0;
-    let width = 0;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.target === panel) height = entry.contentRect.height;
-        else width = entry.contentRect.width;
-      }
-      setRoomInLog(height >= 105 && (height >= 159 || width >= 244));
-    });
+    const views = panel?.querySelector<HTMLElement>("[data-log-views]");
+    const firstView = views?.querySelector("button");
+    if (!panel || !header || !views || !firstView) return;
+
+    // Match the first 44px of the rendered view buttons. The padded row
+    // starts 6px lower than the compact one. Measure at the panel's resting
+    // scroll position so scrolling to an event can't move the fixed tab.
+    const measure = () => {
+      const bounds = panel.getBoundingClientRect();
+      const safeBottom = bounds.bottom - parseFloat(getComputedStyle(panel).paddingBottom);
+      const slotTop = firstView.getBoundingClientRect().top + panel.scrollTop;
+      const style = getComputedStyle(header);
+      const width = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // When the header can scroll away, leave room for the launcher,
+      // the three views and the unread shortcut beside the slot.
+      const hasWidth = safeBottom - bounds.top >= 160 || width >= 244;
+      setSlotCenter(hasWidth && slotTop + 44 <= safeBottom ? slotTop + 22 : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(panel);
     observer.observe(header);
-    return () => observer.disconnect();
+    observer.observe(views, { box: "border-box" });
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [logOpen, stacked]);
-  const square = logOpen && stacked ? roomInLog : direction === "bottom";
+  const inLog = logOpen && stacked;
+  const square = inLog ? slotCenter !== null : direction === "bottom";
   // On a very short board the land pile occupies the left edge directly
   // below Game Menu. Keep the fallback beside the menu, above that pile.
-  const besideMenu = logOpen && stacked && !square;
+  // The banner can push this tab into the log header. Clear the launcher's
+  // whole 44px target there, including its 12px inset.
+  const besideMenu = inLog && !square;
   const positionClass =
     besideMenu
-      ? "pointer-events-auto left-[calc(max(50px,3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] [body:has([data-peek-yields])_&]:invisible"
+      ? "pointer-events-auto [body:has([data-un-launcher]):has([data-connection-banner])_&]:[--restore-left:64px] left-[calc(max(var(--restore-left,50px),3rem_+_2px)_+_env(safe-area-inset-left,0px))] top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))] h-[44px] w-[36px] rounded-2xl pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-px pointer-coarse:before:-right-[9px] [body:has([data-peek-yields])_&]:invisible"
       : !square
         ? `pointer-events-auto right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
         : `left-3 pointer-coarse:left-[max(12px,0.75rem,env(safe-area-inset-left,0px)_+_12px)] top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible ${PEEK_SQUARE_LOG_OPEN} ${PEEK_SQUARE_TOUCH_AREA}`;
@@ -303,6 +317,8 @@ export function PeekRestoreTab({
     <motion.button
       type="button"
       data-peek-restore=""
+      data-restore-beside-menu={besideMenu ? "" : undefined}
+      style={inLog && slotCenter !== null ? { top: slotCenter } : undefined}
       // The Un-actions button stands clear of a restore tab on its side of the screen (`UnActionsMenu`).
       data-peek-tab={square ? "square" : ""}
       onClick={onClick}

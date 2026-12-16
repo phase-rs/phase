@@ -122,6 +122,7 @@ describe("RemoveCountersModal", () => {
       return {
         remaining: cap == null ? null : cap - selectedTotal,
         confirmable: true,
+        exactConfirmable: cap != null && selectedTotal === cap,
         rows: rows.map(([max, amount]) => ({
           canIncrement: amount < max && (cap == null || selectedTotal < cap),
           canDecrement: amount > 0,
@@ -158,6 +159,7 @@ describe("RemoveCountersModal", () => {
     controlsMock.mockResolvedValue({
       remaining: 42,
       confirmable: false,
+      exactConfirmable: false,
       rows: [
         { canIncrement: false, canDecrement: false },
         { canIncrement: true, canDecrement: false },
@@ -471,6 +473,7 @@ describe("RemoveCountersModal", () => {
     await act(async () => resolveRefresh({
       remaining: 1,
       confirmable: true,
+      exactConfirmable: false,
       rows: [
         { canIncrement: true, canDecrement: false },
         { canIncrement: true, canDecrement: true },

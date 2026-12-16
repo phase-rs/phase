@@ -274,10 +274,13 @@ export function GameLogPanel() {
           style={{ zIndex: GAME_Z.gameLog }}
           // In the half-height log, keep the header and view targets at 44px
           // and the event text within its 20px line even at a large root font.
-          className="relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
+          // A banner plus the top safe inset can push the fallback into the
+          // log. Reserve its lane through scrolling. Keep header padding
+          // unchanged because it measures the space available without the tab.
+          className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[--restore-end:calc(max(64px,3rem_+_2px)_+_48px_+_env(safe-area-inset-left,0px))] [body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:[&>div:not([data-log-header])]:pl-[var(--restore-end)]! relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
           <div data-log-header="" className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))]">
-            <h3 className="shrink-[99] truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
+            <h3 className="ml-[max(0px,var(--restore-end,0px)_-_12px)] max-lg:[body:has([data-un-launcher])_&]:ml-[max(0px,var(--restore-end,0px)_-_64px_-_env(safe-area-inset-left,0px))] shrink-[99] truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
             <div className="flex min-w-0 items-center gap-1 [@container_game-log_(height<105px)]:[&>button]:px-0.5">
               <button type="button" onClick={() => void handleCopy()} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
               <button type="button" onClick={handleExport} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>
@@ -285,7 +288,7 @@ export function GameLogPanel() {
             </div>
           </div>
 
-          <div role="group" className={`[@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:[&>span]:shrink-[99] flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
+          <div data-log-views="" role="group" className={`[@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:[&>span]:shrink-[99] flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
             {/* Keep Jump outside the horizontal scrollport when safe insets,
                 the launcher and Restore leave less than three touch targets. */}
             <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] max-lg:[&>button]:min-w-11 max-lg:[&>button]:[overflow-wrap:anywhere]">

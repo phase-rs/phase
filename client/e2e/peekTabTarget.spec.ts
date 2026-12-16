@@ -740,6 +740,32 @@ test.describe("short stacked log resize", () => {
     await expect(log).toBeVisible();
   });
 
+  test("Restore checks the padded log slot against the bottom safe edge", async ({ page }) => {
+    await load(page, discard(2));
+    await page.getByLabel(PEEK).tap();
+    const log = await openLog(page);
+    const cdp = await page.context().newCDPSession(page);
+    await page.setViewportSize({ width: 568, height: 382 });
+    for (const bottom of [79, 84]) {
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom } });
+      await expect.poll(async () => {
+        const tab = await probe(page, RESTORE);
+        return tab.drawn.top >= 191;
+      }, { timeout: 3000 }).toBe(bottom === 79);
+      const tab = await probe(page, RESTORE);
+      expect(tab.exactReach).toBeCloseTo(44, 1);
+      expect(tab.tall).toBeGreaterThanOrEqual(44);
+      expect(tab.drawn.bottom + Math.max(0, (44 - tab.drawn.h) / 2)).toBeLessThanOrEqual(382 - bottom);
+      const view = log.getByRole("button", { name: bottom === 79 ? "Details" : "Timeline", exact: true });
+      await view.tap();
+      await expect(view).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+    }
+    await page.getByLabel(RESTORE).tap();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    await expect(log).toBeVisible();
+  });
+
   test("a narrow safe row keeps Diagnostics, Un-actions and Restore independent", async ({ page }) => {
     await load(page, withGesture(discard(2)));
     await page.getByLabel(PEEK).tap();
