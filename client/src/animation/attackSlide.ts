@@ -170,7 +170,7 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   return Math.max(0, room / zoom);
 }
 
-/** Whether a mutation can change what the measurement reads. The attack chevrons are drawn inside their card and move nothing. A card
+/** Whether a mutation can change what the measurement reads. The attack chevrons hang off their card and move nothing. A card
  * sliding up or down or growing in place (`translateY`, and on a card `scale`, inside `transform`: the attack step and lunge) cannot
  * either: every card is taken where its layout puts it, at its own size. An uneven `scale(x, y)` is a layout animation, and counts. */
 function movesLayout(record: MutationRecord): boolean {
@@ -200,12 +200,19 @@ const seats = new Map<Element, SeatWatch>();
 function watchArea(area: Element): SeatWatch {
   const listeners = new Set<(cards: SeatCard[]) => void>();
   let frame = 0;
+  const read = () => {
+    // A swing paints its card off its layout (`translate`/`scale`) until it lands, which the reading would take for where the card
+    // stands: a change while one runs is read once every swing in the seat has landed.
+    if (area.querySelector("[data-slamming]")) {
+      frame = requestAnimationFrame(read);
+      return;
+    }
+    frame = 0;
+    const cards = readSeat(area);
+    for (const listener of listeners) listener(cards);
+  };
   const schedule = () => {
-    frame ||= requestAnimationFrame(() => {
-      frame = 0;
-      const cards = readSeat(area);
-      for (const listener of listeners) listener(cards);
-    });
+    frame ||= requestAnimationFrame(read);
   };
   const moved = new MutationObserver((records) => {
     if (records.some(movesLayout)) schedule();

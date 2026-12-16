@@ -137,6 +137,13 @@ function ownerFaceVerified(
     || reader.read({ ...input, faceIndex: -1 }).faceIndex === authority.faceIndex;
 }
 
+/** Keep a source failure for the session of `key`, which takes it when it starts. */
+function holdFailure(held: Map<string, Set<string>>, key: string, src: string) {
+  const srcs = held.get(key);
+  if (srcs) srcs.add(src);
+  else held.set(key, new Set([src]));
+}
+
 function admittedPrinting(authority: OwnerArtAuthority, input: OwnerInput) {
   if (!authority.oracleId) return null;
   return matchSourcePrinting(authority.printings ?? [], input)
@@ -171,7 +178,10 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
   const latest = useRef(input);
   latest.current = input;
   const [presentation, setPresentation] = useState<OwnerPresentation | null>(null);
-  const advanceRef = useRef<(key: string, src: string) => void>(() => {});
+  // The provisional remote image shows from the first render, before its session can take a failure (or after the session
+  // it was handed to went stale): such a failure is held for the session of its key, so the ladder still moves past it.
+  const heldFailures = useRef(new Map<string, Set<string>>());
+  const advanceRef = useRef<(key: string, src: string) => void>((key, src) => holdFailure(heldFailures.current, key, src));
   const inputKey = input?.key ?? "";
 
   // Read current authority on every eligible render; no backend access before membership.
@@ -209,6 +219,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
   useEffect(() => {
     if (!inputKey) return;
     const reader = readerRef.current!;
+    const heldByKey = heldFailures.current;
     let disposed = false;
     let generation = 0;
     let sessionKey = "";
@@ -227,7 +238,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         sessionKey = "";
         unlistenRepository?.();
         unlistenRepository = undefined;
-        advanceRef.current = () => {};
+        advanceRef.current = (failedKey, failedSrc) => holdFailure(heldByKey, failedKey, failedSrc);
         if (selected) {
           selected = false;
           setPresentation(null);
@@ -255,12 +266,14 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       unlistenRepository = repository.subscribe(reconcile);
       const cached = ownerPresentations.get(key);
       const faceVerified = ownerFaceVerified(reader, activeInput, authority, printing);
+      const held = heldByKey.get(key) ?? [];
+      heldByKey.delete(key);
       let state: OwnerPresentation = cached ? {
-        ...cached, failed: new Set(cached.failed),
+        ...cached, failed: new Set([...cached.failed, ...held]),
       } : {
         key, oracleId, printingId: printing.id, faceIndex: authority.faceIndex,
         faceVerified, hasRemoteFace: printing.faces[authority.faceIndex] !== undefined,
-        sources: [], index: 0, failed: new Set(), remoteDone: activeInput.offline, settled: false,
+        sources: [], index: 0, failed: new Set(held), remoteDone: activeInput.offline, settled: false,
         isRotated: authority.isRotated, isFlip: authority.isFlip,
       };
       let remoteStarted = false;
@@ -287,9 +300,17 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
         publish(true);
       };
       advanceRef.current = (failedKey, failedSrc) => {
-        if (!current() || failedKey !== key) return;
+        if (!current() || failedKey !== key) {
+          holdFailure(heldByKey, failedKey, failedSrc);
+          return;
+        }
         const next = nextImageSourceIndex(state.sources, state.index, state.failed, failedSrc);
-        if (next === null) return;
+        if (next === null) {
+          // Not the source this session shows: the provisional remote image, failed while the repository answers. The remote
+          // result leaves it out.
+          state.failed.add(failedSrc);
+          return;
+        }
         state.index = next;
         if (state.sources[next]?.kind === "fallback" && !state.remoteDone) {
           publish(false);
@@ -333,7 +354,7 @@ function useOwnerCardImageOverlay(input: OwnerInput | null, reload: (() => void)
       unlistenReadiness();
       reader.release();
       unlistenRepository?.();
-      advanceRef.current = () => {};
+      advanceRef.current = (failedKey, failedSrc) => holdFailure(heldByKey, failedKey, failedSrc);
     };
   }, [inputKey]);
 

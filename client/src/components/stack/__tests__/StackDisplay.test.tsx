@@ -256,7 +256,11 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(screen.getByText("Stack").parentElement).toHaveTextContent("3");
     // Each row shows art at once: the viewer's while the printings are held, or, once a printing is admitted (this file's gate
     // opens once for all its tests), that printing's own image without waiting on the visual-pack repository.
-    await waitFor(() => expect(container.querySelectorAll("img[src]")).toHaveLength(3));
+    await waitFor(() => {
+      const shown = Array.from(container.querySelectorAll("img[src]"), (img) => img.getAttribute("src"));
+      expect(shown).toHaveLength(3);
+      for (const src of shown) expect(src).toMatch(new RegExp(`^/${V}\\.jpg$|${A}|${B}`));
+    });
     admitCatalog();
     await waitFor(() => {
       expect(row(10).querySelector("img")).toHaveAttribute("src", `/${A}.jpg`);

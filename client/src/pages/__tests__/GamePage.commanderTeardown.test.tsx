@@ -43,6 +43,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { GamePage } from "../GamePage";
+import { useAnimationStore } from "../../stores/animationStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -444,6 +445,32 @@ describe("GamePage — game-over life summary", () => {
     // REVERT-FAILING: restore the prior life formatter in the result screen
     // and this reds with "Opponent: 100".
     expect(await screen.findByText(/You:/)).toHaveTextContent("You: 24 / Opponent: Library (12 cards)");
+  });
+});
+
+describe("GamePage — game-over results after the ending is shown", () => {
+  afterEach(() => {
+    MotionGlobalConfig.skipAnimations = false;
+    useAnimationStore.setState({ isPlaying: false });
+    cleanup();
+  });
+
+  // An online, P2P or native game writes GameOver into the store while the lethal update is still playing.
+  // REVERT-FAILING: drop `endingPresented` from the screen's condition and the results show mid-swing.
+  it("holds the results until the board has finished playing the lethal update", async () => {
+    MotionGlobalConfig.skipAnimations = true;
+    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build();
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+    mockMultiplayerState.activePlayerId = 0;
+    useAnimationStore.setState({ isPlaying: true });
+
+    renderGameOver();
+    // Reach guard: the page itself rendered, so the absence below is the gate, not an empty tree.
+    expect(await screen.findByRole("button", { name: "Game menu" })).toBeInTheDocument();
+    expect(screen.queryByText(/You:/)).toBeNull();
+
+    act(() => useAnimationStore.setState({ isPlaying: false }));
+    expect(await screen.findByText(/You:/)).toBeInTheDocument();
   });
 });
 

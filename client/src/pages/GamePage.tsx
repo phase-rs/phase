@@ -1153,7 +1153,7 @@ function GamePageContent({
   const gameOver = waitingFor?.type === "GameOver";
   // The results wait for the board to finish telling how the game ended: an online, P2P or native game delivers its end
   // straight to the store while the lethal update's steps are still playing.
-  const endingPresented = useAnimationStore((s) => !s.isPlaying && s.queue.length === 0);
+  const endingPresented = useAnimationStore((s) => !s.isPlaying);
   const lobbyProgress = useGameStore((s) => s.lobbyProgress);
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
@@ -2093,7 +2093,8 @@ function GamePageContent({
             is isolated, which keeps its per-card z-indexes inside its own box. While the viewer's
             own commander is carried the dock drops the rise, so the card passes over it; other
             carried cards paint above the dock already, and it keeps taking the pointer. With no dock the row is
-            exactly as it was. Equal flexible side tracks keep
+            exactly as it was. While a swing lifts the battlefield to z-[32], the dock rises to z-[33]
+            with it, so it stays above the battlefield it reaches into. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
         <div
@@ -2154,7 +2155,7 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative z-[31] [body:has([data-slamming])_&]:z-[33] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { "data-opponent-dock-scroller": "", role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >
@@ -2168,7 +2169,9 @@ function GamePageContent({
           )}
         </div>
 
-        {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
+        {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas. While a combat
+            swing runs it rises to z-[32], over the slim player row (z-[31]: the hand and the viewer's plate),
+            so the swinging card passes over the hand rather than under it. */}
         <div className="relative z-30 flex min-h-0 min-w-0 flex-col has-[[data-slamming]]:z-[32]" data-flex-zone="battlefield" data-tap-through>
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
