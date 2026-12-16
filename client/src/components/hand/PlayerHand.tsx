@@ -314,6 +314,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   useLayoutEffect(() => () => {
     cancelHandoff.current?.();
     cancelHandoff.current = null;
+    // A keyed card may survive the loss of its old hover handlers.
+    restingPreview.current = null;
   }, [interactionDisabled, isMobile, slimBar, playerId]);
   const resumeHover = useCallback((id: number) => {
     cancelHandoff.current?.();
