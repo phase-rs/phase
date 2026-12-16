@@ -614,3 +614,522 @@ fn plural_arm_covers_recipient_class_not_just_niko() {
         other => panic!("expected BecomeCopy, got {other:#?}"),
     }
 }
+
+/// CR 111.10e: Casting Niko, Light of Hope (full verbatim DSK Oracle text,
+/// printed `{2}{W}{U}` cost) and resolving its ETB trigger through public game
+/// actions creates two colorless `Enchantment — Shard` tokens (not
+/// `Artifact — Shard`). Proven end to end across two players:
+/// - Opposing printed `{1}{R}` Shatter ("Destroy target artifact.") offers
+///   control artifacts (Sol Ring and Thran Dynamo) while excluding both Shards;
+/// - Opposing printed `{W}` Demystify ("Destroy target enchantment.") offers
+///   both Shards (excluding non-enchantment Niko) and destroys one;
+/// - Activating `{2}, Sacrifice this token: Scry 1, then draw a card.` on the
+///   surviving Shard scries 1 and draws a card.
+#[test]
+fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
+    use engine::types::ability::TargetRef;
+    use engine::types::card_type::CoreType;
+    use engine::types::game_state::CastPaymentMode;
+    use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+    let full_oracle = format!(
+        "When Niko enters, create two Shard tokens. (They're enchantments with \"{{2}}, Sacrifice this token: Scry 1, then draw a card.\")\n{NIKO_ABILITY}"
+    );
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let island = scenario.add_card_to_library_top(P0, "Island");
+    let plains = scenario.add_card_to_library_top(P0, "Plains");
+
+    // Printed Niko, Light of Hope ({2}{W}{U}, 3/4 Legendary Creature).
+    let niko = scenario
+        .add_creature_to_hand_from_oracle(P0, "Niko, Light of Hope", 3, 4, &full_oracle)
+        .as_legendary()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::White, ManaCostShard::Blue],
+        })
+        .with_color(vec![ManaColor::White, ManaColor::Blue])
+        .id();
+    // Positive reach-guards for Shatter: two real artifacts on P0's battlefield
+    // so Shatter always prompts TargetSelection (rather than auto-selecting a
+    // sole candidate) even when Shards are excluded.
+    let sol_ring = scenario
+        .add_artifact_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let thran_dynamo = scenario
+        .add_artifact_from_oracle(P0, "Thran Dynamo", "{T}: Add {C}{C}{C}.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![],
+        })
+        .id();
+    // Printed Shatter ({1}{R}, Red Instant) and Demystify ({W}, White Instant)
+    // in P1's hand to discriminate Enchantment vs Artifact through live targeting.
+    let shatter = scenario
+        .add_spell_to_hand_from_oracle(P1, "Shatter", true, "Destroy target artifact.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        })
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let demystify = scenario
+        .add_spell_to_hand_from_oracle(P1, "Demystify", true, "Destroy target enchantment.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::White],
+        })
+        .with_color(vec![ManaColor::White])
+        .id();
+
+    // Exact mana: {2}{W}{U} for Niko + {2} for activating one Shard token.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    // Exact mana: {1}{R} for Shatter + {W} for Demystify.
+    scenario.with_mana_pool(
+        P1,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+        ],
+    );
+
+    let mut runner = scenario.build();
+
+    // Cast Niko, Light of Hope through public actions and drain the stack
+    // (creature spell + ETB trigger).
+    let niko_card_id = runner.state().objects[&niko].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: niko,
+            card_id: niko_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting Niko, Light of Hope for {2}{W}{U} must succeed");
+    for _ in 0..8 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty()
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("passing priority to resolve Niko and ETB must succeed");
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must drain after Niko and its ETB resolve"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].mana_pool.total(),
+        2,
+        "casting Niko for {{2}}{{W}}{{U}} must leave exactly {{2}} in P0's pool"
+    );
+
+    let mut shard_ids: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.is_token
+                && obj.zone == Zone::Battlefield
+                && obj.controller == P0
+                && obj.name == "Shard"
+        })
+        .map(|obj| obj.id)
+        .collect();
+    shard_ids.sort_by_key(|id| id.0);
+    assert_eq!(
+        shard_ids.len(),
+        2,
+        "Niko, Light of Hope's ETB must create two Shard tokens on the battlefield, got {shard_ids:?}"
+    );
+
+    for &shard_id in &shard_ids {
+        let shard = runner
+            .state()
+            .objects
+            .get(&shard_id)
+            .expect("Shard token exists");
+        assert_eq!(
+            shard.card_types.core_types,
+            vec![CoreType::Enchantment],
+            "CR 111.10e: Shard token must be an Enchantment (not Artifact), got {:?}",
+            shard.card_types.core_types
+        );
+        assert_eq!(
+            shard.card_types.subtypes,
+            vec!["Shard".to_string()],
+            "CR 111.10e: Shard token must carry the Shard subtype"
+        );
+        assert!(
+            shard.color.is_empty(),
+            "CR 111.10e: Shard token is colorless"
+        );
+        assert_eq!(
+            shard.power, None,
+            "CR 111.10e: Shard token is a noncreature enchantment"
+        );
+        assert_eq!(
+            shard.toughness, None,
+            "CR 111.10e: Shard token is a noncreature enchantment"
+        );
+    }
+
+    // 1) Artifact-only targeting check: pass priority to P1 and cast Shatter
+    // ("Destroy target artifact."). Sol Ring and Thran Dynamo must be offered;
+    // neither Shard may be a legal target.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passing priority to P1 for Shatter must succeed");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+
+    let shatter_card_id = runner.state().objects[&shatter].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: shatter,
+            card_id: shatter_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 starting to cast Shatter must succeed");
+    let mut saw_shatter_targets = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                let legal = &target_slots[selection.current_slot].legal_targets;
+                assert!(
+                    legal.contains(&TargetRef::Object(sol_ring))
+                        && legal.contains(&TargetRef::Object(thran_dynamo)),
+                    "reach-guard: Shatter must offer Sol Ring and Thran Dynamo as legal artifact targets, got {legal:?}"
+                );
+                for &shard_id in &shard_ids {
+                    assert!(
+                        !legal.contains(&TargetRef::Object(shard_id)),
+                        "CR 111.10e: Shatter (artifact-only) must not target Enchantment Shard token {shard_id:?}, got {legal:?}"
+                    );
+                }
+                saw_shatter_targets = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(sol_ring)),
+                    })
+                    .expect("targeting Sol Ring with Shatter must succeed");
+            }
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty() && saw_shatter_targets =>
+            {
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority to resolve Shatter must succeed");
+            }
+            other => panic!("unexpected prompt while resolving Shatter: {other:?}"),
+        }
+    }
+    assert!(saw_shatter_targets, "Shatter must prompt TargetSelection");
+    assert!(
+        !runner.state().battlefield.contains(&sol_ring),
+        "Shatter must destroy Sol Ring"
+    );
+
+    // 2) Enchantment-only targeting check: pass priority to P1 and cast
+    // Demystify ("Destroy target enchantment."). Both Shards must be offered
+    // (while non-enchantment Niko is excluded), and Demystify destroys one.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passing priority to P1 for Demystify must succeed");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+
+    let shard_to_destroy = shard_ids[0];
+    let shard_to_sac = shard_ids[1];
+    let demystify_card_id = runner.state().objects[&demystify].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: demystify,
+            card_id: demystify_card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 starting to cast Demystify must succeed");
+    let mut saw_demystify_targets = false;
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                let legal = &target_slots[selection.current_slot].legal_targets;
+                for &shard_id in &shard_ids {
+                    assert!(
+                        legal.contains(&TargetRef::Object(shard_id)),
+                        "CR 111.10e: Demystify (enchantment-only) must offer Shard token {shard_id:?}, got {legal:?}"
+                    );
+                }
+                assert!(
+                    !legal.contains(&TargetRef::Object(niko)),
+                    "Demystify must not target non-enchantment Niko, got {legal:?}"
+                );
+                saw_demystify_targets = true;
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(shard_to_destroy)),
+                    })
+                    .expect("targeting Shard token with Demystify must succeed");
+            }
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty() && saw_demystify_targets =>
+            {
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority to resolve Demystify must succeed");
+            }
+            other => panic!("unexpected prompt while resolving Demystify: {other:?}"),
+        }
+    }
+    assert!(
+        saw_demystify_targets,
+        "Demystify must prompt TargetSelection"
+    );
+    assert!(
+        !runner.state().battlefield.contains(&shard_to_destroy),
+        "Demystify must destroy the targeted Shard enchantment token"
+    );
+    assert!(
+        runner.state().battlefield.contains(&shard_to_sac),
+        "untargeted Shard token must remain on the battlefield"
+    );
+    assert!(
+        runner.state().players[P1.0 as usize].mana_pool.is_empty(),
+        "casting printed {{1}}{{R}} Shatter and {{W}} Demystify must spend all of P1's mana"
+    );
+
+    // 3) Activate `{2}, Sacrifice this token: Scry 1, then draw a card.` on the
+    // surviving Shard token.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    let hand_before = runner.state().players[P0.0 as usize].hand.len();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: shard_to_sac,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("CR 111.10e: Shard token's sacrifice ability must be activatable");
+
+    let mut saw_scry = false;
+    for _ in 0..12 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ScryChoice { player, cards, .. } => {
+                assert_eq!(
+                    player, P0,
+                    "controller P0 must receive the ScryChoice prompt"
+                );
+                assert_eq!(
+                    runner.state().players[P0.0 as usize].hand.len(),
+                    hand_before,
+                    "CR 111.10e: scry 1 must happen before drawing a card"
+                );
+                assert_eq!(
+                    cards,
+                    vec![plains],
+                    "CR 111.10e: scry 1 must inspect the known top card (Plains)"
+                );
+                saw_scry = true;
+                // Send Plains to the bottom so the subsequent draw must pull Island.
+                runner
+                    .act(GameAction::SelectCards { cards: vec![] })
+                    .expect("sending scried Plains to the bottom must succeed");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() && saw_scry => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed");
+            }
+            other => panic!("unexpected prompt while resolving Shard ability: {other:?}"),
+        }
+    }
+    assert!(saw_scry, "CR 111.10e: Shard ability must prompt Scry 1");
+    assert!(
+        runner.state().stack.is_empty(),
+        "stack must drain after Shard ability resolves"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "engine must return to P0 priority after Shard ability resolves"
+    );
+    assert!(
+        !runner.state().battlefield.contains(&shard_to_sac),
+        "sacrificed Shard token must leave the battlefield"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        hand_before + 1,
+        "CR 111.10e: Shard ability must draw a card after scrying 1"
+    );
+    assert!(
+        runner.state().players[P0.0 as usize].hand.contains(&island),
+        "CR 111.10e: bottoming Plains via scry 1 must cause Island to be drawn"
+    );
+    assert!(
+        !runner.state().players[P0.0 as usize].hand.contains(&plains),
+        "CR 111.10e: bottomed Plains must not be drawn"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .library
+            .front()
+            .copied(),
+        Some(plains),
+        "bottomed Plains must remain on P0's library"
+    );
+    assert!(
+        runner.state().players[P0.0 as usize].mana_pool.is_empty(),
+        "activating Shard's {{2}} ability must spend P0's remaining mana"
+    );
+
+    // Verify Niko Aris's verbatim KHM Oracle text (`create X Shard tokens` ETB
+    // trigger and `[−1]: Create a Shard token.` loyalty ability) emits
+    // `["Enchantment", "Shard"]`.
+    let niko_aris_parsed = parse_oracle_text(
+        "When Niko Aris enters, create X Shard tokens. (They're enchantments with \"{2}, Sacrifice this token: Scry 1, then draw a card.\")\n\
+         [+1]: Up to one target creature you control can't be blocked this turn. Whenever that creature deals damage this turn, return it to its owner's hand.\n\
+         [−1]: Niko Aris deals 2 damage to target tapped creature for each card you've drawn this turn.\n\
+         [−1]: Create a Shard token.",
+        "Niko Aris",
+        &[],
+        &["Legendary".into(), "Planeswalker".into()],
+        &["Niko".into()],
+    );
+    let etb_types = niko_aris_parsed
+        .triggers
+        .iter()
+        .find_map(|t| match t.execute.as_deref().map(|a| &*a.effect) {
+            Some(Effect::Token { name, types, .. }) if name == "Shard" => Some(types.clone()),
+            _ => None,
+        })
+        .expect("ETB trigger must produce a Shard token effect");
+    assert_eq!(
+        etb_types,
+        vec!["Enchantment".to_string(), "Shard".to_string()]
+    );
+    let loyalty_types = niko_aris_parsed
+        .abilities
+        .iter()
+        .find_map(|a| match &*a.effect {
+            Effect::Token { name, types, .. } if name == "Shard" => Some(types.clone()),
+            _ => None,
+        })
+        .expect("loyalty ability must produce a Shard token effect");
+    assert_eq!(
+        loyalty_types,
+        vec!["Enchantment".to_string(), "Shard".to_string()]
+    );
+
+    // Verify Niko, Spark of Victory's verbatim Prismatic Pride (PUNK) playtest card text emits
+    // `["Enchantment", "Shard"]` via the predefined-token registry.
+    let niko_spark_parsed = parse_oracle_text(
+        "When Niko enters, create X Shard tokens, where X is the number of other creatures you control. (They're enchantments with \"{2}, Sacrifice this token: Scry 1, then draw a card\")\n\
+         {4}, {T}: Exile another target creature until target Shard leaves the battlefield. This ability costs 3 less to activate if it targets a creature you control.",
+        "Niko, Spark of Victory",
+        &[],
+        &["Legendary".into(), "Creature".into()],
+        &["Human".into(), "Wizard".into()],
+    );
+    let spark_etb_types = niko_spark_parsed
+        .triggers
+        .iter()
+        .find_map(|t| match t.execute.as_deref().map(|a| &*a.effect) {
+            Some(Effect::Token { name, types, .. }) if name == "Shard" => Some(types.clone()),
+            _ => None,
+        })
+        .expect("Niko, Spark of Victory ETB trigger must produce a Shard token effect");
+    assert_eq!(
+        spark_etb_types,
+        vec!["Enchantment".to_string(), "Shard".to_string()]
+    );
+
+    // Verify the retired census rows in `confirmed-misparses.toml` and the
+    // refreshed integration fixture record for Niko, Light of Hope.
+    let committed = engine::types::confirmed_misparse::ConfirmedMisparses::committed();
+    assert!(
+        !committed.is_empty(),
+        "reach-guard: committed misparse census must load"
+    );
+    assert_eq!(
+        committed.class_of("niko, light of hope"),
+        None,
+        "Niko, Light of Hope census row must be retired"
+    );
+    assert_eq!(
+        committed.class_of("niko aris"),
+        None,
+        "Niko Aris census row must be retired"
+    );
+    let fixture = engine::database::CardDatabase::from_integration_fixture_cached()
+        .expect("integration fixture must load");
+    let fixture_face = fixture
+        .get_face_by_name("niko, light of hope")
+        .expect("Niko, Light of Hope must exist in integration fixture");
+    assert_eq!(
+        fixture_face.metadata.confirmed_misparse, None,
+        "refreshed Niko, Light of Hope fixture must not carry a stale confirmed_misparse marker"
+    );
+    let fixture_etb_types = fixture_face
+        .triggers
+        .iter()
+        .find_map(|t| match t.execute.as_deref().map(|a| &*a.effect) {
+            Some(Effect::Token { name, types, .. }) if name == "Shard" => Some(types.clone()),
+            _ => None,
+        })
+        .expect("fixture Niko, Light of Hope ETB trigger must produce a Shard token effect");
+    assert_eq!(
+        fixture_etb_types,
+        vec!["Enchantment".to_string(), "Shard".to_string()],
+        "CR 111.10e: fixture Niko, Light of Hope must emit Enchantment — Shard"
+    );
+}

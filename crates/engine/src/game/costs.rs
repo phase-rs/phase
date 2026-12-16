@@ -52,8 +52,8 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CostResume, GameState, ManaAbilityResume, PausedCounterCostRemoval, PayCostKind,
-    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterRemoval,
-    ReplacementSubtreeBoundary, ResolutionPaymentOrigin, WaitingFor,
+    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterRemoval, PersistedRestoreError,
+    ReplacementSubtreeBoundary, ResolutionPaymentOrigin, StackEntry, StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -90,19 +90,17 @@ pub(super) fn find_eligible_exile_targets(
 
     match zone {
         Zone::Graveyard => {
-            // CR 406.6: Check if the filter is controller-scoped. When the filter
-            // has controller: None (unrestricted "graveyards"), scan all players'
-            // graveyards. When controller: Some(ControllerRef::You) ("your graveyard"),
-            // scan only the payer's graveyard.
-            let is_unrestricted = filter.is_none_or(|f| {
-                matches!(
-                    f,
-                    TargetFilter::Typed(TypedFilter {
-                        controller: None,
-                        ..
-                    })
-                )
-            });
+            // CR 118.1 + CR 701.61a: a bare graveyard exile cost means
+            // "from your graveyard", including the exile branch of forage.
+            // An explicit unscoped typed filter can reach across graveyards
+            // (e.g. The Mimeoplasm's "creature cards from graveyards").
+            let is_unrestricted = matches!(
+                filter,
+                Some(TargetFilter::Typed(TypedFilter {
+                    controller: None,
+                    ..
+                }))
+            );
 
             if is_unrestricted {
                 // Scan all players' graveyards
@@ -118,7 +116,7 @@ pub(super) fn find_eligible_exile_targets(
                     })
                     .collect()
             } else {
-                // Scan only the payer's graveyard (controller-scoped)
+                // CR 404.1: read the payer's graveyard from zone storage.
                 player_state
                     .map(|p| {
                         state
@@ -167,6 +165,112 @@ pub(super) fn find_eligible_exile_targets(
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// CR 118.12 + CR 701.61a: refuse a saved optional payment picker that
+/// advertises cards outside the payer's graveyard. The picker carries IDs
+/// but not the elected cost. The resolving root and its parked successor
+/// identify the payment: of its two branches, only exile opens this picker.
+pub(crate) fn refuse_legacy_graveyard_cost_choice(
+    state: &GameState,
+) -> Result<(), PersistedRestoreError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        count,
+        source_id,
+        effect_kind: EffectKind::PayCost,
+        zone: Zone::Graveyard,
+        destination: Some(Zone::Exile),
+        is_cost_payment: true,
+        up_to: false,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    if state.resolution_stack.len() != 1
+        || state.pending_replacement.is_some()
+        || state.payment_transaction.is_some()
+        || state.payment_transaction_replay
+    {
+        return Ok(());
+    }
+    let Some(StackEntry {
+        controller,
+        kind:
+            StackEntryKind::TriggeredAbility {
+                source_id: trigger_source,
+                ability: root,
+                ..
+            },
+        ..
+    }) = &state.resolving_stack_entry
+    else {
+        return Ok(());
+    };
+    let Effect::PayCost {
+        cost: AbilityCost::OneOf { costs },
+        scale: None,
+        payer: TargetFilter::Controller,
+    } = &root.effect
+    else {
+        return Ok(());
+    };
+    let [AbilityCost::Exile {
+        count: exile_count,
+        zone: Some(Zone::Graveyard),
+        filter: None,
+    }, AbilityCost::Sacrifice(_)] = costs.as_slice()
+    else {
+        return Ok(());
+    };
+    let Some((successor, pending)) = root
+        .sub_ability
+        .as_deref()
+        .zip(state.active_ability_continuation())
+    else {
+        return Ok(());
+    };
+    let pending = &pending.chain;
+    if !root.optional
+        || root.optional_for.is_some()
+        || root.repeat_for.is_some()
+        || root.player_scope.is_some()
+        || controller != player
+        || root.controller != *controller
+        || trigger_source != source_id
+        || root.source_id != *trigger_source
+        || *exile_count as usize != *count
+        // The resolver takes the parked tail before running it. The direct
+        // leaf here is still waiting for the root's payment to finish.
+        || successor.sub_ability.is_some()
+        || pending.sub_ability.is_some()
+        || !pending.context.optional_effect_performed
+        || pending.controller != root.controller
+        || pending.source_id != root.source_id
+        || pending.source_incarnation != root.source_incarnation
+        || root.trigger_definition_ref.is_none()
+        || pending.trigger_definition_ref != root.trigger_definition_ref
+        || pending.effect != successor.effect
+        || pending.condition != successor.condition
+        || pending.sub_link != successor.sub_link
+        || !state.players.iter().any(|seat| seat.id == *player)
+    {
+        return Ok(());
+    }
+
+    let graveyard = state.graveyard_of(*player);
+    if cards.iter().any(|id| {
+        !graveyard.contains(id)
+            && state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.zone == Zone::Graveyard)
+    }) {
+        return Err(PersistedRestoreError::LegacyGraveyardCostChoiceNotRestorable);
+    }
+    Ok(())
 }
 
 /// CR 118.3 + CR 701.26a + CR 101.2: whether `id` can be tapped by `payer` to pay
@@ -1611,25 +1715,43 @@ fn pay_ability_cost_inner(
         ));
     }
     match cost {
-        // Un-card (no CR entry): saying the phrase is the whole payment.
-        AbilityCost::SayPhrase { phrase } => {
+        // Un-card (no CR entry): saying the phrase is the whole payment. A
+        // cumulative-upkeep expansion of a spoken cost demands one saying per age
+        // counter (CR 702.24a), so this authority announces one `PhraseSaid` per
+        // `repetitions` in the cost it is handed. The interactive unless-payment
+        // prompt hands it one saying at a time and re-asks for the rest, so no
+        // caller can report a multi-saying payment from a single action; a
+        // non-interactive payment of a cost that still carries `repetitions > 1`
+        // announces them all here, as one payment.
+        //
+        // The pace (Toy Boat's "quickly") is a wall-clock property of the saying
+        // itself. As with `types::contest`, the engine never reads a clock — a
+        // host that can observe wall-clock time reports what the human did, so
+        // the payment records exactly the sayings that were reported.
+        AbilityCost::SayPhrase {
+            phrase,
+            repetitions,
+            ..
+        } => {
             if !super::un_actions::player_can_say_phrases(state, player) {
                 return Ok(payment_failed(
                     "Player has not opted in to Un-card spoken actions".to_string(),
                 ));
             }
             if !dry_run {
-                events.push(GameEvent::PhraseSaid {
-                    player,
-                    phrase: phrase.clone(),
-                });
-                super::un_actions::record_tell(
-                    state,
-                    player,
-                    &crate::types::un_actions::UnTell::Said {
-                        text: phrase.clone(),
-                    },
-                );
+                for _ in 0..(*repetitions).max(1) {
+                    events.push(GameEvent::PhraseSaid {
+                        player,
+                        phrase: phrase.clone(),
+                    });
+                    super::un_actions::record_tell(
+                        state,
+                        player,
+                        &crate::types::un_actions::UnTell::Said {
+                            text: phrase.clone(),
+                        },
+                    );
+                }
             }
         }
         AbilityCost::Tap => {
@@ -2493,6 +2615,7 @@ fn pay_ability_cost_inner(
                 state.last_effect_count = Some(count as i32);
             } else {
                 state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player,
                     cards: eligible,
@@ -4744,9 +4867,7 @@ mod tests {
             .add_enchantment_from_oracle(P0, "Phrase Source", "Flying")
             .id();
         let mut runner = scenario.build();
-        let cost = AbilityCost::SayPhrase {
-            phrase: "Gotcha!".to_string(),
-        };
+        let cost = AbilityCost::say_phrase("Gotcha!");
         let excluded = HashSet::new();
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
@@ -5194,9 +5315,7 @@ mod tests {
             discard_one(),
             pay_life(2),
             AbilityCost::Tap,
-            AbilityCost::SayPhrase {
-                phrase: "Gotcha!".to_string(),
-            },
+            AbilityCost::say_phrase("Gotcha!"),
             AbilityCost::GetPlayerCounters {
                 counter_kind: PlayerCounterKind::Poison,
                 count: 5,
@@ -5239,9 +5358,7 @@ mod tests {
             },
             AbilityCost::Tap => AbilityCost::Tap,
             AbilityCost::Untap => AbilityCost::Untap,
-            AbilityCost::SayPhrase { .. } => AbilityCost::SayPhrase {
-                phrase: "Gotcha!".to_string(),
-            },
+            AbilityCost::SayPhrase { .. } => AbilityCost::say_phrase("Gotcha!"),
             AbilityCost::Loyalty { .. } => AbilityCost::Loyalty { amount: 1 },
             AbilityCost::Sacrifice(_) => {
                 AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1))

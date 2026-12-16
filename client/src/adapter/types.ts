@@ -1596,8 +1596,52 @@ export interface UnActionState {
   touchable?: ObjectIncarnationRef[];
 }
 
+/// Mirrors `crates/phase-ast/src/types/un_actions.rs::PhrasePace`: how a spoken
+/// payment must be delivered. `Quickly` carries the engine's window between
+/// repetitions (Toy Boat's "Say \"Toy Boat\" quickly").
+export type PhrasePace =
+  | { type: "Said" }
+  | { type: "Quickly"; max_gap_ms: number };
+
+/// Mirrors `engine::types::un_actions::SayPhrasePayment`: the engine-owned
+/// instance of a timed spoken payment (Toy Boat's "Say \"Toy Boat\" quickly").
+/// `owed` is the total the printed cost requires, `said` how many the engine has
+/// accepted, and `deadline_ms` the host instant by which the next saying must
+/// arrive. The client renders this progress and reports clicks with host stamps;
+/// it never decides whether a pause was in time.
+export interface SayPhrasePayment {
+  id: number;
+  owed: number;
+  said: number;
+  clock_ms: number;
+  last_seq?: number;
+  last_said_ms?: number;
+  deadline_ms?: number;
+}
+
+/// Mirrors `server_core::protocol::SayPhraseExpiryTarget`: the live timed
+/// spoken payment an expiry authority must time — its payer, authorized
+/// submitter, engine-minted payment id and the epoch-millisecond deadline of
+/// the next saying.
+export interface SayPhraseExpiryTarget {
+  payer: PlayerId;
+  submitter: PlayerId;
+  payment: number;
+  deadline_ms: number;
+}
+
+/// Mirrors `engine::types::un_actions::SayPhraseReport`: whether a host
+/// observation of a timed spoken payment is a saying or only the host's clock.
+export type SayPhraseReport = "Saying" | "Expiry";
+
 export type UnlessCost =
-  | { type: "SayPhrase"; phrase: string }
+  | {
+      type: "SayPhrase";
+      phrase: string;
+      pace?: PhrasePace;
+      /// CR 702.24a: one saying per age counter for a cumulative upkeep.
+      repetitions?: number;
+    }
   | { type: "Fixed"; cost: ManaCost }
   | { type: "DynamicGeneric"; quantity: unknown }
   | { type: "PayLife"; amount: number }
@@ -1674,6 +1718,7 @@ export type CounterCostChoice = {
 export interface AmountAssignmentControls {
   remaining: number | null;
   confirmable: boolean;
+  exactConfirmable: boolean;
   rows: { canIncrement: boolean; canDecrement: boolean }[];
 }
 
@@ -2469,6 +2514,8 @@ export interface Player {
   has_no_life_total?: boolean;
   poison_counters: number;
   speed?: number | null;
+  /** Named attributes the engine exposes to this viewer. */
+  chosen_attributes?: ChosenAttribute[];
   mana_pool: ManaPool;
   library: ObjectId[];
   hand: ObjectId[];
@@ -2979,6 +3026,23 @@ export interface PendingTriggerSummary {
   description: string;
 }
 
+// CR 614.9: distinct incoming hits can have the same current recipient.
+export interface DamageRow {
+  occurrence: number;
+  source?: ObjectId;
+  origin: TargetRef;
+  additional_origins?: TargetRef[];
+  recipient: TargetRef;
+  via: ObjectId[];
+  incoming: number;
+  max: number;
+}
+
+export interface DamageOption {
+  rows: DamageRow[];
+  destination?: TargetRef;
+}
+
 // CR 616.1 / CR 614: Display payload for one replacement-effect option — an
 // ordering candidate, or one branch (accept/decline) of an optional "you may".
 // Engine-derived; the modal must NOT re-derive name/description from
@@ -2987,10 +3051,11 @@ export interface ReplacementCandidateSummary {
   source_id: ObjectId;
   source_name: string;
   description: string;
+  damage?: DamageOption;
 }
 
 // CR 616.1: which kind of decision a ReplacementChoice is asking for. One
-// WaitingFor serves three structurally different prompts and the candidate list
+// WaitingFor serves several structurally different prompts and the candidate list
 // alone cannot distinguish them (an accept/decline pair and a two-effect
 // ordering prompt are both "two candidates"). Engine-owned — never infer this
 // from label text.
@@ -3000,8 +3065,10 @@ export interface ReplacementCandidateSummary {
 //   OptionalBranch         - CR 614.1: a "you may" yes/no; index 0 accepts,
 //                            index 1 declines. Never a sortable list.
 //   SearchFoundDestination - alternative destinations for a found card.
+//   DamageBatch            - choose the next operation across simultaneous hits.
 export type ReplacementChoiceKind =
   | { type: "Order" }
+  | { type: "DamageBatch" }
   | { type: "OptionalBranch" }
   | { type: "SearchFoundDestination" };
 
@@ -3292,7 +3359,7 @@ export type WaitingFor =
   | { type: "PayAmountChoice"; data: { player: PlayerId; resource: PayableResource; min: number; max: number; accumulated?: number; source_id: ObjectId; pending_mana_ability?: unknown } }
   | { type: "TargetSelection"; data: { player: PlayerId; pending_cast: PendingCast; target_slots: TargetSelectionSlot[]; mode_labels?: (string | null)[]; selection: TargetSelectionProgress } }
   | { type: "DeclareAttackers"; data: { player: PlayerId; valid_attacker_ids: ObjectId[]; valid_attack_targets?: AttackTarget[]; valid_attack_targets_by_attacker?: Record<string, AttackTarget[]>; attacker_constraints?: Record<string, CombatRequirement> } }
-  | { type: "DeclareBlockers"; data: { player: PlayerId; valid_blocker_ids: ObjectId[]; valid_block_targets: Record<string, ObjectId[]>; block_requirements?: Record<string, BlockRequirementInfo>; blocker_constraints?: Record<string, CombatRequirement>; must_be_blocked_targets?: Record<string, ObjectId[]>; block_capacities?: Record<string, number | null> } }
+  | { type: "DeclareBlockers"; data: { player: PlayerId; valid_blocker_ids: ObjectId[]; valid_block_targets: Record<string, ObjectId[]>; block_requirements?: Record<string, BlockRequirementInfo>; blocker_constraints?: Record<string, CombatRequirement>; must_be_blocked_targets?: Record<string, ObjectId[]>; block_capacities?: Record<string, number | null>; block_draft_rooms?: Record<string, number[]> } }
   | { type: "GameOver"; data: { winner: PlayerId | null } }
   | { type: "ReplacementChoice"; data: { player: PlayerId; candidate_count: number; candidates?: ReplacementCandidateSummary[]; kind?: ReplacementChoiceKind; last_applied_decides?: boolean; remember_identity?: ReplacementAutoChoiceRecord["key"] } }
   | { type: "EntryControllerChoice"; data: { player: PlayerId; candidates: PlayerId[] } }
@@ -3330,7 +3397,7 @@ export type WaitingFor =
         ignore_count: number;
       };
     }
-  | { type: "DigChoice"; data: { player: PlayerId; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null; constraint?: ChooseFromZoneConstraint | null } }
+  | { type: "DigChoice"; data: { mode: "Select" | "ReorderAllToLibraryTop"; player: PlayerId; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null; constraint?: ChooseFromZoneConstraint | null } }
   | { type: "DigRestSplitChoice"; data: { player: PlayerId; library_owner: PlayerId; cards: ObjectId[]; top_count: number; bottom_count: number; scope: DigRestSplitScope; source_id?: ObjectId | null } }
   | { type: "SurveilChoice"; data: { player: PlayerId; cards: ObjectId[] } }
   | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
@@ -3343,7 +3410,7 @@ export type WaitingFor =
   | { type: "BetweenGamesChoosePlayDraw"; data: { player: PlayerId; game_number: number; score: MatchScore } }
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId; candidates: PlayerId[] } }
   | { type: "ChooseDrawStepOrder"; data: { player: PlayerId; candidates: PlayerId[]; ordered?: PlayerId[] } }
-  | { type: "NamedChoice"; data: { player: PlayerId; decision_subject_id?: ObjectId; choice_type: string | Record<string, unknown>; options: string[]; source?: { prompt: { identity: unknown; controller: PlayerId; display_name: string }; binding: "ResolutionContext" | "ExactObjectAndResolution" | "PendingEntry" }; persist_player?: PlayerId; free_entry?: FreeEntry } }
+  | { type: "NamedChoice"; data: { player: PlayerId; purpose?: "PerPlayerChoiceOrder"; prior_quality_choices?: [PlayerId, string][]; substituted_quality?: { choice_type: string | Record<string, unknown>; options: string[] }; decision_subject_id?: ObjectId; choice_type: string | Record<string, unknown>; options: string[]; source?: { prompt: { identity: unknown; controller: PlayerId; display_name: string }; binding: "ResolutionContext" | "ExactObjectAndResolution" | "PendingEntry" }; persist_player?: PlayerId; free_entry?: FreeEntry } }
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
   | { type: "DamageSourceChoice"; data: { player: PlayerId; source_filter: TargetFilter; options: ObjectId[] } }
@@ -3458,6 +3525,7 @@ export type WaitingFor =
   | { type: "EffectZoneChoice"; data: {
       player: PlayerId;
       cards: ObjectId[];
+      prior_choices?: PublicZoneChoice[];
       count: number;
       min_count?: number;
       up_to?: boolean;
@@ -3689,6 +3757,7 @@ export type MulliganChoice =
  */
 export type DistributionScope =
   | { type: "AnnouncedTargets" }
+  | { type: "DamageReplacement"; data: { destination: TargetRef; rows: DamageRow[] } }
   | { type: "ResolutionCandidates"; data: { pending_effect: unknown } };
 
 export type DistributionUnit =
@@ -3927,7 +3996,7 @@ export type GameAction =
   | { type: "DeclareBlockers"; data: { assignments: [ObjectId, ObjectId][] } }
   | { type: "MulliganDecision"; data: { choice: MulliganChoice } }
   | { type: "ReorderHand"; data: { order: ObjectId[] } }
-  | { type: "TapLandForMana"; data: { selection: ManaSourceSelection } }
+  | { type: "TapLandForMana"; data: { selection: ManaSourceSelection; payment_mode?: CastPaymentMode } }
   | { type: "ActivateManaSource"; data: { selection: ManaSourceSelection } }
   | { type: "BackToManaPayment" }
   | { type: "UntapLandForMana"; data: { object_id: ObjectId } }
@@ -3996,6 +4065,15 @@ export type GameAction =
   | { type: "ChooseResolutionOptionalPaymentBranch"; data: { choice: ResolutionOptionalPaymentChoice } }
   | { type: "DecideOptionalEffectAndRemember"; data: { choice: AutoMayChoice; scope?: MayTriggerAutoChoiceScope } }
   | { type: "PayUnlessCost"; data: { pay: boolean } }
+  /// Un-card (no CR entry): one host-stamped observation of a timed spoken
+  /// unless-cost. The host stamps its own epoch-millisecond clock; the engine
+  /// validates it against the stored window. `payment: 0` means "the instance
+  /// this prompt advertises". `report: "Expiry"` says the host's clock passed
+  /// the window with no saying: it can lapse the payment but never pay it.
+  | {
+      type: "SayPhrase";
+      data: { payment: number; seq: number; at_ms: number; report?: SayPhraseReport };
+    }
   // CR 118.12a: Choose a branch of a disjunctive unless-cost. The
   // discriminant is `Decline` (effect happens) or `Pay { index }` (the
   // selected sub-cost re-enters the standard unless-payment flow).
@@ -5499,6 +5577,9 @@ export interface GameState {
   /** CR 603.5: the viewer's stored "don't ask again" auto-choices for optional ("may") triggers. */
   may_trigger_auto_choices?: MayTriggerAutoChoiceRecord[];
   un_actions?: UnActionState;
+  /** Un-card (no CR entry): the engine-owned instance of a timed spoken
+   *  unless-payment (Toy Boat). `undefined`/`null` when none is pending. */
+  say_payment?: SayPhrasePayment | null;
   replacement_auto_choices?: ReplacementAutoChoiceRecord[];
   lands_tapped_for_mana?: Record<number, number[]>;
   scheduled_turn_controls?: Array<{
@@ -5559,7 +5640,15 @@ export type LocalCapture<T> =
   | { kind: "stale" };
 
 export type LocalCaptureWire = LocalCapture<{ json: string }>;
-export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState }>;
+export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState; json?: string }>;
+
+export function decodeTrustedCheckpoint(json: string): TrustedGameStateEnvelope {
+  const saved = JSON.parse(json) as TrustedGameStateEnvelope | null;
+  if (!saved?.state || !saved.state.waiting_for) {
+    throw new Error("Local engine returned an invalid trusted checkpoint");
+  }
+  return saved;
+}
 
 export type LocalPersistenceResult<T> =
   | { kind: "captured"; captured: T }
@@ -6131,7 +6220,7 @@ export type TakebackReply =
   | { status: "rejected"; reason: string };
 
 export type ActionOutcome<T> =
-  | { status: "applied"; result: T; takeback?: TakebackNotice }
+  | { status: "applied"; result: T; takeback?: TakebackNotice; is_saying?: boolean }
   | { status: "rejected"; rejection: ActionRejection };
 
 /** Validates the exact tagged WASM outcome shape before its result is trusted. */
@@ -6142,7 +6231,15 @@ export function isActionOutcome(value: unknown): value is ActionOutcome<unknown>
   if (record.status === "applied") {
     if (!keys.includes("status") || !keys.includes("result")) return false;
     if (keys.length === 2) return true;
-    return keys.length === 3 && keys.includes("takeback") && isTakebackNotice(record.takeback);
+    if (keys.length === 3) {
+      return (keys.includes("takeback") && isTakebackNotice(record.takeback))
+        || (keys.includes("is_saying") && typeof record.is_saying === "boolean");
+    }
+    return keys.length === 4
+      && keys.includes("takeback")
+      && isTakebackNotice(record.takeback)
+      && keys.includes("is_saying")
+      && typeof record.is_saying === "boolean";
   }
   return record.status === "rejected"
     && keys.length === 2
@@ -6368,6 +6465,8 @@ export interface SubmitResult {
   log_entries?: GameLogEntry[];
   /** Present when the action ended a takeback vote (a browser-hosted concession). */
   takeback?: TakebackNotice;
+  /** Whether this submission was a spoken payment (SayPhrase). */
+  is_saying?: boolean;
   /**
    * `withheld`: the command was applied, but this client was handed no board for
    * it (the state frame was too large to send, or a dropped older view answered
@@ -6392,13 +6491,14 @@ export interface SubmitResult {
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */
 export function appliedSubmitResult(
-  outcome: { status: "applied"; result: unknown; takeback?: TakebackNotice },
+  outcome: { status: "applied"; result: unknown; takeback?: TakebackNotice; is_saying?: boolean },
 ): SubmitResult {
   const actionResult = outcome.result as { events?: GameEvent[]; log_entries?: GameLogEntry[] };
   return {
     events: actionResult.events ?? [],
     log_entries: actionResult.log_entries ?? [],
     ...(outcome.takeback ? { takeback: outcome.takeback } : {}),
+    ...(outcome.is_saying !== undefined ? { is_saying: outcome.is_saying } : {}),
   };
 }
 
@@ -6762,7 +6862,7 @@ export interface EngineAdapter {
     awayPlayers?: PlayerId[],
   ): Promise<ContestDriveResult>;
   /** Submit an opaque response from the engine's current interaction projection. */
-  submitInteraction?(submission: InteractionSubmission, actor: PlayerId): Promise<SubmitResult>;
+  submitInteraction?(submission: InteractionSubmission, actor: PlayerId, atMs?: number): Promise<SubmitResult>;
   /**
    * Read-only preview of the exact automatic `CastSpell` action currently
    * offered by the engine. Unsupported transports omit this capability.

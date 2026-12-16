@@ -60,7 +60,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
     VoteSubject, VoteTally, ZoneOwner,
 };
-use crate::types::ability::{CyclingHistoryWindow, TurnWindow};
+use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
 use crate::types::ability_visit::DefinitionNode;
 use crate::types::ability_visit::{
@@ -6046,8 +6046,8 @@ fn strip_represented_vote_threshold_sentences(stripped: &str, parsed: &ParsedAbi
 // ── Detector H: Condition_Unless ────────────────────────────────────────
 
 /// CR 608.2c + CR 118.12: "unless [X]" — inverse conditional or
-/// unless-pay-cost rider. Must produce an `unless_*` slot or a
-/// `condition` with negated semantics.
+/// unless-pay-cost rider. Typed carriers include condition slots and
+/// object-relative exceptions folded into a mass effect's population filter.
 fn detect_condition_unless(
     cleaned: &str,
     original: &str,
@@ -6064,6 +6064,27 @@ fn detect_condition_unless(
         || evidence.has_slot("unless_pay")
         || evidence.has_slot("unless_condition")
         || has_condition_slot_besides_search_gate(evidence)
+    {
+        return;
+    }
+    // CR 608.2c: use the same population grammar as lowering to verify
+    // the full exception on the mass exile that owns this guard.
+    if cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
+        && scan_at_word_boundaries(
+            cleaned,
+            super::oracle_effect::imperative::controller_color_exile_exception,
+        )
+        .is_some_and(|expected| {
+            evidence.any_effect(|effect| matches!(
+                effect,
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target,
+                    ..
+                } if *target == expected
+            ))
+        })
     {
         return;
     }
@@ -6516,7 +6537,7 @@ fn detect_duration_this_turn(
                 window: TurnWindow::ThisTurn,
                 ..
             } | QuantityRef::CardsCycled {
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 ..
             } | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
                 | QuantityRef::EnteredThisTurn { .. }
@@ -9022,24 +9043,6 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// line-scoped.
     #[test]
     fn replacement_instead_swallow_carries_the_event_antecedent() {
-        // Lava Burst (ME2). Dropping `condition_names_an_event` would put a `Some` on the
-        // majority of `Replacement_Instead` warnings that carry no "would" at all.
-        let parsed = parse_named(
-            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
-             creature, that damage can't be prevented or dealt instead to another permanent \
-             or player.",
-            "Lava Burst",
-            &["Sorcery"],
-        );
-        assert_eq!(
-            only_swallow(&parsed, "Replacement_Instead").gap(),
-            Some(&ClauseGap::Replacement {
-                antecedent: "lava burst would deal damage to a creature".to_string()
-            }),
-            "full warning: {:?}",
-            only_swallow(&parsed, "Replacement_Instead")
-        );
-
         // Flitwing, Lyev Detective (MBC) — the line-scoping case. Its audit unit spans a
         // bare keyword line and the clause line. Dropping the per-LINE scoping makes the
         // antecedent carry "flying\n"; dropping `parse_leading_conditional_prefix` makes
@@ -9059,6 +9062,27 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             }),
             "full warning: {warning:?}"
         );
+    }
+
+    #[test]
+    fn qualified_prevention_and_redirection_clause_is_an_explicit_gap() {
+        let parsed = parse_named(
+            "Lava Burst deals X damage to any target. If Lava Burst would deal damage to a \
+             creature, that damage can't be prevented or dealt instead to another permanent \
+             or player.",
+            "Lava Burst",
+            &["Sorcery"],
+        );
+        let root = &parsed.abilities[0];
+        assert!(matches!(root.effect.as_ref(), Effect::DealDamage { .. }));
+        let rider = root
+            .sub_ability
+            .as_deref()
+            .expect("qualified damage clause");
+        assert!(matches!(
+            rider.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "unparsed_replacement"
+        ));
     }
 
     /// CR 614.1a: a quoted grant whose ability is a replacement ("It gains \"If this
@@ -12254,6 +12278,84 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 "{name} should not swallow unless clause"
             );
         }
+    }
+
+    #[test]
+    fn condition_unless_requires_the_object_exception_on_the_mass_move() {
+        let oracle = "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.";
+        let parsed = parse_named(oracle, "Selective Obliteration", &["Sorcery"]);
+        assert!(!any_ability_has_unimplemented(&parsed));
+        assert!(!has_swallowed_detector(&parsed, "Condition_Unless"));
+
+        for removed in 0..2 {
+            for unrelated in [false, true] {
+                let mut mutated = parsed.clone();
+                let consumer = mutated.abilities[0].sub_ability.as_deref_mut().unwrap();
+                let Effect::ChangeZoneAll {
+                    target: TargetFilter::And { filters },
+                    ..
+                } = consumer.effect.as_mut()
+                else {
+                    panic!("expected mass move with a conjoined population filter");
+                };
+                let Some(TargetFilter::Not { filter }) = filters.last_mut() else {
+                    panic!("expected a negated population exception");
+                };
+                let TargetFilter::Or {
+                    filters: alternatives,
+                } = filter.as_mut()
+                else {
+                    panic!("expected the two printed alternatives");
+                };
+                assert_eq!(alternatives.len(), 2);
+                alternatives.remove(removed);
+                **filter = alternatives.pop().unwrap();
+                if unrelated {
+                    filters.push(TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                    });
+                }
+
+                let mut warnings = Vec::new();
+                super::detect_condition_unless(
+                    &oracle.to_ascii_lowercase(),
+                    oracle,
+                    &UnitEvidence::of(&mutated),
+                    &mut warnings,
+                );
+                assert!(
+                    warnings.iter().any(|warning| matches!(
+                        warning,
+                        OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+                    )),
+                    "missing alternative {removed}, unrelated exclusion {unrelated}"
+                );
+            }
+        }
+    }
+
+    /// A negated population conjunct only accounts for an object-relative
+    /// exception. A dropped payment rider still flags even when the mass move
+    /// keeps an unrelated exclusion.
+    #[test]
+    fn condition_unless_payment_rider_is_not_covered_by_a_population_exclusion() {
+        let parsed = parse_named(
+            "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.",
+            "Selective Obliteration",
+            &["Sorcery"],
+        );
+        let oracle = "Exile each permanent other than lands unless you pay {1}.";
+        let mut warnings = Vec::new();
+        super::detect_condition_unless(
+            &oracle.to_ascii_lowercase(),
+            oracle,
+            &UnitEvidence::of(&parsed),
+            &mut warnings,
+        );
+        assert!(warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+        )));
     }
 
     /// CR 508.1f + CR 701.26a (Ood Sphere Red-Eye): "... can't become tapped

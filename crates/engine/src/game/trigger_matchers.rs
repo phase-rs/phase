@@ -15638,7 +15638,7 @@ mod tests {
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature()
-                .properties(vec![FilterProp::Another, FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // Elf matches (is chosen type and is another creature)
@@ -15695,7 +15695,7 @@ mod tests {
         }
 
         let filter = TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // No chosen type → always rejects

@@ -23,6 +23,7 @@ import { renderDescription } from "../../utils/description.ts";
 import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
 
 /** Ties the disclosure button to the panel it opens (`aria-controls`). */
 const DESCRIPTION_PANEL_ID = "targeting-description-panel";
@@ -180,6 +181,12 @@ function useBoardChoiceAnchor(
     return () => cancelAnimationFrame(frame);
   }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
+
+// A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
+// target buttons' row, where its face already lies over the foot of the hand button above and the top of the action
+// panel below. What it lacks goes downward, onto the panel's button, which is idle while a target is chosen.
+const CANCEL_CLASS =
+  "phone-hit touch-phone:before:!top-0 touch-phone:before:!bottom-[min(0px,calc(100%-44px))] pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
 
 export function TargetingOverlay({
   boardRef,
@@ -772,11 +779,20 @@ export function TargetingOverlay({
                 )}
               </div>
             )}
+            {!!boardChoice?.priorChoices?.length && (
+              <div
+                role="region"
+                aria-label={t("priorZoneChoices.heading")}
+                tabIndex={0}
+                className="pointer-events-auto max-h-[min(8rem,20dvh)] max-w-full overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <PriorZoneChoices choices={boardChoice.priorChoices} />
+              </div>
+            )}
           </div>
           {enginePrompt && descriptionExpanded && (
-            // Its own scroll container, and the only part of the block besides
-            // the disclosure that takes pointer events, so the scrollbar is
-            // operable without the block eating board clicks around it.
+            // Only the scroll panels and disclosure take pointer events so
+            // board clicks around them still reach the cards.
             <div
               id={DESCRIPTION_PANEL_ID}
               className="pointer-events-auto max-h-24 max-w-md overflow-y-auto rounded-md bg-gray-800/90 px-4 py-1 text-center text-xs text-gray-300 shadow"
@@ -833,7 +849,7 @@ export function TargetingOverlay({
               waitingFor.data.resume.type === "Spell")) && (
             <button
               onClick={handleCancel}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -841,7 +857,7 @@ export function TargetingOverlay({
           {isEquipTarget && canCancel && (
             <button
               onClick={handleCancel}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -863,7 +879,7 @@ export function TargetingOverlay({
           {boardChoice?.cancelAction && canCancel && (
             <button
               onClick={handleCancelBoardChoice}
-              className="pointer-events-auto rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>

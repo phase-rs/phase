@@ -795,7 +795,7 @@ pub(crate) fn try_parse_cost_modification(
                 Some(TargetFilter::Typed(mut tf))
                     if tf.type_filters.contains(&TypeFilter::Creature) =>
                 {
-                    tf.properties.push(FilterProp::IsChosenCreatureType);
+                    tf.properties.push(FilterProp::CHOSEN_CREATURE_TYPE);
                     Some(TargetFilter::Typed(tf))
                 }
                 Some(TargetFilter::Typed(mut tf)) => {

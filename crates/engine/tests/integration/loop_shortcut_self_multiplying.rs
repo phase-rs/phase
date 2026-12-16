@@ -12,7 +12,9 @@ use engine::analysis::repetition_delta::{
     certified_leaf_for_tests, insert_tally_for_tests, layout_for_tests, predicted_run_for_tests,
     repetition_state_diff, GrowthLeaf, InsertTally, ObjectLaw, Placement,
 };
-use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
+use engine::analysis::resource::{
+    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+};
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
 use engine::game::perf_counters::{
     arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
@@ -28,10 +30,15 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, LoopDetectionMode, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::interaction::{
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
+};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::loop_period_remade_token_source::{repetitions, take_recorded};
+use crate::loop_period_remade_token_source::{
+    names, p0_period, p0_shortcut, repetitions, take_recorded,
+};
 use crate::loop_period_trigger_driven_offer::recorded_declaration;
 use crate::support::shared_card_db;
 
@@ -263,6 +270,58 @@ fn offered_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
     }
 }
 
+/// The standing offer's per-repetition signature.
+fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for)
+    };
+    certificate.per_cycle.as_ref()
+}
+
+/// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it
+/// publishes no signature and no preview.
+fn assert_multiplying_states_nothing(state: &GameState) {
+    assert_eq!(offered_signature(state), None);
+    assert!(p0_shortcut(state).1.is_empty());
+}
+
+/// CR 111.1 + CR 732.2a: one Insect token a repetition, every repetition.
+fn assert_one_token_every_repetition(state: &GameState) {
+    let signature = offered_signature(state).expect("the unbounded road publishes its signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert_eq!(
+        signature.period.delta.tokens_created,
+        std::collections::BTreeMap::from([(P0, 1)])
+    );
+    assert!(signature.period.growth.is_zero(), "{signature:?}");
+}
+
+/// CR 400.2 + CR 732.2a: the offer states the cards whose abilities make up one repetition, in
+/// order, but not Azorius Chancery, whose return leaves it in its owner's hand, a hidden zone; and
+/// `entries` as one repetition's net change.
+fn assert_period_states(
+    state: &GameState,
+    sources: &[&str],
+    entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+) {
+    let chancery = (state.objects.values())
+        .find(|object| object.name == "Azorius Chancery")
+        .expect("Azorius Chancery");
+    assert_eq!(chancery.zone, Zone::Hand, "reach");
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for)
+    };
+    assert!(
+        !certificate.period_objects.sources.contains(&chancery.id),
+        "{:?}",
+        certificate.period_objects
+    );
+    let period = p0_period(state).expect("the offer states its period");
+    assert_eq!(names(&period.sources), sources);
+    assert!(period.changes.is_empty(), "{period:?}");
+    assert_eq!(period.entries, entries);
+}
+
 /// Every refusal the confirmer gives the spans the trace names at `state`.
 fn refusals(state: &GameState) -> Vec<OfferRefusal> {
     confirm_for_tests(state)
@@ -317,6 +376,9 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_multiplying_states_nothing(g.state());
+    let copied = [SCUTE, "Retreat to Coralhelm", "Budoka Gardener", SCUTE];
+    assert_period_states(g.state(), &copied, None);
 
     // CR 603.3b: with five Forests, lands are six only while Chancery is on the battlefield, so
     // the recorded order decides whether the Scute triggers copy.
@@ -328,10 +390,22 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         refusals(scute_first.state())
     );
     assert_eq!(named(scute_first.state(), SCUTE), 2);
+    assert_multiplying_states_nothing(scute_first.state());
+    assert_period_states(scute_first.state(), &copied, None);
+    let one_insect = || {
+        Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Tokens,
+            player: None,
+            amount: 1,
+        }])
+    };
+    let made = [SCUTE, "Retreat to Coralhelm", "Budoka Gardener"];
 
     let mut chancery_first = board(1, 5, &[], LoopDetectionMode::Interactive);
     assert_eq!(chancery_first.repetition(Order::Printed), Stop::Offer);
     assert_eq!(named(chancery_first.state(), SCUTE), 1);
+    assert_one_token_every_repetition(chancery_first.state());
+    assert_period_states(chancery_first.state(), &made, one_insect());
 
     let mut g4 = board(1, 4, &[], LoopDetectionMode::Interactive);
     assert_eq!(g4.repetition(Order::Printed), Stop::Offer);
@@ -340,6 +414,8 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g4.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_one_token_every_repetition(g4.state());
+    assert_period_states(g4.state(), &made, one_insect());
 }
 
 /// T1 + O3: the take of three performs every repetition through the fallback replay; each
@@ -427,6 +503,32 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     assert_eq!(
         (named(board.state(), SCUTE), board.state().players[0].life),
         (2, 19)
+    );
+    // CR 732.2a: the statement's net change is the first repetition, whose objects it names: the
+    // two Scutes each make a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}.
+    // No multiple of it is a count's consequence, so no published count states a magnitude.
+    assert_eq!(
+        offered_signature(board.state()).map(|signature| signature.scope),
+        Some(SignatureScope::OneRepetition)
+    );
+    let (_, preview, _) = p0_shortcut(board.state());
+    assert!(!preview.is_empty(), "reach");
+    assert!(
+        preview.iter().all(|element| element.entries.is_empty()),
+        "{preview:?}"
+    );
+    let entry = |family, player, amount| InteractionShortcutPreviewEntry {
+        family,
+        player,
+        amount,
+    };
+    assert_eq!(
+        p0_period(board.state()).and_then(|period| period.entries),
+        Some(vec![
+            entry(InteractionShortcutPreviewFamily::Mana, None, 2),
+            entry(InteractionShortcutPreviewFamily::Life, Some(0), -2),
+            entry(InteractionShortcutPreviewFamily::Tokens, None, 2),
+        ])
     );
     let (n, taken, _) = taken_at_the_offered_count(&board);
     assert_eq!(n, 3);

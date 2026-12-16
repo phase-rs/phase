@@ -671,6 +671,9 @@ fn resolve_choice(
                 | GameAction::RespondToSpliceOffer { .. }
                 | GameAction::DecideOptionalEffectAndRemember { .. }
                 | GameAction::PayUnlessCost { .. }
+                // Un-card (no CR entry): a spoken-payment observation is noise
+                // for a Replicate election, exactly as its boolean sibling is.
+                | GameAction::SayPhrase { .. }
                 | GameAction::ChooseUnlessCostBranch { .. }
                 | GameAction::ChooseActivationCostBranch { .. }
                 | GameAction::PayCombatTax { .. }
@@ -1554,6 +1557,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema::default(),
             declaration: None,

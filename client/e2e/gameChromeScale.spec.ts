@@ -11,6 +11,8 @@ import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } 
 type CardSizePreference = "small" | "medium" | "large";
 type CappedTrack = { pct: number; pxCap: number };
 type GridBands = { top: CappedTrack; bottom: CappedTrack };
+type WidgetOffset = { dx: number; dy: number };
+type AttachmentZone = "lands" | "support" | "battle";
 
 // Restore layout fixtures and the review's printed-card snapshots through the
 // shipped Load Game State UI and real WASM adapter. Keep the native runtime
@@ -34,7 +36,7 @@ const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], 
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -56,12 +58,18 @@ const invasionTrigger = {
   },
 };
 
-function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
+function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: AttachmentZone = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const onStack = scene === "stack" || scene === "stack-creature" || scene === "held-response";
   const trigger = scene === "held-response"
     ? { ...invasionTrigger, controller: 1, targets: [{ Object: 101 }], sub_ability: { ...invasionTrigger.sub_ability, controller: 1 } }
     : scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
+  const auraIds = (seat: number) => Array.from({ length: auraCount }, (_, index) => aura[attachmentZone].idBase + seat * 10 + index);
+  const aura = {
+    lands: { card: "wild growth", hostBase: 110, idBase: 150 },
+    support: { card: "relic bind", hostBase: 120, idBase: 150 },
+    battle: { card: "faith's fetters", hostBase: 130, idBase: 300 },
+  } as const;
   const objects = [
     boardObject(scene === "bolt" ? "lightning bolt" : "forest", 1, 0, "Hand"),
     ...(scene === "planeswalker" ? opponents.map((seat) => boardObject("jace beleren", 101 + seat, seat, "Battlefield", {
@@ -82,30 +90,38 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       }))) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
-      attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
+      attachments: attachmentZone === "lands" ? auraIds(seat) : [],
     }))),
     ...(scene === "crowded" ? opponents.flatMap((seat) => Array.from({ length: 7 }, (_, index) =>
       boardObject("forest", 700 + seat * 20 + index, seat, "Battlefield", {
         counters: { P1P1: index + 1 },
       }))) : []),
-    ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
-      boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
-        attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
+    ...opponents.flatMap((seat) => auraIds(seat).map((id) =>
+      boardObject(aura[attachmentZone].card, id, attachmentZone === "lands" ? seat : 0, "Battlefield", {
+        attached_to: { type: "Object", data: aura[attachmentZone].hostBase + seat },
       }))),
     ...(scene === "linked-exile" || ((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle) ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
-        attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
+        attachments: attachmentZone === "support" ? auraIds(seat) : [],
       }))),
     ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
       ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
+      attachments: attachmentZone === "battle" ? auraIds(seat) : [],
     })) : []),
     ...(onStack ? [boardObject("invasion of kamigawa", 140, scene === "held-response" ? 1 : 0, "Battlefield", {
       chosen_attributes: [{ type: "Player", value: scene === "held-response" ? 0 : 1 }],
     })] : []),
-    ...(scene === "commanders" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
+    ...(scene === "commanders" || scene === "dock-board" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
     })) : []),
+    ...(scene === "dock-damage" ? Array.from({ length: seats }, (_, seat) => seat)
+      .flatMap((seat) => seat === 1
+        ? [boardObject("isamaru, hound of konda", 161, 1, "Command", { is_commander: true })]
+        : [
+          boardObject("tana, the bloodsower", 700 + seat, seat, "Command", { is_commander: true }),
+          boardObject("tymna the weaver", 720 + seat, seat, "Command", { is_commander: true }),
+        ]) : []),
     ...(scene === "linked-exile" ? [
       boardObject("nightveil specter", 121, 1, "Battlefield", {
         entered_battlefield_turn: 0, attachments: [198],
@@ -116,6 +132,8 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       boardObject("sorin, lord of innistrad", 195, 0, "Battlefield", { loyalty: 3, base_loyalty: 3 }),
       boardObject("progenitus", 197, 1, "Battlefield", { is_commander: true, entered_battlefield_turn: 0 }),
     ] : []),
+    // A group of creatures for the focused opponent, under the bottom of the dock.
+    ...(scene === "dock-damage" ? [741, 742, 743].map((id) => boardObject("grizzly bears", id, 1, "Battlefield", { entered_battlefield_turn: 0 })) : []),
     // Ten face-down cards in every opponent's hand, for the dense split fans.
     ...(scene === "opponent-hands" ? opponents.flatMap((seat) =>
       Array.from({ length: 10 }, (_, index) => boardObject("forest", 600 + seat * 10 + index, seat, "Hand"))) : []),
@@ -129,7 +147,7 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
   return {
     ...nativeDefaults,
     rng_seed: 1,
-    ...(seats === 8 || scene === "dock-badges" ? { format_config: {
+    ...(seats === 8 || scene === "dock-badges" || scene === "dock-damage" ? { format_config: {
       ...("format_config" in nativeDefaults ? nativeDefaults.format_config as object : {}),
       format: seats === 8 ? "CommanderDraft" : "Commander",
       starting_life: 40, deck_size: seats === 8 ? { type: "Minimum", data: 60 } : { type: "Exactly", data: 100 },
@@ -153,6 +171,9 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       exiled_id: id, source_id: 120 + seat, kind: "TrackedBySource",
     }))) : [],
     ...(scene === "dock-badges" ? { commander_damage: [{ player: 0, commander: 197, damage: 10 }] } : {}),
+    // Each partner of the other five seats has hit seat 1 once.
+    ...(scene === "dock-damage" ? { commander_damage: objects.filter((object) => object.zone === "Command" && object.owner !== 1)
+      .map((object) => ({ player: 1, commander: object.id, damage: 2 })) } : {}),
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
       id: 400, source_id: 140, controller: scene === "held-response" ? 1 : 0,
@@ -232,6 +253,8 @@ const database = {
   "nightveil specter": printedCard("nightveil specter"),
   "sorin, lord of innistrad": printedCard("sorin, lord of innistrad"),
   progenitus: printedCard("progenitus"),
+  "atraxa, praetors' voice": printedLayoutCard("atraxa, praetors' voice"),
+  "atraxa, grand unifier": printedLayoutCard("atraxa, grand unifier"),
   "lightning bolt": printedCard("lightning bolt"),
   "song of the dryads": printedCard("song of the dryads"),
   island: printedLayoutCard("island"),
@@ -246,6 +269,7 @@ const database = {
   "birds of paradise": printedLayoutCard("birds of paradise"),
   "sol ring": printedLayoutCard("sol ring"),
   pacifism: printedLayoutCard("pacifism"),
+  "faith's fetters": printedLayoutCard("faith's fetters"),
   "baylen, the haymaker": printedLayoutCard("baylen, the haymaker"),
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
@@ -311,6 +335,20 @@ const database = {
     name: "Isamaru, Hound of Konda", mana_cost: { type: "Cost", generic: 0, shards: ["White"] },
     card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Dog"] },
     power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+  "tana, the bloodsower": {
+    name: "Tana, the Bloodsower", mana_cost: { type: "Cost", generic: 2, shards: ["Red", "Green"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+    power: "2", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "Trample\nWhenever Tana deals combat damage to a player, create that many 1/1 green Saproling creature tokens.\nPartner (You can have two commanders if both have partner.)",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+  "tymna the weaver": {
+    name: "Tymna the Weaver", mana_cost: { type: "Cost", generic: 1, shards: ["White", "Black"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Cleric"] },
+    power: "2", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "Lifelink\nAt the beginning of each of your postcombat main phases, you may pay X life, where X is the number of opponents that were dealt combat damage this turn. If you do, draw X cards.\nPartner (You can have two commanders if both have partner.)",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
   "jace beleren": {
@@ -388,6 +426,11 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "baylen, the haymaker": { cardId: 28, color: ["Red", "Green", "White"] },
   "calming licid": { cardId: 29, color: ["White"] },
   "convulsing licid": { cardId: 30, color: ["Red"] },
+  "faith's fetters": { cardId: 31, color: ["White"] },
+  "tana, the bloodsower": { cardId: 32, color: ["Red", "Green"] },
+  "tymna the weaver": { cardId: 33, color: ["White", "Black"] },
+  "atraxa, praetors' voice": { cardId: 34, color: ["Green", "White", "Blue", "Black"] },
+  "atraxa, grand unifier": { cardId: 35, color: ["Green", "White", "Blue", "Black"] },
 };
 
 function boardObject(
@@ -554,16 +597,18 @@ function splitFloorBoard() {
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
   logPanelLastChoice, licidCount, companion = false, language = "en",
 }: {
-  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
+  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
   motion?: "normal" | "reduced";
   auraCount?: number;
-  attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
+  attachmentZone?: AttachmentZone; collapsedZone?: "lands" | "support"; summaryScale?: number;
   railScale?: number;
+  widgets?: Partial<Record<"opponentPiles" | "actionRail", WidgetOffset>>;
+  opponentHudByTableSize?: Partial<Record<"oneVsOne" | "multiplayer", WidgetOffset>>;
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
   dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
@@ -579,7 +624,7 @@ async function loadBoard(page: Page, {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -595,8 +640,10 @@ async function loadBoard(page: Page, {
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
         ...(logPanelLastChoice ? { logPanelLastChoice } : {}),
-        ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
+        ...(bands || summaryScale !== undefined || railScale !== undefined || widgets || opponentHudByTableSize ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
+          ...(widgets ? { widgets } : {}),
+          ...(opponentHudByTableSize ? { opponentHudByTableSize } : {}),
           ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
             ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
             ...(railScale !== undefined ? { actionRail: railScale } : {}),
@@ -604,7 +651,7 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay, logPanelLastChoice, language });
   await page.goto("/");
   if (startAt === "menu") return;
   await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
@@ -1087,6 +1134,89 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   await expect.poll(async () => Math.round((await lineHeight()) / base * 10) / 10).toBe(2);
 });
 
+test("opponent command dock looks again when card-art grouping changes its emblem chips", async ({ page }) => {
+  // Two printings of Sorin, Lord of Innistrad's emblem (CR 114) are two chips while the owner's card art
+  // is shown and one otherwise. Every opponent has both, so the focused one does.
+  const sorin = (structuredClone(dockSave) as { state: { objects: Record<number, Record<string, unknown>> } }).state.objects[241]!;
+  const state = boardState(8) as unknown as { objects: Record<number, unknown>; command_zone: number[]; next_object_id: number };
+  for (let seat = 1; seat < 8; seat++) {
+    [["dka", "142"], ["ddk", "1"]].forEach(([set_code, collector_number], index) => {
+      const id = 900 + seat * 2 + index;
+      state.objects[id] = {
+        ...sorin, id, owner: seat, controller: seat,
+        emblem_source: {
+          name: "Sorin, Lord of Innistrad",
+          printed_ref: { oracle_id: "sorin-lord-of-innistrad", face_name: "Sorin, Lord of Innistrad" },
+          printing: { set_code, collector_number },
+        },
+      };
+      state.command_zone.push(id);
+      state.next_object_id = Math.max(state.next_object_id, id + 1);
+    });
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "focused", logPanelLastChoice: "open", restoredState: state });
+  const raised = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]');
+  const chips = page.locator("[data-command-dock='opponent'] [data-testid='emblem-card']");
+  const toggleOwnerArt = async () => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    await settings.getByRole("checkbox", { name: "Show chosen and varied card art" }).click();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  };
+  const toggleLog = async (name: "Open Game Log" | "Close Game Log") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name, exact: true }).click();
+  };
+  // The room the strip can give up, measured as `useStripRoom` does.
+  const spare = () => page.evaluate(() => {
+    const zone = document.querySelector<HTMLElement>('[data-flex-zone="opponentHud"]')!;
+    const strip = document.querySelector<HTMLElement>("[data-opponent-strip]")!;
+    const width = strip.style.width;
+    strip.style.width = "min-content";
+    const need = strip.getBoundingClientRect().width;
+    strip.style.width = width;
+    return zone.getBoundingClientRect().width - need - 8;
+  });
+  const dockWidth = async () => {
+    await expect(raised).toHaveCount(1);
+    await page.waitForTimeout(300);
+    return (await raised.boundingBox())!.width;
+  };
+  await expect(chips).toHaveCount(2);
+  // Chips are sized from the viewport, so both widths are measured at the window that is judged:
+  // with the log closed (room for either), then with the log open beside it.
+  let width = 1144, oneChip = 0, twoChips = 0, room = 0;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await toggleLog("Close Game Log");
+    await page.setViewportSize({ width, height: 720 });
+    twoChips = await dockWidth();
+    await toggleOwnerArt();
+    await expect(chips).toHaveCount(1);
+    oneChip = await dockWidth();
+    await toggleLog("Open Game Log");
+    await page.waitForTimeout(700);
+    room = await spare();
+    if (room > oneChip + 4 && room < twoChips - 4) break;
+    width += Math.round((oneChip + twoChips) / 2 - room);
+    await toggleOwnerArt();
+    await expect(chips).toHaveCount(2);
+  }
+  expect(twoChips - oneChip, "the second chip widens the dock").toBeGreaterThan(16);
+  expect(room, "room for one chip").toBeGreaterThan(oneChip);
+  expect(room, "no room for two").toBeLessThan(twoChips);
+  await expect(raised, "one grouped chip stands beside the strip").toHaveCount(1);
+  await toggleOwnerArt();
+  await expect(chips).toHaveCount(2);
+  await expect(raised, "two chips do not fit").toHaveCount(0);
+  await toggleOwnerArt();
+  await expect(chips).toHaveCount(1);
+  await expect(raised, "grouped again, the dock is raised again").toHaveCount(1);
+});
+
 test("a blocked commander paints over the chevrons while carried", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = boardState(2, false, "commanders");
@@ -1126,6 +1256,36 @@ test("a blocked commander paints over the chevrons while carried", async ({ page
     }
     return null; // Not overlapping yet.
   })).toBe(true);
+  await page.mouse.up();
+});
+
+test("a carried commander paints over the leader beside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = boardState(2, false, "commanders");
+  for (const [id, card] of [[900, "progenitus"], [901, "baylen, the haymaker"]] as const) {
+    const commander = boardObject(card, id, 0, "Command", { is_commander: true });
+    state.objects[commander.id] = commander;
+    state.command_zone.push(commander.id);
+  }
+  state.next_object_id = 902;
+  await loadBoard(page, {
+    seats: 2, scene: "commanders", commandZoneDisplay: "inline", motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
+  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  const first = frames.first().locator("[data-command-card]");
+  await first.hover();
+  const from = (await first.boundingBox())!;
+  const to = (await frames.nth(1).boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+  await expect.poll(() => frames.first().evaluate((frame, point) => {
+    const face = frame.querySelector("[data-command-card]")!;
+    const top = document.elementFromPoint(point.x, point.y);
+    return top !== null && face.contains(top);
+  }, { x: to.x + to.width / 2, y: to.y + to.height / 2 })).toBe(true);
   await page.mouse.up();
 });
 
@@ -3586,3 +3746,950 @@ for (const display of ["art_crop", "full_card"] as const) {
     }
   }
 }
+
+// The focused opponent's command dock sits under their piles, drawn at the inline dock's own size,
+// and no control is under it. Real WASM adapter, real layout: the numbers are read
+// from the page, and the scale from the same CSS the dock uses.
+type Box = { x: number; y: number; w: number; h: number };
+type DockMeasure = {
+  dock: Box | null;
+  card: Box | null;
+  /** The row of three piles, without the dock under it. */
+  pileRow: Box | null;
+  piles: Box | null;
+  /** Where the dock's "Commander" label starts: it rises above the card. */
+  labelTop: number | null;
+  /** The lowest point the pile row paints: its count badges hang below the row's own box. */
+  pilePaintBottom: number | null;
+  /** The card width the inline dock's scale (0.9) gives, and the width a split pane's (0.68) gives. */
+  cardWidthAt: { inline: number; split: number };
+  inOpponentArea: boolean;
+  /** The card's centre takes a tap, meaning nothing covers it. */
+  takesTap: boolean;
+  /** What answers a tap at the card's centre, outermost first, when it is not the card. */
+  coveredBy: string;
+  /** Controls and permanents whose box meets the dock's. */
+  touching: string[];
+  /** How many opponent docks the document draws, and how many of them sit in an opponent's area. */
+  docks: number;
+  /** The right padding the opponent's middle row keeps clear for the dock, and the seat strip's. */
+  rowPadding: number | null;
+  stripPadding: number | null;
+  viewport: { w: number; h: number };
+};
+async function measureDock(page: Page): Promise<DockMeasure> {
+  return page.evaluate(() => {
+    const rect = (el: Element | null): Box | null => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    };
+    const dock = document.querySelector('[data-command-dock="opponent"]');
+    const card = dock?.querySelector("[data-object-id]") ?? null;
+    const piles = document.querySelector('[data-flex-zone="opponentPiles"]');
+    const widthOf = (scale: number) => {
+      const probe = document.createElement("div");
+      probe.style.cssText = `position:fixed;visibility:hidden;width:calc(var(--card-base) * var(--card-size-scale) * ${scale})`;
+      // Inside the dock's own parent, so it reads the card scale that parent sets (a split seat pane sets its own).
+      (dock?.parentElement ?? document.body).appendChild(probe);
+      const w = probe.getBoundingClientRect().width;
+      probe.remove();
+      return w;
+    };
+    const d = dock?.getBoundingClientRect();
+    const describe = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return `${el.getAttribute("aria-label") ?? el.getAttribute("title") ?? el.textContent?.trim().slice(0, 24) ?? el.tagName} @${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}`;
+    };
+    const touching = d ? Array.from(document.querySelectorAll("button, [role=button], a[href], input, [data-permanent-card]"))
+      .filter((el) => !dock!.contains(el) && !el.contains(dock!))
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && style.visibility !== "hidden" && style.display !== "none"
+          && r.left < d.right && r.right > d.left && r.top < d.bottom && r.bottom > d.top;
+      }).map(describe) : [];
+    const label = dock ? Array.from(dock.querySelectorAll("span, div")).find((el) => el.textContent?.trim() === "Commander") : null;
+    const cardRect = card?.getBoundingClientRect();
+    const hit = cardRect ? document.elementFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2) : null;
+    return {
+      dock: rect(dock), card: rect(card), pileRow: rect(piles?.firstElementChild ?? null), piles: rect(piles),
+      labelTop: label ? label.getBoundingClientRect().top : null,
+      pilePaintBottom: piles?.firstElementChild
+        ? Math.max(...Array.from(piles.firstElementChild.querySelectorAll("*"), (el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? r.bottom : 0;
+        }))
+        : null,
+      cardWidthAt: { inline: widthOf(0.9), split: widthOf(0.68) },
+      inOpponentArea: !!dock?.closest('[data-testid^="player-area-"]'),
+      takesTap: !!hit && !!card && (hit === card || card.contains(hit)),
+      coveredBy: (() => {
+        if (!cardRect || !card) return "no card";
+        const parts: string[] = [];
+        for (const el of document.elementsFromPoint(cardRect.left + cardRect.width / 2, cardRect.top + cardRect.height / 2).slice(0, 5)) {
+          parts.push(`${el.tagName}.${String(el.className).slice(0, 50)}[${el.getAttribute("data-testid") ?? el.getAttribute("data-debug-label") ?? el.getAttribute("data-flex-zone") ?? ""}] pe:${getComputedStyle(el).pointerEvents}`);
+          if (el === card) break;
+        }
+        return parts.join(" > ");
+      })(),
+      touching, viewport: { w: innerWidth, h: innerHeight },
+      docks: document.querySelectorAll('[data-command-dock="opponent"]').length,
+      rowPadding: (() => {
+        const row = document.querySelector('[data-testid^="player-area-"]:not([data-testid="player-area-0"]) [data-debug-label="Middle Row"]');
+        return row ? parseFloat(getComputedStyle(row).paddingRight) : null;
+      })(),
+      // The seat strip of a 3+ seat table; a 1v1 HUD lives inside the opponent's area and is not it.
+      stripPadding: (() => {
+        const strip = Array.from(document.querySelectorAll('[data-flex-zone="opponentHud"]'))
+          .find((el) => !el.closest('[data-testid^="player-area-"]'));
+        return strip ? parseFloat(getComputedStyle(strip).paddingRight) : null;
+      })(),
+    };
+  });
+}
+
+const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
+
+// A cost of five or more symbols wraps on the card beside the seat strip, below the ribbon, and the
+// name moves clear of it and of its backing. Atraxa, Grand Unifier has five; Progenitus has ten.
+for (const { width, height, cardSize, casts, commander, symbols, seats = 6 } of ([
+  { seats: 2, width: 2880, height: 3240, cardSize: "small", casts: 0 },
+  { seats: 2, width: 2880, height: 3240, cardSize: "small", casts: 1 },
+  { width: 1024, height: 520, cardSize: "small", casts: 0 }, { width: 1024, height: 520, cardSize: "small", casts: 1 },
+  { width: 1024, height: 1366, cardSize: "small", casts: 1 }, { width: 1024, height: 520, cardSize: "medium", casts: 0 },
+  { width: 1024, height: 1366, cardSize: "medium", casts: 1 },
+  { width: 1024, height: 520, cardSize: "medium", casts: 0, commander: "atraxa, grand unifier", symbols: 5 },
+] as { width: number; height: number; seats?: 2 | 6; cardSize: "small" | "medium"; casts: number; commander?: keyof typeof database; symbols?: number }[])
+  .map((entry) => ({ commander: "progenitus" as const, symbols: 10, ...entry }))) test(`opponent command dock keeps a long commander cost on its card, clear of the ribbon and name, ${symbols} symbols, ${width}x${height} ${cardSize} cards, ${casts} casts`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  // At 2880×3240 the portrait card width is capped while the surrounding UI scales up.
+  const state = boardState(seats, false, "commanders");
+  for (let seat = 1; seat < seats; seat++) state.objects[160 + seat] = boardObject(commander, 160 + seat, seat, "Command", { is_commander: true });
+  // One earlier cast puts the tax badge on the card. The engine prices a cost for the priority holder
+  // only, so this opponent's row keeps the printed ten symbols; an eleventh fills the same three rows.
+  if (casts) Object.assign(state, { commander_cast_count: { 161: casts } });
+  await loadBoard(page, {
+    seats, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  // The name tile replaces the art's loading skeleton a moment later.
+  await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [role="img"]')).toBeVisible();
+  await expect.poll(() => backdrop.evaluate((node) => {
+    const holder = node.closest("[data-object-id]")!;
+    const card = holder.getBoundingClientRect();
+    const pips = Array.from(node.parentElement!.children).filter((child) => child !== node);
+    const boxes = pips.map((pip) => pip.getBoundingClientRect());
+    const overlaps = (r: DOMRect, other: DOMRect) => r.left < other.right - 0.5 && r.right > other.left + 0.5
+      && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
+    const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
+    const name = holder.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
+    const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
+    return {
+      pips: pips.length,
+      wrap: getComputedStyle(node.parentElement!).flexWrap,
+      backingUnderRibbon: overlaps(node.getBoundingClientRect(), holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      backingOverName: overlaps(node.getBoundingClientRect(), name),
+      outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
+        || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
+      underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      overName: covered(name),
+      underTax: tax ? covered(tax) : 0,
+      tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
+    };
+  }), { message: "every pip is on the card and readable" }).toEqual({
+    pips: symbols, wrap: "wrap", backingUnderRibbon: false, backingOverName: false, outside: 0, underRibbon: 0, overName: 0, underTax: 0,
+    tax: casts ? "clear" : "none",
+  });
+});
+
+// A cost of up to four symbols keeps main's one row at the top of the card.
+test("opponent command dock leaves a four-symbol commander cost in one row at the top of its card", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 });
+  const state = boardState(6, false, "commanders");
+  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("atraxa, praetors' voice", 160 + seat, seat, "Command", { is_commander: true });
+  await loadBoard(page, {
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  expect(await backdrop.evaluate((node) => {
+    const card = node.closest("[data-object-id]")!.getBoundingClientRect();
+    const row = node.parentElement!;
+    const box = row.getBoundingClientRect();
+    return {
+      pips: row.children.length - 1,
+      wrap: getComputedStyle(row).flexWrap,
+      atTop: Math.abs(box.top - card.top) < card.height * 0.06,
+      onCard: box.left >= card.left - 1 && box.right <= card.right + 1,
+    };
+  })).toEqual({ pips: 4, wrap: "nowrap", atTop: true, onCard: true });
+});
+
+// What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
+test("opponent command dock's hidden entries do not make the first-run Flow hint yield", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", dismissedHints: ["sandbox", "report"] });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator('[data-rail-nudge="flow"]');
+  const dock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  const host = dock.locator("xpath=..");
+  await expect(host, "the dock scrolls here").toHaveAttribute("role", "region");
+  await expect(hint).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toBeVisible();
+
+  const start = (await rail.boundingBox())!;
+  const shown = (await hint.boundingBox())!;
+  const box = (await host.boundingBox())!;
+  const scrollBottom = box.y + box.height;
+  const hiddenBottom = await dock.evaluate((node) => node.getBoundingClientRect().bottom);
+  expect(hiddenBottom - scrollBottom, "more of the dock is hidden below than the hint is tall").toBeGreaterThan(shown.height + 16);
+  expect(Math.min(shown.x + shown.width, box.x + box.width) - Math.max(shown.x, box.x), "the hint and dock share the right column")
+    .toBeGreaterThan(8);
+  const rise = scrollBottom + 8 - shown.y;
+  await dragRail(page, rise);
+  const movedBy = async () => {
+    const b = (await rail.boundingBox())!;
+    return b.y + b.height - (start.y + start.height);
+  };
+  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
+  const wouldPaintAt = shown.y + (await movedBy());
+  expect(wouldPaintAt, "below what the dock shows").toBeGreaterThan(scrollBottom);
+  expect(wouldPaintAt + shown.height, "within what it hides").toBeLessThan(hiddenBottom);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
+});
+
+// The dock rises above the battlefield for its taps; a card carried up from there must still pass over it.
+test("a carried commander paints over the opponent command dock under the piles", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  const held = boardObject("forest", 902, 0, "Hand");
+  state.objects[held.id] = held;
+  state.players[0]!.hand.push(held.id);
+  state.next_object_id = 903;
+  await loadBoard(page, {
+    seats: 2, layout: "focused", ...dockScenes, motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const under = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-object-id]').first();
+  await expect(under).toBeVisible();
+  const card = page.locator('[data-commander-cast-frame="900"] [data-command-card]');
+  await card.hover();
+  const from = (await card.boundingBox())!;
+  const to = (await under.boundingBox())!;
+  const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  // Carrying some other card leaves the dock taking the pointer.
+  const hand = page.locator('[data-hand-card][data-object-id="902"]');
+  await hand.hover();
+  const card902 = (await hand.boundingBox())!;
+  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  await page.mouse.down();
+  await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
+  await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
+  expect(await under.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), target),
+    "the dock takes the pointer during an unrelated carry").toBe(true);
+  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3, { steps: 10 });
+  await page.mouse.up();
+  await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+  await card.hover();
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 20 });
+  await expect.poll(() => page.evaluate(({ x, y }) => {
+    const carried = document.querySelector<HTMLElement>('[data-commander-cast-frame="900"] [data-command-card]')!;
+    const dock = document.querySelector('[data-command-dock="opponent"]')!;
+    carried.style.pointerEvents = "auto";
+    const layers = document.elementsFromPoint(x, y);
+    carried.style.removeProperty("pointer-events");
+    const cardAt = layers.findIndex((node) => carried.contains(node));
+    const dockAt = layers.findIndex((node) => dock.contains(node));
+    return cardAt < 0 || dockAt < 0 ? null : cardAt < dockAt;
+  }, target), { message: "the carried card is above the dock where they cross" }).toBe(true);
+  await page.mouse.up();
+});
+
+test("a carried commander refused without motion leaves the raised dock taking the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  state.next_object_id = 901;
+  await loadBoard(page, {
+    seats: 2, layout: "focused", ...dockScenes, motion: "reduced",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const under = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-object-id]').first();
+  await expect(under).toBeVisible();
+  const card = page.locator('[data-commander-cast-frame="900"] [data-command-card]');
+  await card.hover();
+  const from = (await card.boundingBox())!;
+  const to = (await under.boundingBox())!;
+  const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, from.y - 120, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(() => under.evaluate((node, at) => ({
+    refusing: document.querySelector("[data-command-card-carried]") !== null,
+    dockTakes: node.contains(document.elementFromPoint(at.x, at.y)),
+  }), target), { intervals: [50], message: "the dock takes the pointer while the refusal still shows" })
+    .toEqual({ refusing: true, dockTakes: true });
+});
+for (const [seats, anchor, dx, dy, width, height] of [
+  [4, "opponentPiles", -240, 0, 1920, 1080],
+  [4, "opponentPiles", -240, 0, 1180, 820],
+  [4, "multiplayer", 0, -48, 1920, 1080],
+  [2, "oneVsOne", 84, 0, 1920, 1080],
+] as const) {
+  const wide = width === 1920;
+  test(`opponent command dock stays inline with a saved ${anchor} offset (${seats} seats, ${width}x${height})`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const offset = { dx, dy };
+    await loadBoard(page, {
+      ...dockScenes, seats, scene: "dock-board",
+      ...(anchor === "opponentPiles" ? { widgets: { opponentPiles: offset } }
+        : { opponentHudByTableSize: anchor === "multiplayer" ? { multiplayer: offset } : { oneVsOne: offset } }),
+    });
+    const area = page.getByTestId("player-area-1");
+    const piles = page.locator('[data-flex-zone="opponentPiles"]');
+    const movedWidget = anchor === "opponentPiles" ? piles : page.locator('[data-flex-zone="opponentHud"]');
+    const dockSelector = '[data-command-dock="opponent"]';
+    const done = page.getByRole("button", { name: "Done", exact: true });
+    const expectInlineDock = async () => {
+      await expect.poll(() => movedWidget.evaluate((element) => {
+        const transform = getComputedStyle(element).transform;
+        const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+        return [matrix.e, matrix.f];
+      }), { message: "the saved anchor offset is applied" }).toEqual([dx, dy]);
+      await expect(area.locator(`${dockSelector} [data-object-id="161"]`), "the focused seat draws its own dock").toBeVisible();
+      const m = await measureDock(page);
+      expect(m.docks).toBe(1);
+      expect(m.card!.w, "the in-area commander has the inline width").toBeCloseTo(m.cardWidthAt.inline, 0);
+      expect(m.stripPadding, "no dock-width reservation on the seat strip").toBe(seats === 4 ? 0 : null);
+      expect(m.rowPadding, "nor on the opponent's middle row").toBe(0);
+      return m;
+    };
+
+    await expectInlineDock();
+    await openCustomizeLayout(page);
+    await expect(done).toBeVisible();
+    await expectInlineDock();
+    await done.click();
+    await expect(done).toHaveCount(0);
+    await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
+    const m = await expectInlineDock();
+    const { x, y, w, h } = m.dock!;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(x + w).toBeLessThanOrEqual(m.viewport.w);
+    expect(y + h).toBeLessThanOrEqual(m.viewport.h);
+    expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
+    const underDock = await page.locator("[data-permanent-card]").evaluateAll((cards, d) => cards.flatMap((card) => {
+      const r = card.getBoundingClientRect();
+      return !card.closest("[data-command-dock]") && r.right > d.x && r.left < d.x + d.w && r.bottom > d.y && r.top < d.y + d.h
+        ? [card.getAttribute("data-permanent-card")] : [];
+    }), m.dock!);
+    expect(underDock, "no permanent is under the inline dock").toEqual([]);
+
+    if (anchor === "opponentPiles" && wide) {
+      expect(x + w - (m.piles!.x + m.piles!.w), "the dock's right edge did not follow the piles left").toBeGreaterThan(100);
+
+      // Drop the piles on their original anchor. Customize Layout saves a real
+      // zero offset rather than removing the entry, and the dock raises again.
+      await openCustomizeLayout(page);
+      const b = (await piles.boundingBox())!;
+      // Grab the widget's own 4px padding, not the disabled library button.
+      const grab = { x: b.x + 2, y: b.y + b.height / 2 };
+      await page.mouse.move(grab.x, grab.y);
+      await page.mouse.down();
+      await page.mouse.move(grab.x - dx, grab.y - dy, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+          { state?: { flexLayout?: { widgets?: { opponentPiles?: WidgetOffset } } } } | null;
+        return saved?.state?.flexLayout?.widgets?.opponentPiles;
+      })).toEqual({ dx: 0, dy: 0 });
+      await done.click();
+      await expect(piles.locator(`${dockSelector} [data-object-id="161"]`), "an explicitly saved zero offset still raises the dock").toBeVisible();
+      const raised = await measureDock(page);
+      expect(raised.card!.w, "the raised dock keeps the inline width").toBeCloseTo(raised.cardWidthAt.inline, 0);
+    }
+  });
+}
+
+test("opponent command dock above the rows makes the first-run Flow hint yield and return live", async ({ page }) => {
+  // At 1920×1600, screen scale is 1. The saved 30% top band puts the
+  // opponent rows below y=480; the 98px pile plus 4px inset and 8px gap
+  // puts the ~146px dock at y≈110–256. Park the hint 24px into that dock.
+  await page.setViewportSize({ width: 1920, height: 1600 });
+  await loadBoard(page, {
+    ...dockScenes, seats: 2, scene: "dock-board",
+    bands: { top: { pct: 30, pxCap: 480 }, bottom: { pct: 18, pxCap: 150 } },
+    widgets: { actionRail: { dx: 0, dy: -260 } },
+    restoredState: {
+      ...boardState(2, false, "dock-board"),
+      format_config: {
+        ...("format_config" in nativeDefaults ? nativeDefaults.format_config as object : {}),
+        format: "Commander", starting_life: 40, deck_size: { type: "Exactly", data: 100 },
+        min_players: 2, max_players: 2, uses_commander: true, command_zone: true,
+        singleton: true, commander_damage_threshold: 21,
+      },
+    },
+  });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator('[data-rail-nudge="flow"]');
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]");
+  const raisedDock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  await expect(raisedDock.locator('[data-object-id="161"]')).toBeVisible();
+  await expect(hint).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toBeVisible();
+
+  const start = (await rail.boundingBox())!;
+  const shown = (await hint.boundingBox())!;
+  const dock = (await measureDock(page)).dock!;
+  expect(shown.y, "the first-run hint starts below the dock").toBeGreaterThan(dock.y + dock.h);
+  expect(Math.min(shown.x + shown.width, dock.x + dock.w) - Math.max(shown.x, dock.x), "the hint and dock share the right column").toBeGreaterThan(8);
+  const gap = await rail.evaluate((element) => parseFloat(getComputedStyle(element).rowGap));
+  const startBottom = start.y + start.height;
+  const rise = dock.y + 24 - shown.y;
+  await dragRail(page, rise);
+
+  // The bottom anchor is unchanged by showing/hiding the hint. Its movement
+  // reconstructs where the hint would paint, on either revision, from the
+  // measured visible footprint. Only the dock, not the rows, is in that band.
+  const movedBy = async () => {
+    const b = (await rail.boundingBox())!;
+    return b.y + b.height - startBottom;
+  };
+  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
+  const parked = await movedBy();
+  const wouldPaintAt = shown.y + parked;
+  expect(wouldPaintAt).toBeGreaterThan(dock.y + 8);
+  expect(wouldPaintAt).toBeLessThan(dock.y + dock.h - 8);
+  expect(wouldPaintAt + shown.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
+  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock, without advancing to a later hint").toHaveCount(0);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(0));
+
+  await dragRail(page, -parked);
+  await expect.poll(async () => Math.abs(await movedBy())).toBeLessThan(3);
+  await expect(hint).toBeVisible();
+  expect((await hint.boundingBox())!.y).toBeGreaterThan(dock.y + dock.h);
+});
+
+test("opponent command dock keeps its full gutter beside a zoomed Battle row", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // The 90° sweep of six 22px peeks plus the Battle's face exceeds the
+  // opponent's half-area cap. The row fits, but its dock gutter must not fit.
+  const auraCount = 6;
+  await loadBoard(page, {
+    ...dockScenes, seats: 2, scene: "dock-board", withBattle: true,
+    attachmentZone: "battle", auraCount, tapRotation: "classic",
+  });
+  const scroller = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]");
+  const row = scroller.locator('[data-opponent-paint-row="other"]');
+  await expect.poll(() => row.evaluate((element) => parseFloat(getComputedStyle(element).zoom)), {
+    message: "the Battle and its Auras force the other row below 1×",
+  }).toBeLessThan(1);
+
+  const raisedDock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  await expect(raisedDock).toBeVisible();
+  const dock = (await measureDock(page)).dock!;
+  await expect.poll(async () => {
+    // From the board's edge: while the rows overflow, their viewport itself ends at the dock.
+    const [board, fitted] = await Promise.all([scroller.locator("xpath=..").boundingBox(), row.boundingBox()]);
+    return board!.x + board!.width - fitted!.x - fitted!.width;
+  }, { message: "the viewport-pixel gutter keeps the dock's whole width plus 8px clear" }).toBeGreaterThanOrEqual(dock.w + 8);
+
+  const battle = row.locator('[data-permanent-card="131"]');
+  await battle.dispatchEvent("click");
+  await expect(battle.locator("[data-permanent-card]")).toHaveCount(auraCount);
+  const underDock = await row.locator("[data-permanent-card]").evaluateAll((cards, d) => cards.flatMap((card) => {
+    const r = card.getBoundingClientRect();
+    return r.right > d.x && r.left < d.x + d.w && r.bottom > d.y && r.top < d.y + d.h
+      ? [card.getAttribute("data-permanent-card")] : [];
+  }), dock);
+  expect(underDock, "none of the Battle or expanded Aura boxes sit under the dock").toEqual([]);
+});
+
+for (const { width, height, touch } of [
+  { width: 1920, height: 1080, touch: false }, { width: 1180, height: 820, touch: true },
+  { width: 1024, height: 768, touch: true }, { width: 3840, height: 2160, touch: false },
+]) {
+  for (const seats of [2, 3, 4] as const) {
+    for (const scene of ["commanders", "dock-board"] as const) {
+    // One seat count also puts a Battle in the opponent's `other` row, which the dock
+    // reaches from above: the box assertion below must see no card under it.
+    for (const withBattle of scene === "dock-board" && seats === 2 ? [false, true] : [false]) {
+    test.describe(`opponent command dock ${seats}p ${width}x${height}${scene === "dock-board" ? " with the opponent's permanents" : ""}${withBattle ? " and a battle row" : ""}`, () => {
+      test.use({ hasTouch: touch });
+      test("sits under the opponent's piles at the inline size, clear of every control", async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, { seats, layout: "focused", ...dockScenes, scene, withBattle });
+        await expect(page.locator('[data-command-dock="opponent"] [data-object-id]')).toBeVisible();
+        if (withBattle) await expect(page.locator('[data-opponent-paint-row="other"] [data-permanent-card]').first(), "the Battle is in the row the dock reaches").toBeVisible();
+        // The rows slide to their places once the dock is measured, so read until nothing is under
+        // it: a card still under the dock when the poll ends is a real overlap.
+        let m!: DockMeasure;
+        await expect.poll(async () => (m = await measureDock(page)).touching, { message: "no control or permanent meets the dock's box" }).toEqual([]);
+        const dock = m.dock!, card = m.card!, pileRow = m.pileRow!, piles = m.piles!;
+        expect(m.inOpponentArea, "the dock is drawn by the page under the piles, not in the opponent's middle row").toBe(false);
+        expect(card.w, "commander card width").toBeCloseTo(m.cardWidthAt.inline, 0);
+        // Under the piles and right-aligned with them; the label that rises above the card stays clear of the piles.
+        expect(dock.y, "dock starts below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
+        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the Commander label").toBeGreaterThanOrEqual(4);
+        expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeLessThanOrEqual(piles.x + piles.w + 1);
+        expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeGreaterThanOrEqual(piles.x + piles.w - 8);
+        // On screen, nothing under it, and a tap reaches the card.
+        expect(dock.x).toBeGreaterThanOrEqual(0);
+        expect(dock.y).toBeGreaterThanOrEqual(0);
+        expect(dock.x + dock.w).toBeLessThanOrEqual(m.viewport.w);
+        expect(dock.y + dock.h).toBeLessThanOrEqual(m.viewport.h);
+        expect(m.takesTap, `the commander card takes a tap at its centre; the stack there is ${m.coveredBy}`).toBe(true);
+        await expect(page.locator('[data-command-dock="opponent"]').locator("xpath=.."), "a dock that fits is no scroll region").not.toHaveAttribute("role");
+        // One dock in the whole document, and the opponent's middle row keeps its width clear (whatever
+        // order its cells are in), so the opponent's rows stay out from under it (the box test above
+        // covers every permanent on the board).
+        expect(m.docks, "exactly one opponent dock is drawn").toBe(1);
+        expect(m.rowPadding, "the opponent's middle row has a right padding").not.toBeNull();
+        // Measured to the whole pixel, so within a pixel of the dock's own width, and a gap.
+        expect(Math.abs(m.rowPadding! - (dock.w + 8)), "the middle row keeps the dock's width and a gap clear").toBeLessThanOrEqual(1);
+        // The seat strip of a 3+ seat table yields the same.
+        if (seats > 2) expect(Math.abs(m.stripPadding! - (dock.w + 8)), "seat strip right padding is the dock's width and a gap").toBeLessThanOrEqual(1);
+        else expect(m.stripPadding, "two seats have no seat strip").toBeNull();
+      });
+    });
+    }
+    }
+  }
+}
+
+// A dock taller than what is left of the opponent's half of the board scrolls inside it. The board
+// is a six-player table where the focused seat has taken one hit from each partner of the other five
+// seats: ten damage badges under its own commander.
+for (const { width, height, touch } of [
+  { width: 1024, height: 520, touch: false },
+  { width: 1180, height: 520, touch: true },
+  { width: 1920, height: 1080, touch: false },
+]) {
+  test.describe(`opponent command dock with damage badges ${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    test("scrolls inside the opponent's half so its last entry stays reachable", async ({ page, context }) => {
+      const panics: string[] = [];
+      page.on("console", (message) => { if (message.text().startsWith("panicked at")) panics.push(message.text()); });
+      await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", dismissedHints: ["flow", "sandbox", "report"] });
+      const dock = page.locator('[data-command-dock="opponent"]');
+      await expect(dock, "exactly one opponent dock is drawn").toHaveCount(1);
+      const host = dock.locator("xpath=..");
+      await expect(host, "the raised dock is a scroll region here").toHaveAttribute("role", "region");
+      const entries = dock.locator('[title*="Bloodsower"], [title*="Weaver"]');
+      await expect(entries).toHaveCount(10);
+      const last = entries.last();
+      // Whether an entry is wholly inside the scroll box and the board column, and is what a
+      // pointer at its centre would hit.
+      const reached = (entry = last) => entry.evaluate((node) => {
+        const r = node.getBoundingClientRect();
+        const box = node.closest("[data-opponent-cards]")!.getBoundingClientRect();
+        const column = node.closest("[data-game-board-column]")!.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.top >= box.top - 1 && r.bottom <= Math.min(box.bottom, column.bottom) + 1 && !!hit && node.contains(hit);
+      });
+      const bounds = await host.evaluate((node) => ({
+        bottom: node.getBoundingClientRect().bottom,
+        half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
+      }));
+      expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
+      if (width < 1280) {
+        // The seat tabs give up the dock's width, so the badges are no wider than the card needs
+        // (4.75rem, 76px here, when the card is narrower than that).
+        const widths = await dock.evaluate((node) => ({
+          dock: node.getBoundingClientRect().width,
+          card: node.querySelector("[data-object-id]")!.getBoundingClientRect().width,
+        }));
+        expect(widths.dock, "the damage column is as narrow as the commander card allows").toBeLessThanOrEqual(Math.max(widths.card, 76) + 2);
+        // And each badge names its commander by the short name.
+        await expect(entries.first()).toContainText("Tana", { useInnerText: true });
+        await expect(entries.first()).not.toContainText("Tana, the Bloodsower", { useInnerText: true });
+      } else {
+        // Where there is room, the badges keep their usual width (8.75rem) and full names.
+        expect((await entries.first().boundingBox())!.width, "the badges keep their usual width").toBeCloseTo(140, 0);
+        await expect(entries.first()).toContainText("Tana, the Bloodsower", { useInnerText: true });
+      }
+      await expect(host, "the bottom edge fades while there is more below").toHaveCSS("mask-image", /gradient/);
+      expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
+      const box = (await host.boundingBox())!;
+      if (touch) {
+        const cdp = await context.newCDPSession(page);
+        try {
+          const x = Math.round(box.x + box.width / 2);
+          // Raw touch points, so the browser itself decides to pan; repeated until the end is reached.
+          for (let swipe = 0; swipe < 12 && !(await reached()); swipe++) {
+            const start = Math.round(box.y + box.height - 6);
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+            for (let step = 1; step <= 14; step++) {
+              await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 6 }] });
+              await page.waitForTimeout(16);
+            }
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            await page.waitForTimeout(300);
+          }
+        } finally {
+          await cdp.detach();
+        }
+      } else {
+        await host.focus();
+        await page.keyboard.press("End");
+        await expect.poll(reached, { message: "the keyboard brings the last entry into view" }).toBe(true);
+        await host.evaluate((node) => { node.scrollTop = 0; });
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 4000);
+      }
+      await expect.poll(reached, { message: "scrolling the dock brings its last entry into view" }).toBe(true);
+      await expect(host, "nothing fades once the end is in view").toHaveCSS("mask-image", "none");
+      expect(await host.evaluate((node) => node.getBoundingClientRect().right
+        - node.closest("[data-game-board-column]")!.getBoundingClientRect().right), "the scrollbar is inside the board").toBeLessThanOrEqual(1);
+      // Every badge, not only the last: stepping the region from top to end brings each one into it.
+      const missed = new Set(Array.from({ length: 10 }, (_, index) => index));
+      for (let top = 0, previous = -1; missed.size > 0; top += 16) {
+        const now = await host.evaluate((node, to) => { node.scrollTop = to; return node.scrollTop; }, top);
+        for (const index of missed) if (await reached(entries.nth(index))) missed.delete(index);
+        if (now === previous) break;
+        previous = now;
+      }
+      expect([...missed], "each of the ten badges can be scrolled into view").toEqual([]);
+      // The dock hangs over the focused opponent's creature row, whose regroup button sits at its top right.
+      const creatures = page.locator('[data-play-surface="1"] [data-creature-row]');
+      await creatures.getByRole("button", { name: /^Expand .* group$/ }).first().click();
+      const regroup = creatures.getByRole("button", { name: "Regroup duplicate creature groups" });
+      await expect(regroup).toBeVisible();
+      expect(await host.evaluate((node) => node.getBoundingClientRect().bottom), "the dock reaches down past the regroup button")
+        .toBeGreaterThan((await regroup.boundingBox())!.y);
+      await regroup.click({ timeout: 5_000 });
+      await expect(regroup, "a pointer on the regroup button regroups").toHaveCount(0);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
+test.describe("opponent command dock over overflowing rows 1024x520", () => {
+  test.use({ viewport: { width: 1024, height: 520 } });
+  test("the rows' scrollbar stays beside the dock", async ({ page }) => {
+    await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", withBattle: true, dismissedHints: ["flow", "sandbox", "report"] });
+    const dock = page.locator('[data-command-dock="opponent"]');
+    await expect(dock.locator("xpath=.."), "the raised dock is a scroll region here").toHaveAttribute("role", "region");
+    const scroller = page.locator('[data-play-surface="1"] [data-opponent-rows-scroller]');
+    await expect(scroller, "the rows overflow, so there is a scrollbar").toHaveAttribute("role", "region");
+    await expect.poll(async () => {
+      const [rows, tile] = [(await scroller.boundingBox())!, (await dock.boundingBox())!];
+      return rows.x + rows.width - tile.x;
+    }, { message: "the scroll viewport ends where the dock starts" }).toBeLessThanOrEqual(0);
+    expect(await scroller.evaluate((node) => getComputedStyle(node).overflowX), "nothing scrolls sideways").toBe("hidden");
+    // The piles widget around the dock is wider than it: a pointer on the scrollbar's place beside the
+    // dock must reach the viewport, not the widget's empty room.
+    expect(await scroller.evaluate((node) => {
+      const rows = node.getBoundingClientRect();
+      const tile = document.querySelector('[data-command-dock="opponent"]')!.getBoundingClientRect();
+      const y = (Math.max(rows.top, tile.top) + Math.min(rows.bottom, tile.bottom)) / 2;
+      return node.contains(document.elementFromPoint(rows.right - 3, y));
+    }), "the scrollbar's place takes the pointer").toBe(true);
+  });
+});
+
+// An Archenemy game draws its scheme panel in the board's top right corner, where the raised dock would go.
+test("opponent command dock stays inline beside an Archenemy scheme panel", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // An Archenemy Commander table: seat 0 is the archenemy, with a face-up scheme in the command zone.
+  const state = boardState(4, false, "dock-board");
+  const seeded = state as unknown as {
+    archenemy: number; format_config: Record<string, unknown>; command_zone: number[];
+    players: { library: number[] }[]; objects: Record<number, Record<string, unknown>>;
+  };
+  seeded.archenemy = 0;
+  seeded.format_config = {
+    ...seeded.format_config, format: "ArchenemyCommander", starting_life: 60, min_players: 3, max_players: 4,
+    deck_size: { type: "Exactly", data: 100 }, singleton: true, command_zone: true, commander_damage_threshold: 21,
+    uses_commander: true, team_based: false, archenemy_player: 0,
+  };
+  const id = seeded.players[0]!.library.pop()!;
+  const types = { supertypes: [], core_types: ["Scheme"], subtypes: [] };
+  Object.assign(seeded.objects[id]!, {
+    zone: "Command", name: "Fixture Scheme", base_name: "Fixture Scheme", card_types: types, base_card_types: types,
+    face_down: false, is_commander: false,
+  });
+  seeded.command_zone = [...seeded.command_zone, id];
+  await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board", restoredState: state });
+  const name = page.getByText("Fixture Scheme", { exact: true }).last();
+  await expect(name).toBeVisible();
+  const card = page.locator('[data-command-dock="opponent"] [data-object-id]').first();
+  await expect(card).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]'), "the dock is not raised over the board").toHaveCount(0);
+  // The dock raised under the piles would lie over this panel. The seat tabs already cross its name,
+  // as on main, so the check is that neither the dock nor the piles are what lies over it.
+  const underDock = (locator: typeof name) => locator.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit?.closest('[data-command-dock], [data-flex-zone="opponentPiles"]') != null;
+  });
+  const panel = page.getByText("Active scheme", { exact: true }).locator("xpath=ancestor::div[contains(@class,'absolute')][1]");
+  expect(await underDock(name), "the dock does not cover the scheme's name").toBe(false);
+  expect(await underDock(panel.locator(":scope > div").first()), "nor its thumbnail").toBe(false);
+  expect(await card.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), "the opponent's commander takes a pointer").toBe(true);
+});
+
+// Eight seats with the log docked: the tabs stop at their minimum width, so beside the raised dock the
+// strip would run under it. There the dock stays in the opponent's row; with room it is raised again.
+for (const [name, bands] of [
+  ["default bands", undefined],
+  ["40px top band", { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } }],
+] as const) {
+  test(`opponent command dock: the pile row leaves the seat strip its taps on a short desktop, ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 520 });
+    // Every opponent has a graveyard and an exile pile, so the pile row is wider than the dock.
+    const state = boardState(8, false, "commanders") as unknown as {
+      objects: Record<number, unknown>; players: Array<{ graveyard: number[] }>; exile: number[]; next_object_id: number;
+    };
+    for (let seat = 1; seat < 8; seat++) {
+      const dead = 900 + seat, gone = 920 + seat;
+      state.objects[dead] = boardObject("forest", dead, seat, "Graveyard");
+      state.objects[gone] = boardObject("forest", gone, seat, "Exile");
+      state.players[seat]!.graveyard = [dead];
+      state.exile.push(gone);
+      state.next_object_id = Math.max(state.next_object_id, gone + 1);
+    }
+    await loadBoard(page, {
+      seats: 8, layout: "focused", bands, ...dockScenes, restoredState: state, dismissedHints: ["flow", "sandbox", "report"],
+    });
+    // The case needs the dock raised under the piles, and controls in the strip beside them.
+    await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]')).toHaveCount(1);
+    await page.waitForTimeout(700);
+    const strip = page.locator('[data-flex-zone="opponentHud"] button:visible');
+    expect(await strip.count(), "the strip has controls").toBeGreaterThan(0);
+    const covered = await strip.evaluateAll((buttons) => buttons.filter((button) => {
+      const box = button.getBoundingClientRect();
+      return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }).map((button) => button.getAttribute("aria-label") ?? button.textContent));
+    expect(covered, "every strip control takes its own tap").toEqual([]);
+  });
+}
+
+for (const paired of [false, true]) test(`opponent command dock keeps the complete Spanish tax amount on ${paired ? "partners" : "one narrow card"}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 1366 });
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+      language: "es", cardSize: "small", multiplayerBoardLayout: "focused", battlefieldCardDisplay: "art_crop",
+      nativeEngineEnabled: false, animationSpeedMultiplier: 0, commandZoneDisplay: "inline", logPanelLastChoice: "closed",
+    } }));
+  });
+  const state = boardState(2, false, "commanders");
+  if (paired) {
+    state.objects[161] = boardObject("tymna the weaver", 161, 1, "Command", { is_commander: true });
+    state.objects[162] = boardObject("tana, the bloodsower", 162, 1, "Command", { is_commander: true });
+    state.command_zone.push(162);
+  }
+  Object.assign(state, { commander_cast_count: paired ? { 161: 5, 162: 5 } : { 161: 5 } });
+  await loadBoard(page, { startAt: "menu" });
+  await page.getByRole("button", { name: "Cargar estado de la partida", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(state));
+  await page.getByRole("button", { name: "Cargar", exact: true }).click();
+  // The single card can use the widget's 4px gutter. Partners cannot
+  // borrow their shared gap: check both ribbons against their own face.
+  // Chromium rounds the 50% anchor before translating by half the
+  // ribbon width (927.5234375 vs 927.53125). Keep the width check exact.
+  const gutter = paired ? 1 / 128 : 4.1;
+  let previousTaxRight: number | undefined;
+  for (const id of paired ? [161, 162] : [161]) {
+    const card = page.locator(`[data-flex-zone="opponentPiles"] [data-command-card="${id}"]`);
+    const title = card.locator(".-top-1");
+    const tax = card.locator(".-bottom-1");
+    await expect(title).toHaveText("Comandante");
+    await expect(tax).toHaveText("Impuesto: +10");
+    const face = (await card.boundingBox())!;
+    for (const [name, ribbon] of [["commander", title], ["tax", tax]] as const) {
+      const box = (await ribbon.boundingBox())!;
+      if (paired) expect.soft(box.width, `${id} ${name} width`).toBeLessThanOrEqual(face.width);
+      expect.soft(box.x, `${id} ${name} left edge`).toBeGreaterThanOrEqual(face.x - gutter);
+      expect.soft(box.x + box.width, `${id} ${name} right edge`).toBeLessThanOrEqual(face.x + face.width + gutter);
+    }
+    const box = (await tax.boundingBox())!;
+    if (previousTaxRight !== undefined) expect(previousTaxRight).toBeLessThanOrEqual(box.x);
+    previousTaxRight = box.x + box.width;
+    expect(await tax.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await expect(tax.getByText("+10", { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+});
+
+for (const [signature, width, height] of [[false, 3840, 4320], [true, 1024, 520], [true, 3840, 2160]] as const)
+test(`opponent command dock keeps the ${signature ? "Polish signature spell" : "portrait commander"} ribbon off Follow at ${width}x${height}`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  await page.addInitScript((polish) => {
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+      language: polish ? "pl" : "en", cardSize: "small", opponentHudDensity: "compact", multiplayerBoardLayout: "focused",
+      battlefieldCardDisplay: "art_crop", nativeEngineEnabled: false, logPanelLastChoice: polish ? "open" : "closed",
+      multiplayerSplitLayoutNudgeDismissed: true,
+      animationSpeedMultiplier: 0, priorityPassingMode: "FullControl", commandZoneDisplay: "inline",
+    } }));
+  }, signature);
+  if (signature) {
+    const state = boardState(4, false, "commanders");
+    state.objects[161] = boardObject("lightning bolt", 161, 1, "Command", { signature_spell: {} });
+    await loadBoard(page, { startAt: "menu" });
+    await page.getByRole("button", { name: "Wczytaj stan gry", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(state));
+    await page.getByRole("button", { name: "Wczytaj", exact: true }).click();
+  } else {
+    await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, cardSize: "small" });
+  }
+  const ribbon = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] .-top-1').first();
+  const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
+  await expect(ribbon).toBeVisible();
+  await expect(follow).toBeVisible();
+  await expect(ribbon).toHaveText(signature ? "Zaklęcie sygnaturowe" : "Commander");
+  const column = (await page.locator("[data-corner-column]").boundingBox())!;
+  const label = (await ribbon.boundingBox())!;
+  expect(label.x + label.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+  await expect.poll(async () => {
+    const badge = (await ribbon.boundingBox())!;
+    const box = (await follow.boundingBox())!;
+    return badge.x >= box.x + box.width || badge.y >= box.y + box.height || badge.y + badge.height <= box.y;
+  }).toBe(true);
+  const pressed = await follow.getAttribute("aria-pressed");
+  const box = (await follow.boundingBox())!;
+  // Near the right edge, level with the ribbon that used to project over it.
+  const badge = (await ribbon.boundingBox())!;
+  await page.mouse.click(box.x + box.width - 3, Math.min(box.y + box.height - 6, Math.max(box.y + 6, badge.y + badge.height / 2)));
+  await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
+});
+
+test("opponent command dock stays inline where the seat strip cannot give up its width", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, logPanelLastChoice: "open" });
+  const raised = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]');
+  const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
+  const takesPointer = () => follow.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  });
+  await expect(raised).toHaveCount(1);
+  expect(await takesPointer(), "Follow takes a pointer beside the raised dock").toBe(true);
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await expect(raised).toHaveCount(0);
+  await expect(page.locator("[data-command-dock='opponent']")).toHaveCount(1);
+  await page.waitForTimeout(700);
+  expect(await takesPointer(), "Follow takes a pointer with the log open").toBe(true);
+  const pressed = await follow.getAttribute("aria-pressed");
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(raised, "the dock is raised again where there is room").toHaveCount(1);
+  // A narrower dock at one window size: the compact thumbnail fits where the full dock does not.
+  await page.setViewportSize({ width: 1144, height: 720 });
+  await expect(raised).toHaveCount(0);
+  const pick = async (choice: "Compact" | "Inline") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByText("Command Zone", { exact: true }).locator("..").getByRole("button", { name: choice, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  };
+  await pick("Compact");
+  await expect(raised, "the compact thumbnail fits under the piles").toHaveCount(1);
+  await page.waitForTimeout(700);
+  expect(await takesPointer(), "Follow takes a pointer beside the thumbnail").toBe(true);
+  await pick("Inline");
+  await expect(raised).toHaveCount(0);
+});
+
+// While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
+// and dock switch their own pointer input on, so the gate has to reach them there.
+const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];
+for (const { width, height, touch } of [{ width: 1920, height: 1080, touch: false }, { width: 1180, height: 820, touch: true }]) {
+  test.describe(`opponent command dock under the reconnect gate ${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    test("the raised piles and dock take nothing while gated, and leave the room beside them alone", async ({ page }) => {
+      // Each opponent has a card in the graveyard, so that pile is drawn beside the library.
+      const state = boardState(4, false, "dock-board");
+      const seeded = state as unknown as { players: { library: number[]; graveyard: number[] }[]; objects: Record<number, { zone: string }> };
+      for (const player of seeded.players.slice(1)) {
+        const id = player.library[player.library.length - 1]!;
+        player.library = player.library.slice(0, -1);
+        player.graveyard = [id];
+        seeded.objects[id]!.zone = "Graveyard";
+      }
+      await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board", restoredState: state });
+      const card = page.locator('[data-command-dock="opponent"] [data-object-id]');
+      await expect(card).toBeVisible();
+      await page.waitForTimeout(1000);
+      /** For each thing the widget draws, whether a pointer at its centre lands on the widget; and whether
+       *  one beside the narrower dock does. */
+      const takers = () => page.evaluate(() => {
+        const widget = document.querySelector('[data-flex-zone="opponentPiles"]')!;
+        const dock = widget.querySelector('[data-command-dock="opponent"]')!;
+        const takes = (x: number, y: number) => widget.contains(document.elementFromPoint(x, y));
+        const centre = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          return takes(box.left + box.width / 2, box.top + box.height / 2);
+        };
+        const tile = dock.getBoundingClientRect();
+        return {
+          piles: Array.from(widget.firstElementChild!.children, centre),
+          dock: centre(dock.querySelector("[data-object-id]")!),
+          beside: takes(widget.getBoundingClientRect().left + 3, tile.top + tile.height / 2),
+        };
+      });
+      const open = await takers();
+      expect(open.piles.length, "the opponent's piles are drawn").toBeGreaterThanOrEqual(2);
+      expect(open).toEqual({ piles: open.piles.map(() => true), dock: true, beside: false });
+      const grid = page.locator("[data-board-grid]");
+      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual({ piles: open.piles.map(() => false), dock: false, beside: false });
+      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual(open);
+    });
+  });
+}
+
+// Where the page has no room for the dock under the piles, it stays in the opponent's middle row:
+// a phone, a short window, and the split layout (whose panes draw their own, smaller).
+for (const { width, height } of [
+  { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 812, height: 375 }, { width: 568, height: 320 },
+]) {
+  for (const seats of [2, 4] as const) {
+    test.describe(`opponent command dock ${seats}p phone ${width}x${height}`, () => {
+      test.use({ hasTouch: true });
+      test("stays in the opponent's area at the inline size", async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, { seats, layout: "focused", ...dockScenes });
+        await expect(page.locator('[data-command-dock="opponent"]')).toBeVisible();
+        const m = await measureDock(page);
+        expect(m.inOpponentArea, "the dock is still in the opponent's area").toBe(true);
+        expect(m.card!.w / m.cardWidthAt.inline, "commander card against the inline size").toBeCloseTo(1, 1);
+      });
+    });
+  }
+}
+test("4-seat split layout: each pane keeps its dock in its area at the split size", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 4, layout: "split", ...dockScenes });
+  await expect(page.locator('[data-command-dock="opponent"] [data-object-id]').first()).toBeVisible();
+  for (const area of ["player-area-1", "player-area-2", "player-area-3"]) {
+    await expect(page.getByTestId(area).locator('[data-command-dock="opponent"]'), `${area} draws its own dock`).toHaveCount(1);
+  }
+  const m = await measureDock(page);
+  expect(m.inOpponentArea).toBe(true);
+  expect(m.card!.w, "a split pane's card is no larger than the split size at the pane's own scale").toBeLessThanOrEqual(m.cardWidthAt.split + 1);
+  expect(m.card!.w, "and well short of the inline size at that same pane scale").toBeLessThan(m.cardWidthAt.inline - 1);
+  expect(m.docks, "one dock per opponent pane").toBe(3);
+});

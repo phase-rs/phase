@@ -22,6 +22,7 @@
 //! pipeline and token construction are never duplicated.
 
 use crate::database::card_db::FaceHeaderView;
+use crate::database::CardDatabase;
 use crate::game::effects::token::{no_token, resolve_token_owner};
 use crate::game::effects::token_copy::drive_copy_token_batches;
 use crate::game::filter::{face_filter_read, matches_target_filter_against_face, FaceFilterRead};
@@ -30,7 +31,7 @@ use crate::game::printed_cards::{
     copiable_values_from_face, printed_prepare_face, printed_ref_from_face,
 };
 use crate::game::quantity::resolve_quantity_with_targets;
-use crate::types::ability::{Comparator, EffectError, EffectKind, ResolvedAbility};
+use crate::types::ability::{Comparator, EffectError, EffectKind, ResolvedAbility, TargetFilter};
 use crate::types::card::CardFace;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -65,7 +66,6 @@ pub fn resolve(
     };
     let (mv, selection, tapped, enters_attacking) = (*mv, *selection, *tapped, *enters_attacking);
     let owner_filter = owner.clone();
-    let type_filter = type_filter.clone();
 
     // 2. CR 202.3: Resolve the mana-value bound. `resolve_quantity_with_targets`
     // threads `ability.chosen_x`, so the Momir `Variable { "X" }` bound reads the
@@ -91,16 +91,7 @@ pub fn resolve(
     // 4. CR 205 + CR 111.5 + CR 202.3: one predicate decides eligibility, used
     // by BOTH the count and the pick below so they can never disagree. Header
     // conjuncts first; the type filter types a candidate only when it needs the face.
-    let read = face_filter_read(&type_filter);
-    let is_candidate = |&(key, header): &(&str, FaceHeaderView<'_>)| {
-        header_is_eligible(header, mv, bound)
-            && match read {
-                FaceFilterRead::AdmitsEveryFace => true,
-                FaceFilterRead::ReadsFace => db
-                    .face_for_key(key)
-                    .is_some_and(|face| face_is_eligible(face, mv, bound, &type_filter)),
-            }
-    };
+    let candidates = || candidate_keys(&db, type_filter, Some((mv, bound)));
 
     // 5. CR 608.2d: "chosen at random" has no dedicated CR, so the selection
     // rule CR 608.2d governs. Count first, draw one index, then walk to it —
@@ -108,19 +99,14 @@ pub fn resolve(
     // how large the candidate set is.
     let face = match selection {
         crate::types::ability::CardSelectionMode::Random => {
-            let candidates = db.face_headers_in_scan_order().filter(is_candidate).count();
+            let size = candidates().count();
             // CR 609.3: a mana value with no qualifying creatures creates no
             // token. Not an error.
-            if candidates == 0 {
+            if size == 0 {
                 return no_token(state, ability, events);
             }
-            let index = state
-                .rng
-                .draw(RandomDraw::Outcome)
-                .random_range(0..candidates);
-            let (key, _) = db
-                .face_headers_in_scan_order()
-                .filter(is_candidate)
+            let index = state.rng.draw(RandomDraw::Outcome).random_range(0..size);
+            let key = candidates()
                 .nth(index)
                 .expect("index drawn from the counted candidate set");
             db.face_for_key(key)
@@ -198,6 +184,36 @@ pub fn resolve(
     Ok(())
 }
 
+/// CR 202.3: resolution supplies the actual mana-value constraint.
+/// Discovery can leave it open when the bound depends on a future choice.
+pub(crate) fn candidate_keys<'a>(
+    db: &'a CardDatabase,
+    type_filter: &'a TargetFilter,
+    constraint: Option<(Comparator, i32)>,
+) -> impl Iterator<Item = &'a str> + 'a {
+    let admits = candidate_filter(db, type_filter, constraint);
+    db.face_headers_in_scan_order()
+        .filter_map(move |(key, header)| admits(key, header).then_some(key))
+}
+
+/// Apply the same header-first admission to a full draw or a sparse reader index.
+pub(crate) fn candidate_filter<'a>(
+    db: &'a CardDatabase,
+    type_filter: &'a TargetFilter,
+    constraint: Option<(Comparator, i32)>,
+) -> impl Fn(&str, FaceHeaderView<'_>) -> bool + 'a {
+    let read = face_filter_read(type_filter);
+    move |key, header| {
+        header_is_eligible(header, constraint)
+            && match read {
+                FaceFilterRead::AdmitsEveryFace => true,
+                FaceFilterRead::ReadsFace => db
+                    .face_for_key(key)
+                    .is_some_and(|face| matches_target_filter_against_face(face, type_filter)),
+            }
+    }
+}
+
 /// Whether a typed `face` may be copied by this effect: `header_is_eligible` on the face's
 /// header, then the type filter through the face-filter authority. Public so tests can assert
 /// the class-general property ("no costless back face is ever pickable") directly. The random
@@ -207,9 +223,9 @@ pub fn face_is_eligible(
     face: &CardFace,
     mv: Comparator,
     bound: i32,
-    type_filter: &crate::types::ability::TargetFilter,
+    type_filter: &TargetFilter,
 ) -> bool {
-    header_is_eligible(FaceHeaderView::of_face(face), mv, bound)
+    header_is_eligible(FaceHeaderView::of_face(face), Some((mv, bound)))
         && matches_target_filter_against_face(face, type_filter)
 }
 
@@ -228,7 +244,7 @@ pub fn face_is_eligible(
 ///   backs (explicit cost -> `Cost{..}`) and genuine `{0}` creatures
 ///   (`Cost{generic:0}`) are preserved.
 /// - CR 202.3: the effect's comparator against the resolved mana-value bound.
-fn header_is_eligible(header: FaceHeaderView<'_>, mv: Comparator, bound: i32) -> bool {
+fn header_is_eligible(header: FaceHeaderView<'_>, constraint: Option<(Comparator, i32)>) -> bool {
     if !header.card_type.core_types.contains(&CoreType::Creature) {
         return false;
     }
@@ -243,6 +259,9 @@ fn header_is_eligible(header: FaceHeaderView<'_>, mv: Comparator, bound: i32) ->
     if matches!(header.mana_cost, ManaCost::NoCost) {
         return false;
     }
+    let Some((mv, bound)) = constraint else {
+        return true;
+    };
     let mana_value = header.mana_cost.mana_value() as i32;
     match mv {
         Comparator::EQ => mana_value == bound,
