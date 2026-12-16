@@ -7020,7 +7020,7 @@ fn shared_where_x_binds_draws_and_loses_life_siblings() {
             &draw_count,
             QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } }
                 if filter.controller == Some(ControllerRef::DeclaredPlayer { group })
-                    && filter.properties.contains(&FilterProp::IsChosenCreatureType)
+                    && filter.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE)
         ),
         "{draw_count:?}"
     );
@@ -8782,6 +8782,139 @@ fn radiance_color_fanout_lowers_to_damage_all_sub_ability() {
     )), "fan-out must exclude the ParentTarget, got {:?}", fan_tf.properties);
 }
 
+/// The fixed-amount fan-out grammar is shared by same-name and shared-quality
+/// clauses, including spell and activated-ability sources. The secondary
+/// population is explicitly relative to the chosen target; it must not inherit
+/// the ordinary source-relative `Another` property from generic target parsing.
+#[test]
+fn targeted_damage_fanout_covers_homing_lightning_and_staticaster() {
+    for text in [
+        "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.",
+        "This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
+    ] {
+        let clause = parse_effect_clause(text, &mut ParseContext::default());
+        let sub = clause
+            .sub_ability
+            .as_ref()
+            .expect("same-name fan-out must attach a sub-ability");
+        let Effect::DamageAll {
+            target: TargetFilter::Typed(filter),
+            ..
+        } = sub.effect.as_ref()
+        else {
+            panic!("expected DamageAll for {text}, got {:?}", sub.effect);
+        };
+        assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+        assert!(filter
+            .properties
+            .contains(&FilterProp::SameNameAsParentTarget));
+        assert!(filter.properties.iter().any(|property| matches!(
+            property,
+            FilterProp::DistinctFrom { reference }
+                if matches!(**reference, TargetFilter::ParentTarget)
+        )));
+        assert!(!filter.properties.contains(&FilterProp::Another));
+    }
+}
+
+#[test]
+fn targeted_damage_fanout_covers_killer_creature_type_relation() {
+    let clause = parse_effect_clause(
+        "Killer deals 3 damage to target creature and each other creature that shares a creature type with it.",
+        &mut ParseContext::default(),
+    );
+    let Effect::DamageAll {
+        target: TargetFilter::Typed(filter),
+        ..
+    } = clause
+        .sub_ability
+        .as_ref()
+        .expect("shared-type fan-out must attach a sub-ability")
+        .effect
+        .as_ref()
+    else {
+        panic!("expected DamageAll, got {:?}", clause.sub_ability);
+    };
+    assert_eq!(filter.type_filters, [TypeFilter::Creature]);
+    assert!(filter.properties.iter().any(|property| matches!(
+        property,
+        FilterProp::SharesQuality {
+            quality: SharedQuality::CreatureType,
+            reference: Some(reference),
+            relation: SharedQualityRelation::Shares,
+        } if matches!(**reference, TargetFilter::ParentTarget)
+    )));
+    assert!(filter.properties.iter().any(|property| matches!(
+        property,
+        FilterProp::DistinctFrom { reference }
+            if matches!(**reference, TargetFilter::ParentTarget)
+    )));
+    assert!(!filter.properties.contains(&FilterProp::Another));
+}
+
+#[test]
+fn targeted_damage_fanout_rejects_mismatched_or_malformed_suffixes() {
+    for text in [
+        "Homing Lightning deals 4 damage to target creature and each other permanent with the same name as that creature.",
+        "Homing Lightning deals 4 damage to target creature and each creature with the same name as that creature.",
+        "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that spell.",
+        "Killer deals 3 damage to target creature and each other creature that shares a creature type",
+    ] {
+        let lower = text.to_lowercase();
+        let (primary, remainder) = try_parse_damage_with_remainder(
+            text,
+            &lower,
+            &mut ParseContext::default(),
+        )
+        .expect("malformed fan-out must still reach the primary damage parser");
+        assert!(matches!(primary, Effect::DealDamage { .. }));
+        assert!(!remainder.trim().is_empty());
+
+        let clause = parse_effect_clause(text, &mut ParseContext::default());
+        assert!(
+            !matches!(
+                clause.sub_ability.as_ref().map(|ability| ability.effect.as_ref()),
+                Some(Effect::DamageAll { .. })
+            ),
+            "malformed fan-out must not lower to DamageAll: {text}"
+        );
+    }
+}
+
+#[test]
+fn targeted_damage_fanout_parses_card_ability_roots() {
+    for (name, text, types, keywords) in [
+        (
+            "Homing Lightning",
+            "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.",
+            &["Instant" as &str],
+            &[] as &[&str],
+        ),
+        (
+            "Izzet Staticaster",
+            "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
+            &["Creature" as &str],
+            &["Flash", "Haste"] as &[&str],
+        ),
+        (
+            "Killer",
+            "Killer deals 3 damage to target creature and each other creature that shares a creature type with it.",
+            &["Sorcery" as &str],
+            &[] as &[&str],
+        ),
+    ] {
+        let parsed = parse_oracle_text(
+            text,
+            name,
+            &keywords.iter().map(|value| (*value).to_string()).collect::<Vec<_>>(),
+            &types.iter().map(|value| (*value).to_string()).collect::<Vec<_>>(),
+            &[],
+        );
+        assert!(outer_gap_names(&parsed).is_empty(), "{name}: {:?}", outer_gap_names(&parsed));
+        assert!(parsed.parse_warnings.is_empty(), "{name}: {:?}", parsed.parse_warnings);
+    }
+}
+
 /// Negative reach-guard for the Radiance recognizer: a plain single-target
 /// damage line ("deals 2 damage to target creature", no fan-out suffix) must
 /// still lower to a bare `DealDamage` with NO DamageAll sub-ability — proving
@@ -8816,10 +8949,28 @@ fn plain_damage_no_radiance_suffix_stays_single_deal_damage() {
 /// recognizer only fires for FIXED-amount Radiance damage.
 #[test]
 fn radiance_fanout_declines_variable_x_amount() {
-    let clause = parse_effect_clause(
-        "Brightflame deals X damage to target creature and each other creature that shares a color with it.",
-        &mut ParseContext::default(),
+    let text =
+        "Brightflame deals X damage to target creature and each other creature that shares a color with it.";
+    let lower = text.to_lowercase();
+    let (primary, remainder) =
+        try_parse_damage_with_remainder(text, &lower, &mut ParseContext::default())
+            .expect("Brightflame's primary damage phrase must still parse");
+    let Effect::DealDamage {
+        amount: QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name },
+        },
+        ..
+    } = primary
+    else {
+        panic!("expected variable-X primary damage, got {primary:?}");
+    };
+    assert_eq!(name, "X");
+    assert!(
+        !remainder.trim().is_empty(),
+        "the fan-out suffix must remain for the deferred path"
     );
+
+    let clause = parse_effect_clause(text, &mut ParseContext::default());
     // The X-amount fan-out must NOT produce a DamageAll sub-ability here.
     assert!(
         !matches!(
@@ -8829,6 +8980,33 @@ fn radiance_fanout_declines_variable_x_amount() {
         "X-amount Radiance damage must not lower to the color fan-out (deferred), got {:?}",
         clause.sub_ability
     );
+
+    let parsed = parse_oracle_text(
+        "Radiance — Brightflame deals X damage to target creature and each other creature that shares a color with it. You gain life equal to the damage dealt this way.",
+        "Brightflame",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let root = parsed.abilities.first().expect("Brightflame ability root");
+    assert!(matches!(
+        root.effect.as_ref(),
+        Effect::Unimplemented { name, .. } if name == "unparsed_verb_arguments"
+    ));
+    assert!(matches!(
+        root.sub_ability
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::GainLife {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: crate::types::ability::DamageChannel::Total,
+                    aggregate: crate::types::ability::AggregateFunction::Sum,
+                }
+            },
+            ..
+        })
+    ));
 }
 
 /// Issue #495 — Rite of Consumption. The explicit participle-possessive
@@ -13437,7 +13615,7 @@ fn full_pump_parser_declines_a_discarded_for_each_color_chooser() {
         "the rejected complete quantity must keep coverage honest: {declined:#?}",
     );
     assert!(
-        !UnitEvidence::of(&declined).any::<FilterProp>(|prop| matches!(prop, FilterProp::IsChosenColor)),
+        !UnitEvidence::of(&declined).any::<FilterProp>(|prop| matches!(prop, FilterProp::IsChosenColor { .. })),
         "a discarded reader cannot return IsChosenColor without publishing its chooser: {declined:#?}",
     );
 
@@ -16668,7 +16846,7 @@ fn effect_for_each_chosen_type_copy_token_uses_source_filter() {
             assert!(tf
                 .properties
                 .iter()
-                .any(|p| matches!(p, FilterProp::IsChosenCreatureType)));
+                .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })));
             assert!(tf
                 .properties
                 .iter()
@@ -26998,7 +27176,7 @@ fn skrelv_chained_cant_be_blocked_anaphor_binds_to_parent_target() {
     assert!(
         tf.properties
             .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenColor)),
+            .any(|p| matches!(p, FilterProp::IsChosenColor { .. })),
         "filter must contain IsChosenColor, got {:?}",
         tf.properties
     );
@@ -27152,7 +27330,7 @@ fn sungold_style_inline_grant_keeps_hexproof_and_cant_be_blocked() {
     assert!(
         tf.properties
             .iter()
-            .any(|prop| matches!(prop, FilterProp::IsChosenColor)),
+            .any(|prop| matches!(prop, FilterProp::IsChosenColor { .. })),
         "filter must contain IsChosenColor, got {:?}",
         tf.properties
     );
@@ -47015,7 +47193,7 @@ fn effect_from_the_rubble_chosen_type_graveyard_target() {
             match target {
                 TargetFilter::Typed(tf) => {
                     assert!(tf.type_filters.contains(&TypeFilter::Creature));
-                    assert!(tf.properties.contains(&FilterProp::IsChosenCreatureType));
+                    assert!(tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE));
                     assert!(tf.properties.iter().any(|p| matches!(
                         p,
                         FilterProp::InZone { zone } if *zone == Zone::Graveyard
@@ -50788,7 +50966,7 @@ fn creature_card_of_the_chosen_type_conditional() {
         sub.condition,
         Some(AbilityCondition::RevealedHasCardType {
             card_types: vec![CoreType::Creature],
-            additional_filter: Some(FilterProp::IsChosenCreatureType),
+            additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
             subtype_filter: None,
         }),
         "condition should check creature type + chosen type"
@@ -51741,7 +51919,7 @@ fn effect_next_time_source_combat_damage_prevents() {
 /// lower into a `TargetOnly { Creature, You }` parent whose `sub_ability`
 /// is `PreventDamage { All, ParentTarget, AllDamage }` with
 /// `duration: UntilEndOfTurn` and a chained `PutCounter` that
-/// repeats once per prevented damage and binds to the chosen creature
+/// repeats once per damage offered and binds to the chosen creature
 /// (`ParentTarget`, not `SelfRef`). The post-#319 anaphor binding for "it"
 /// in the rider clause is the load-bearing assertion — the trigger source
 /// is Gatta itself, but the rider must follow the parent target.
@@ -51811,7 +51989,9 @@ fn gatta_and_luzzu_chained_prevention_with_counter_rider() {
     assert_eq!(
         counter.repeat_for,
         Some(QuantityExpr::Ref {
-            qty: QuantityRef::EventContextAmount,
+            qty: QuantityRef::PreventionDamageAmount {
+                basis: crate::types::ability::PreventionDamageBasis::Offered,
+            },
         })
     );
 }
@@ -51820,8 +52000,7 @@ fn gatta_and_luzzu_chained_prevention_with_counter_rider() {
 /// prevention helper. Exercises the helper directly to lock in the four-axis
 /// composition: antecedent target / period terminator / counter type / rider
 /// pronoun. Three target shapes are covered; the fixed (`Fixed { 1 }`) +
-/// repeat-for (`EventContextAmount`) shape is the per-damage-event repeat
-/// contract Brace for Impact relies on at the runtime damage applier.
+/// repeat count binds to damage offered to the prevention.
 #[test]
 fn try_parse_conditional_damage_prevention_recognises_target_creature_with_counter_rider() {
     let parsed = try_parse_conditional_damage_prevention_with_followup(
@@ -51861,7 +52040,9 @@ fn try_parse_conditional_damage_prevention_recognises_target_creature_with_count
     assert_eq!(
         sub.repeat_for,
         Some(QuantityExpr::Ref {
-            qty: QuantityRef::EventContextAmount,
+            qty: QuantityRef::PreventionDamageAmount {
+                basis: crate::types::ability::PreventionDamageBasis::Offered,
+            },
         })
     );
 }
@@ -53888,7 +54069,7 @@ fn reveal_until_creature_card_of_chosen_type() {
                 tf.type_filters
             );
             assert!(
-                tf.properties.contains(&FilterProp::IsChosenCreatureType),
+                tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
                 "expected IsChosenCreatureType, got {:?}",
                 tf.properties
             );
@@ -60013,7 +60194,7 @@ fn progenitors_icon_next_spell_of_chosen_type_carries_creature_type_filter() {
             assert!(
                 tf.properties
                     .iter()
-                    .any(|p| matches!(p, FilterProp::IsChosenCreatureType)),
+                    .any(|p| matches!(p, FilterProp::IsChosenCreatureType { .. })),
                 "expected IsChosenCreatureType, got {:?}",
                 tf.properties
             );
@@ -62757,7 +62938,7 @@ fn kindred_dominance_excludes_chosen_creature_type() {
             TargetFilter::Typed(TypedFilter::creature()),
             TargetFilter::Not {
                 filter: Box::new(TargetFilter::Typed(
-                    TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 )),
             },
         ],
@@ -82173,7 +82354,7 @@ fn filter_has_chosen_color(f: &TargetFilter) -> bool {
 fn prop_has_chosen_color(p: &FilterProp) -> bool {
     match p {
         // THE BASE CASE.
-        FilterProp::IsChosenColor => true,
+        FilterProp::IsChosenColor { .. } => true,
         // Nested `FilterProp` — the property-level combinators.
         FilterProp::AnyOf { props } => props.iter().any(prop_has_chosen_color),
         FilterProp::Not { prop } => prop_has_chosen_color(prop),
@@ -82254,7 +82435,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
@@ -82386,7 +82567,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
     // BASELINE: the top-level shape today's cards actually produce. If this
     // ever fails, every nested case below is meaningless.
     assert!(
-        filter_has_chosen_color(&typed_with(FilterProp::IsChosenColor)),
+        filter_has_chosen_color(&typed_with(FilterProp::CHOSEN_COLOR)),
         "top-level stamped prop must be seen — the production shape"
     );
     assert!(
@@ -82401,7 +82582,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
             "Not(AnyOf([IsChosenColor]))",
             FilterProp::Not {
                 prop: Box::new(FilterProp::AnyOf {
-                    props: vec![FilterProp::IsChosenColor],
+                    props: vec![FilterProp::CHOSEN_COLOR],
                 }),
             },
         ),
@@ -82409,7 +82590,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
             "AnyOf([Not(IsChosenColor)])",
             FilterProp::AnyOf {
                 props: vec![FilterProp::Not {
-                    prop: Box::new(FilterProp::IsChosenColor),
+                    prop: Box::new(FilterProp::CHOSEN_COLOR),
                 }],
             },
         ),
@@ -82432,7 +82613,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
     // reading only a `TypedFilter`'s top-level `properties` missed.
     assert!(
         filter_has_chosen_color(&typed_with(FilterProp::Targets {
-            filter: Box::new(typed_with(FilterProp::IsChosenColor)),
+            filter: Box::new(typed_with(FilterProp::CHOSEN_COLOR)),
         })),
         "axis 2: a prop stamped inside FilterProp::Targets' boxed filter must be seen"
     );
@@ -82455,7 +82636,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
     assert!(
         filter_has_chosen_color(&TargetFilter::PlayerMatching {
             player: Box::new(PlayerFilter::AllExcept {
-                exclude: Box::new(controls_stamped(FilterProp::IsChosenColor)),
+                exclude: Box::new(controls_stamped(FilterProp::CHOSEN_COLOR)),
                 relation: PlayerRelation::All,
             }),
         }),
@@ -82485,7 +82666,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
                 comparator: Comparator::GE,
                 count: Box::new(QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount {
-                        filter: typed_with(FilterProp::IsChosenColor),
+                        filter: typed_with(FilterProp::CHOSEN_COLOR),
                     },
                 }),
             }),
@@ -109112,7 +109293,7 @@ fn subject_creatures_not_of_chosen_type_pumps_all_excluding_chosen_type() {
                 TargetFilter::Typed(TypedFilter::creature()),
                 TargetFilter::Not {
                     filter: Box::new(TargetFilter::Typed(
-                        TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                        TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                     )),
                 },
             ],
@@ -110754,12 +110935,9 @@ fn harsh_mercy_destroy_sentence_with_chosen_type_anaphor_is_refused() {
         "reach guard: the same destroy-all without the anaphor must still lower, got {control:?}"
     );
     let refused = parse_effect("Destroy all creatures that aren't of a type chosen this way.");
-    // Rebase taxonomy note: main's evolved row-body vocabulary names this
-    // `unparsed_verb_arguments` where our tree said `destroy` — equally red,
-    // with the full sentence kept (Entry 39: Harsh Mercy rides MED-1 red-ward).
     assert!(
         matches!(&refused, Effect::Unimplemented { name, description, .. }
-            if name == "unparsed_verb_arguments"
+            if name == "unbound_table_creature_type_choice"
                 && description.as_deref().is_some_and(|d| d.contains("of a type chosen this way"))),
         "Harsh Mercy's destroy must refuse the unhandled chosen-type anaphor, got {refused:?}"
     );
@@ -114134,7 +114312,7 @@ fn discard_all_matching_cards_lowers_to_a_filtered_census_discard() {
             &[|f| {
                 let (types, props) = hand_card_filter_parts(f);
                 assert_eq!(types, vec![&TypeFilter::Creature]);
-                assert_eq!(props, &[FilterProp::IsChosenCreatureType]);
+                assert_eq!(props, &[FilterProp::CHOSEN_CREATURE_TYPE]);
             }],
         ),
     ];
@@ -121450,12 +121628,11 @@ fn source_subject_itself_binds_the_source_on_printed_cards() {
     }
 }
 
-/// CR 608.2c + CR 120.1: under a chosen or group subject "itself" is NOT the
-/// ability's source, so the clause keeps `ParentTarget` + `DamageSource::Target`.
-/// The group cards (Solar Blaze class) must not become an
-/// `EachSourceDealsDamage` with one shared recipient. Printed text throughout.
+/// CR 608.2c + CR 120.1: under a chosen subject "itself" is NOT the ability's
+/// source, so the clause keeps `ParentTarget` + `DamageSource::Target` and
+/// reads the declared target. Printed text throughout.
 #[test]
-fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
+fn chosen_subject_itself_keeps_target_binding_on_printed_cards() {
     let subject_bound =
         DamageBinding::Single(TargetFilter::ParentTarget, Some(DamageSource::Target));
     for (name, types, text) in [
@@ -121474,16 +121651,6 @@ fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
             "Instant",
             "Target creature deals damage to itself equal to its power. If that creature has flying, it deals twice that much damage to itself instead.",
         ),
-        (
-            "Solar Blaze",
-            "Sorcery",
-            "Each creature deals damage to itself equal to its power.",
-        ),
-        (
-            "Wave of Reckoning",
-            "Sorcery",
-            "Each creature deals damage to itself equal to its power.",
-        ),
     ] {
         let bindings = printed_damage_bindings(&parse_printed(name, &[types], &[], text));
         assert!(
@@ -121493,11 +121660,73 @@ fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
     }
 }
 
-/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
-/// is parsed as a Saga so chapter III is the production trigger definition, and
-/// it stays on the same fail-closed shape as the two sorceries.
+/// Every `EachSourceDealsDamage` anywhere in `def`, as (sources, amount, recipient).
+fn each_source_damage(
+    def: &AbilityDefinition,
+) -> Vec<(TargetFilter, QuantityExpr, EachDamageRecipient)> {
+    let mut found = Vec::new();
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        if let Effect::EachSourceDealsDamage {
+            sources,
+            amount,
+            recipient,
+        } = effect
+        {
+            found.push((sources.clone(), amount.clone(), recipient.clone()));
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    found
+}
+
+/// CR 120.1 + CR 120.3 + CR 208.1: "each creature deals damage to itself equal
+/// to its power" — every creature is the source AND the recipient of its own
+/// damage, and "its power" is that creature's power (`BatchSource`). Printed
+/// text of the Solar Blaze class.
 #[test]
-fn akroan_war_chapter_three_keeps_target_binding() {
+fn group_subject_itself_is_each_source_self_damage_on_printed_cards() {
+    for name in ["Solar Blaze", "Wave of Reckoning"] {
+        let parsed = parse_printed(
+            name,
+            &["Sorcery"],
+            &[],
+            "Each creature deals damage to itself equal to its power.",
+        );
+        let found: Vec<_> = parsed
+            .abilities
+            .iter()
+            .flat_map(each_source_damage)
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "{name}: one each-source damage, got {found:?}"
+        );
+        let (sources, amount, recipient) = &found[0];
+        assert_eq!(*recipient, EachDamageRecipient::Itself, "{name}");
+        assert!(
+            matches!(sources, TargetFilter::Typed(typed)
+                if typed.type_filters == vec![TypeFilter::Creature]),
+            "{name}: sources must be every creature, got {sources:?}"
+        );
+        assert!(
+            crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::BatchSource),
+            "{name}: amount must read each source's own power, got {amount:?}"
+        );
+        assert!(
+            !printed_damage_bindings(&parsed)
+                .iter()
+                .any(|binding| matches!(binding, DamageBinding::Single(..))),
+            "{name}: no clause may wait on a declared target"
+        );
+    }
+}
+
+/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// is parsed as a Saga so chapter III is the production trigger definition:
+/// each tapped creature deals damage to itself equal to its own power.
+#[test]
+fn akroan_war_chapter_three_is_each_tapped_creature_self_damage() {
     let parsed = parse_printed(
         "The Akroan War",
         &["Enchantment"],
@@ -121522,13 +121751,20 @@ fn akroan_war_chapter_three_keeps_target_binding() {
         .execute
         .as_deref()
         .expect("chapter III has an effect");
-    assert_eq!(
-        damage_bindings(execute),
-        vec![DamageBinding::Single(
-            TargetFilter::ParentTarget,
-            Some(DamageSource::Target)
-        )],
+    let found = each_source_damage(execute);
+    assert_eq!(found.len(), 1, "got {found:?}");
+    let (sources, amount, recipient) = &found[0];
+    assert_eq!(*recipient, EachDamageRecipient::Itself);
+    assert!(
+        matches!(sources, TargetFilter::Typed(typed)
+            if typed.type_filters == vec![TypeFilter::Creature]
+                && typed.properties.contains(&FilterProp::Tapped)),
+        "sources must be every tapped creature, got {sources:?}"
     );
+    assert!(crate::types::ability::quantity_expr_contains_scope(
+        amount,
+        ObjectScope::BatchSource
+    ));
 }
 
 #[test]
@@ -122473,6 +122709,86 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
         assert_eq!(
             spread, expected,
             "a {width}-space run must read as the same amount and audience"
+        );
+    }
+}
+
+#[test]
+fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
+    use crate::types::ability::{
+        DamageKindFilter, HistoryWindow, PlayerRelation, TriggerConstraint,
+    };
+    use crate::types::phase::Phase;
+    use crate::types::triggers::TriggerMode;
+
+    const NAME: &str = "Gollum, Obsessed Stalker";
+    const ORACLE: &str = "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            NAME,
+            &["Skulk".to_owned()],
+            &["Creature".to_owned()],
+            &[],
+        )
+    };
+    let parsed = parse(ORACLE);
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one end step trigger: {:?}", parsed.triggers);
+    };
+    assert!(matches!(trigger.mode, TriggerMode::Phase));
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+    let ability = trigger.execute.as_deref().expect("end step ability");
+    assert_eq!(ability.duration, None);
+    assert!(
+        matches!(
+            &ability.player_scope,
+            Some(PlayerFilter::OpponentDealtDamage {
+                window: HistoryWindow::ThisGame,
+                kind: DamageKindFilter::CombatOnly,
+                source: Some(source),
+                min_sources: 1,
+                relation: PlayerRelation::Opponent,
+            }) if **source == TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Named { name: NAME.to_owned() }
+            ]))
+        ),
+        "{ability:?}"
+    );
+    assert!(
+        matches!(
+            &*ability.effect,
+            Effect::LoseLife {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeGainedThisTurn {
+                        player: PlayerScope::Controller
+                    },
+                },
+                target: None,
+            }
+        ),
+        "{ability:?}"
+    );
+
+    for source in [
+        "a creature named",
+        "a Dragon",
+        "a creature named Gollum, Obsessed Stalker you control",
+    ] {
+        let oracle = ORACLE.replace("a creature named Gollum, Obsessed Stalker", source);
+        let parsed = parse(&oracle);
+        let effect = &parsed.triggers[0]
+            .execute
+            .as_ref()
+            .expect("strict gap")
+            .effect;
+        assert!(
+            matches!(&**effect, Effect::Unimplemented { name, .. } if name == "player_damage_history_subject"),
+            "{source}: {effect:?}"
         );
     }
 }

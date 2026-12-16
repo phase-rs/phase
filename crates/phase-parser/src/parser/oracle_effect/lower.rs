@@ -24,10 +24,11 @@ use super::super::oracle_nom::target::{
     parse_declared_target_prefix, parse_return_to_hand_destination,
 };
 use super::super::oracle_quantity::{
-    parse_cda_quantity, parse_cda_quantity_with_context, parse_event_context_quantity,
-    parse_event_context_quantity_with_context, parse_for_each_clause, parse_for_each_clause_expr,
-    parse_for_each_clause_expr_with_context, parse_for_each_grouped_clause_expr,
-    parse_for_each_short_of_clause_expr, parse_player_attribute_attr_clause, parse_quantity_ref,
+    parse_cda_quantity, parse_cda_quantity_with_context, parse_damage_kind_literal,
+    parse_damage_source, parse_event_context_quantity, parse_event_context_quantity_with_context,
+    parse_for_each_clause, parse_for_each_clause_expr, parse_for_each_clause_expr_with_context,
+    parse_for_each_grouped_clause_expr, parse_for_each_short_of_clause_expr,
+    parse_player_attribute_attr_clause, parse_quantity_ref,
 };
 use super::super::oracle_target::{
     parse_bare_was_dealt_damage_suffix, parse_block_history_clause,
@@ -1899,7 +1900,7 @@ mod linked_exile_cleanup_tests {
 /// True for a `TargetFilter` carrying the `IsChosenCreatureType` discriminator.
 fn filter_has_chosen_creature_type(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::Typed(f)
-        if f.properties.contains(&FilterProp::IsChosenCreatureType))
+        if f.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE))
 }
 
 /// The destination gate for "put onto the battlefield instead of putting it into
@@ -7622,16 +7623,17 @@ pub(crate) fn strip_player_scope_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_player_scope_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 pub(super) fn strip_player_scope_subject_with_discard_antecedent(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
-) -> (Option<PlayerFilter>, String) {
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
     let (scope, stripped) = strip_linked_exile_owner_subject(text);
     if scope.is_some() {
-        return (scope, stripped);
+        return Ok((scope, stripped));
     }
     strip_each_player_subject_with_discard_antecedent(
         text,
@@ -7727,9 +7729,70 @@ pub(super) fn strip_each_player_subject(
     target_anchor_in_scope: bool,
 ) -> (Option<PlayerFilter>, String) {
     strip_each_player_subject_with_discard_antecedent(text, target_anchor_in_scope, false)
+        .unwrap_or_else(|_| (None, text.to_owned()))
 }
 
 fn strip_each_player_subject_with_discard_antecedent(
+    text: &str,
+    target_anchor_in_scope: bool,
+    discard_antecedent_in_scope: bool,
+) -> Result<(Option<PlayerFilter>, String), &'static str> {
+    if let Some((kind, rest)) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        preceded(tag("each opponent dealt "), parse_damage_kind_literal).parse(i)
+    }) {
+        return strip_player_damage_history_subject(rest, kind)
+            .map(|(scope, body)| (Some(scope), body))
+            .ok_or("player_damage_history_subject");
+    }
+    Ok(strip_each_player_subject_fallback(
+        text,
+        target_anchor_in_scope,
+        discard_antecedent_in_scope,
+    ))
+}
+
+/// CR 608.2i + CR 201.2a: "each opponent dealt <kind> damage this game by a
+/// creature named <name> <predicate>" (Gollum, Obsessed Stalker), read in its
+/// printed window-then-source order. Only the damage-time creature-and-name
+/// source is admitted; any other source after this head is a strict gap.
+fn strip_player_damage_history_subject(
+    text: &str,
+    kind: crate::types::ability::DamageKindFilter,
+) -> Option<(PlayerFilter, String)> {
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
+
+    let ((), source_text) = nom_on_lower(text, &text.to_lowercase(), |i| {
+        value(
+            (),
+            terminated(tag(" this game by "), peek(tag("a creature named "))),
+        )
+        .parse(i)
+    })?;
+    let (predicate, source) = parse_damage_source(source_text).ok()?;
+    let supported_source = lifetime_damage_source_name(Some(&source), 1).is_some();
+    if !supported_source {
+        return None;
+    }
+    // The stripped subject must be followed by its conjugated verb. A
+    // remaining controller clause begins with its own subject instead.
+    let predicate = predicate.trim();
+    let body = subject::deconjugate_verb(predicate);
+    if body == predicate || !super::sequence::starts_clause_text(&body) {
+        return None;
+    }
+    Some((
+        PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        },
+        body,
+    ))
+}
+
+fn strip_each_player_subject_fallback(
     text: &str,
     target_anchor_in_scope: bool,
     discard_antecedent_in_scope: bool,
@@ -12753,7 +12816,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     return Some((
                         Effect::DealDamage {
                             amount: qty,
-                            target: TargetFilter::SourceChosenPlayer,
+                            target: chosen_player_damage_recipient(ctx),
                             damage_source: None,
                             excess: None,
                         },
@@ -13045,13 +13108,14 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
-    // CR 607.2d: Resolve source-linked persisted "the chosen player" before
+    // CR 607.2d + CR 608.2c: Resolve "the chosen player" (this ability's
+    // announced player target, else the source-linked persisted choice) before
     // generic target parsing, where that phrase has different meanings.
     if parse_source_chosen_player_damage_target(after_to) {
         return Some((
             Effect::DealDamage {
                 amount: amount.clone(),
-                target: TargetFilter::SourceChosenPlayer,
+                target: chosen_player_damage_recipient(ctx),
                 damage_source: None,
                 excess: None,
             },
@@ -13317,10 +13381,11 @@ fn resolve_player_anaphor_damage_recipient(
     }
 }
 
-/// CR 607.2d + CR 608.2c + CR 120.1: In damage-recipient grammar, singular
-/// "the chosen player" refers to the source object's linked persisted choice
-/// (Stuffy Doll class). Kept local to damage parsing so generic target parsing
-/// preserves selected-set and resolution-scoped chosen-player meanings.
+/// CR 607.2d + CR 608.2c + CR 120.1: Recognizes singular "the chosen player" in
+/// damage-recipient grammar. What it names is decided by
+/// `chosen_player_damage_recipient`. Kept local to damage parsing so generic
+/// target parsing preserves selected-set and resolution-scoped chosen-player
+/// meanings.
 fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     let lower = input.trim().trim_end_matches('.').to_lowercase();
     let parsed = nom::combinator::all_consuming(value(
@@ -13330,6 +13395,20 @@ fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     .parse(lower.as_str())
     .is_ok();
     parsed
+}
+
+/// CR 607.2d + CR 608.2c: the player "the chosen player" names as a damage
+/// recipient. When an earlier clause of this same ability announced a player
+/// target (`chain_prior_targeted_player`), the phrase names that target (The
+/// Lord of Pain: "choose another target player. ~ deals damage ... to the
+/// chosen player"). Otherwise it is the source's linked persisted choice from
+/// a separate ability (Stuffy Doll).
+fn chosen_player_damage_recipient(ctx: &ParseContext) -> TargetFilter {
+    if ctx.chain_prior_targeted_player {
+        TargetFilter::ParentTarget
+    } else {
+        TargetFilter::SourceChosenPlayer
+    }
 }
 
 /// CR 115.1: `parse_target_with_ctx` consumes "another " but leaves the bare
@@ -20257,6 +20336,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             // "three or more Pirates" → the count threshold is
@@ -20341,6 +20421,7 @@ mod where_x_tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             min_sources: 1,

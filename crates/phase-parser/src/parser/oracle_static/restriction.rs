@@ -1589,7 +1589,7 @@ pub(crate) fn parse_cant_cast_type_spells(
     // type" branch above; runtime resolution lives in `cant_cast_filter_matches`.
     if nom_tag_lower(trimmed, trimmed, "spells of the chosen color").is_some() {
         let filter = TargetFilter::Typed(TypedFilter {
-            properties: vec![FilterProp::IsChosenColor],
+            properties: vec![FilterProp::CHOSEN_COLOR],
             ..TypedFilter::default()
         });
         let def = StaticDefinition::new(StaticMode::CantBeCast { who })
@@ -4223,9 +4223,9 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::NotColor { .. }

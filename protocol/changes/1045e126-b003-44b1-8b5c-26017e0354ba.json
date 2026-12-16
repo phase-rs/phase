@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerSourceContext gains gift_recipient (CR 702.174a/113.7a): a peer from before this bump drops it and delivers no gift when the permanent leaves before its gift trigger resolves"
+}

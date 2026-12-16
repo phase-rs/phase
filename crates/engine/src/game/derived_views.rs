@@ -776,6 +776,18 @@ pub struct DerivedViews {
     /// AI membership check, which only the client knows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub priority_decision_bindings: Vec<DecisionBinding>,
+    /// CR 805.10b + CR 723.5: each living seat entitled to submit the combined
+    /// attack declaration — the parked representative plus every living
+    /// teammate on a shared-turn window — paired with its authorized actor.
+    /// Omitted on any non-declaration window and whenever the owners would
+    /// name only the holder (always so for individual seats), where consumers
+    /// fall back to `WaitingFor::DeclareAttackers`'s player. The client gates
+    /// the attack-confirm controls off this list so a teammate stays eligible
+    /// while the window sits on its representative; it mirrors the headless
+    /// driver's owner filter minus the AI membership check, which only the
+    /// client knows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declare_attackers_decision_bindings: Vec<DecisionBinding>,
     /// The authorized viewer's Scry identity, retained when the bounded
     /// interaction projection omits its opportunities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2134,6 +2146,7 @@ fn derive_views_with_authority(
         turn: turn_view(state),
         unique_authorized_submitter: unique_authorized_submitter(authority),
         priority_decision_bindings,
+        declare_attackers_decision_bindings: declare_attackers_decision_bindings(authority),
         pass_destination,
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
@@ -3140,6 +3153,35 @@ fn priority_window_view(
     (bindings, destination)
 }
 
+/// CR 805.10b + CR 723.5: the living seats entitled to submit the combined
+/// attack declaration, each paired with its authorized actor. The declaration
+/// has no passes, so every living member of the attacking team is listed —
+/// unlike the priority projection above, nothing is ever excluded as
+/// already-passed.
+///
+/// A list whose owners name only the holder adds nothing to
+/// `WaitingFor::DeclareAttackers`, and every consumer already falls back to
+/// the holder, so it is left empty (and omitted from the wire). The collapse
+/// keys on the OWNER projection, not the actors: a controlled holder-only
+/// window still collapses, and consumers fall back to `priority_player`,
+/// which the engine re-derives to the controller. The list is published only
+/// when a teammate can submit on the window, which keeps individual-seat
+/// updates unchanged.
+fn declare_attackers_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
+    let WaitingFor::DeclareAttackers { player: holder, .. } = state.waiting_for else {
+        return Vec::new();
+    };
+    let bindings = crate::game::turn_control::pending_decision_bindings(state);
+    let owners: Vec<PlayerId> = bindings
+        .iter()
+        .map(|binding| binding.semantic_owner)
+        .collect();
+    if owners == [holder] {
+        return Vec::new();
+    }
+    bindings
+}
+
 /// CR 103.1: the starting player of the game this state describes, once it has
 /// been determined. `current_starting_player` alone cannot answer this: it is
 /// non-optional and `GameState::new` seeds it with a format default before any
@@ -3290,7 +3332,7 @@ fn attribution_player(axis: ResourceAxis, controller: PlayerId) -> PlayerId {
 ///    (CR 101.2 / 602.5 / 601.2a / 702.50b); `source` is the imposing card.
 ///
 /// Deliberately excluded: `GameRestriction::DamagePreventionDisabled` has no
-/// per-player axis (it scopes by source/target, CR 614.16) so it is not a
+/// per-player axis (it scopes by source/target, CR 615.12) so it is not a
 /// player condition; `player_ignores_hexproof` / `player_has_protection_from_everything`
 /// are beneficial capabilities, not afflictions; `player_cant_sacrifice_as_cost`
 /// is an object-parameterized per-payment query, not a player-level status.
@@ -7922,7 +7964,7 @@ mod tests {
         );
     }
 
-    /// CR 101.2 / CR 614.16 / CR 702.50b: stored restrictions and epic locks
+    /// CR 101.2 / CR 615.12 / CR 702.50b: stored restrictions and epic locks
     /// project into per-player status rows; the scope is resolved to concrete
     /// players, kinds map correctly, and `DamagePreventionDisabled` (no
     /// per-player axis) contributes nothing.
@@ -7955,7 +7997,7 @@ mod tests {
                 only_tag: None,
             },
         });
-        // CR 614.16: no per-player axis — must NOT produce a status row.
+        // CR 615.12: no per-player axis — must NOT produce a status row.
         state
             .restrictions
             .push(GameRestriction::DamagePreventionDisabled {
@@ -11040,6 +11082,77 @@ mod tests {
         );
         assert!(derive_views(&state, None)
             .priority_decision_bindings
+            .is_empty());
+    }
+
+    /// CR 805.10b: the attack-confirm scheduler's owner list names every
+    /// living teammate on a parked shared-team declaration — with no pass
+    /// filter, since the declaration has no passes — and collapses to the
+    /// single holder in individual formats.
+    #[test]
+    fn declare_attackers_bindings_list_the_whole_attacking_team() {
+        let binding = |semantic_owner: PlayerId, authorized_actor: PlayerId| DecisionBinding {
+            semantic_owner,
+            authorized_actor,
+        };
+        let declare_window = || WaitingFor::DeclareAttackers {
+            player: PlayerId(0),
+            valid_attacker_ids: Vec::new(),
+            valid_attack_targets: Vec::new(),
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.priority_player = PlayerId(0);
+        state.waiting_for = declare_window();
+        assert_eq!(
+            derive_views(&state, None).declare_attackers_decision_bindings,
+            vec![
+                binding(PlayerId(0), PlayerId(0)),
+                binding(PlayerId(1), PlayerId(1))
+            ]
+        );
+
+        // A recorded pass is a Priority-window concept; the declaration lists
+        // every living teammate regardless.
+        state.priority_passes.insert(PlayerId(1));
+        assert_eq!(
+            derive_views(&state, None).declare_attackers_decision_bindings,
+            vec![
+                binding(PlayerId(0), PlayerId(0)),
+                binding(PlayerId(1), PlayerId(1))
+            ]
+        );
+        state.priority_passes.clear();
+
+        // Non-declaration windows carry no binding list.
+        state.waiting_for = WaitingFor::GameOver { winner: None };
+        assert!(derive_views(&state, None)
+            .declare_attackers_decision_bindings
+            .is_empty());
+
+        // Individual formats never publish a list: the holder is the only
+        // owner, which `WaitingFor::DeclareAttackers` already names.
+        let mut solo = GameState::new(FormatConfig::standard(), 2, 42);
+        solo.waiting_for = declare_window();
+        assert!(derive_views(&solo, None)
+            .declare_attackers_decision_bindings
+            .is_empty());
+
+        // A live Priority window with a non-empty authority still publishes
+        // nothing here: this pins the DeclareAttackers gate, not vacuity.
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        assert!(
+            !derive_views(&state, None)
+                .priority_decision_bindings
+                .is_empty(),
+            "reach: the sibling authority is non-empty on this prompt, so [] proves the gate"
+        );
+        assert!(derive_views(&state, None)
+            .declare_attackers_decision_bindings
             .is_empty());
     }
 

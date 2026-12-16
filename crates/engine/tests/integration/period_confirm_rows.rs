@@ -7,7 +7,7 @@ use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
     history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectClass, ObjectGrowthVerdict,
-    PeriodSignature, RecurrenceCover, ResourceAxis,
+    RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -8949,11 +8949,11 @@ fn a_period_spending_its_counters_or_energy_is_offered_at_its_hand_count() {
         let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
             unreachable!("assert_counted_offer returns offers")
         };
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            certificate
-                .per_cycle
-                .as_ref()
-                .expect("the offer carries its period");
+        let period = &certificate
+            .per_cycle
+            .as_ref()
+            .expect("the offer carries its period")
+            .period;
         let energy = &period.delta.energy;
         assert_eq!(energy.keys().copied().collect::<Vec<_>>(), vec![P0]);
         assert!(energy[&P0] < 0, "{energy:?}");
@@ -10575,6 +10575,189 @@ fn offered_board(make: &dyn Fn(LoopDetectionMode) -> HandBoard) -> GameState {
         board.runner.state().waiting_for
     );
     board.runner.state().clone()
+}
+
+fn gollum_board() -> (GameScenario, ObjectId, ObjectId) {
+    use engine::types::mana::parse_mtgjson_mana_cost;
+    let db = shared_card_db().expect("card db");
+    let stalker_db = CardDatabase::from_mtgjson(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/player_damage/gollum.json"),
+    )
+    .unwrap();
+    let mut board = GameScenario::new_n_player(3, 331);
+    board.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        board.with_life(player, 20);
+        board.with_library_top(player, &["Island"; 6]);
+    }
+    let stalker = board.add_real_card(
+        P0,
+        "Gollum, Obsessed Stalker",
+        Zone::Battlefield,
+        &stalker_db,
+    );
+    for _ in 0..2 {
+        board.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    }
+    let gain = board
+        .add_spell_to_hand_from_oracle(P0, "Sacred Nectar", false, "You gain 4 life.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}"))
+        .id();
+    (board, stalker, gain)
+}
+
+fn gollum_after_combat(board: GameScenario, stalker: ObjectId) -> GameRunner {
+    let mut runner = board.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..40 {
+        if runner.state().phase == Phase::PostCombatMain {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[(stalker, AttackTarget::Player(P2))])
+                    .unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            ref prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert_eq!(runner.life(P2), 19);
+    assert_eq!(runner.state().player_damage_history.len(), 1);
+    let combat = &runner.state().player_damage_history[0];
+    assert_eq!(
+        (combat.source_id, combat.recipient, combat.is_combat()),
+        (stalker, P2, true)
+    );
+
+    runner
+}
+
+fn assert_gollum_payoff(taken: GameState, stalker: ObjectId, gain: ObjectId) {
+    let mut runner = GameRunner::from_state(taken);
+    let before = (runner.life(P0), runner.life(P1), runner.life(P2));
+    runner.cast(gain).resolve();
+    assert_eq!(runner.life(P0), before.0 + 4);
+    runner.advance_to_end_step();
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == stalker));
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!((runner.life(P1), runner.life(P2)), (before.1, before.2 - 4));
+}
+
+/// CR 702.79a + CR 400.7 + CR 732.2c: Vizier prevents the persist counter.
+/// Each returned Redcap deals damage as a new object, including in applied laps.
+#[test]
+fn redcap_take_records_each_returned_damage_source() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let altar = board.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let redcap = board.add_real_card(P0, "Murderous Redcap", Zone::Battlefield, db);
+    board.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+    let mut runner = gollum_after_combat(board, stalker);
+    let index = ability(runner.state(), altar, true);
+    let score = |action: &GameAction| match action {
+        GameAction::ChooseTarget { target } => i32::from(*target == Some(TargetRef::Player(P1))),
+        _ => names(&[redcap])(action) + chooses_color(ManaType::Black)(action),
+    };
+    for _ in 0..2 {
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+    }
+    let offer = runner.state();
+    assert!(
+        is_offer(offer),
+        "{:?}, {:?}",
+        offer.waiting_for,
+        latest_verdict(offer)
+    );
+    assert_eq!(offer.players[1].life, 18);
+    assert_eq!(offer.player_damage_history.len(), 2);
+    let (taken, batch) = take_both_ways(offer, 6);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, offer.players[1].life - 12);
+    assert_eq!(
+        taken.player_damage_history.len(),
+        offer.player_damage_history.len() + 6
+    );
+    let mut incarnations = std::collections::BTreeSet::new();
+    for entry in taken.player_damage_history.iter().skip(1) {
+        assert_eq!(
+            (entry.source_id, entry.recipient, entry.is_combat()),
+            (redcap, P1, false)
+        );
+        assert_eq!(entry.source_name, "Murderous Redcap");
+        assert_eq!(entry.source_core_types, [CoreType::Creature]);
+        assert!(incarnations.insert(entry.source_incarnation.expect("returned Redcap")));
+    }
+    let mut resumed = GameRunner::from_state(taken);
+    settle(&mut resumed, &score);
+    assert!(
+        resumed.state().stack.is_empty(),
+        "{:?}",
+        resumed.state().waiting_for
+    );
+    assert_eq!(resumed.life(P1), 4);
+    assert_gollum_payoff(resumed.state().clone(), stalker, gain);
+}
+
+/// CR 732.2c + CR 608.2i: the take repeats a noncombat hit. Its first
+/// occurrence already wrote the fact. The earlier combat hit must survive.
+#[test]
+fn ballista_take_preserves_gollums_combat_recipient() {
+    let db = shared_card_db().expect("card db");
+    let (mut board, stalker, gain) = gollum_board();
+    let ballista = board.add_real_card(P0, "Walking Ballista", Zone::Battlefield, db);
+    board.with_counter(ballista, CounterType::Plus1Plus1, 8);
+    let mut runner = gollum_after_combat(board, stalker);
+    let combat = runner.state().player_damage_history[0].clone();
+    let index = ping_ability(runner.state(), ballista);
+    let made = std::cell::Cell::new(0);
+    in_step_activation(&mut runner, ballista, index, &made);
+    let offer = runner.state();
+    let WaitingFor::LoopShortcut { schema, .. } = &offer.waiting_for else {
+        panic!(
+            "expected the offer after one ping, got {:?}",
+            offer.waiting_for
+        );
+    };
+    assert_eq!(schema.deliverable_capacity, 7);
+    assert_eq!(offer.players[1].life, 19);
+    let (taken, batch) = take_both_ways(offer, 5);
+    assert!(batch.applied > 0, "{batch:?}");
+    assert_eq!(taken.players[1].life, 14);
+    assert_eq!(taken.players[2].life, 19);
+    assert_eq!(taken.damage_dealt_this_turn.len(), 7);
+    for (i, row) in taken.damage_dealt_this_turn.iter().enumerate() {
+        let (source, target) = if i == 0 {
+            (stalker, P2)
+        } else {
+            (ballista, P1)
+        };
+        assert_eq!(
+            (row.source_id, &row.target, row.is_combat, row.amount),
+            (source, &TargetRef::Player(target), i == 0, 1)
+        );
+    }
+    assert_eq!(taken.player_damage_history.len(), 2);
+    assert_eq!(taken.player_damage_history[0], combat);
+    let ping = &taken.player_damage_history[1];
+    assert_eq!(
+        (ping.source_id, ping.recipient, ping.is_combat()),
+        (ballista, P1, false)
+    );
+
+    assert_gollum_payoff(taken, stalker, gain);
 }
 
 /// CR 118.3 + CR 122.1 + CR 732.2a: the counting replay counts what its repetitions performed one
@@ -13461,7 +13644,15 @@ fn a_gate_on_an_ability_that_adds_no_mana_is_not_read_for_mana() {
         .find(|selection| selection.source.object_id == knoll)
         .expect("Spinerock Knoll taps for mana");
     let pool = runner.state().players[0].mana_pool.total();
-    let read = reads(|| act(&mut runner, GameAction::TapLandForMana { selection }));
+    let read = reads(|| {
+        act(
+            &mut runner,
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+    });
     assert_eq!(runner.state().players[0].mana_pool.total(), pool + 1);
     assert!(!read);
 }
@@ -17619,6 +17810,320 @@ fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
             "{mode:?}"
         );
     }
+}
+
+/// The proposer's draft declaration of `count` at the offer a state stands on: the first targets
+/// or defender point allocating `(candidate index, amount)` pairs, naming nothing when there are
+/// none, and every other open point its first candidate.
+pub(super) struct Draft {
+    proposer: PlayerId,
+    bound: GameState,
+    submission: InteractionSubmission,
+    /// The allocated point's candidate ids, in published order.
+    pub(super) ids: Vec<engine::types::interaction::InteractionChoiceId>,
+    pub(super) published: Vec<engine::types::interaction::InteractionShortcutPreview>,
+    pub(super) period: Option<engine::types::interaction::InteractionShortcutPeriod>,
+    pub(super) answer: engine::types::interaction::InteractionPreview,
+}
+
+impl Draft {
+    pub(super) fn at(state: &GameState, count: u32, allocation: &[(usize, u32)]) -> Self {
+        use engine::game::interaction::preview_interaction;
+        use engine::types::interaction::{
+            AmountAssignment, InteractionPreviewRequest, PreviewRequestId,
+        };
+        let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
+            panic!("reach: an offer, got {:?}", state.waiting_for);
+        };
+        let mut bound = state.clone();
+        bind_interaction_authority(&mut bound, InteractionSessionId("draft".into()))
+            .expect("valid interaction authority binding");
+        let filtered = filter_state_for_viewer(&bound, proposer);
+        let view = derive_viewer_interaction(&bound, &filtered, proposer);
+        let (interaction_id, points, published, period) = view
+            .opportunities
+            .iter()
+            .find_map(|opportunity| match &opportunity.response {
+                InteractionOpportunityResponse::Schema {
+                    spec:
+                        InteractionResponseSpec::Shortcut {
+                            points,
+                            preview,
+                            period,
+                            ..
+                        },
+                    ..
+                } => Some((
+                    opportunity.interaction_id.clone(),
+                    points.clone(),
+                    preview.clone(),
+                    period.clone(),
+                )),
+                InteractionOpportunityResponse::Schema { .. }
+                | InteractionOpportunityResponse::ExactChoices { .. } => None,
+            })
+            .expect("reach: the offer publishes a shortcut schema");
+        let allocated = points
+            .iter()
+            .find(|point| {
+                matches!(
+                    point.kind,
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+                )
+            })
+            .expect("reach: the offer publishes an allocation point");
+        let pins = (points.iter().filter(|point| !point.read_only))
+            .map(|point| {
+                if point.group != allocated.group {
+                    return InteractionShortcutPin {
+                        group: point.group,
+                        choice_ids: point.candidate_ids.first().cloned().into_iter().collect(),
+                        amounts: Vec::new(),
+                    };
+                }
+                let amounts: Vec<AmountAssignment> = allocation
+                    .iter()
+                    .map(|&(at, amount)| AmountAssignment {
+                        choice_id: point.candidate_ids[at].clone(),
+                        amount,
+                    })
+                    .collect();
+                InteractionShortcutPin {
+                    group: point.group,
+                    choice_ids: amounts.iter().map(|a| a.choice_id.clone()).collect(),
+                    amounts,
+                }
+            })
+            .collect();
+        let submission = InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Shortcut {
+                decision: InteractionShortcutDecision::Fixed { iterations: count },
+                pins,
+            },
+        };
+        let answer = preview_interaction(
+            &bound,
+            proposer,
+            &InteractionPreviewRequest {
+                request_id: PreviewRequestId("draft".into()),
+                interaction_id: submission.interaction_id.clone(),
+                response: submission.response.clone(),
+            },
+        );
+        Self {
+            proposer,
+            ids: allocated.candidate_ids.clone(),
+            bound,
+            submission,
+            published,
+            period,
+            answer,
+        }
+    }
+
+    /// The element the proposer's confirmable preview states.
+    pub(super) fn element(&self) -> &engine::types::interaction::InteractionShortcutPreview {
+        assert_eq!(
+            self.answer.status,
+            engine::types::interaction::InteractionPreviewStatus::Confirmable
+        );
+        (self.answer.shortcut_preview.as_ref()).expect("a confirmable draft states its element")
+    }
+
+    pub(super) fn published_at(
+        &self,
+        count: u32,
+    ) -> &engine::types::interaction::InteractionShortcutPreview {
+        (self.published.iter().find(|element| element.count == count))
+            .expect("reach: the count is published")
+    }
+
+    /// The draft submitted: the first responder, the element it is shown, and the state once
+    /// every responder accepts.
+    pub(super) fn take(
+        &self,
+    ) -> (
+        PlayerId,
+        Option<engine::types::interaction::InteractionShortcutPreview>,
+        GameState,
+    ) {
+        let mut state = self.bound.clone();
+        submit_interaction(&mut state, self.proposer, self.submission.clone())
+            .expect("the draft is admitted");
+        let mut reply = None;
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+            if reply.is_none() {
+                let filtered = filter_state_for_viewer(&state, player);
+                let view = derive_viewer_interaction(&state, &filtered, player);
+                let declared = (view.opportunities.iter())
+                    .find_map(|opportunity| match &opportunity.response {
+                        InteractionOpportunityResponse::Schema {
+                            spec: InteractionResponseSpec::ShortcutReply { declared, .. },
+                            ..
+                        } => Some(declared.clone()),
+                        InteractionOpportunityResponse::Schema { .. }
+                        | InteractionOpportunityResponse::ExactChoices { .. } => None,
+                    })
+                    .expect("reach: the responder is shown the proposal");
+                reply = Some((player, declared));
+            }
+            let mut runner = GameRunner::from_state(state);
+            act(
+                &mut runner,
+                GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                },
+            );
+            state = runner.state().clone();
+        }
+        let (responder, declared) = reply.expect("reach: a responder window opens");
+        (responder, declared, state)
+    }
+}
+
+pub(super) fn life_entry(
+    seat: PlayerId,
+    amount: i32,
+) -> engine::types::interaction::InteractionShortcutPreviewEntry {
+    engine::types::interaction::InteractionShortcutPreviewEntry {
+        family: InteractionShortcutPreviewFamily::Life,
+        player: Some(seat.0),
+        amount,
+    }
+}
+
+fn damage_on(state: &GameState, name: &str) -> u32 {
+    (state.battlefield.iter())
+        .map(|id| &state.objects[id])
+        .find(|object| object.name == name)
+        .unwrap_or_else(|| panic!("{name} on the battlefield"))
+        .damage_marked
+}
+
+/// CR 601.2c + CR 119.3: on the Devil board the candidates include objects, so no seat split
+/// attributes Mayhem Devil's 1 damage over a declaration: a draft naming an object or the
+/// controller states its partition alone, beside the published statement for the suggested P1.
+#[test]
+fn a_declaration_no_split_attributes_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    // Candidates: P0, P1, Walking Corpse, Mayhem Devil.
+    for (label, at, after, corpse_damage) in [
+        // CR 120.3e: damage to a creature is marked on it.
+        ("Walking Corpse", 2, vec![20, 19], 1),
+        // CR 120.3a: damage to a player costs that player life.
+        ("P0", 0, vec![19, 19], 0),
+    ] {
+        let draft = Draft::at(&offer, 1, &[(at, 1)]);
+        let element = draft.element();
+        assert_eq!(element.entries, vec![], "{label}");
+        assert_eq!(element.allocation[0].choice_id, draft.ids[at], "{label}");
+        assert_eq!(
+            draft
+                .period
+                .as_ref()
+                .and_then(|period| period.entries.clone()),
+            Some(vec![life_entry(P1, -1)]),
+            "{label}: the statement is still published"
+        );
+        let (responder, reply, taken) = draft.take();
+        assert_eq!(responder, P1, "{label}");
+        assert_eq!(
+            reply.expect("the reply states the partition").entries,
+            vec![],
+            "{label}"
+        );
+        assert_eq!(lives(&taken), after, "{label}");
+        assert_eq!(
+            damage_on(&taken, "Walking Corpse"),
+            corpse_damage,
+            "{label}"
+        );
+    }
+
+    // The proposer's domain holds objects; P1's reply's announced subjects are seats alone.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    assert_eq!(draft.element().entries, vec![]);
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+}
+
+/// CR 508.1b + CR 510.1b: Hellkite Charger already attacks P1, so moving the count's one defender
+/// to P2 is stated as its partition alone, and the statement stays the suggested P1's.
+#[test]
+fn a_defender_split_with_no_charge_states_its_partition_only() {
+    let db = shared_card_db().expect("card db");
+    let (runner, _) = charger_moraug_offer(4, db);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 192, 200, 200]);
+
+    // Candidates: P1, P2, P3.
+    let draft = Draft::at(&offer, 1, &[(1, 1)]);
+    let element = draft.element();
+    assert_eq!(element.entries, vec![]);
+    assert_eq!(element.allocation[0].choice_id, draft.ids[1]);
+    let suggested = draft.published_at(1);
+    assert_eq!(suggested.allocation[0].choice_id, draft.ids[0]);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(suggested.entries.clone())
+    );
+    assert!(suggested.entries.contains(&life_entry(P1, -9)));
+
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the partition").entries,
+        vec![]
+    );
+    // 9 = Hellkite Charger's 5, Bear Umbra's +2 and Moraug's +2 for its second attack.
+    assert_eq!(lives(&taken), vec![20, 183, 200, 200]);
+}
+
+/// CR 732.2a: the Devil board's suggestion is a one-seat `Constant` on P1 (the recorded
+/// declaration, through `ShortcutDecisionSchema::suggestion`), and no split resolves, so the
+/// default declaration aims Mayhem Devil at P1.
+#[test]
+fn the_default_declaration_on_a_constant_suggestion_is_the_suggested_seats() {
+    let db = shared_card_db().expect("card db");
+    let (mut runner, altar, gravecrawler) = altar_board(Some("Mayhem Devil"), db);
+    drain_to_offer(&mut runner, altar, gravecrawler, &[P1]);
+    let offer = runner.state().clone();
+    assert_eq!(lives(&offer), vec![20, 19]);
+
+    let draft = Draft::at(&offer, 1, &[]);
+    let p1 = draft.ids[1].clone();
+    let published = draft.published_at(1);
+    assert_eq!(published.entries, vec![life_entry(P1, -1)]);
+    assert_eq!(published.allocation[0].choice_id, p1);
+    assert_eq!(draft.element().allocation[0].choice_id, p1);
+    assert_eq!(
+        draft
+            .period
+            .as_ref()
+            .and_then(|period| period.entries.clone()),
+        Some(vec![life_entry(P1, -1)])
+    );
+    let (_, reply, taken) = draft.take();
+    assert_eq!(
+        reply.expect("the reply states the split").entries,
+        vec![life_entry(P1, -1)]
+    );
+    assert_eq!(lives(&taken), vec![20, 18]);
+
+    let (_, _, taken) = Draft::at(&offer, 2, &[]).take();
+    assert_eq!(lives(&taken), vec![20, 17]);
 }
 
 /// Geist of Saint Traft, Mirror-Style Master and Tilonalli's Summoner, printed, from MTGJSON.

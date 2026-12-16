@@ -581,12 +581,20 @@ impl TakebackLedger {
         // new window, so a restored Priority window never repeats a value the discarded branch
         // published.
         let replaced_window = state.priority_windows_opened;
+        // The spoken-payment allocator counter must also survive the restore so a retired
+        // payment ID is never re-minted, which would allow a delayed observation from the
+        // old payment to be accepted against the new one.
+        let replaced_next_say_payment_id = state.un_actions.next_say_payment_id;
         // Priority-passing preferences are the players' own and are not rewound.
         let mut target_state = pending.target_state;
         target_state.carry_priority_preferences_from(state);
         *state = target_state;
         state.state_revision = replaced_revision;
         state.priority_windows_opened = replaced_window;
+        state.un_actions.next_say_payment_id = state
+            .un_actions
+            .next_say_payment_id
+            .max(replaced_next_say_payment_id);
         crate::game::public_state::bump_state_revision(state);
         crate::game::public_state::advance_priority_window(state);
         crate::game::rekey_after_trusted_restore(state);

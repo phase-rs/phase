@@ -801,6 +801,7 @@ mod tests {
                 source_id: bear,
                 source_name: String::new(),
                 description: "Shield".to_string(),
+                damage: None,
             }],
             kind: Default::default(),
             last_applied_decides: false,

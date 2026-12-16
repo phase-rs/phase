@@ -46,7 +46,7 @@ export function PrecastCopyShortcutOfferModal() {
       subtitle={t("precastShortcut.offerSubtitle")}
       size="md"
       footer={
-        <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+        <div className="dialog-actions flex flex-col gap-3 sm:flex-row sm:justify-end">
           <button
             onClick={handlePropose}
             className="min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400"
@@ -126,7 +126,7 @@ export function RespondToPrecastCopyShortcutModal() {
       subtitle={t("precastShortcut.respondSubtitle")}
       size="md"
       footer={
-        <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+        <div className="dialog-actions flex flex-col gap-3 sm:flex-row sm:justify-end">
           <button
             onClick={handleAccept}
             className="min-h-11 rounded-[16px] bg-cyan-500 px-6 py-2 font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400"

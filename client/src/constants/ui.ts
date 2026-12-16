@@ -25,6 +25,8 @@ export const GAME_Z = {
    */
   boardOverlay: 38,
   dialogHost: 40,
+  /** The game log panel: above the board, which stays on its own layer while a card is carried. */
+  gameLog: 40,
   /** The docked desktop slim bar. Resting hand cards run on behind it. */
   slimBar: 40,
   /** A returning card: above the resting fan, behind the slim bar. */

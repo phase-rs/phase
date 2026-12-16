@@ -6,6 +6,7 @@ import type {
   ObjectCounterDisplay,
   ObjectId,
   PlayerId,
+  PublicZoneChoice,
   TapCreaturesAggregate,
   TargetRef,
   WaitingFor,
@@ -498,6 +499,7 @@ export interface BoardChoiceView {
   intent: BoardChoiceIntent;
   selection: BoardChoiceSelection;
   response: BoardChoiceResponse;
+  priorChoices?: PublicZoneChoice[];
   sourceId?: ObjectId;
   blightCounters?: number;
   affectedObject?: ObjectId | null;
@@ -634,6 +636,7 @@ export function getBoardChoiceView(
         intent,
         selection: countSelection(waitingFor.data.count, minCount),
         response: { type: "SelectCards" },
+        priorChoices: waitingFor.data.prior_choices,
         sourceId: waitingFor.data.source_id,
       };
     }
