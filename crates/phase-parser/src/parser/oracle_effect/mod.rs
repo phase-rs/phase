@@ -58996,6 +58996,7 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            life_gain_player: ctx.life_gain_player.clone(),
             departure_subject_noun: ctx.departure_subject_noun,
             prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first

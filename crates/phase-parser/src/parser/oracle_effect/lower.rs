@@ -14252,12 +14252,12 @@ impl<'a> WhereXBinding<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn resolve_player_population(
+    pub(crate) fn resolve_player_quantity(
         &self,
         expression: &str,
     ) -> Option<Result<QuantityExpr, nom_quantity::InvalidWhereXPlayerPopulation>> {
         let empty = PlayerAntecedents::default();
-        nom_quantity::bind_where_x_player_population(
+        nom_quantity::bind_where_x_player_quantity(
             &expression.to_lowercase(),
             self.antecedents.unwrap_or(&empty),
         )
@@ -14390,10 +14390,10 @@ fn parse_where_x_quantity_with_owner(
     .map_or((expression, lower.as_str()), |(_, quantity)| {
         (&expression[..quantity.len()], quantity)
     });
-    // A recognized player population must bind before the generic readers
-    // can apply an implicit controller or drop the zone's owner.
+    // A recognized player quantity owns its failure before the generic
+    // readers can apply an implicit controller or lose the event window.
     if let Some(bound) =
-        nom_quantity::bind_where_x_player_population(expression_lower, player_antecedents)
+        nom_quantity::bind_where_x_player_quantity(expression_lower, player_antecedents)
     {
         return bound.ok().map(|qty| QuantityExpr::Ref { qty });
     }
@@ -21425,6 +21425,81 @@ mod where_x_tests {
         );
         // An already-floored X is not wrapped twice.
         assert_eq!(WhereXSlot::PtAdjustment.bind(clamped.clone()), clamped);
+    }
+
+    #[test]
+    fn where_x_life_gain_needs_the_named_event_or_an_explicit_window() {
+        use super::parse_pump_clause_with_context as pump;
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::types::ability::PlayerScope;
+
+        let gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        let bare = "gets +X/+X until end of turn, where X is the amount of life you gained";
+        let unrelated = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        for ctx in [
+            ParseContext::default(),
+            unrelated,
+            gain.clone_for_independent_body(),
+        ] {
+            assert!(pump(bare, &ctx).is_none());
+        }
+        let mut delayed = gain.clone();
+        delayed.enter_delayed_trigger_body();
+        assert!(pump(bare, &delayed).is_none());
+        // CR 107.1b + CR 608.2c: both signed slots share the same clamped X.
+        for (text, qty) in [
+            (bare.to_owned(), QuantityRef::EventContextAmount),
+            (
+                format!("{bare} this turn"),
+                QuantityRef::LifeGainedThisTurn {
+                    player: PlayerScope::Controller,
+                },
+            ),
+        ] {
+            let (power, toughness, _) = pump(&text, &gain).unwrap();
+            let expected = PtValue::Quantity(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Ref { qty }),
+                minimum: 0,
+            });
+            assert_eq!(power, expected);
+            assert_eq!(toughness, expected);
+        }
+        assert!(pump(&format!("{bare} last week"), &gain).is_none());
+        assert!(pump(
+            bare,
+            &ParseContext {
+                life_gain_player: Some(PlayerScope::Target),
+                ..Default::default()
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn where_x_count_cannot_retry_an_unlicensed_gain_as_a_turn_total() {
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::parser::oracle_util::{parse_count_expr, parse_count_slot};
+        use crate::types::ability::PlayerScope;
+
+        let text = "X cards, where X is the life you gained";
+        assert!(parse_count_expr("X, where X is the life you gained").is_err());
+        assert!(parse_count_slot(text, &mut ParseContext::default()).is_none());
+        let mut gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_count_slot(text, &mut gain).unwrap().count,
+            QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount
+            }
+        );
     }
 
     /// CR 613.4c + CR 107.1b + CR 608.2k: the pump-clause consumer marks its X
