@@ -4216,11 +4216,11 @@ fn choose_draw_and_damage(runner: &mut GameRunner) {
 
 /// CR 603.3b + CR 603.12 + CR 700.2b + CR 700.13: Caesar's reflexive ability
 /// (modes chosen as it is put on the stack, its damage mode targeting P1) and
-/// Doomed Dissenter's dies trigger go on in either order (the modal reflexive
-/// keeps the pre-existing direct-push placement; the module note covers the
-/// non-modal targeted path);
-/// Deepmuck Desperado's crime
-/// trigger goes on after both, with no order to choose.
+/// Doomed Dissenter's dies trigger are both on the stack before Deepmuck
+/// Desperado's crime trigger, which goes on after both with no order to
+/// choose. The modal reflexive keeps the pre-existing direct-push placement,
+/// so this test does not exercise a choice between those two orders; the
+/// module note covers the non-modal targeted path.
 #[test]
 fn modal_reflexive_ability_is_placed_with_an_earlier_trigger_of_its_resolution() {
     let (mut runner, caesar, dissenter, deepmuck, _) = caesar_sacrificing_dissenter(false);
