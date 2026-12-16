@@ -49,6 +49,7 @@ pub(crate) enum ProliferateThroughReplacementOutcome {
 }
 
 fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
+    // CR 702.26b: phased-out permanents are absent for this choice.
     let mut eligible: Vec<TargetRef> = state
         .battlefield
         .iter()
@@ -56,7 +57,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
             state
                 .objects
                 .get(id)
-                .map(|obj| has_positive_counters(&obj.counters))
+                .map(|obj| obj.is_phased_in() && has_positive_counters(&obj.counters))
                 .unwrap_or(false)
         })
         .map(|id| TargetRef::Object(*id))
@@ -139,26 +140,6 @@ pub(crate) fn drive_proliferate_actions(
     true
 }
 
-/// CR 614.6 + CR 614.11: Apply a post-replacement `ProposedEvent::Proliferate`.
-pub fn apply_proliferate_after_replacement(
-    state: &mut GameState,
-    event: ProposedEvent,
-    events: &mut Vec<GameEvent>,
-) {
-    let ProposedEvent::Proliferate {
-        player_id, count, ..
-    } = event
-    else {
-        debug_assert!(
-            false,
-            "apply_proliferate_after_replacement called with non-Proliferate ProposedEvent"
-        );
-        return;
-    };
-
-    let _ = drive_proliferate_actions(state, player_id, ObjectId(0), count, events);
-}
-
 /// CR 701.34a + CR 614.1a: Resume a proliferate frame after its
 /// `ProliferateChoice`. Returns `true` when all remaining actions completed.
 pub fn resume_proliferate_actions(
@@ -228,10 +209,13 @@ pub(crate) fn proliferate_through_replacement(
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> ProliferateThroughReplacementOutcome {
-    let proposed = ProposedEvent::proliferate(actor, 1);
+    let proposed = ProposedEvent::proliferate(actor, source_id, 1);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(ProposedEvent::Proliferate {
-            player_id, count, ..
+            player_id,
+            source_id,
+            count,
+            ..
         }) => {
             if count == 0 {
                 return ProliferateThroughReplacementOutcome::Prevented;
@@ -346,7 +330,12 @@ pub fn apply_proliferate(
     let additions = proliferate_addition_plan(state, actor, selected);
 
     for (index, addition) in additions.iter().cloned().enumerate() {
-        if !apply_counter_addition_plan_item(state, addition, events) {
+        if !super::counters::apply_counter_addition_plan_item(
+            state,
+            addition,
+            Some(&completion),
+            events,
+        ) {
             super::counters::stash_pending_counter_additions(
                 state,
                 additions[index + 1..].to_vec(),
@@ -424,55 +413,6 @@ fn proliferate_addition_plan(
     additions
 }
 
-fn apply_counter_addition_plan_item(
-    state: &mut GameState,
-    addition: PendingCounterAddition,
-    events: &mut Vec<GameEvent>,
-) -> bool {
-    match addition {
-        PendingCounterAddition::Object {
-            actor,
-            object_id,
-            counter_type,
-            count,
-            cause,
-        } => super::counters::add_counter_with_replacement(
-            state,
-            actor,
-            object_id,
-            counter_type,
-            count,
-            cause,
-            events,
-        ),
-        PendingCounterAddition::Player {
-            actor,
-            player_id,
-            counter_kind,
-            count,
-            cause,
-        } => {
-            super::player_counter::add_player_counter_with_replacement(
-                state,
-                actor,
-                player_id,
-                counter_kind,
-                count,
-                cause,
-                events,
-            ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
-        }
-        PendingCounterAddition::Energy {
-            actor,
-            player_id,
-            count,
-            cause,
-        } => super::energy::add_energy_with_replacement(
-            state, actor, player_id, count, cause, events,
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,7 +472,7 @@ mod tests {
         let mut events = Vec::new();
         match replace_event(
             &mut state,
-            ProposedEvent::proliferate(PlayerId(0), 1),
+            ProposedEvent::proliferate(PlayerId(0), ObjectId(42), 1),
             &mut events,
         ) {
             ReplacementResult::Execute(ProposedEvent::Proliferate { count, .. }) => {

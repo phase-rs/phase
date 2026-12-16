@@ -35711,6 +35711,51 @@ fn bind_quantity_damage_source_anaphors(clauses: &mut [ClauseIr]) {
     }
 }
 
+/// CR 107.1c + CR 115.10a + CR 608.2d: choosing any number from a
+/// previous instruction's population is a resolution choice. Its plural
+/// reader consumes the new selection, including when the player chose zero.
+fn lift_tracked_population_choices(clauses: &mut [ClauseIr]) {
+    let mut previous_choice = false;
+    for clause in clauses {
+        let fragment = clause.source.fragment().unwrap_or_default();
+        if previous_choice && starts_with_plural_subject_anaphor(&fragment.to_ascii_lowercase()) {
+            rewrite_parent_targets_to_tracked_set(&mut clause.parsed.effect, false);
+        }
+        previous_choice = false;
+        let Effect::TargetOnly {
+            target: filter @ TargetFilter::TrackedSetFiltered { filter: inner, .. },
+        } = &clause.parsed.effect
+        else {
+            continue;
+        };
+        let lower = fragment.to_ascii_lowercase();
+        let Ok((phrase, _)) =
+            tag::<_, _, OracleError<'_>>("choose any number of ").parse(lower.as_str())
+        else {
+            continue;
+        };
+        if !imperative::is_battlefield_object_class_filter(inner)
+            || nom_primitives::scan_contains(phrase, "target ")
+            || !imperative::terminal_punctuation_only(
+                crate::parser::oracle_target::parse_target(phrase).1,
+            )
+        {
+            continue;
+        }
+        clause.parsed.effect = Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: filter.clone(),
+            min: 0,
+            max: None,
+            cardinality: Some(ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        };
+        clause.multi_target = None;
+        clause.declares_chosen_clause = None;
+        previous_choice = true;
+    }
+}
+
 /// CR 608.2c: a plural "the chosen <objects>" reader names the complete
 /// target group announced by an earlier `choose target` instruction. The
 /// ordinary `ParentTarget` lowering is sufficient for a single target, but it
@@ -62380,6 +62425,7 @@ fn parse_effect_chain_ir_body(
     withhold_resolution_timing_before_root_slot_readers(builder.clauses_mut());
     // CR 608.2c: after player tagging, so a producer's player group is final and
     // the object-group stamp cannot suppress it.
+    lift_tracked_population_choices(builder.clauses_mut());
     bind_anaphors_across_resolution_choices(builder.clauses_mut(), ctx.body_scope);
     bind_chosen_target_list_readers(builder.clauses_mut());
 

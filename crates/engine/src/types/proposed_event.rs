@@ -967,6 +967,9 @@ pub enum ProposedEvent {
     /// (Tekuthal, Inquiry Dominus — "proliferate twice instead").
     Proliferate {
         player_id: PlayerId,
+        /// The instruction's source, unknown only in legacy saves.
+        #[serde(default = "crate::types::game_state::zero_object_id")]
+        source_id: ObjectId,
         count: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
@@ -1545,9 +1548,10 @@ impl ProposedEvent {
     }
 
     /// CR 701.34a + CR 614.1a: Construct a `Proliferate` proposed event.
-    pub fn proliferate(player_id: PlayerId, count: u32) -> Self {
+    pub fn proliferate(player_id: PlayerId, source_id: ObjectId, count: u32) -> Self {
         Self::Proliferate {
             player_id,
+            source_id,
             count,
             applied: HashSet::new(),
         }
@@ -2216,6 +2220,24 @@ mod tests {
     use crate::types::attack_target::AttackTarget;
     use crate::types::card_type::CoreType;
     use crate::types::mana::ManaColor;
+
+    #[test]
+    fn proliferate_source_round_trips_and_defaults_for_legacy_events() {
+        let event = ProposedEvent::proliferate(PlayerId(1), ObjectId(42), 2);
+        let mut wire = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire.clone()).unwrap(),
+            event
+        );
+        wire["Proliferate"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_id");
+        assert_eq!(
+            serde_json::from_value::<ProposedEvent>(wire).unwrap(),
+            ProposedEvent::proliferate(PlayerId(1), ObjectId(0), 2)
+        );
+    }
 
     #[test]
     fn loyalty_cost_root_marker_round_trips_and_defaults_for_legacy_removals() {

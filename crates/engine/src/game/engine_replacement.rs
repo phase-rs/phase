@@ -2847,14 +2847,17 @@ fn handle_replacement_choice_inner(
                         object_id,
                         counter_type,
                         ..
-                    } => effects::counters::apply_counter_addition(
-                        state,
-                        actor,
-                        object_id,
-                        counter_type,
-                        count,
-                        events,
-                    ),
+                    } => {
+                        let receipt = effects::counters::commit_counter_placement(
+                            state,
+                            actor,
+                            object_id,
+                            counter_type,
+                            count,
+                            events,
+                        );
+                        effects::counters::publish_proliferate_receipt(state, None, receipt);
+                    }
                     CounterPlacement::Player {
                         player_id,
                         counter_kind,
@@ -3043,12 +3046,17 @@ fn handle_replacement_choice_inner(
                     );
                 }
                 // CR 701.34a: Proliferate accepted after replacement choice.
-                proliferate @ ProposedEvent::Proliferate { .. } => {
-                    crate::game::effects::proliferate::apply_proliferate_after_replacement(
-                        state,
-                        proliferate,
-                        events,
-                    );
+                ProposedEvent::Proliferate {
+                    player_id,
+                    source_id,
+                    count,
+                    ..
+                } => {
+                    if !effects::proliferate::drive_proliferate_actions(
+                        state, player_id, source_id, count, events,
+                    ) {
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 // CR 701.17a: Mill accepted after replacement choice — delegate
                 // to the shared helper so count clamping and library movement
