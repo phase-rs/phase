@@ -2495,6 +2495,12 @@ for (const manual of [false, true]) {
     await expect.poll(read).toEqual({ height: 169, top: manual ? 397 : 277, end: 397 });
     await page.setViewportSize({ width: 844, height: 590 });
     await expect.poll(read).toMatchObject({ height: 271, top: 295 });
+    // Both views are now at the foot. Let the browser deliver the clamp
+    // event before reversing the resize without any intervening input.
+    await pile.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await page.setViewportSize({ width: 844, height: 320 });
+    await expect.poll(read).toEqual({ height: 49, top: manual ? 295 : 397, end: 517 });
   });
 }
 
