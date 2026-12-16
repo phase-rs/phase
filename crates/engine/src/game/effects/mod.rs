@@ -6643,26 +6643,16 @@ fn try_materialize_reflexive_trigger_inner(
     }
 
     if creates_reflexive_trigger {
+        // CR 603.12 + CR 603.3b + CR 608.2n: A targeted reflexive trigger joins
+        // the shared pending-trigger queue with every other trigger that fired
+        // during this resolution, so its controller orders it together with
+        // coexisting triggers (e.g. the entering creature's own ETB trigger)
+        // before the normal placement path chooses its targets. The queued
+        // `PendingTrigger` carries the pinned ability intact, including
+        // `DamageSource::Referent` and its `ObjectScope::SpecificObject`
+        // power/toughness bindings (Vivien's Invocation).
         let pending = build_reflexive_pending_trigger(state, reflexive, parent);
-        let trigger_events =
-            crate::game::triggers::take_pending_trigger_event_batch(state, &pending);
-        let pending_for_state = pending.clone();
-        let entry_id = crate::game::triggers::push_pending_trigger_to_stack_with_event_batch(
-            state,
-            pending,
-            trigger_events,
-            events,
-        );
-        state.pending_trigger = Some(Box::new(pending_for_state));
-        state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
-        state.pending_trigger_entry = Some(entry_id);
-        if let Some(waiting_for) =
-            crate::game::engine::begin_pending_trigger_target_selection(state, events)
-                .map_err(|error| EffectError::InvalidParam(error.to_string()))?
-        {
-            state.set_waiting_for(waiting_for);
-            return Ok(Some(ResolutionProgress::Waiting));
-        }
+        crate::game::triggers::defer_pending_trigger(state, pending);
         return Ok(Some(ResolutionProgress::Complete));
     }
 
@@ -29041,6 +29031,7 @@ pub(crate) fn drain_pending_discard_batch(
     if is_discard_effect_kind(batch.effect_kind) && batch.cause == DiscardCause::Effect {
         if !settled_discard_choice {
             settle_discard_result(state, batch.source_id, &window);
+            stamp_settled_discard_referent_on_continuation(state, batch.source_id);
         }
     } else {
         state.supersede_discard_zone_change_ledger();
@@ -29116,17 +29107,34 @@ pub(crate) fn finalize_discard_choice_completion(
     if let Some(frame_id) = discard_frame {
         discard::hand_off_recruit_discard_result(state, frame_id);
     }
-    if let Some(snapshot) = parent_referent_context_from_events(state, events, true)
-        .or_else(|| settled_discard_referent_snapshot(state))
-    {
+    if let Some(snapshot) = parent_referent_context_from_events(state, events, true) {
         if let Some(frame) = discard_choice_continuation(state, source_id) {
             frame
                 .pending
                 .chain
                 .set_effect_context_object_recursive(snapshot);
         }
+    } else {
+        stamp_settled_discard_referent_on_continuation(state, source_id);
     }
     state.last_effect_count = Some(chosen.len() as i32);
+}
+
+/// CR 608.2c + CR 701.9c: Stamp the settled discard receipt's sole revealed
+/// public departure onto the parked continuation chain. Shared by both resumed
+/// discard-batch completion paths: the interactive `DiscardChoice` completion
+/// (through `finalize_discard_choice_completion`) and the forced `Standard`
+/// batch drain.
+fn stamp_settled_discard_referent_on_continuation(state: &mut GameState, source_id: ObjectId) {
+    let Some(snapshot) = settled_discard_referent_snapshot(state) else {
+        return;
+    };
+    if let Some(frame) = discard_choice_continuation(state, source_id) {
+        frame
+            .pending
+            .chain
+            .set_effect_context_object_recursive(snapshot);
+    }
 }
 
 fn discard_choice_continuation(

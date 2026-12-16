@@ -1031,12 +1031,24 @@ struct NarsetDrive {
 }
 
 fn build_narset_fixture(with_library_of_leng: bool) -> NarsetFixture {
-    build_narset_fixture_with_courser(with_library_of_leng, false)
+    build_narset_fixture_with_options(with_library_of_leng, false, false)
 }
 
 fn build_narset_fixture_with_courser(
     with_library_of_leng: bool,
     with_courser: bool,
+) -> NarsetFixture {
+    build_narset_fixture_with_options(with_library_of_leng, with_courser, false)
+}
+
+fn build_narset_forced_discard_fixture() -> NarsetFixture {
+    build_narset_fixture_with_options(true, true, true)
+}
+
+fn build_narset_fixture_with_options(
+    with_library_of_leng: bool,
+    with_courser: bool,
+    forced_single_discard: bool,
 ) -> NarsetFixture {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -1067,17 +1079,34 @@ fn build_narset_fixture_with_courser(
         );
     }
 
-    // P0 holds Murder (MV 3) + Forest, with Plains on top of library so after
-    // drawing P0 holds 3 cards (>= 2) and routes through interactive DiscardChoice.
-    let murder = scenario
-        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
-            generic: 1,
-        })
-        .id();
-    let forest = scenario.add_land_to_hand(P0, "Forest").id();
-    scenario.add_land_to_library_top(P0, "Plains");
+    // Standard fixture: P0 holds Murder (MV 3) + Forest, with Plains on top of
+    // library so after drawing P0 holds 3 cards (>= 2) and routes through
+    // interactive DiscardChoice. Forced-discard fixture: P0 starts empty-handed
+    // and draws Murder, so accepting the optional discard takes the forced
+    // Standard batch path at the replacement prompt.
+    let (murder, forest) = if forced_single_discard {
+        let forest = scenario.add_land_to_library_top(P0, "Forest").id();
+        let murder = scenario
+            .add_spell_to_library_top(P0, "Murder", true)
+            .from_oracle_text(MURDER_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            })
+            .id();
+        (murder, forest)
+    } else {
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            })
+            .id();
+        let forest = scenario.add_land_to_hand(P0, "Forest").id();
+        scenario.add_land_to_library_top(P0, "Plains");
+        (murder, forest)
+    };
 
     // P1 controls printed Rumbling Baloth (4/4) and Chandra, Torch of Defiance (loyalty 4).
     let baloth = scenario
@@ -1363,6 +1392,53 @@ fn narset_minus_two_revealed_library_of_leng_murder_deals_mv_damage() {
         Some(TargetRef::Object(baloth)),
     );
     assert_eq!(out.discard_choices, 1, "reach guard: DiscardChoice opened");
+    assert_eq!(
+        out.replacement_prompts, 1,
+        "reach guard: Library of Leng replacement opened"
+    );
+    assert_eq!(
+        fx.runner.state().objects[&murder].zone,
+        Zone::Library,
+        "reach guard: Murder moved to the library"
+    );
+    assert_eq!(
+        fx.runner.state().players[0].library.front().copied(),
+        Some(murder),
+        "reach guard: Murder is the revealed top card"
+    );
+    assert_eq!(out.reflexive_on_stack, 1);
+    assert_eq!(out.target_prompts, 1);
+    assert!(
+        out.damage_events.iter().any(|(src, tgt, amt)| {
+            *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
+        }),
+        "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
+        out.damage_events
+    );
+    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
+}
+
+/// CR 701.9c + CR 401.5 + CR 603.12: starting empty-handed, Narset −2 draws
+/// Murder and accepting the optional discard makes it the sole card in hand, so
+/// the forced Standard discard batch reaches Library of Leng's replacement.
+/// Courser of Kruphix reveals Murder on top of the library; the shared settled
+/// receipt binds it for the reflexive's mana-value read, dealing 3 damage.
+#[test]
+fn narset_minus_two_forced_revealed_library_of_leng_murder_deals_mv_damage() {
+    let mut fx = build_narset_forced_discard_fixture();
+    let murder = fx.murder;
+    let baloth = fx.baloth;
+
+    let out = drive_narset_minus_two(
+        &mut fx,
+        Some(murder),
+        Some(true),
+        Some(TargetRef::Object(baloth)),
+    );
+    assert_eq!(
+        out.discard_choices, 0,
+        "reach guard: sole card in hand takes the forced discard path, not DiscardChoice"
+    );
     assert_eq!(
         out.replacement_prompts, 1,
         "reach guard: Library of Leng replacement opened"

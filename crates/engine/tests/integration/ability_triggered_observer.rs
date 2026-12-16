@@ -32,14 +32,10 @@
 //! process, in the next repetition. Each board is built from its cards'
 //! verbatim Oracle text.
 //!
-//! A reflexive ability (CR 603.12) in these tests goes on the stack as its
-//! targets or modes are chosen, below the other abilities that triggered
-//! earlier in the same resolution, without an order choice. That is the
-//! engine's existing placement of a reflexive ability (`effects/mod.rs`), not a
-//! CR 603.3b requirement: CR 603.3b lets its controller order it among their
-//! other first-part abilities. Those rows assert the reflexive ability and the
-//! other abilities of its resolution as one group, in any order; their CR 603.3b
-//! claim is what goes on after the process.
+//! A targeted reflexive ability (CR 603.12) in these tests joins the shared
+//! pending-trigger queue and is offered in the same CR 603.3b ordering choice as
+//! the other first-part abilities that triggered during its resolution, before
+//! its targets are chosen through the normal placement path.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -3928,10 +3924,17 @@ fn bolg_sacrificing(
             cards: vec![victim],
         })
         .expect("the sacrifice is legal");
-    assert_eq!(
-        resolving_class(runner.state()),
-        Some(StackObjectClass::Ability(StackAbilityKind::Triggered)),
-        "Bolg's ETB is resolving"
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OrderTriggers { player, .. } if player == P0
+        ),
+        "Bolg's reflexive shares the ordering choice with the earlier trigger, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        prompt_lists_exactly(runner.state(), &[Pick::Of(victim), Pick::Of(bolg)]),
+        "the ordering choice lists the sacrificed creature's trigger and Bolg's reflexive"
     );
 }
 
@@ -3969,23 +3972,29 @@ fn bolg_board(
 }
 
 /// CR 603.3b + CR 603.12 + CR 603.3d: Bolg's ETB sacrifices Doomed Dissenter;
-/// Bolg's reflexive ability and the Dissenter's dies trigger go on in either
-/// order (see the module note), and
-/// Tar Pit Warrior's trigger, which triggered as the reflexive ability was put
-/// on the stack targeting it, goes on after both, with no order to choose.
+/// Bolg's reflexive ability and the Dissenter's dies trigger share one ordering
+/// choice, and Tar Pit Warrior's trigger, which triggered as the reflexive
+/// ability was put on the stack targeting it, goes on after both, with no order
+/// to choose.
 #[test]
 fn reflexive_ability_is_placed_with_an_earlier_trigger_of_its_resolution() {
     let (mut runner, dissenter, tar_pit, bears, _, bolg) = bolg_board(false);
     bolg_sacrificing(&mut runner, bolg, dissenter, &[dissenter, tar_pit]);
+    let result = order_by_identity(&mut runner, &[Pick::Of(dissenter)]);
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "Bolg's reflexive ability asks for its target after ordering, got {:?}",
+        result.waiting_for
+    );
     assert_tts(
         &runner,
         Some(bolg),
         &[object(tar_pit), object(bears)],
         "Bolg's reflexive ability",
     );
-    assert!(first_ability_of_an_ability_resolution(runner.state()));
-    assert_eq!(runner.state().deferred_triggers.len(), 1);
-    assert_eq!(queued_matching(runner.state(), Pick::Of(dissenter)), 1);
     select(&mut runner, vec![object(tar_pit)]);
 
     assert_completion_boundary(&runner, "after the reflexive target");
@@ -3997,23 +4006,29 @@ fn reflexive_ability_is_placed_with_an_earlier_trigger_of_its_resolution() {
 }
 
 /// CR 603.3b + CR 603.12 + CR 101.4: the same with P1's Mortician Beetle, which
-/// triggered on the sacrifice: both players' earlier triggers, APNAP, go before
-/// Tar Pit Warrior's trigger.
+/// triggered on the sacrifice: P0 orders their Dissenter trigger and Bolg's
+/// reflexive ability together, and both players' earlier triggers, APNAP, go
+/// before Tar Pit Warrior's trigger.
 #[test]
 fn reflexive_ability_and_earlier_triggers_of_both_players_precede_what_it_triggered() {
     let (mut runner, dissenter, tar_pit, bears, beetle, bolg) = bolg_board(true);
     let beetle = beetle.expect("P1 controls Mortician Beetle");
     bolg_sacrificing(&mut runner, bolg, dissenter, &[dissenter, tar_pit]);
+    let result = order_by_identity(&mut runner, &[Pick::Of(dissenter)]);
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "Bolg's reflexive ability asks for its target after ordering, got {:?}",
+        result.waiting_for
+    );
     assert_tts(
         &runner,
         Some(bolg),
         &[object(tar_pit), object(bears), object(beetle)],
         "Bolg's reflexive ability",
     );
-    assert!(first_ability_of_an_ability_resolution(runner.state()));
-    assert_eq!(runner.state().deferred_triggers.len(), 2);
-    assert_eq!(queued_matching(runner.state(), Pick::Of(dissenter)), 1);
-    assert_eq!(queued_matching(runner.state(), Pick::Of(beetle)), 1);
     select(&mut runner, vec![object(tar_pit)]);
 
     assert_completion_boundary(&runner, "after the reflexive target");
@@ -4029,10 +4044,10 @@ fn reflexive_ability_and_earlier_triggers_of_both_players_precede_what_it_trigge
 }
 
 /// CR 603.3b + CR 101.4 + CR 603.12 + CR 603.3d: Bolg sacrifices Perilous Myr,
-/// whose dies trigger is itself targeted. Bolg's reflexive ability targets P1's
-/// Tar Pit Warrior and the Myr's trigger P0's: both Tar Pit triggers triggered
-/// while that batch was put on the stack, so they go on together after it, the
-/// active player's first.
+/// whose dies trigger is itself targeted. P0 orders Bolg's reflexive ability
+/// with the Myr's trigger in one choice; Bolg targets P1's Tar Pit Warrior and
+/// the Myr's trigger P0's. Both Tar Pit triggers triggered while that batch was
+/// put on the stack, so they go on together after it, the active player's first.
 #[test]
 fn earlier_targeted_trigger_of_a_resolution_places_both_becomes_target_triggers_in_apnap_order() {
     let mut scenario = GameScenario::new();
@@ -4053,16 +4068,26 @@ fn earlier_targeted_trigger_of_a_resolution_places_both_becomes_target_triggers_
         .id();
     let mut runner = scenario.build();
     bolg_sacrificing(&mut runner, bolg, myr, &[myr, ours]);
+    let result = order_by_identity(&mut runner, &[Pick::Of(bolg)]);
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "Bolg's reflexive ability asks for its target after ordering, got {:?}",
+        result.waiting_for
+    );
     assert_tts(
         &runner,
         Some(bolg),
         &[object(ours), object(theirs)],
         "Bolg's reflexive ability",
     );
-    assert!(first_ability_of_an_ability_resolution(runner.state()));
-    let queued = &runner.state().deferred_triggers;
-    assert_eq!(queued.len(), 1, "the Myr's dies trigger is queued");
-    assert_eq!(queued[0].pending.source_id, myr);
+    assert_eq!(
+        queued_matching(runner.state(), Pick::Of(myr)),
+        1,
+        "the Myr's dies trigger is queued behind the reflexive"
+    );
     let result = select(&mut runner, vec![object(theirs)]);
     assert!(
         matches!(
@@ -4084,20 +4109,11 @@ fn earlier_targeted_trigger_of_a_resolution_places_both_becomes_target_triggers_
         ],
         "Perilous Myr's trigger",
     );
-    let queued = &runner.state().deferred_triggers;
-    assert_eq!(queued.len(), 1, "only P1's Tar Pit trigger is queued");
-    assert_eq!(queued[0].pending.source_id, theirs);
-    assert!(!queued_under_way(&queued[0]), "it stays a fresh context");
     let mut placed = triggered_stack_sources(runner.state());
     placed.sort();
     let mut batch = vec![bolg, myr];
     batch.sort();
     assert_eq!(placed, batch, "the reflexive ability and the Myr's trigger");
-    assert!(
-        runner.state().resolving_stack_entry.is_some(),
-        "Bolg's ETB is still resolving"
-    );
-    assert_not_first_ability_of_an_ability_resolution(&runner, "the Myr's trigger");
     assert_stripped_save_is_refusable(&runner, "Perilous Myr's trigger");
     round_trip_state(&mut runner);
     select(&mut runner, vec![object(ours)]);
@@ -4381,9 +4397,10 @@ fn spell_resolution_room_instance_is_ordered_with_an_earlier_trigger_of_the_spel
 
 /// CR 603.3b + CR 603.12 + CR 608.2n: while Back for More (an instant) resolves,
 /// returning the graveyard Grizzly Bears triggers Desecrated Tomb, and Planar
-/// Void triggers on the instant's own move to the graveyard; the reflexive
-/// fight ability, Desecrated Tomb and Planar Void go on as one group, in any
-/// order, with the Tomb below the Void.
+/// Void triggers on the instant's own move to the graveyard. P0 orders the
+/// reflexive fight ability, Desecrated Tomb and Planar Void together in one
+/// choice; choosing Tomb below the reflexive below Void produces that stack
+/// order, after the reflexive's target is chosen through normal placement.
 #[test]
 fn spell_resolution_reflexive_batch_orders_an_earlier_and_a_later_trigger_together() {
     let mut scenario = GameScenario::new();
@@ -4406,31 +4423,33 @@ fn spell_resolution_reflexive_batch_orders_an_earlier_and_a_later_trigger_togeth
     let mut runner = scenario.build();
     runner.cast(spell).target_objects(&[card]).commit();
     pass_until_resolution_choice(&mut runner);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { player, .. } if player == P0),
+        "P0 orders the reflexive fight, Tomb and Planar Void, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(prompt_lists_exactly(
+        runner.state(),
+        &[Pick::Of(spell), Pick::Of(tomb), Pick::Of(void)]
+    ));
+    let result = order_by_identity(&mut runner, &[Pick::Of(tomb), Pick::Of(spell)]);
+    assert!(
+        matches!(
+            result.waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "the reflexive fight asks for its target after ordering, got {:?}",
+        result.waiting_for
+    );
     assert_tts(
         &runner,
         Some(spell),
         &[object(bear_1), object(bear_2)],
         "the reflexive fight",
     );
-    assert_eq!(
-        resolving_class(runner.state()),
-        Some(StackObjectClass::Spell)
-    );
-    assert!(!first_ability_of_an_ability_resolution(runner.state()));
-    assert_eq!(queued_matching(runner.state(), Pick::Of(tomb)), 1);
-    let result = select(&mut runner, vec![object(bear_1)]);
-    assert!(
-        matches!(result.waiting_for, WaitingFor::OrderTriggers { player, .. } if player == P0),
-        "P0 orders the Tomb and Planar Void, got {:?}",
-        result.waiting_for
-    );
-    assert!(prompt_lists_exactly(
-        runner.state(),
-        &[Pick::Of(tomb), Pick::Of(void)]
-    ));
-    order_by_identity(&mut runner, &[Pick::Of(tomb)]);
+    select(&mut runner, vec![object(bear_1)]);
 
-    assert_completion_boundary(&runner, "after the order");
+    assert_completion_boundary(&runner, "after the target");
     assert_triggered_stack_groups(
         runner.state(),
         &[&[Pick::Of(spell), Pick::Of(tomb), Pick::Of(void)]],
@@ -4439,8 +4458,9 @@ fn spell_resolution_reflexive_batch_orders_an_earlier_and_a_later_trigger_togeth
     let state = runner.state();
     triggered_index(state, spell, &[object(bear_1)]);
     assert!(
-        triggered_index(state, tomb, &[]) < triggered_index(state, void, &[]),
-        "CR 603.3b: P0's chosen order puts the Tomb below Planar Void: {:?}",
+        triggered_index(state, tomb, &[]) < triggered_index(state, spell, &[object(bear_1)])
+            && triggered_index(state, spell, &[object(bear_1)]) < triggered_index(state, void, &[]),
+        "CR 603.3b: P0's chosen order puts the Tomb below the reflexive below Planar Void: {:?}",
         stack_reading(state)
     );
 }
