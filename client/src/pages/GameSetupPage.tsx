@@ -329,7 +329,7 @@ export function GameSetupPage() {
     // native-engine route above deliberately writes no resume pointer.
     navigate(
       `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
-      { state: { formatConfig: submitConfig } },
+      { state: { formatConfig: submitConfig, freshAiGameId: gameId } },
     );
   };
 

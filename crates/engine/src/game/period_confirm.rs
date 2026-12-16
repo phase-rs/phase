@@ -7847,6 +7847,7 @@ mod tests {
             source_id,
             source_name: source_name.to_string(),
             description: String::new(),
+            damage: None,
         };
         let prompt =
             |kind, candidates: Vec<ReplacementCandidateSummary>| WaitingFor::ReplacementChoice {
@@ -9137,6 +9138,7 @@ mod tests {
         let zone = |cards: Vec<ObjectId>, count: usize, up_to: bool, is_cost_payment: bool| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards,

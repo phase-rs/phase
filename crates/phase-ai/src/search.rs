@@ -22,7 +22,7 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastOfferKind, CompanionDeclaration, CostResume, DistributionScope, DistributionUnit,
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
-    PendingMulliganAction, StackEntryKind, WaitingFor,
+    PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -1745,6 +1745,28 @@ pub fn fallback_action(
         return gate(issued(|action| matches!(action, GameAction::CancelCast)));
     }
 
+    // CR 614.9 + CR 616.1: only a current, issued answer can bind the
+    // affected occurrences. An enclosing cast cannot cancel the decision.
+    match &state.waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { .. },
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::DistributeAmong { .. })
+            }))
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::ChooseReplacement { .. })
+            }))
+        }
+        _ => {}
+    }
+
     // Pending-cast states can always be escaped with CancelCast (CR 601.2).
     // Check this before the exhaustive match so every pending-cast variant
     // is covered without repeating CancelCast per-arm.
@@ -1755,8 +1777,13 @@ pub fn fallback_action(
     // keeps the gap-error signal pure for genuine castability dead-ends.
     if state.waiting_for.has_pending_cast()
         || state.has_pending_cast
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some())
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state.pending_cast.is_some())
     {
         // The internal discriminant tag is niche-optimized (non-sequential), so
         // print the variant *name* (the Debug prefix before its first field) and
@@ -4798,7 +4825,7 @@ pub(crate) fn deterministic_choice(
     }
 
     // CR 601.2d + CR 608.2d + CR 704.5g: divided-damage split.
-    // `WaitingFor::DistributeAmong` is either the tail of a target-selection
+    // An offensive division is either the tail of a target-selection
     // sequence the AI has already committed to (CR 601.2d) or a choice made
     // while an effect resolves (CR 608.2d), and the engine offers a bounded
     // family of legal alternatives for it (`ai_support`'s even, lethal-first,
@@ -5720,6 +5747,12 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     else {
         return None;
     };
+    let value_for = match scope {
+        // CR 614.9: shares protect these recipients from incoming damage.
+        DistributionScope::DamageReplacement { .. } => return None,
+        DistributionScope::AnnouncedTargets => None,
+        DistributionScope::ResolutionCandidates { .. } => Some(*chooser),
+    };
     let divisions: Vec<&GameAction> = actions
         .iter()
         .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
@@ -5735,9 +5768,9 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     let source_has_deathtouch =
         engine::game::effects::deal_damage::division_source_has_deathtouch(state, scope);
     let kill_score = |target: &TargetRef| -> f64 {
-        match scope {
-            DistributionScope::AnnouncedTargets => 1.0,
-            DistributionScope::ResolutionCandidates { .. } => {
+        match value_for {
+            None => 1.0,
+            Some(player) => {
                 let TargetRef::Object(id) = target else {
                     return 0.0;
                 };
@@ -5745,7 +5778,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
                     return 0.0;
                 };
                 let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                if engine::game::players::is_opponent(state, *chooser, object.controller) {
+                if engine::game::players::is_opponent(state, player, object.controller) {
                     value
                 } else {
                     -value
@@ -5837,9 +5870,19 @@ fn plan_aware_bottom_cards(
         .count();
     let mut surplus_lands = land_count.saturating_sub(land_target);
     let mut scored = Vec::with_capacity(hand.len());
+    // The keep policy justified this hand by its mana sources; bottoming must
+    // leave the floor intact rather than discard the source that met it.
+    let source_floor =
+        crate::policies::mulligan::keepables_by_land_count::open_hand_land_floor(hand.len())
+            as usize;
+    let all_sources =
+        crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(&hand, state);
+    let is_source = |id: ObjectId| Some(id) != exclude && all_sources.contains(&id);
+    let available_sources = hand.iter().copied().filter(|id| is_source(*id)).count();
+    let sources_to_keep = source_floor.min(available_sources);
 
     // Only the candidate selection POOL excludes the earmarked object.
-    for id in hand.into_iter().filter(|id| Some(*id) != exclude) {
+    for id in hand.iter().copied().filter(|id| Some(*id) != exclude) {
         let score = state.objects.get(&id).map_or(0.0, |obj| {
             if is_plan_payoff_name(features, &obj.name) {
                 25.0 + intrinsic_value(state, id)
@@ -5858,7 +5901,72 @@ fn plan_aware_bottom_cards(
     }
 
     scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-    scored.into_iter().take(count).map(|(id, _)| id).collect()
+    let split = count.min(scored.len());
+    let mut bottomed: Vec<(ObjectId, f64)> = scored.drain(..split).collect();
+    let mut kept: Vec<(ObjectId, f64)> = scored;
+    while kept.iter().filter(|(id, _)| is_source(*id)).count() < sources_to_keep {
+        let Some(source_index) = bottomed.iter().position(|(id, _)| is_source(*id)) else {
+            break;
+        };
+        let Some(non_source_index) = kept.iter().position(|(id, _)| !is_source(*id)) else {
+            break;
+        };
+        std::mem::swap(&mut bottomed[source_index].0, &mut kept[non_source_index].0);
+    }
+    // The retained hand must still be able to meet the floor through a legal
+    // development line: preserving a source ID alone is not enough when that
+    // source needs another kept card (Drum needs its untapped creature fuel).
+    // Only nonland renewable sources have that cross-card dependency, so the
+    // ordinary all-land case pays no extra payment probes.
+    let has_dependent_source = all_sources.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| !crate::policies::mulligan::is_land_source(object))
+    });
+    if has_dependent_source {
+        let mut kept_ids: Vec<ObjectId> = kept.iter().map(|(id, _)| *id).collect();
+        loop {
+            let current = crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                &kept_ids, state,
+            )
+            .len();
+            if current >= sources_to_keep {
+                break;
+            }
+            let mut best = None;
+            let mut best_count = current;
+            let mut satisfied = None;
+            for (bottom_index, (bottom_id, _)) in bottomed.iter().enumerate() {
+                for kept_index in 0..kept_ids.len() {
+                    let mut trial = kept_ids.clone();
+                    trial[kept_index] = *bottom_id;
+                    let count =
+                        crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                            &trial, state,
+                        )
+                        .len();
+                    if count >= sources_to_keep {
+                        satisfied = Some((bottom_index, kept_index));
+                        break;
+                    }
+                    if count > best_count {
+                        best_count = count;
+                        best = Some((bottom_index, kept_index));
+                    }
+                }
+                if satisfied.is_some() {
+                    break;
+                }
+            }
+            let Some((bottom_index, kept_index)) = satisfied.or(best) else {
+                break;
+            };
+            std::mem::swap(&mut bottomed[bottom_index].0, &mut kept[kept_index].0);
+            kept_ids[kept_index] = kept[kept_index].0;
+        }
+    }
+    bottomed.into_iter().map(|(id, _)| id).collect()
 }
 
 fn plan_bottoming_land_target(plan: &PlanSnapshot, final_hand_size: usize) -> usize {
@@ -6051,6 +6159,7 @@ mod tests {
     };
     use engine::types::ability::{ChoiceType, ChosenAttribute};
     use engine::types::card::LayoutKind;
+    use engine::types::card_type::CardType;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::custom_format::CustomFormatDef;
@@ -18056,6 +18165,7 @@ mod tests {
         state.waiting_for = WaitingFor::EffectZoneChoice {
             performed_by: None,
             privacy_zones: None,
+            prior_choices: Default::default(),
             player: ai,
             cards,
             count,
@@ -18527,6 +18637,62 @@ mod tests {
             Some(tie_a),
             "an equal kill count must keep the engine's emission order"
         );
+    }
+
+    /// CR 614.9: nine one-point hits give 36 ways to redirect two. Even
+    /// when bounded, the issued choices must protect the incoming rows.
+    #[test]
+    fn redirect_fallback_uses_bounded_issued_shares_without_lethal_scoring() {
+        let mut state = GameState::new_two_player(42);
+        let source = add_creature(&mut state, P1, 0, 3);
+        let rows: Vec<_> = (0..9)
+            .map(|occurrence| {
+                let recipient = TargetRef::Object(add_creature(&mut state, P0, 2, 2));
+                engine::types::game_state::DamageRow {
+                    occurrence,
+                    source: Some(source),
+                    origin: recipient.clone(),
+                    additional_origins: vec![],
+                    recipient,
+                    via: vec![],
+                    incoming: 1,
+                    max: 1,
+                }
+            })
+            .collect();
+        let targets: Vec<_> = rows.iter().map(|row| row.recipient.clone()).collect();
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: targets.clone(),
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows,
+            },
+        };
+        let contract = test_contract(&state);
+        let actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .map(|c| c.action.clone())
+            .collect();
+        assert_eq!(actions.len(), 32);
+        assert!(actions.windows(2).all(|pair| pair[0] != pair[1]));
+        for action in &actions {
+            let GameAction::DistributeAmong { distribution } = action else {
+                panic!("unexpected redirection candidate {action:?}");
+            };
+            assert!(distribution.iter().map(|(target, _)| target).eq(&targets));
+            assert!(distribution.iter().all(|(_, amount)| *amount <= 1));
+            assert_eq!(
+                distribution.iter().map(|(_, amount)| *amount).sum::<u32>(),
+                2
+            );
+        }
+        assert_eq!(most_lethal_distribution(&state, &actions), None);
+        let fallback = fallback_action(&state, &AiConfig::default(), &contract).unwrap();
+        assert!(contract.permits(&state, P0, &fallback));
     }
 
     /// Park `state` at a CR 608.2d resolution-time damage division of `total`
@@ -19303,6 +19469,7 @@ mod tests {
             WaitingFor::EffectZoneChoice {
                 performed_by: None,
                 privacy_zones: None,
+                prior_choices: Default::default(),
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 count: 1,
@@ -20458,6 +20625,1283 @@ mod tests {
         assert!(
             contract.contains_action(&state, &action),
             "the answer must be in P1's issued domain"
+        );
+    }
+
+    /// A live `MulliganDecision` at the Declare phase for P0, with `lands` basic
+    /// Plains, `cheap` one-drop creatures, and three-drops filling the hand.
+    fn live_mulligan_state(lands: usize, cheap: usize, free_first: bool) -> GameState {
+        fn push_hand_card(
+            state: &mut GameState,
+            serial: &mut u64,
+            name: String,
+            core: Vec<CoreType>,
+            subtypes: Vec<String>,
+            cost: ManaCost,
+        ) {
+            let id = create_object(state, CardId(*serial), PlayerId(0), name, Zone::Hand);
+            *serial += 1;
+            let object = state.objects.get_mut(&id).expect("hand card");
+            object.card_types = CardType {
+                supertypes: Vec::new(),
+                core_types: core,
+                subtypes,
+            };
+            object.mana_cost = cost;
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let mut serial = 6_000;
+        state.players[0].hand.clear();
+        for i in 0..lands {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Plains {i}"),
+                vec![CoreType::Land],
+                vec!["Plains".to_string()],
+                ManaCost::NoCost,
+            );
+        }
+        for i in 0..cheap {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Cheap {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 0,
+                },
+            );
+        }
+        while state.players[0].hand.len() < 7 {
+            let i = state.players[0].hand.len();
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Three Drop {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 2,
+                },
+            );
+        }
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                free_reveals_taken: 0,
+                player: PlayerId(0),
+                mulligan_count: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: free_first,
+            declared: Vec::new(),
+        };
+        state
+    }
+
+    /// The live AI chooser answers the free-first Declare through the registry:
+    /// a two-lander with a bridge keeps, the same hand without one mulligans,
+    /// and a one-lander mulligans. Reverting the land floor or the two-lander
+    /// check flips the corresponding assertion.
+    #[test]
+    fn live_mulligan_chooser_answers_the_free_first_declare() {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let answer = |state: &GameState| {
+            deterministic_choice(state, PlayerId(0), &config, &[], None)
+                .expect("the live chooser answers a pending Declare")
+        };
+        for (lands, cheap, expected_keep, label) in [
+            (2, 2, true, "two lands with a bridge"),
+            (2, 0, false, "two lands without a bridge"),
+            (1, 3, false, "one land"),
+        ] {
+            let state = live_mulligan_state(lands, cheap, true);
+            match answer(&state) {
+                GameAction::MulliganDecision { choice } => {
+                    let keeps = matches!(choice, MulliganChoice::Keep);
+                    assert_eq!(keeps, expected_keep, "{label}: got {choice:?}");
+                }
+                other => panic!("{label}: expected a MulliganDecision, got {other:?}"),
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Live printed-card mulligan regressions for F2-F8.
+    // -----------------------------------------------------------------------
+
+    fn live_scenario(format: FormatConfig) -> GameScenario {
+        GameScenario::new_with_format(format, 2, 42)
+    }
+
+    fn live_declare_state(
+        scenario: GameScenario,
+        mulligan_count: u8,
+        on_draw: bool,
+        configure: impl FnOnce(&mut GameState),
+    ) -> GameState {
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.current_starting_player = if on_draw { P1 } else { P0 };
+        configure(state);
+        let free_first =
+            state.seat_order.len() > 2 || state.format_config.format.grants_free_first_mulligan();
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                free_reveals_taken: 0,
+                player: P0,
+                mulligan_count,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: free_first,
+            declared: Vec::new(),
+        };
+        state.clone()
+    }
+
+    fn add_real_hand(scenario: &mut GameScenario, name: &str) -> ObjectId {
+        scenario.add_real_card(
+            P0,
+            name,
+            Zone::Hand,
+            crate::test_support::shared_integration_card_db(),
+        )
+    }
+
+    fn add_real_library(scenario: &mut GameScenario, name: &str) -> ObjectId {
+        scenario.add_real_card(
+            P0,
+            name,
+            Zone::Library,
+            crate::test_support::shared_integration_card_db(),
+        )
+    }
+
+    fn live_choice(state: &GameState) -> engine::types::actions::MulliganChoice {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        match deterministic_choice(state, P0, &config, &[], None)
+            .expect("the live chooser answers a pending Declare")
+        {
+            GameAction::MulliganDecision { choice } => choice,
+            other => panic!("expected a MulliganDecision, got {other:?}"),
+        }
+    }
+
+    fn live_keeps(state: &GameState) -> bool {
+        matches!(
+            live_choice(state),
+            engine::types::actions::MulliganChoice::Keep
+        )
+    }
+
+    /// F2: a live printed-card chooser rejects the Strix hand its dual land
+    /// alone cannot pay, accepts separate blue/black sources, and recognizes
+    /// printed Dwarven Ruins paying for Ash Zealot on the draw.
+    #[test]
+    fn live_chooser_answers_printed_land_payment_examples() {
+        // Underground Sea supplies one unit; Mountain cannot pay {U}{B}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Underground Sea");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "Underground Sea + Mountain cannot pay Baleful Strix"
+        );
+
+        // Separate Island and Swamp pay the same cost.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Swamp");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(live_keeps(&state), "Island + Swamp pay Baleful Strix");
+
+        // Printed Dwarven Ruins has both its ordinary red mode and its tapped
+        // entry; on the draw its {T}, Sacrifice mode pays Ash Zealot's {R}{R}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&state),
+            "printed Dwarven Ruins pays Ash Zealot on the draw"
+        );
+    }
+
+    /// F3: Springleaf Drum is a bridge only with deployable creature fuel. A
+    /// printed Bayou Groff whose sacrifice-or-{3} additional cost is unpayable
+    /// is neither a cheap play nor Drum fuel (on the play it would supply the
+    /// second cheap play). The depth-two rows keep printed Drum in both hands
+    /// and vary only the available creature fuel.
+    #[test]
+    fn live_chooser_rejects_drum_without_deployable_fuel() {
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Springleaf Drum");
+        add_real_hand(&mut scenario, "Bayou Groff");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            state
+                .objects
+                .values()
+                .any(|object| object.name == "Bayou Groff" && object.additional_cost.is_some()),
+            "the fixture Groff must carry its parsed additional cost"
+        );
+        assert!(
+            !live_keeps(&state),
+            "Drum + unpayable Groff must mulligan on the play"
+        );
+
+        // Depth-two lenient route: one Mountain needs Drum as the second
+        // source, which requires a deployable creature such as printed Goblin
+        // Fireslinger. Both rows keep printed Springleaf Drum; only fuel differs.
+        let depth_two = |fuel: bool| {
+            let mut scenario = live_scenario(FormatConfig::pauper());
+            add_real_hand(&mut scenario, "Mountain");
+            add_real_hand(&mut scenario, "Springleaf Drum");
+            if fuel {
+                add_real_hand(&mut scenario, "Goblin Fireslinger");
+            } else {
+                add_real_hand(&mut scenario, "Divination");
+            }
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Llanowar Visionary");
+            }
+            live_declare_state(scenario, 2, false, |_| {})
+        };
+        assert!(
+            live_keeps(&depth_two(true)),
+            "depth-two Mountain + Drum + castable one-drop keeps"
+        );
+        assert!(
+            !live_keeps(&depth_two(false)),
+            "the same printed Drum without deployable fuel rejects"
+        );
+    }
+
+    /// F4: submit a real engine mulligan so the redrawn hand carries the live
+    /// depth-one Declare and free-first flag. One cheap play with two lands
+    /// distinguishes play (needs two) from draw (needs one), and free-first
+    /// (keeps seven) from paid (keeps six).
+    #[test]
+    fn live_mulligan_chooser_after_real_redraw_distinguishes_turn_order_and_free_first() {
+        use engine::game::engine::apply_as_current;
+        use engine::types::actions::MulliganChoice;
+
+        fn redrawn_state(format: FormatConfig) -> GameState {
+            for seed in 0..1024u64 {
+                let mut state = GameState::new(format.clone(), 2, seed);
+                state.players[0].hand.clear();
+                state.players[0].library.clear();
+                let mut serial = 7_000;
+                let make = |state: &mut GameState,
+                            serial: &mut u64,
+                            name: String,
+                            core: Vec<CoreType>,
+                            cost: ManaCost,
+                            zone: Zone| {
+                    let id = create_object(state, CardId(*serial), P0, name, zone);
+                    *serial += 1;
+                    let obj = state.objects.get_mut(&id).unwrap();
+                    let is_land = core.contains(&CoreType::Land);
+                    obj.card_types = CardType {
+                        supertypes: Vec::new(),
+                        core_types: core,
+                        subtypes: if is_land {
+                            vec!["Plains".to_string()]
+                        } else {
+                            Vec::new()
+                        },
+                    };
+                    obj.base_card_types = obj.card_types.clone();
+                    obj.mana_cost = cost.clone();
+                    obj.base_mana_cost = cost;
+                    id
+                };
+                let mut pool = Vec::new();
+                for i in 0..4 {
+                    pool.push((
+                        format!("Plains {i}"),
+                        vec![CoreType::Land],
+                        ManaCost::NoCost,
+                    ));
+                }
+                for i in 0..2 {
+                    pool.push((
+                        format!("Cheap {i}"),
+                        vec![CoreType::Creature],
+                        ManaCost::Cost {
+                            shards: vec![ManaCostShard::White],
+                            generic: 0,
+                        },
+                    ));
+                }
+                for i in 0..8 {
+                    pool.push((
+                        format!("Three Drop {i}"),
+                        vec![CoreType::Creature],
+                        ManaCost::Cost {
+                            shards: vec![ManaCostShard::White],
+                            generic: 2,
+                        },
+                    ));
+                }
+                // Split the pool into the opening hand and library, then let
+                // the engine's real Mulligan action shuffle and redraw seven.
+                for (index, (name, core, cost)) in pool.into_iter().enumerate() {
+                    let zone = if index % 2 == 0 {
+                        Zone::Hand
+                    } else {
+                        Zone::Library
+                    };
+                    make(&mut state, &mut serial, name, core, cost, zone);
+                }
+                state.current_starting_player = P0;
+                state.waiting_for = WaitingFor::MulliganDecision {
+                    pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                        free_reveals_taken: 0,
+                        player: P0,
+                        mulligan_count: 0,
+                        phase: MulliganDecisionPhase::Declare,
+                    }],
+                    free_first_mulligan: state.seat_order.len() > 2
+                        || state.format_config.format.grants_free_first_mulligan(),
+                    declared: Vec::new(),
+                };
+                apply_as_current(
+                    &mut state,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Mulligan,
+                    },
+                )
+                .expect("the engine accepts the real Mulligan");
+                let WaitingFor::MulliganDecision {
+                    pending,
+                    free_first_mulligan,
+                    ..
+                } = &state.waiting_for
+                else {
+                    panic!("the redraw must stay in Declare");
+                };
+                let entry = pending
+                    .iter()
+                    .find(|entry| entry.player == P0)
+                    .expect("P0 remains pending");
+                assert_eq!(entry.mulligan_count, 1);
+                assert!(matches!(entry.phase, MulliganDecisionPhase::Declare));
+                assert_eq!(
+                    *free_first_mulligan,
+                    format.format.grants_free_first_mulligan()
+                );
+                let hand = &state.players[0].hand;
+                let lands = hand
+                    .iter()
+                    .filter(|id| {
+                        state.objects[id]
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Land)
+                    })
+                    .count();
+                let cheap = hand
+                    .iter()
+                    .filter(|id| state.objects[id].name.starts_with("Cheap "))
+                    .count();
+                if hand.len() == 7 && lands == 2 && cheap == 1 {
+                    return state;
+                }
+            }
+            panic!("no seed produced the 2-land, 1-cheap depth-one redraw");
+        }
+
+        let free_first = redrawn_state(FormatConfig::commander());
+        let mut free_on_play = free_first.clone();
+        free_on_play.current_starting_player = P0;
+        assert!(
+            !live_keeps(&free_on_play),
+            "free-first depth-one keeps seven, so one cheap play is short on the play"
+        );
+        let mut free_on_draw = free_first;
+        free_on_draw.current_starting_player = P1;
+        assert!(
+            live_keeps(&free_on_draw),
+            "one cheap play suffices on the draw"
+        );
+
+        let paid = redrawn_state(FormatConfig::standard());
+        let mut paid_on_play = paid;
+        paid_on_play.current_starting_player = P0;
+        assert!(
+            live_keeps(&paid_on_play),
+            "a paid first mulligan keeps six, so the two-lander cheap-play check does not apply"
+        );
+    }
+
+    /// F5: a resolved activation that yields zero mana (unkicked Everflowing
+    /// Chalice) is not a second source; a positive source such as Llanowar
+    /// Elves is. An affordably kicked Chalice on two Forests does supply mana.
+    #[test]
+    fn live_chooser_credits_only_usable_chalice_output() {
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Everflowing Chalice");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        add_real_hand(&mut scenario, "Yavimaya Elder");
+        let chalice_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&chalice_state),
+            "one Forest plus a zero-counter Chalice is not two sources"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Llanowar Elves");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let elves_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&elves_state),
+            "Llanowar Elves is a real positive source control"
+        );
+
+        // F4: on the play with two Forests, Chalice can be kicked once and is
+        // the hand's renewable mana source.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Everflowing Chalice");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let kicked_state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&kicked_state),
+            "two Forests can kick the Chalice once on turn two"
+        );
+    }
+
+    /// F5/F6: a lone Pathway cannot bank both faces across two cheap plays,
+    /// one assignment supplying both colours keeps, and creature-only mana
+    /// cannot pay for an artifact back face.
+    #[test]
+    fn live_chooser_uses_the_selected_modal_face() {
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            state.objects.values().any(|object| {
+                object.name == "Clearwater Pathway"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "Murkwater Pathway")
+            }),
+            "the fixture Pathway must carry its Murkwater back face"
+        );
+        assert!(
+            live_keeps(&state),
+            "the back face supplies black for Duress"
+        );
+
+        // One Pathway cannot pay both a blue and a black cheap play on the
+        // play; Mountain helps neither.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "one Pathway cannot supply both Ponder's {{U}} and Duress's {{B}} before a third land"
+        );
+
+        // A single assignment (Pathway as black, Island as blue) supports both.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&state),
+            "Murkwater Pathway plus Island supplies both cheap plays"
+        );
+
+        // One Pathway cannot supply both faces to pay {U}{B} for Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "one Pathway cannot be both faces in one payment"
+        );
+
+        // A separate Island plus the Pathway's black face pays Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&state),
+            "separate Island plus the Pathway's black face pays Strix"
+        );
+
+        // CR 712.11c: creature-only mana from Lilypad Village cannot pay for
+        // The Omenkeel (artifact back face) even though Cosima is a creature.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Lilypad Village");
+        add_real_hand(&mut scenario, "Cosima, God of the Voyage");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let omenkeel_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            omenkeel_state.objects.values().any(|object| {
+                object.name == "Cosima, God of the Voyage"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "The Omenkeel")
+            }),
+            "the fixture Cosima must carry The Omenkeel back face"
+        );
+        assert!(
+            !live_keeps(&omenkeel_state),
+            "creature-only blue mana cannot pay for The Omenkeel artifact"
+        );
+
+        // F6: The Ringhart Crest is the selected back face of Kolvori; its
+        // renewable {G} ability is what bridges this on-play two-lander.
+        let kolvori_state = || {
+            let mut scenario = live_scenario(FormatConfig::pioneer());
+            add_real_hand(&mut scenario, "Forest");
+            add_real_hand(&mut scenario, "Forest");
+            add_real_hand(&mut scenario, "Kolvori, God of Kinship");
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Llanowar Visionary");
+            }
+            live_declare_state(scenario, 0, false, |_| {})
+        };
+        let crest_state = kolvori_state();
+        assert!(
+            crest_state.objects.values().any(|object| {
+                object.name == "Kolvori, God of Kinship"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "The Ringhart Crest")
+            }),
+            "the fixture Kolvori must carry The Ringhart Crest back face"
+        );
+        assert!(
+            live_keeps(&crest_state),
+            "printed The Ringhart Crest's {{G}} ability bridges the two-lander"
+        );
+        let mut scenario = live_scenario(FormatConfig::pioneer());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Kolvori, God of Kinship");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let control = live_declare_state(scenario, 0, false, |state| {
+            let kolvori_id = state
+                .objects
+                .keys()
+                .copied()
+                .find(|id| state.objects[id].name == "Kolvori, God of Kinship")
+                .expect("Kolvori is in hand");
+            let crest = state.objects[&kolvori_id]
+                .back_face
+                .as_ref()
+                .expect("Kolvori has The Ringhart Crest back face")
+                .name
+                .clone();
+            assert_eq!(crest, "The Ringhart Crest");
+            state
+                .objects
+                .get_mut(&kolvori_id)
+                .unwrap()
+                .back_face
+                .as_mut()
+                .unwrap()
+                .abilities
+                .clear();
+        });
+        assert!(
+            !live_keeps(&control),
+            "removing The Ringhart Crest's mana ability makes this hand mulligan"
+        );
+    }
+
+    /// F7: the forecast models destructive land entry and follows engine
+    /// search semantics for entry/activated fetches; a fetch with no legal
+    /// library target supplies nothing.
+    #[test]
+    fn live_chooser_handles_land_entry_and_fetch_development() {
+        let mut scenario = live_scenario(FormatConfig::pioneer());
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Lotus Field");
+        add_real_hand(&mut scenario, "Chart a Course");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Divination");
+        }
+        let lotus_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&lotus_state),
+            "Lotus Field enters tapped and sacrifices both lands, so Chart is uncastable"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let wilds_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&wilds_state),
+            "Evolving Wilds fetches the library Island and pays Ponder on turn two"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let hideout_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&hideout_state),
+            "Brokers Hideout's entry trigger fetches the library Island for Ponder"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let no_target_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&no_target_state),
+            "a fetch with no legal basic in the library cannot enable Ponder"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let no_floor_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&no_floor_state),
+            "a depth-two fetch with no legal target cannot meet the source floor"
+        );
+    }
+
+    /// Round-5 regressions: empty fetches do not meet the floor, unaffordable
+    /// fetch activations do not materialize results, library order cannot hide
+    /// a legal fetch target, and one sacrificed land cannot pay two cheap plays.
+    #[test]
+    fn live_chooser_closes_fetch_and_consumed_source_cases() {
+        // F2: depth-two Mountain + empty Brokers Hideout is only one usable source.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let empty_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&empty_hideout),
+            "an empty Brokers Hideout cannot supply the second source"
+        );
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let live_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&live_hideout),
+            "a Hideout with a legal Island target supplies the second source"
+        );
+
+        // F3: Urza's Cave cannot pay its {3} fetch activation with only two
+        // lands, so the library Island must not cast Ponder.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "an unaffordable Urza's Cave fetch activation grants no blue mana"
+        );
+
+        // F4: eight Forests before the only Island must not hide the Island.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for _ in 0..8 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_state),
+            "a legal Island target after eight Forest copies is still found"
+        );
+
+        // F5: two Ash Zealots cannot both spend the single Dwarven Ruins
+        // sacrifice on the play; one on the draw still keeps.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_zealots = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            !live_keeps(&two_zealots),
+            "one Dwarven Ruins sacrifice cannot fund both Ash Zealots on the play"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let one_zealot = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&one_zealot),
+            "a single Ash Zealot on the draw still keeps"
+        );
+    }
+
+    /// Round-6 regressions: tap-cost fetch exclusion, color-relevant fetch
+    /// target ordering, entry-counter lands, competing fetches, and carried
+    /// mana from a sacrificed land.
+    #[test]
+    fn live_chooser_closes_round_six_fetch_and_line_cases() {
+        // F1: Urza's Cave cannot pay its {3} fetch activation by tapping itself
+        // together with Ancient Tomb's {C}{C}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_tomb = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_tomb),
+            "Urza's Cave cannot exclude its own tap cost with Ancient Tomb"
+        );
+
+        // F2: snow and ordinary nonblue basics before the only Island must not
+        // hide the Island from Evolving Wilds.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for name in [
+            "Snow-Covered Plains",
+            "Snow-Covered Swamp",
+            "Snow-Covered Mountain",
+            "Snow-Covered Forest",
+            "Plains",
+            "Swamp",
+            "Mountain",
+            "Forest",
+        ] {
+            add_real_library(&mut scenario, name);
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_snow),
+            "the blue Island target after eight distinct nonblue basics is still found"
+        );
+
+        // F3: Gemstone Mine's enters-with mining counters make it a usable
+        // second source in a depth-two redraw.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Gemstone Mine");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let mine_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&mine_state),
+            "Mountain plus Gemstone Mine with its entry counters is a keep"
+        );
+
+        // F4: two competing Brokers Hideouts with one library Island still form
+        // a viable two-source assignment when one declines the used search.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let competing_fetches = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&competing_fetches),
+            "one Hideout fetches Island while the second declines the used target"
+        );
+
+        // F5: Tinder Farm's sacrificed {R}{W} funds Bolt and Inspector in one
+        // main phase, with the unused white mana carried forward.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Tinder Farm");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Lightning Bolt");
+        add_real_hand(&mut scenario, "Thraben Inspector");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Divination");
+        }
+        let farm_state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&farm_state),
+            "Tinder Farm funds Lightning Bolt and Thraben Inspector from one activation"
+        );
+
+        // F6: Urza's Saga's chapter I grants its mana ability as it enters, so
+        // it meets the land floor; its chapter III artifact search is not a
+        // land fetch and must not drop the Saga from the viable sources.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Ornithopter");
+        let saga_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Urza's Saga gains {{T}}: Add {{C}} from its first chapter and meets the floor"
+        );
+    }
+
+    /// Round 7: snow provenance survives fetch grouping, Saga pays from its
+    /// post-entry mana ability, and an entry-sacrifice land cannot enter
+    /// without paying its lands.
+    #[test]
+    fn live_chooser_closes_round_seven_fetch_source_and_entry_cases() {
+        // F1: Evolving Wilds must keep Snow-Covered Forest as a distinct fetch
+        // outcome behind five ordinary Forests, on either side of the cut.
+        for snow_last in [true, false] {
+            let mut scenario = live_scenario(FormatConfig::modern());
+            add_real_hand(&mut scenario, "Evolving Wilds");
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Mountain");
+            }
+            add_real_hand(&mut scenario, "Icehide Golem");
+            add_real_hand(&mut scenario, "Icehide Golem");
+            if snow_last {
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+            } else {
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+            }
+            let state = live_declare_state(scenario, 0, true, |_| {});
+            assert!(
+                live_keeps(&state),
+                "Evolving Wilds fetches Snow-Covered Forest (snow_last={snow_last})"
+            );
+        }
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Icehide Golem");
+        add_real_hand(&mut scenario, "Icehide Golem");
+        for _ in 0..5 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        let no_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&no_snow),
+            "ordinary Forests cannot pay Icehide Golem's {{S}}"
+        );
+
+        // F2: after Urza's Saga's first chapter resolves, the Saga has
+        // {T}: Add {C}, so Mountain plus Saga pays Warping Wail's {1}{C}; two
+        // Mountains cannot.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let saga_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Mountain plus Urza's Saga's granted colorless mana pays Warping Wail"
+        );
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_mountains = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&two_mountains),
+            "two Mountains cannot pay Warping Wail's {{C}}"
+        );
+
+        // F3: Scorched Ruins requires sacrificing two untapped lands as it
+        // enters; it cannot be projected beside all four Mountains.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Scorched Ruins");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let ruins_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&ruins_state),
+            "Scorched Ruins cannot pay for Spectral Procession after sacrificing two lands"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        for _ in 0..5 {
+            add_real_hand(&mut scenario, "Plains");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let plains_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&plains_state),
+            "five Plains still keep Spectral Procession"
+        );
+    }
+
+    /// Round 8: an entry-sacrifice land still supports a legal turn-three
+    /// line, while a fetched entry-sacrifice land cannot bypass its own entry
+    /// cost or the land-drop limit.
+    #[test]
+    fn live_chooser_keeps_lotus_vale_and_rejects_fetched_entry_cost() {
+        // F1: two Mountains, then Lotus Vale sacrificing both, leaves Vale's
+        // {W}{W}{W} to pay Spectral Procession's three {2/W} symbols.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let vale_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&vale_state),
+            "Lotus Vale sacrifices two Mountains and pays Spectral Procession"
+        );
+
+        // A fourth land drop cannot fund Day of Judgment after Vale has
+        // consumed the third land drop and sacrificed the first two lands.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Day of Judgment");
+        add_real_hand(&mut scenario, "Day of Judgment");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let judgment_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&judgment_state),
+            "Lotus Vale's three mana cannot pay Day of Judgment without a fourth land drop"
+        );
+
+        // F2: Tomb plus an Island can pay Cave's {3}, but both are tapped by
+        // that payment, so fetched Lotus Vale cannot sacrifice two untapped
+        // lands and cannot supply black for Baleful Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        let lotus_vale = add_real_library(&mut scenario, "Lotus Vale");
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "Urza's Cave cannot fetch Lotus Vale without paying its entry cost"
+        );
+        let hand: Vec<ObjectId> = cave_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            !crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &cave_state,
+                &hand,
+                lotus_vale,
+            ),
+            "the production forecast must reject Lotus Vale's unpayable entry cost"
+        );
+
+        // A Swamp fetched by Urza's Cave on turn three enters tapped and
+        // cannot supply black for Baleful Strix until turn four.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Island");
+        }
+        let swamp = add_real_library(&mut scenario, "Swamp");
+        let swamp_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&swamp_state),
+            "a Swamp fetched by Urza's Cave on turn three is tapped for the Strix cutoff"
+        );
+        let hand: Vec<ObjectId> = swamp_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &swamp_state,
+                &hand,
+                swamp,
+            ),
+            "the payable Swamp fetch must be admitted by the production forecast"
+        );
+
+        // Control: Evolving Wilds into Island still supplies blue for Ponder.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let wilds_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&wilds_state),
+            "Evolving Wilds into Island still keeps Ponder"
+        );
+    }
+
+    /// F8: a Keep followed by the public London SelectCards prompt retains both
+    /// mana sources the lenient keep relied on.
+    #[test]
+    fn live_keep_then_bottoming_retains_the_sources_the_keep_used() {
+        use engine::game::engine::apply_as_current;
+        use engine::types::actions::MulliganChoice;
+
+        fn keep_and_bottom(state: GameState) -> (Vec<ObjectId>, GameState) {
+            let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+            let keep = deterministic_choice(&state, P0, &config, &[], None)
+                .expect("the live chooser answers the depth-two Declare");
+            assert!(
+                matches!(
+                    keep,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep
+                    }
+                ),
+                "expected the lenient Keep: {keep:?}"
+            );
+            let mut runner = GameRunner::from_state(state);
+            apply_as_current(runner.state_mut(), keep).expect("the engine accepts Keep");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::MulliganDecision { pending, .. }
+                        if pending.iter().any(|entry| entry.player == P0
+                            && matches!(
+                                entry.phase,
+                                MulliganDecisionPhase::BottomCards { count: 2, .. }
+                            ))
+                ),
+                "Keep at depth two opens the two-card London bottom prompt"
+            );
+            let bottom = deterministic_choice(runner.state(), P0, &config, &[], None)
+                .expect("the live chooser answers the bottom prompt");
+            let GameAction::SelectCards { cards } = bottom else {
+                panic!("expected SelectCards, got {bottom:?}");
+            };
+            assert_eq!(cards.len(), 2);
+            apply_as_current(
+                runner.state_mut(),
+                GameAction::SelectCards {
+                    cards: cards.clone(),
+                },
+            )
+            .expect("the engine accepts the bottom selection");
+            (cards, runner.state().clone())
+        }
+
+        let mut scenario = live_scenario(FormatConfig::vintage());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let sol_ring = add_real_hand(&mut scenario, "Sol Ring");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Pillage",
+                false,
+                "Destroy target artifact or land. It can't be regenerated.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 2,
+            });
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (cards, after) = keep_and_bottom(state);
+        assert!(
+            !cards.contains(&mountain) && !cards.contains(&sol_ring),
+            "Mountain and Sol Ring are not bottomed"
+        );
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(hand.contains(&mountain) && hand.contains(&sol_ring));
+
+        // F2: a kept Drum is only a source while its creature fuel stays too.
+        let mut scenario = live_scenario(FormatConfig::vintage());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let drum = add_real_hand(&mut scenario, "Springleaf Drum");
+        let rograkh = add_real_hand(&mut scenario, "Rograkh, Son of Rohgahh");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (cards, after) = keep_and_bottom(state);
+        assert!(
+            !cards.contains(&mountain) && !cards.contains(&drum) && !cards.contains(&rograkh),
+            "Mountain, Springleaf Drum, and Rograkh are all retained"
+        );
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(
+            hand.contains(&mountain) && hand.contains(&drum) && hand.contains(&rograkh),
+            "the final kept hand retains the source and its fuel"
+        );
+
+        // Round-6 F4: two competing Hideouts keep a working fetch source
+        // through London bottoming.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let hideout_a = add_real_hand(&mut scenario, "Brokers Hideout");
+        let hideout_b = add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (_, after) = keep_and_bottom(state);
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(hand.contains(&mountain));
+        assert!(
+            hand.contains(&hideout_a) || hand.contains(&hideout_b),
+            "at least one working Brokers Hideout remains after bottoming"
         );
     }
 
