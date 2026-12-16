@@ -34638,7 +34638,28 @@ fn resolve_chain_body(
         // instructions do not belong to it. Start an independent result even
         // when empty; the placement queue extends it across all repetitions.
         if matches!(ability.effect, Effect::Proliferate) {
-            publish_fresh_tracked_set(state, Vec::new());
+            let set = publish_fresh_tracked_set(state, Vec::new());
+            if let Some(mut owner) = state
+                .resolution_stack
+                .active_proliferate_at_child_boundary(child_stack_start)
+                .cloned()
+            {
+                owner.referent_set = Some(set);
+                state
+                    .replace_active_proliferate_frame(owner)
+                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
+            } else if let Some(crate::types::proposed_event::ProposedEvent::Proliferate {
+                referent_set,
+                ..
+            }) = state
+                .pending_replacement
+                .as_mut()
+                .map(|pending| &mut pending.proposed)
+            {
+                // The pending event lives outside the frame journal. On resume
+                // the first proliferate push records this set with its owner.
+                *referent_set = Some(set);
+            }
         } else {
             publish_tracked_set_with_damage_delivery(
                 state,

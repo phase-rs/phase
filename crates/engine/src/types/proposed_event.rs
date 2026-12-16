@@ -14,7 +14,9 @@ use super::ability::{
     LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
-use super::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
+use super::identifiers::{
+    ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt, TrackedSetId,
+};
 use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
 use super::phase::Phase;
@@ -970,6 +972,9 @@ pub enum ProposedEvent {
         /// The instruction's source, unknown only in legacy saves.
         #[serde(default = "crate::types::game_state::zero_object_id")]
         source_id: ObjectId,
+        /// The instruction may pause for ordering before its first choice frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        referent_set: Option<TrackedSetId>,
         count: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
@@ -1552,6 +1557,7 @@ impl ProposedEvent {
         Self::Proliferate {
             player_id,
             source_id,
+            referent_set: None,
             count,
             applied: HashSet::new(),
         }
@@ -2223,16 +2229,19 @@ mod tests {
 
     #[test]
     fn proliferate_source_round_trips_and_defaults_for_legacy_events() {
-        let event = ProposedEvent::proliferate(PlayerId(1), ObjectId(42), 2);
+        let mut event = ProposedEvent::proliferate(PlayerId(1), ObjectId(42), 2);
+        let ProposedEvent::Proliferate { referent_set, .. } = &mut event else {
+            unreachable!()
+        };
+        *referent_set = Some(TrackedSetId(7));
         let mut wire = serde_json::to_value(&event).unwrap();
         assert_eq!(
             serde_json::from_value::<ProposedEvent>(wire.clone()).unwrap(),
             event
         );
-        wire["Proliferate"]
-            .as_object_mut()
-            .unwrap()
-            .remove("source_id");
+        let fields = wire["Proliferate"].as_object_mut().unwrap();
+        fields.remove("source_id");
+        fields.remove("referent_set");
         assert_eq!(
             serde_json::from_value::<ProposedEvent>(wire).unwrap(),
             ProposedEvent::proliferate(PlayerId(1), ObjectId(0), 2)

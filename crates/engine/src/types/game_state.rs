@@ -12838,6 +12838,16 @@ pub struct PendingEffectResolved {
 }
 
 impl PendingEffectResolved {
+    /// Destination owned by the proliferate action this batch completes, if any.
+    pub(crate) fn proliferate_referent_set(&self) -> Option<TrackedSetId> {
+        self.post_actions.iter().find_map(|action| match action {
+            PendingCounterPostAction::ContinueProliferateActions { pending } => {
+                pending.referent_set
+            }
+            _ => None,
+        })
+    }
+
     pub fn new(kind: EffectKind, source_id: ObjectId) -> Self {
         Self {
             kind,
@@ -85320,6 +85330,7 @@ mod prompt_and_frame_journal_tests {
         let pending = |remaining| PendingProliferateActions {
             actor: P0,
             source_id: ObjectId(9),
+            referent_set: None,
             remaining,
         };
 

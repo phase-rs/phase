@@ -25,7 +25,7 @@ use crate::types::game_state::{
     PendingCounterRemovalInFlight, PendingCounterRemovalQueue, PendingEffectResolutionEvent,
     PendingEffectResolved, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CounterCause, CounterMoveStage, CounterPlacement, LoyaltyCostRoot, ProposedEvent,
@@ -390,34 +390,15 @@ pub(crate) fn add_object_counters_then(
     apply_pending_counter_post_action(state, post_action, events)
 }
 
-/// CR 701.34a + CR 608.2c: a prompted proliferate owns its additions
-/// through the completion carried by the caller, then by the parked queue.
-/// Its reader is directly underneath that queue (or on top before a pause).
-/// ProliferateTarget never owes ContinueProliferateActions.
+/// CR 701.34a + CR 608.2c: re-enter the producing instruction's set before
+/// publishing a placement, even if another instruction published during a pause.
 pub(crate) fn publish_proliferate_receipt(
     state: &mut GameState,
-    completion: Option<&PendingEffectResolved>,
+    referent_set: Option<TrackedSetId>,
     receipt: Option<ObjectId>,
 ) {
-    let Some(id) = receipt else { return };
-    let Some(completion) =
-        completion.or_else(|| state.active_counter_additions()?.completion.as_ref())
-    else {
-        return;
-    };
-    let Some(PendingCounterPostAction::ContinueProliferateActions { pending }) =
-        completion.post_actions.first()
-    else {
-        return;
-    };
-    if state
-        .resolution_stack
-        .ability_continuation_at_top_or_parent()
-        .is_some_and(|frame| {
-            frame.pending.chain.source_id == pending.source_id
-                && super::chain_references_tracked_set(&frame.pending.chain)
-        })
-    {
+    if let (Some(set), Some(id)) = (referent_set, receipt) {
+        state.chain_tracked_set_id = Some(set);
         super::publish_tracked_set(state, vec![id]);
     }
 }
@@ -425,7 +406,7 @@ pub(crate) fn publish_proliferate_receipt(
 pub(super) fn apply_counter_addition_plan_item(
     state: &mut GameState,
     addition: PendingCounterAddition,
-    completion: Option<&PendingEffectResolved>,
+    referent_set: Option<TrackedSetId>,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     match addition {
@@ -445,7 +426,7 @@ pub(super) fn apply_counter_addition_plan_item(
                 cause,
                 events,
             );
-            publish_proliferate_receipt(state, completion, receipt);
+            publish_proliferate_receipt(state, referent_set, receipt);
             !matches!(outcome, CounterAdditionOutcome::Paused)
         }
         PendingCounterAddition::Player {
@@ -894,10 +875,14 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
             continue;
         };
         queue.remaining.remove(0);
+        let referent_set = queue
+            .completion
+            .as_ref()
+            .and_then(PendingEffectResolved::proliferate_referent_set);
         state
             .replace_active_counter_additions(queue)
             .expect("re-parked counter-additions queue must own the active frame");
-        let completed = apply_counter_addition_plan_item(state, next, None, events);
+        let completed = apply_counter_addition_plan_item(state, next, referent_set, events);
         if !completed {
             return;
         }
@@ -10690,6 +10675,7 @@ mod tests {
                     ResolutionFrame::Proliferate(PendingProliferateActions {
                         actor: PlayerId(0),
                         source_id: ObjectId(77),
+                        referent_set: None,
                         remaining: 1,
                     }),
                     WaitingFor::ProliferateChoice {

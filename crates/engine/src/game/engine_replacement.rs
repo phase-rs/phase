@@ -2961,7 +2961,15 @@ fn handle_replacement_choice_inner(
                                 count,
                                 events,
                             );
-                            effects::counters::publish_proliferate_receipt(state, None, receipt);
+                            let referent_set = state
+                                .active_counter_additions()
+                                .and_then(|queue| queue.completion.as_ref())
+                                .and_then(|completion| completion.proliferate_referent_set());
+                            effects::counters::publish_proliferate_receipt(
+                                state,
+                                referent_set,
+                                receipt,
+                            );
                             return_damage_result_events(state, owner, events, start);
                         }
                         CounterPlacement::Player {
@@ -3172,11 +3180,17 @@ fn handle_replacement_choice_inner(
                 ProposedEvent::Proliferate {
                     player_id,
                     source_id,
+                    referent_set,
                     count,
                     ..
                 } => {
                     if !effects::proliferate::drive_proliferate_actions(
-                        state, player_id, source_id, count, events,
+                        state,
+                        player_id,
+                        source_id,
+                        referent_set,
+                        count,
+                        events,
                     ) {
                         return Ok(state.waiting_for.clone());
                     }

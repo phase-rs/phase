@@ -841,6 +841,9 @@ pub enum DieRollContinuation {
 pub struct PendingProliferateActions {
     pub actor: PlayerId,
     pub source_id: ObjectId,
+    /// The instruction's result across all repetitions and counter choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referent_set: Option<TrackedSetId>,
     pub remaining: u32,
 }
 
@@ -4185,6 +4188,17 @@ impl ResolutionStack {
                 actual: frame.kind(),
             }),
         }
+    }
+
+    /// Only the owner installed by the producer at this boundary may bind its result.
+    pub(crate) fn active_proliferate_at_child_boundary(
+        &self,
+        child_stack_start: ChildStackDepth,
+    ) -> Option<&PendingProliferateActions> {
+        if self.frames.slot_at_captured_depth(child_stack_start) != self.frames.top() {
+            return None;
+        }
+        self.active_proliferate()
     }
 
     /// Returns the proliferate owner only when it owns the stack top.
@@ -13222,6 +13236,7 @@ mod tests {
             PendingProliferateActions {
                 actor: PlayerId(0),
                 source_id: ObjectId(104),
+                referent_set: None,
                 remaining: 0,
             },
         );
@@ -14596,6 +14611,7 @@ mod tests {
             serde_json::to_value(PendingProliferateActions {
                 actor: PlayerId(0),
                 source_id: ObjectId(151),
+                referent_set: None,
                 remaining: 0,
             })
             .expect("legacy proliferate serializes");
