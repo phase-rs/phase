@@ -96,6 +96,10 @@ pub(super) fn finish_resolving_stack_entry(
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
     let entry = state.resolving_stack_entry.take();
+    state.arranged_libraries_this_resolution = Default::default();
+    if entry.is_some() {
+        super::effects::choose::clear_player_quality_choices(state, None);
+    }
     let firing = state.resolving_trigger_firing.take();
     // CR 608.2n: an owed final part belongs to this carrier and ends with it.
     state.resolving_spell_final_part = None;
@@ -13050,7 +13054,7 @@ mod tests {
                     prevention_tally: Vec::new(),
                     sub_step: crate::types::game_state::CombatDamageSubStep::Regular,
                     replacement: None,
-                    unpreventable_counter_riders: Vec::new(),
+                    unpreventable_damage_riders: Vec::new(),
                     phase_c_remnant: None,
                 }));
             assert!(

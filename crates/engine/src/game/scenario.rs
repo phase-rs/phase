@@ -26,8 +26,8 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, CastOfferKind, CastPaymentMode, CastingVariant, CastingVariantChoiceOption,
-    CastingVariantFace, ConvokeMode, GameState, ManaChoice, ManaChoicePrompt, PendingCast,
-    WaitingFor,
+    CastingVariantFace, ConvokeMode, DistributionScope, GameState, ManaChoice, ManaChoicePrompt,
+    PendingCast, ReplacementChoiceKind, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::keywords::Keyword;
@@ -2795,8 +2795,8 @@ impl<'a> SpellCast<'a> {
         self.pay_cost_with(objects)
     }
 
-    /// Submit an explicit distribution for a `DistributeAmong` prompt
-    /// (CR 601.2d / CR 608.2d).
+    /// Submit one distribution (CR 601.2d / CR 608.2d). For a CR 614.9
+    /// redirection, include every incoming occurrence in order, even zeros.
     pub fn distribute_among(mut self, distribution: &[(TargetRef, u32)]) -> Self {
         self.distribution = Some(distribution.to_vec());
         self
@@ -2893,7 +2893,7 @@ impl<'a> SpellCast<'a> {
             target_players,
             target_objects,
             cost_objects,
-            distribution,
+            mut distribution,
             convoke_with,
             delve_with,
             optional,
@@ -3124,10 +3124,16 @@ impl<'a> SpellCast<'a> {
                         &mut events,
                     )?;
                 }
-                WaitingFor::DistributeAmong { total, targets, .. } => {
-                    let distribution = distribution
-                        .clone()
-                        .unwrap_or_else(|| default_distribution(*total, targets));
+                WaitingFor::DistributeAmong {
+                    total,
+                    targets,
+                    scope,
+                    ..
+                } => {
+                    let distribution = scenario_distribution(&mut distribution, scope, *total, targets)
+                        .ok_or_else(|| EngineError::InvalidAction(
+                            "Damage redirection requires an explicit distribution before cast commitment".into(),
+                        ))?;
                     act_collect(
                         runner,
                         GameAction::DistributeAmong { distribution },
@@ -3567,6 +3573,22 @@ fn pick_declared_cards(
     selected
 }
 
+/// CR 614.9: one declared answer belongs to one prompt. Never apply a
+/// division from a previous prompt to the next shield's occurrences.
+fn scenario_distribution(
+    declared: &mut Option<Vec<(TargetRef, u32)>>,
+    scope: &DistributionScope,
+    total: u32,
+    targets: &[TargetRef],
+) -> Option<Vec<(TargetRef, u32)>> {
+    declared.take().or_else(|| match scope {
+        DistributionScope::DamageReplacement { .. } => None,
+        DistributionScope::AnnouncedTargets | DistributionScope::ResolutionCandidates { .. } => {
+            Some(default_distribution(total, targets))
+        }
+    })
+}
+
 fn default_distribution(total: u32, targets: &[TargetRef]) -> Vec<(TargetRef, u32)> {
     if total == 0 || targets.is_empty() {
         return Vec::new();
@@ -3956,8 +3978,8 @@ pub struct ResolutionPolicy {
     /// Player targets the driver may assign, reusable across slots (one player
     /// may be targeted by several modes — see [`pick_slot_target`]).
     pub targets_players: Vec<PlayerId>,
-    /// Explicit distribution for `DistributeAmong`; otherwise the driver uses a
-    /// deterministic legal split.
+    /// Explicit distribution for the first `DistributeAmong`. Without one the
+    /// driver stops at damage redirection and defaults other divisions.
     pub distribution: Option<Vec<(TargetRef, u32)>>,
     /// How to answer a `SearchChoice` (CR 701.23). Defaults to `Stop`.
     pub search_pick: SearchPolicy,
@@ -4000,6 +4022,8 @@ fn drive_resolution(
     let mut remaining_players: Vec<PlayerId> = policy.targets_players.clone();
     let mut discard_cards = policy.discard_cards.clone();
     let mut effect_zone_cards = policy.effect_zone_cards.clone();
+    let mut distribution = policy.distribution.clone();
+    let mut replacement_choice = policy.replacement_choice;
     let mut events = Vec::new();
 
     for _ in 0..64 {
@@ -4135,11 +4159,17 @@ fn drive_resolution(
                     &mut events,
                 )?;
             }
-            WaitingFor::DistributeAmong { total, targets, .. } => {
-                let distribution = policy
-                    .distribution
-                    .clone()
-                    .unwrap_or_else(|| default_distribution(*total, targets));
+            WaitingFor::DistributeAmong {
+                total,
+                targets,
+                scope,
+                ..
+            } => {
+                let Some(distribution) =
+                    scenario_distribution(&mut distribution, scope, *total, targets)
+                else {
+                    break;
+                };
                 act_collect(
                     runner,
                     GameAction::DistributeAmong { distribution },
@@ -4217,10 +4247,13 @@ fn drive_resolution(
                     &mut events,
                 )?;
             }
-            WaitingFor::ReplacementChoice { .. } => {
-                let Some(index) = policy.replacement_choice else {
+            WaitingFor::ReplacementChoice { kind, .. } => {
+                let Some(index) = replacement_choice else {
                     break;
                 };
+                if matches!(kind, ReplacementChoiceKind::DamageBatch) {
+                    replacement_choice = None;
+                }
                 act_collect(runner, GameAction::ChooseReplacement { index }, &mut events)?;
             }
             WaitingFor::NamedChoice { .. } => {

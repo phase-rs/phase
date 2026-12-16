@@ -552,14 +552,19 @@ fn float_land(runner: &mut GameRunner, land: ObjectId) {
         engine::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
             .find_map(|action| match action {
-                GameAction::TapLandForMana { selection } if selection.source.object_id == land => {
+                GameAction::TapLandForMana { selection, .. }
+                    if selection.source.object_id == land =>
+                {
                     Some(selection)
                 }
                 _ => None,
             })
             .expect("the land exposes a mana action");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("float the land's mana");
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),

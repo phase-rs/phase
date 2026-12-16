@@ -10,6 +10,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { visibleRect } from "../../utils/visibleRect.ts";
 import {
   boardChoiceSelectedPower,
   buildBoardChoiceAction,
@@ -23,6 +24,7 @@ import { renderDescription } from "../../utils/description.ts";
 import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { PriorZoneChoices } from "../modal/PriorZoneChoices.tsx";
 
 /** Ties the disclosure button to the panel it opens (`aria-controls`). */
 const DESCRIPTION_PANEL_ID = "targeting-description-panel";
@@ -146,19 +148,18 @@ function useBoardChoiceAnchor(
     let right = -1;
     let clearance = -1;
     const measure = () => {
-      const board = column.getBoundingClientRect();
-      const hud = plate?.getBoundingClientRect();
+      const board = visibleRect(column);
+      const hud = plate && visibleRect(plate);
       const nextLeft = board.width ? Math.round(board.left) : 0;
       const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
       // A plate dragged to the top edge must not push the choices off screen
       // or over the instruction: the row stays below the prompt's bottom edge.
       const promptBottom = prompt?.getBoundingClientRect().bottom ?? 0;
-      const nextClearance = hud?.height
-        ? Math.max(0, Math.min(
-          Math.ceil(window.innerHeight - hud.top) + 8,
-          window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
-        ))
-        : 0;
+      const boundary = hud?.height ? Math.min(board.bottom, hud.top) : board.bottom;
+      const nextClearance = Math.max(0, Math.min(
+        Math.ceil(window.innerHeight - boundary) + 8,
+        window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
+      ));
       if (nextLeft !== left) {
         actions.style.left = `${nextLeft}px`;
         if (prompt) prompt.style.left = `${nextLeft}px`;
@@ -167,7 +168,7 @@ function useBoardChoiceAnchor(
         actions.style.right = `${nextRight}px`;
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
-      if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      if (nextClearance !== clearance) actions.style.bottom = `${nextClearance}px`;
       left = nextLeft;
       right = nextRight;
       clearance = nextClearance;
@@ -778,11 +779,20 @@ export function TargetingOverlay({
                 )}
               </div>
             )}
+            {!!boardChoice?.priorChoices?.length && (
+              <div
+                role="region"
+                aria-label={t("priorZoneChoices.heading")}
+                tabIndex={0}
+                className="pointer-events-auto max-h-[min(8rem,20dvh)] max-w-full overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:outline-cyan-400"
+              >
+                <PriorZoneChoices choices={boardChoice.priorChoices} />
+              </div>
+            )}
           </div>
           {enginePrompt && descriptionExpanded && (
-            // Its own scroll container, and the only part of the block besides
-            // the disclosure that takes pointer events, so the scrollbar is
-            // operable without the block eating board clicks around it.
+            // Only the scroll panels and disclosure take pointer events so
+            // board clicks around them still reach the cards.
             <div
               id={DESCRIPTION_PANEL_ID}
               className="pointer-events-auto max-h-24 max-w-md overflow-y-auto rounded-md bg-gray-800/90 px-4 py-1 text-center text-xs text-gray-300 shadow"
@@ -805,15 +815,12 @@ export function TargetingOverlay({
             several rows at narrow widths, so an interactive container would
             block board clicks across a strip that grows with the number of
             seats. The top block does the same. */}
-        {/* Keep irreversible confirmation controls above the resting hand fan.
-            The player row uses this same responsive height expression in
-            GamePage, so the controls remain visible without guessing from the
-            number or rotation of cards in hand. */}
+        {/* The live battlefield edge excludes the entire hand and both docks. */}
         <div
           ref={actionsRef}
           data-board-choice-actions
           className="absolute inset-x-0 flex flex-wrap justify-center gap-4 px-2"
-          style={{ bottom: "max(var(--game-board-choice-bottom), var(--board-choice-plate-clearance, 0px))" }}
+          style={{ bottom: "var(--game-board-choice-bottom)" }}
         >
           {legalPlayerTargets.map((targetPlayerId) => {
             const seatColor = getSeatColor(targetPlayerId, seatOrder);

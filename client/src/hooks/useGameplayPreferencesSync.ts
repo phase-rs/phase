@@ -368,7 +368,7 @@ function sendGameplayPreferences(): void {
 }
 
 /** Push engine-owned gameplay preferences once per game lifecycle and whenever
- * either preference changes. Mount exactly once in `GameProvider`. */
+ * a gameplay preference changes. Mount exactly once in `GameProvider`. */
 export function useGameplayPreferencesSync(): void {
   useEffect(() => {
     const unsubGame = useGameStore.subscribe(
@@ -386,7 +386,14 @@ export function useGameplayPreferencesSync(): void {
       sendGameplayPreferences,
       { fireImmediately: true },
     );
-    const unsubPreferences = usePreferencesStore.subscribe(sendGameplayPreferences);
+    const unsubPreferences = usePreferencesStore.subscribe((state, previous) => {
+      // Layout edits must not wake the dispatch queue or retry a failed send.
+      if (state.phaseStops !== previous.phaseStops
+        || state.priorityPassingMode !== previous.priorityPassingMode
+        || state.unCardActionsEnabled !== previous.unCardActionsEnabled) {
+        sendGameplayPreferences();
+      }
+    });
 
     return () => {
       unsubGame();

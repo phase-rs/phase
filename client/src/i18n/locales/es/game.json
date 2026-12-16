@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Orden de colocación",
+    "top": "La posición 1 queda en la parte superior de la biblioteca.",
+    "bottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de la biblioteca de su propietario.",
+    "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
+  },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
     "declined": "No eligió ninguno",
@@ -48,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Una repetición:",
+    "periodTitleSuggested": "Una repetición, para los objetivos sugeridos:",
+    "periodTitleSuggestedDefender": "Una repetición, para los defensores sugeridos:",
+    "periodNoChange": "Sin cambio neto.",
+    "periodDamageMarked": "{{name}}: {{amount}} de daño marcado",
+    "periodCounters_one": "{{name}}: {{count}} contador {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} contadores {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} contadores {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} contadores {{counter}}",
+    "periodRemade": "{{name}} se gasta y se vuelve a crear",
+    "periodSources": "Formado por:",
+    "manaColor": "Color de maná:",
     "allocationTitle": "Reparte las repeticiones entre los objetivos:",
     "allocationTitleDefender": "Reparte las declaraciones de ataque del atajo entre los defensores:",
     "allocationAria": "Repeticiones para {{subject}}",
@@ -1414,6 +1432,9 @@
       "connectionFailed": "La conexión falló. Reintenta o cambia el servidor en Ajustes.",
       "eliminatedSpectating": "Has sido eliminado. Ahora eres espectador.",
       "retainedTerminalUnreadable": "No se pudo leer la entrega guardada del resultado final",
+      "hostCheckpointMismatch": "La partida alojada y su punto de control no coinciden. Vuelve a abrir la partida.",
+      "turnHistoryUnavailable": "No se pudo leer el historial de turnos guardado. Vuelve a abrir la partida.",
+      "concedeDiscardFailed": "No se pudo eliminar la partida concedida. Intenta salir de nuevo.",
       "localSaveFailed": "No se pudo guardar la partida actual."
     },
     "resumeReset": {
@@ -1562,7 +1583,7 @@
     "dig": {
       "titleReorder": "Reordenar cartas",
       "title": "Elegir cartas",
-      "subtitleReorder": "Selecciona las {{count}} cartas en orden de arriba a abajo",
+      "subtitleReorder": "Ordena las cartas de arriba a abajo",
       "subtitleExact_one": "Selecciona {{count}} carta para poner {{destination}}",
       "subtitleExact_other": "Selecciona {{count}} cartas para poner {{destination}}",
       "subtitleUpTo_one": "Selecciona hasta {{count}} carta para poner {{destination}}",
@@ -2404,6 +2425,18 @@
     "pay": "Pagar",
     "creatureFallback": "Criatura {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Elige qué efecto aplicar a continuación.",
+    "redirect": "Redirigir {{total}} de daño",
+    "destination": "Redirigir a {{target}}",
+    "remaining": "Elige qué daño redirigir. Daño restante: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Impacto n.º {{occurrence}} sobre {{recipient}}",
+    "amount": "Daño: {{incoming}} · Fuente: {{source}} · Máx. {{max}}",
+    "unknownSource": "fuente desconocida",
+    "origin": "Destinatario original · {{target}}",
+    "via": "Daño redirigido por {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Asignar los {{count}} restantes a {{target}}",
@@ -2508,6 +2541,7 @@
     "searchPlaceholder": "Buscar por nombre...",
     "noCardsFound": "No se encontraron cartas",
     "buttonSubtitle": "Selecciona una opción",
+    "delegatedSubtitle": "Elige por {{player}}.",
     "numberSubtitle": "Introduce un número entero mayor o igual que {{min}}",
     "filterPlaceholder": "Filtrar opciones...",
     "noOptionsMatch": "Ninguna opción coincide"
@@ -2542,6 +2576,44 @@
   },
   "choiceModal": {
     "holdForFullCard": "Mantén pulsado para ver la carta completa"
+  },
+  "choicePrompt": {
+    "shuffleQuestion": "¿Barajar tu biblioteca?",
+    "shufflePlayerQuestion": "¿Barajar la biblioteca de {{player}}?",
+    "keepOrder": "Mantener este orden",
+    "shuffle": "Barajar la biblioteca",
+    "shufflePlayer": "Barajar la biblioteca de {{player}}",
+    "alwaysShuffle": "Barajar siempre",
+    "alwaysShufflePlayer": "Barajar siempre la biblioteca de {{player}}",
+    "neverShuffle": "No barajar nunca",
+    "dontDraw": "No robar",
+    "neverDraw": "No robar nunca",
+    "alwaysAccept": "Aceptar siempre",
+    "alwaysDecline": "Rechazar siempre",
+    "draw_one": "Robar una carta",
+    "drawQuestion_one": "¿Robar una carta?",
+    "draw_few": "Robar {{count}} cartas",
+    "drawQuestion_few": "¿Robar {{count}} cartas?",
+    "draw_many": "Robar {{count}} cartas",
+    "drawQuestion_many": "¿Robar {{count}} cartas?",
+    "draw_other": "Robar {{count}} cartas",
+    "drawQuestion_other": "¿Robar {{count}} cartas?",
+    "drawPlayer_one": "Hacer que {{player}} robe una carta",
+    "drawPlayerQuestion_one": "¿Hacer que {{player}} robe una carta?",
+    "drawPlayer_few": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_few": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "drawPlayer_many": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_many": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "drawPlayer_other": "Hacer que {{player}} robe {{count}} cartas",
+    "drawPlayerQuestion_other": "¿Hacer que {{player}} robe {{count}} cartas?",
+    "alwaysDraw_one": "Robar siempre",
+    "alwaysDraw_few": "Robar siempre {{count}} cartas",
+    "alwaysDraw_many": "Robar siempre {{count}} cartas",
+    "alwaysDraw_other": "Robar siempre {{count}} cartas",
+    "alwaysDrawPlayer_one": "Hacer que {{player}} robe siempre una carta",
+    "alwaysDrawPlayer_few": "Hacer que {{player}} robe siempre {{count}} cartas",
+    "alwaysDrawPlayer_many": "Hacer que {{player}} robe siempre {{count}} cartas",
+    "alwaysDrawPlayer_other": "Hacer que {{player}} robe siempre {{count}} cartas"
   },
   "optionalEffect": {
     "sourceFallback": "Efecto",
@@ -2669,9 +2741,7 @@
     "appliedEarlier": "Aplicado antes",
     "appliedLater": "Aplicado después",
     "composesNote": "Todos los efectos se aplican: el orden cambia cómo se combinan.",
-    "moveUpNamed": "Mover {{name}} antes",
-    "moveDownNamed": "Mover {{name}} después",
-    "dragHandleNamed": "Arrastra {{name}} para reordenar",
+    "dragHandleAtPosition": "Arrastra {{card}} en la posición {{position}} para reordenar",
     "positionAnnounce": "Posición {{position}} de {{total}}"
   },
   "retargetChoice": {
@@ -2725,8 +2795,6 @@
     "confirmOrder": "Confirmar orden",
     "resolvesLast": "Se resuelve la última (fondo de la pila)",
     "resolvesFirst": "Se resuelve la primera (cima de la pila)",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "triggerFallback": "Disparo {{number}}"
   },
   "costReductionOrder": {
@@ -2744,8 +2812,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmar orden",
     "cancel": "Cancelar",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "reductionFallback": "Reducción {{number}}",
     "floor": "No puede reducir el coste por debajo de {{count}} de maná"
   },
@@ -3174,7 +3240,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Di «{{phrase}}»",
+      "sayTimes": "Di «{{phrase}}» {{count}} veces",
+      "progress": "{{said}} de {{required}} dichas",
+      "quickly": "¡Sin pausas ni tropiezos: cada clic debe llegar dentro de un segundo!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

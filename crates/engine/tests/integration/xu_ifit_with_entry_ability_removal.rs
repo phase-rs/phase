@@ -1574,6 +1574,7 @@ fn change_zone_choice(
     WaitingFor::EffectZoneChoice {
         player: P0,
         cards: vec![card],
+        prior_choices: Default::default(),
         count: 1,
         min_count: 0,
         up_to: false,

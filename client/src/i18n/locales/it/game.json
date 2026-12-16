@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordine di collocazione",
+    "top": "La posizione 1 finisce in cima al grimorio.",
+    "bottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al grimorio del suo proprietario.",
+    "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
+  },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
     "declined": "Ha rinunciato",
@@ -48,6 +54,18 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "Una ripetizione:",
+    "periodTitleSuggested": "Una ripetizione, per i bersagli suggeriti:",
+    "periodTitleSuggestedDefender": "Una ripetizione, per i difensori suggeriti:",
+    "periodNoChange": "Nessuna variazione netta.",
+    "periodDamageMarked": "{{name}}: {{amount}} danni segnati",
+    "periodCounters_one": "{{name}}: {{count}} segnalino {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodCounters_other": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodRemade": "{{name}} viene speso e ricreato",
+    "periodSources": "Composto da:",
+    "manaColor": "Colore di mana:",
     "allocationTitle": "Distribuisci le ripetizioni tra i bersagli:",
     "allocationTitleDefender": "Distribuisci le dichiarazioni d'attacco della scorciatoia tra i difensori:",
     "allocationAria": "Ripetizioni per {{subject}}",
@@ -1414,6 +1432,9 @@
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
       "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "hostCheckpointMismatch": "La partita ospitata e il suo salvataggio non corrispondono. Prova a riaprire la partita.",
+      "turnHistoryUnavailable": "Impossibile leggere la cronologia dei turni salvata. Prova a riaprire la partita.",
+      "concedeDiscardFailed": "Impossibile eliminare la partita abbandonata. Prova di nuovo a uscire.",
       "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
@@ -1562,7 +1583,7 @@
     "dig": {
       "titleReorder": "Riordina carte",
       "title": "Scegli carte",
-      "subtitleReorder": "Seleziona tutte le {{count}} carte in ordine dall'alto verso il basso",
+      "subtitleReorder": "Disponi le carte dall’alto verso il basso",
       "subtitleExact_one": "Seleziona {{count}} carta da mettere {{destination}}",
       "subtitleExact_other": "Seleziona {{count}} carte da mettere {{destination}}",
       "subtitleUpTo_one": "Seleziona fino a {{count}} carta da mettere {{destination}}",
@@ -2404,6 +2425,18 @@
     "pay": "Paga",
     "creatureFallback": "Creatura {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Scegli quale effetto applicare ora.",
+    "redirect": "Danni da ridirigere: {{total}}",
+    "destination": "Ridirigi su {{target}}",
+    "remaining": "Scegli quali danni ridirigere. Danni rimanenti: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Colpo n. {{occurrence}} su {{recipient}}",
+    "amount": "Danni da {{source}}: {{incoming}} · Max {{max}}",
+    "unknownSource": "una sorgente sconosciuta",
+    "origin": "Destinatario originale · {{target}}",
+    "via": "Danni ridiretti da {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Assegna a {{target}} i {{count}} punti rimasti",
@@ -2508,6 +2541,7 @@
     "searchPlaceholder": "Cerca per nome...",
     "noCardsFound": "Nessuna carta trovata",
     "buttonSubtitle": "Seleziona un'opzione",
+    "delegatedSubtitle": "Scegli per {{player}}.",
     "numberSubtitle": "Inserisci un numero intero maggiore o uguale a {{min}}",
     "filterPlaceholder": "Filtra opzioni...",
     "noOptionsMatch": "Nessuna opzione corrisponde"
@@ -2542,6 +2576,44 @@
   },
   "choiceModal": {
     "holdForFullCard": "Tieni premuto per vedere la carta intera"
+  },
+  "choicePrompt": {
+    "shuffleQuestion": "Rimescolare il tuo grimorio?",
+    "shufflePlayerQuestion": "Rimescolare il grimorio di {{player}}?",
+    "keepOrder": "Mantieni questo ordine",
+    "shuffle": "Rimescola il grimorio",
+    "shufflePlayer": "Rimescola il grimorio di {{player}}",
+    "alwaysShuffle": "Rimescola sempre",
+    "alwaysShufflePlayer": "Rimescola sempre il grimorio di {{player}}",
+    "neverShuffle": "Non rimescolare mai",
+    "dontDraw": "Non pescare",
+    "neverDraw": "Non pescare mai",
+    "alwaysAccept": "Accetta sempre",
+    "alwaysDecline": "Rifiuta sempre",
+    "draw_one": "Pesca una carta",
+    "drawQuestion_one": "Pescare una carta?",
+    "draw_few": "Pesca {{count}} carte",
+    "drawQuestion_few": "Pescare {{count}} carte?",
+    "draw_many": "Pesca {{count}} carte",
+    "drawQuestion_many": "Pescare {{count}} carte?",
+    "draw_other": "Pesca {{count}} carte",
+    "drawQuestion_other": "Pescare {{count}} carte?",
+    "drawPlayer_one": "Fai pescare una carta a {{player}}",
+    "drawPlayerQuestion_one": "Far pescare una carta a {{player}}?",
+    "drawPlayer_few": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_few": "Far pescare {{count}} carte a {{player}}?",
+    "drawPlayer_many": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_many": "Far pescare {{count}} carte a {{player}}?",
+    "drawPlayer_other": "Fai pescare {{count}} carte a {{player}}",
+    "drawPlayerQuestion_other": "Far pescare {{count}} carte a {{player}}?",
+    "alwaysDraw_one": "Pesca sempre",
+    "alwaysDraw_few": "Pesca sempre {{count}} carte",
+    "alwaysDraw_many": "Pesca sempre {{count}} carte",
+    "alwaysDraw_other": "Pesca sempre {{count}} carte",
+    "alwaysDrawPlayer_one": "Fai sempre pescare una carta a {{player}}",
+    "alwaysDrawPlayer_few": "Fai sempre pescare {{count}} carte a {{player}}",
+    "alwaysDrawPlayer_many": "Fai sempre pescare {{count}} carte a {{player}}",
+    "alwaysDrawPlayer_other": "Fai sempre pescare {{count}} carte a {{player}}"
   },
   "optionalEffect": {
     "sourceFallback": "Effetto",
@@ -2669,9 +2741,7 @@
     "appliedEarlier": "Applicato prima",
     "appliedLater": "Applicato dopo",
     "composesNote": "Ogni effetto si applica — l'ordine cambia come si combinano.",
-    "moveUpNamed": "Sposta {{name}} prima",
-    "moveDownNamed": "Sposta {{name}} dopo",
-    "dragHandleNamed": "Trascina {{name}} per riordinare",
+    "dragHandleAtPosition": "Trascina {{card}} in posizione {{position}} per riordinare",
     "positionAnnounce": "Posizione {{position}} di {{total}}"
   },
   "retargetChoice": {
@@ -2725,8 +2795,6 @@
     "confirmOrder": "Conferma ordine",
     "resolvesLast": "Si risolve per ultima (fondo della pila)",
     "resolvesFirst": "Si risolve per prima (cima della pila)",
-    "moveUp": "Sposta su",
-    "moveDown": "Sposta giù",
     "triggerFallback": "Innesco {{number}}"
   },
   "costReductionOrder": {
@@ -2744,8 +2812,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Conferma ordine",
     "cancel": "Annulla",
-    "moveUp": "Sposta su",
-    "moveDown": "Sposta giù",
     "reductionFallback": "Riduzione {{number}}",
     "floor": "Non può ridurre il costo sotto {{count}} mana"
   },
@@ -3174,7 +3240,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Di' “{{phrase}}”",
+      "sayTimes": "Di' “{{phrase}}” {{count}} volte",
+      "progress": "{{said}} di {{required}} dette",
+      "quickly": "Senza pause né esitazioni: ogni clic deve arrivare entro un secondo!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

@@ -753,6 +753,7 @@ fn v15_dig_choice_reorders_the_pile_for_the_non_canonical_seat() {
     let (mut runner, pile) = p1_choice_game(db);
     let looked_at = pile[..3].to_vec();
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P1,
         library_owner: P1,
         cards: looked_at.clone(),

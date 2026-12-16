@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod empty_declaration_settlement;
 mod fizzle_resolution_outcome;
 pub mod support;
 
@@ -72,6 +73,7 @@ mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
 mod dies_journal_threshold;
 mod dig_announced_target_preservation;
+mod dig_choice_mode;
 mod dig_impossible_keep_count;
 mod dig_keep_total_mana_value_budget;
 mod dig_private_prompt_redaction;
@@ -124,6 +126,7 @@ mod duskmantle_seer_each_player_reveal;
 mod dwarven_armorer_counter_choice;
 mod dynamic_x_cost_reduction;
 mod each_opponent_after_elimination_cost_rider;
+mod each_player_chooses_quality;
 mod each_player_they_control_scope;
 mod eagles_delayed_result_phase3;
 mod ebondeath_not_named_died_condition;
@@ -315,6 +318,7 @@ mod gideon_the_oathless;
 mod gideon_trials_emblem;
 mod gideons_intervention_chosen_name_prevention;
 mod gift_delivery_draw_sequence_migration;
+mod gift_permanent_entry_trigger;
 mod gift_recipient_phased_out_opponent;
 mod gift_token_identity;
 mod gifts_given_opponent_partition;
@@ -328,6 +332,7 @@ mod goblin_charbelcher;
 mod goblin_furrier_snow_damage;
 mod god_pharaohs_gift_second_instance_2350;
 mod golbez_artifact_count_scope_8751;
+mod gollum_obsessed_stalker_damage_history;
 mod gollum_scheming_guide_card_predicate_guess;
 mod gonti_lord_of_luxury_exiles_dug_card;
 mod gonti_night_minister_exiler;
@@ -362,6 +367,7 @@ mod grimdancer_two_counter_entry_choice;
 mod grist_graveyard_copies;
 mod grist_zone_functioning;
 mod gross_life_lost_this_turn;
+mod group_self_damage_each_creature;
 mod grubs_command_tracked_set_filter;
 mod guard_ownership;
 mod guardian_project_same_name_intervening_if;
@@ -499,6 +505,7 @@ mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
 mod issue_11802_timestream_navigator_self_bottom_cost;
 mod issue_11858_key_to_the_vault_exile_cast;
+mod issue_11862_land_manual_mana_ability_payment;
 mod issue_11931_resolution_choice_continuation_triggers;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;

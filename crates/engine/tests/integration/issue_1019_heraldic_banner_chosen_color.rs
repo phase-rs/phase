@@ -92,7 +92,7 @@ fn heraldic_banner_pumps_creature_of_chosen_color() {
                 &sd.affected,
                 Some(engine::types::ability::TargetFilter::Typed(tf))
                     if tf.properties.iter().any(|p| {
-                        matches!(p, engine::types::ability::FilterProp::IsChosenColor)
+                        matches!(p, engine::types::ability::FilterProp::IsChosenColor { .. })
                     })
             )
         }),
