@@ -1263,9 +1263,15 @@ fn subject_counters_at_event_boundary(
     source_context: &TriggerSourceContext,
 ) -> Option<u32> {
     match departed_subject_record(state, object_id, source_context) {
-        Some(record) => record
-            .trigger_source_context()
-            .map(|context| context.lki.counters.get(counter_type).copied().unwrap_or(0)),
+        Some(record) => record.trigger_source_context().map(|context| {
+            context
+                .lki
+                .counters
+                .read(Reader::Ability)
+                .get(counter_type)
+                .copied()
+                .unwrap_or(0)
+        }),
         None => Some(
             state
                 .objects

@@ -7636,15 +7636,15 @@ pub fn matches_target_filter_on_counter_added_record(
         Zone::Battlefield,
     );
     obj.controller = record.controller;
-    obj.set_power(record.power);
-    obj.set_toughness(record.toughness);
+    obj.set_power(record.power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.core_types.clone();
     obj.card_types.subtypes = record.subtypes.clone();
     obj.card_types.supertypes = record.supertypes.clone();
     obj.mana_cost = crate::types::mana::ManaCost::generic(record.mana_value);
     obj.keywords = record.keywords.clone();
     obj.color = record.colors.clone();
-    *obj.counters_mut(Reader::Bookkeeping) = record.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.counters.read(Reader::Bookkeeping).clone();
 
     filter_inner_for_object(
         state,
@@ -7685,17 +7685,17 @@ pub fn matches_target_filter_on_attack_declaration_record(
         Zone::Battlefield,
     );
     obj.controller = record.lki.controller;
-    obj.set_power(record.lki.power);
-    obj.set_toughness(record.lki.toughness);
-    obj.set_copiable_base_power(record.lki.base_power);
-    obj.set_copiable_base_toughness(record.lki.base_toughness);
+    obj.set_power(record.lki.power.read(Reader::Bookkeeping));
+    obj.set_toughness(record.lki.toughness.read(Reader::Bookkeeping));
+    obj.set_copiable_base_power(record.lki.base_power.read(Reader::Bookkeeping));
+    obj.set_copiable_base_toughness(record.lki.base_toughness.read(Reader::Bookkeeping));
     obj.card_types.core_types = record.lki.card_types.clone();
     obj.card_types.subtypes = record.lki.subtypes.clone();
     obj.card_types.supertypes = record.lki.supertypes.clone();
     obj.mana_cost = ManaCost::generic(record.lki.mana_value);
     obj.keywords = record.lki.keywords.clone();
     obj.color = record.lki.colors.clone();
-    *obj.counters_mut(Reader::Bookkeeping) = record.lki.counters.clone();
+    *obj.counters_mut(Reader::Bookkeeping) = record.lki.counters.read(Reader::Bookkeeping).clone();
     obj.is_token = record.is_token;
     obj.is_commander = record.is_commander;
 
@@ -8110,12 +8110,12 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         trigger_definitions: Vec::new(),
         trigger_source_context: None,
         departure_copy: None,
-        power: lki.power,
-        toughness: lki.toughness,
+        power: (lki.power.read(Reader::Bookkeeping)).into(),
+        toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
         // CR 208.4b + CR 613.4b: Carry base P/T into the synthesized record so
         // the base-scope `PtComparison` arm reads the LKI base value.
-        base_power: lki.base_power,
-        base_toughness: lki.base_toughness,
+        base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+        base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
         colors: lki.colors.clone(),
         mana_value: lki.mana_value,
         controller: lki.controller,
@@ -8259,17 +8259,17 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
     );
     object.controller = snapshot.controller;
     object.incarnation = snapshot.identity.incarnation;
-    object.set_power(snapshot.power);
-    object.set_toughness(snapshot.toughness);
-    object.set_copiable_base_power(snapshot.base_power);
-    object.set_copiable_base_toughness(snapshot.base_toughness);
+    object.set_power(snapshot.power.read(Reader::Bookkeeping));
+    object.set_toughness(snapshot.toughness.read(Reader::Bookkeeping));
+    object.set_copiable_base_power(snapshot.base_power.read(Reader::Bookkeeping));
+    object.set_copiable_base_toughness(snapshot.base_toughness.read(Reader::Bookkeeping));
     object.card_types.core_types = snapshot.core_types.clone();
     object.card_types.subtypes = snapshot.subtypes.clone();
     object.card_types.supertypes = snapshot.supertypes.clone();
     object.mana_cost = ManaCost::generic(snapshot.mana_value);
     object.keywords = snapshot.keywords.clone();
     object.color = snapshot.colors.clone();
-    *object.counters_mut(Reader::Bookkeeping) = snapshot.counters.clone();
+    *object.counters_mut(Reader::Bookkeeping) = snapshot.counters.read(Reader::Bookkeeping).clone();
     object.is_token = snapshot.is_token;
     object.is_commander = snapshot.is_commander;
     object.tapped = snapshot.tapped;
@@ -11487,10 +11487,10 @@ impl<'a> SourceContext<'a> {
             lki: LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: controller.unwrap_or(PlayerId(0)),
                 owner: PlayerId(0),
@@ -11500,7 +11500,7 @@ impl<'a> SourceContext<'a> {
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -11744,10 +11744,10 @@ fn source_context_from_filter<'a>(
             .unwrap_or_else(|| LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: source_controller.unwrap_or(PlayerId(0)),
                 owner: PlayerId(0),
@@ -11757,7 +11757,7 @@ fn source_context_from_filter<'a>(
                 keywords: Vec::new(),
                 colors: Vec::new(),
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -12505,8 +12505,16 @@ fn object_pt_pair(obj: &GameObject, scope: PtValueScope) -> (Option<i32>, Option
 
 fn zone_change_pt_value(record: &ZoneChangeRecord, stat: PtStat, scope: PtValueScope) -> i32 {
     match scope {
-        PtValueScope::Current => pt_value_from_pair(stat, record.power, record.toughness),
-        PtValueScope::Base => pt_value_from_pair(stat, record.base_power, record.base_toughness),
+        PtValueScope::Current => pt_value_from_pair(
+            stat,
+            record.power.read(Reader::Ability),
+            record.toughness.read(Reader::Ability),
+        ),
+        PtValueScope::Base => pt_value_from_pair(
+            stat,
+            record.base_power.read(Reader::Ability),
+            record.base_toughness.read(Reader::Ability),
+        ),
     }
 }
 
@@ -13344,7 +13352,8 @@ fn matches_filter_prop(
         FilterProp::Not { prop } => !matches_filter_prop(prop, state, obj, object_id, held, source),
         // CR 509.1b: Object's power is strictly greater than the source object's power.
         FilterProp::PowerGTSource => {
-            obj.power(Reader::Ability).unwrap_or(0) > source.lki.power.unwrap_or(0)
+            obj.power(Reader::Ability).unwrap_or(0)
+                > source.lki.power.read(Reader::Ability).unwrap_or(0)
         }
         // CR 709.4b: A split card off the stack counts its combined colors.
         FilterProp::ColorCount { comparator, count } => {
@@ -14046,13 +14055,13 @@ fn zone_change_record_matches_property(
             )
         }
         // CR 208.1 / CR 107.2: `toughness > power` comparison on the snapshot.
-        FilterProp::ToughnessGTPower => record.toughness.unwrap_or(0) > record.power.unwrap_or(0),
+        FilterProp::ToughnessGTPower => record.toughness.read(Reader::Ability).unwrap_or(0) > record.power.read(Reader::Ability).unwrap_or(0),
         // CR 208.1 + CR 613.4b: `power > base power` on the zone-change snapshot —
         // both characteristics are captured at event time, so a look-back
         // ("a creature ... with power greater than its base power deals combat
         // damage") evaluates faithfully against the record.
         FilterProp::PowerExceedsBase => {
-            record.power.unwrap_or(0) > record.base_power.unwrap_or(0)
+            record.power.read(Reader::Ability).unwrap_or(0) > record.base_power.read(Reader::Ability).unwrap_or(0)
         }
         // CR 111.1: Token identity as of the zone change. Token-ness is a
         // stable property of the object, captured in the snapshot so that
@@ -14133,7 +14142,7 @@ fn zone_change_record_matches_property(
             &record.colors,
         ),
         // CR 509.1b: Power comparison against the live source.
-        FilterProp::PowerGTSource => record.power.unwrap_or(0) > source.lki.power.unwrap_or(0),
+        FilterProp::PowerGTSource => record.power.read(Reader::Ability).unwrap_or(0) > source.lki.power.read(Reader::Ability).unwrap_or(0),
         // CR 201.2: Same-name match against the tracked source object.
         FilterProp::SameName => source.lki.name.eq_ignore_ascii_case(&record.name),
         // CR 201.2 + CR 201.2a: Same-name match against the resolving ability's
@@ -14320,7 +14329,7 @@ fn zone_change_record_matches_property(
                 CounterMatch::Any => None,
                 CounterMatch::OfType(ct) => Some(ct),
             };
-            let actual = counter_count_from_map(&lki.counters, selector);
+            let actual = counter_count_from_map(lki.counters.read(Reader::Ability), selector);
             comparator.evaluate(actual, resolve_filter_threshold(state, count, source, None))
         }),
         // CR 120.6 + CR 120.9 + CR 608.2h: "was dealt damage this turn" is a
@@ -14445,7 +14454,7 @@ fn zone_change_record_matches_property(
             // The context authority also rejects records from zones other than the battlefield.
             let has_counter = match battlefield_departure_source_context_from_record(record) {
                 BattlefieldDepartureSourceContext::Present(context) => {
-                    context.lki.counters.values().any(|&count| count > 0)
+                    context.lki.counters.read(Reader::Ability).values().any(|&count| count > 0)
                 }
                 BattlefieldDepartureSourceContext::Absent => false,
                 BattlefieldDepartureSourceContext::Malformed => return false,
@@ -14922,8 +14931,8 @@ pub(crate) fn lki_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &lki.name,
-            power: lki.power,
-            toughness: lki.toughness,
+            power: lki.power.read(Reader::Ability),
+            toughness: lki.toughness.read(Reader::Ability),
             mana_value: lki.mana_value,
             core_types: &lki.card_types,
             subtypes: &lki.subtypes,
@@ -14970,8 +14979,8 @@ fn record_shared_quality_values(
     shared_quality_values(
         SharedQualitySource {
             name: &record.name,
-            power: record.power,
-            toughness: record.toughness,
+            power: record.power.read(Reader::Ability),
+            toughness: record.toughness.read(Reader::Ability),
             mana_value: record.mana_value,
             core_types: &record.core_types,
             subtypes: &record.subtypes,
@@ -15091,10 +15100,10 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
         .unwrap_or_else(|| LKISnapshot {
             name: String::new(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: context.source_controller,
             owner: PlayerId(0),
@@ -15104,7 +15113,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             keywords: Vec::new(),
             colors: Vec::new(),
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

@@ -1,4 +1,4 @@
-use crate::game::object_reads::Reader;
+use crate::game::object_reads::{Reader, SnapshotCounters, SnapshotPt};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
@@ -43,7 +43,7 @@ use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
 use super::card_type::{CoreType, Supertype};
-use super::counter::{counter_map_serde, CounterMatch, CounterType};
+use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
@@ -1125,18 +1125,18 @@ pub struct LKISnapshot {
     /// token image without falling back to name-based lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_image_ref: Option<TokenImageRef>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as it last existed in the public zone
     /// (layer-7b value). Threaded so that an LKI snapshot converted to a
     /// `ZoneChangeRecord` (see `matches_target_filter_on_lki_snapshot`)
     /// evaluates `PtComparison { scope: Base }` against the base value rather
     /// than defaulting to 0.
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as it last existed in the public zone.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
@@ -1163,8 +1163,8 @@ pub struct LKISnapshot {
     pub chosen_attributes: Vec<ChosenAttribute>,
     /// CR 400.7: Counters as they last existed on the object.
     /// Used by `TriggerCondition::HadCounters` for "if it had counters on it" patterns.
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
     /// CR 110.5 + CR 110.5d: Tap status as it last existed on the battlefield.
     /// A permanent's tapped/untapped status is battlefield-only — once the object
     /// leaves a public zone it is neither tapped nor untapped, so a look-back rider
@@ -1748,10 +1748,10 @@ impl TriggerSourceContext {
     /// zone-change record after the zone authority captures them.
     fn sync_zone_change_projections(&mut self, record: &ZoneChangeRecord) {
         self.lki.name.clone_from(&record.name);
-        self.lki.power = record.power;
-        self.lki.toughness = record.toughness;
-        self.lki.base_power = record.base_power;
-        self.lki.base_toughness = record.base_toughness;
+        self.lki.power = (record.power.read(Reader::Bookkeeping)).into();
+        self.lki.toughness = (record.toughness.read(Reader::Bookkeeping)).into();
+        self.lki.base_power = (record.base_power.read(Reader::Bookkeeping)).into();
+        self.lki.base_toughness = (record.base_toughness.read(Reader::Bookkeeping)).into();
         self.lki.mana_value = record.mana_value;
         self.lki.controller = record.controller;
         self.lki.owner = record.owner;
@@ -2593,19 +2593,19 @@ pub struct ZoneChangeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
     /// CR 208.1: Power as of the zone change.
-    pub power: Option<i32>,
+    pub power: SnapshotPt,
     /// CR 208.1: Toughness as of the zone change.
-    pub toughness: Option<i32>,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base power as of the zone change (the layer-7b
     /// value, ignoring +1/+1 counters and non-setting P/T modifiers in layer
     /// 7c). Read by `PtComparison` filters with `scope = Base` on the look-back
     /// (leaves-the-battlefield / dies) path so base-vs-current is honored after
     /// the object has left the battlefield (CR 603.10a).
     #[serde(default)]
-    pub base_power: Option<i32>,
+    pub base_power: SnapshotPt,
     /// CR 208.4b + CR 613.4b: Base toughness as of the zone change.
     #[serde(default)]
-    pub base_toughness: Option<i32>,
+    pub base_toughness: SnapshotPt,
     /// CR 105.1 / CR 202.2: Colors as of the zone change.
     pub colors: Vec<ManaColor>,
     /// CR 202.3: Mana value as of the zone change.
@@ -2922,10 +2922,10 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
-            power,
-            toughness,
-            base_power,
-            base_toughness,
+            power: power.into(),
+            toughness: toughness.into(),
+            base_power: base_power.into(),
+            base_toughness: base_toughness.into(),
             colors,
             mana_value,
             controller,
@@ -4699,14 +4699,14 @@ pub struct CounterAddedRecord {
     pub subtypes: Vec<String>,
     pub supertypes: Vec<Supertype>,
     pub keywords: Vec<Keyword>,
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     pub colors: Vec<ManaColor>,
     pub mana_value: u32,
     pub controller: PlayerId,
     pub owner: PlayerId,
-    #[serde(default, with = "counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    #[serde(default)]
+    pub counters: SnapshotCounters,
 }
 
 #[cfg(feature = "test-support")]
@@ -4743,13 +4743,13 @@ impl Clone for CounterAddedRecord {
             subtypes: subtypes.clone(),
             supertypes: supertypes.clone(),
             keywords: keywords.clone(),
-            power: *power,
-            toughness: *toughness,
+            power: (*power).into(),
+            toughness: (*toughness).into(),
             colors: colors.clone(),
             mana_value: *mana_value,
             controller: *controller,
             owner: *owner,
-            counters: counters.clone(),
+            counters: (counters.clone()).into(),
         }
     }
 }
@@ -45812,15 +45812,15 @@ impl GameState {
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),
                 keywords: object.keywords.clone(),
-                power: object.power(Reader::Bookkeeping),
-                toughness: object.toughness(Reader::Bookkeeping),
+                power: (object.power(Reader::Bookkeeping)).into(),
+                toughness: (object.toughness(Reader::Bookkeeping)).into(),
                 // CR 208.4b + CR 613.4a-b: preserve current base P/T after
                 // characteristic-defining and setting effects for this event
                 // snapshot; counters and later modifiers are excluded.
-                base_power: object.effective_base_power(Reader::Bookkeeping),
-                base_toughness: object.effective_base_toughness(Reader::Bookkeeping),
+                base_power: (object.effective_base_power(Reader::Bookkeeping)).into(),
+                base_toughness: (object.effective_base_toughness(Reader::Bookkeeping)).into(),
                 mana_value: object.effective_mana_value(),
-                counters: object.counters(Reader::Bookkeeping).clone(),
+                counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
                 is_commander: object.is_commander,
                 tapped: object.tapped,
@@ -46009,12 +46009,12 @@ impl GameState {
                 supertypes: lki.supertypes.clone(),
                 colors: lki.colors.clone(),
                 keywords: lki.keywords.clone(),
-                power: lki.power,
-                toughness: lki.toughness,
-                base_power: lki.base_power,
-                base_toughness: lki.base_toughness,
+                power: (lki.power.read(Reader::Bookkeeping)).into(),
+                toughness: (lki.toughness.read(Reader::Bookkeeping)).into(),
+                base_power: (lki.base_power.read(Reader::Bookkeeping)).into(),
+                base_toughness: (lki.base_toughness.read(Reader::Bookkeeping)).into(),
                 mana_value: lki.mana_value,
-                counters: lki.counters.clone(),
+                counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
                 // CR 903.3: commander status is a property of the card, but the
                 // departure evidence does not record it; absent, not inferred.

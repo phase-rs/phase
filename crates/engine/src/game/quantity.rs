@@ -192,12 +192,16 @@ fn source_counters_lki_for_context(
     ctx: &QuantityContext,
 ) -> Option<HashMap<CounterType, u32>> {
     let Some(source) = ctx.trigger_source.as_ref() else {
-        return source_lki_for_context(state, ctx).map(|lki| lki.counters);
+        return source_lki_for_context(state, ctx)
+            .map(|mut lki| std::mem::take(lki.counters.read_mut(Reader::Ability)));
     };
     Some(match source.source_read(state) {
-        crate::types::game_state::TriggerSourceRead::ExactLive(object) => {
-            object.snapshot_public_characteristics().counters
-        }
+        crate::types::game_state::TriggerSourceRead::ExactLive(object) => std::mem::take(
+            object
+                .snapshot_public_characteristics()
+                .counters
+                .read_mut(Reader::Ability),
+        ),
         crate::types::game_state::TriggerSourceRead::Latched(context) => {
             latched_source_counters(state, context).clone()
         }
@@ -212,7 +216,9 @@ pub(crate) fn latched_source_counters<'a>(
     state: &'a GameState,
     context: &'a crate::types::game_state::TriggerSourceContext,
 ) -> &'a HashMap<CounterType, u32> {
-    &latched_source_lki(state, context).counters
+    latched_source_lki(state, context)
+        .counters
+        .read(Reader::Ability)
 }
 
 /// CR 608.2h + CR 400.7: prefer the triggered source's exact exit snapshot
@@ -317,7 +323,7 @@ fn ability_source_incarnation_counters<'s>(
         return live.map(|object| object.counters(Reader::Ability));
     }
     crate::game::filter::exit_lki_for_incarnation(state, ctx.source, incarnation)
-        .map(|lki| &lki.counters)
+        .map(|lki| lki.counters.read(Reader::Ability))
 }
 
 /// Returns a live source only when it is the exact observed trigger source.
@@ -454,17 +460,21 @@ impl<'a> CharacteristicView<'a> {
                     crate::game::devotion::count_cost_color_symbols(&obj.mana_cost, color),
                 ))
             }
-            (CharacteristicView::Lki(lki), ObjectProperty::Power) => lki.power,
-            (CharacteristicView::Lki(lki), ObjectProperty::Toughness) => lki.toughness,
+            (CharacteristicView::Lki(lki), ObjectProperty::Power) => {
+                lki.power.read(Reader::Ability)
+            }
+            (CharacteristicView::Lki(lki), ObjectProperty::Toughness) => {
+                lki.toughness.read(Reader::Ability)
+            }
             (CharacteristicView::Lki(lki), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(lki.mana_value))
             }
             (CharacteristicView::Lki(_), ObjectProperty::ManaSymbolCount(_)) => None,
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::Power) => {
-                record.lki.power
+                record.lki.power.read(Reader::Ability)
             }
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::Toughness) => {
-                record.lki.toughness
+                record.lki.toughness.read(Reader::Ability)
             }
             (CharacteristicView::AttackDeclaration(record), ObjectProperty::ManaValue) => {
                 Some(u32_to_i32_saturating(record.lki.mana_value))
@@ -4980,8 +4990,8 @@ fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProper
     });
     live.or_else(|| {
         state.lki_cache.get(&id).and_then(|lki| match property {
-            ObjectProperty::Power => lki.power,
-            ObjectProperty::Toughness => lki.toughness,
+            ObjectProperty::Power => lki.power.read(Reader::Ability),
+            ObjectProperty::Toughness => lki.toughness.read(Reader::Ability),
             ObjectProperty::ManaValue => Some(u32_to_i32_saturating(lki.mana_value)),
             ObjectProperty::ManaSymbolCount(_) => None,
         })
@@ -6211,7 +6221,7 @@ fn resolve_ref(
             targets,
             ability,
             |obj| obj.power(Reader::Ability),
-            |lki| lki.power,
+            |lki| lki.power.read(Reader::Ability),
         ),
         // CR 208.4b + CR 613.4a-b: base power is the current layer-7a/7b
         // value, before counters and other power-modifying effects in layer 7c.
@@ -6222,7 +6232,7 @@ fn resolve_ref(
             targets,
             ability,
             |obj| obj.effective_base_power(Reader::Ability),
-            |lki| lki.base_power,
+            |lki| lki.base_power.read(Reader::Ability),
         ),
         QuantityRef::Intensity {
             scope: ObjectScope::Source,
@@ -6244,7 +6254,7 @@ fn resolve_ref(
             targets,
             ability,
             |obj| obj.toughness(Reader::Ability),
-            |lki| lki.toughness,
+            |lki| lki.toughness.read(Reader::Ability),
         ),
         QuantityRef::ObjectManaValue { scope } => {
             resolve_object_mana_value(state, *scope, ctx, targets, ability)
@@ -7553,8 +7563,8 @@ fn resolve_ref(
                         )
                 })
                 .filter_map(|record| match property {
-                    ObjectProperty::Power => record.power,
-                    ObjectProperty::Toughness => record.toughness,
+                    ObjectProperty::Power => record.power.read(Reader::Ability),
+                    ObjectProperty::Toughness => record.toughness.read(Reader::Ability),
                     ObjectProperty::ManaValue => Some(u32_to_i32_saturating(record.mana_value)),
                     // Damage records do not retain the source's individual mana
                     // symbols; symbol-count aggregation is not defined over them.
@@ -9215,13 +9225,15 @@ fn event_context_counter_count_from_lki(
     };
     let event = object_lookback_event(state, ability, None)?;
     let count = match battlefield_departure_counter_context(&event) {
-        BattlefieldDepartureCounterContext::Present { context } => {
-            counter_count_from_map(&context.lki.counters, Some(counter_type))
+        BattlefieldDepartureCounterContext::Present { context } => counter_count_from_map(
+            context.lki.counters.read(Reader::Ability),
+            Some(counter_type),
+        ),
+        BattlefieldDepartureCounterContext::Absent { object_id } => {
+            state.lki_cache.get(&object_id).map(|lki| {
+                counter_count_from_map(lki.counters.read(Reader::Ability), Some(counter_type))
+            })?
         }
-        BattlefieldDepartureCounterContext::Absent { object_id } => state
-            .lki_cache
-            .get(&object_id)
-            .map(|lki| counter_count_from_map(&lki.counters, Some(counter_type)))?,
         // A malformed record must not consume a newer incarnation's cache.
         BattlefieldDepartureCounterContext::Malformed
         | BattlefieldDepartureCounterContext::NotBattlefieldDeparture => return None,
@@ -9284,7 +9296,7 @@ fn read_counters_on_live_or_lki_object<T>(
     let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
     if !on_battlefield {
         if let Some(lki) = state.lki_cache.get(&object_id) {
-            return Some(read(&lki.counters));
+            return Some(read(lki.counters.read(Reader::Ability)));
         }
     }
     live.map(|obj| read(obj.counters(Reader::Ability)))
@@ -9346,12 +9358,12 @@ fn read_counters_on_scope<T>(
                 .unwrap_or(BattlefieldDepartureCounterContext::NotBattlefieldDeparture)
             {
                 BattlefieldDepartureCounterContext::Present { context } => {
-                    Some(read(&context.lki.counters))
+                    Some(read(context.lki.counters.read(Reader::Ability)))
                 }
                 BattlefieldDepartureCounterContext::Absent { object_id } => state
                     .lki_cache
                     .get(&object_id)
-                    .map(|lki| read(&lki.counters)),
+                    .map(|lki| read(lki.counters.read(Reader::Ability))),
                 BattlefieldDepartureCounterContext::Malformed => None,
                 BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
                     let object_id = event
@@ -9381,7 +9393,7 @@ fn read_counters_on_scope<T>(
             .map(|object| read(object.counters(Reader::Ability))),
         ObjectScope::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
-            .map(|snapshot| read(&snapshot.lki.counters)),
+            .map(|snapshot| read(snapshot.lki.counters.read(Reader::Ability))),
         ObjectScope::AmassedArmy => ability
             .and_then(|ability| ability.amassed_army_object.as_ref())
             .map(|snapshot| {
@@ -9406,7 +9418,9 @@ fn read_counters_on_scope<T>(
                         .lki_by_incarnation
                         .get(&snapshot.object_id)
                         .and_then(|history| history.get(&snapshot.incarnation))
-                        .map_or(&snapshot.lki.counters, |lki| &lki.counters),
+                        .map_or(snapshot.lki.counters.read(Reader::Ability), |lki| {
+                            lki.counters.read(Reader::Ability)
+                        }),
                 };
                 read(counters)
             }),
@@ -9438,7 +9452,12 @@ fn read_counters_on_scope<T>(
                 let live = state.objects.get(&id);
                 let on_battlefield = live.is_some_and(|obj| obj.zone == Zone::Battlefield);
                 let departed = (!on_battlefield)
-                    .then(|| state.lki_cache.get(&id).map(|lki| &lki.counters))
+                    .then(|| {
+                        state
+                            .lki_cache
+                            .get(&id)
+                            .map(|lki| lki.counters.read(Reader::Ability))
+                    })
                     .flatten();
                 departed
                     .or_else(|| live.map(|obj| obj.counters(Reader::Ability)))
@@ -9460,7 +9479,7 @@ fn read_counters_on_scope<T>(
             object,
             ability,
             &|o| Some(read(o.counters(Reader::Ability))),
-            &|l| Some(read(&l.counters)),
+            &|l| Some(read(l.counters.read(Reader::Ability))),
         ),
         _ => object_for_scope(state, scope, ctx, targets)
             .map(|obj| read(obj.counters(Reader::Ability))),

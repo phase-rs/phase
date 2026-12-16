@@ -562,17 +562,6 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::DeserializeOnlyOrRuntime,
         );
     }
-    for owner in ["LKISnapshot", "CounterAddedRecord"] {
-        add_spec(
-            &mut specs,
-            game_state,
-            owner,
-            None,
-            "counters",
-            "HashMap",
-            Classification::Canonical("with=\"counter_map_serde\""),
-        );
-    }
 
     for (owner, variant, field, shape, adapter) in [
         (
@@ -728,12 +717,12 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::Canonical(HASH_MAP),
         ),
         (
-            "src/types/events.rs",
-            "EventObjectSnapshot",
+            "src/game/object_reads.rs",
+            "SnapshotCounters",
             None,
-            "counters",
+            "map",
             "HashMap",
-            Classification::Canonical("with=\"crate::types::counter::counter_map_serde\""),
+            Classification::Canonical("with=\"counter_map_serde\""),
         ),
         (
             "src/types/ability.rs",
@@ -1335,6 +1324,10 @@ fn discovered_manifest() -> BTreeMap<String, DiscoveredOwner> {
         (
             "src/game/game_object.rs",
             include_str!("../../src/game/game_object.rs"),
+        ),
+        (
+            "src/game/object_reads.rs",
+            include_str!("../../src/game/object_reads.rs"),
         ),
         (
             "src/game/combat.rs",

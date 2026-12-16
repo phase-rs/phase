@@ -6503,11 +6503,11 @@ fn redact_counter_added_record(record: &mut crate::types::game_state::CounterAdd
     subtypes.clear();
     supertypes.clear();
     keywords.clear();
-    *power = None;
-    *toughness = None;
+    *power = None.into();
+    *toughness = None.into();
     colors.clear();
     *mana_value = 0;
-    counters.clear();
+    counters.read_mut(Reader::Bookkeeping).clear();
 }
 
 /// A hidden linked-exile member keeps its slot so the per-source count stays correct; only
@@ -6669,10 +6669,10 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     // identifies the card as much as its other characteristics do.
     produceable_mana_types.clear();
     *token_image_ref = None;
-    *power = None;
-    *toughness = None;
-    *base_power = None;
-    *base_toughness = None;
+    *power = None.into();
+    *toughness = None.into();
+    *base_power = None.into();
+    *base_toughness = None.into();
     *mana_value = 0;
     card_types.clear();
     subtypes.clear();
@@ -6680,7 +6680,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
     keywords.clear();
     colors.clear();
     chosen_attributes.clear();
-    counters.clear();
+    counters.read_mut(Reader::Bookkeeping).clear();
     attachments.clear();
 }
 
@@ -6694,10 +6694,10 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.trigger_definitions.clear();
     record.trigger_source_context = None;
     record.departure_copy = None;
-    record.power = None;
-    record.toughness = None;
-    record.base_power = None;
-    record.base_toughness = None;
+    record.power = (None).into();
+    record.toughness = (None).into();
+    record.base_power = (None).into();
+    record.base_toughness = (None).into();
     record.colors.clear();
     record.mana_value = 0;
     record.cast_from_zone = None;

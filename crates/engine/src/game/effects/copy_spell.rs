@@ -2,6 +2,7 @@ use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::targeting::{TriggeringActivation, TriggeringObservedAbility, TriggeringSpell};
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, CopyRetargetPermission,
@@ -537,7 +538,7 @@ fn apply_spell_copy_modifications(
     if starting_loyalty_from_casualty_sacrifice {
         if let Some(power) = source_ability
             .and_then(|a| a.cost_paid_object.as_ref())
-            .and_then(|snap| snap.lki.power)
+            .and_then(|snap| snap.lki.power.read(Reader::Ability))
         {
             let loyalty = power.max(0) as u32;
             // CR 306.5b: seed the entering face's printed loyalty, not live

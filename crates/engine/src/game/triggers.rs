@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -19523,7 +19524,10 @@ fn latched_relative_matches(
                 .any(|attachment| attachment.kind == AttachmentKind::Equipment),
         },
         LatchedRelativeProperty::PowerGreaterThanDoubler => {
-            match (watcher.lki.power, doubler_lki.power) {
+            match (
+                watcher.lki.power.read(Reader::Ability),
+                doubler_lki.power.read(Reader::Ability),
+            ) {
                 (Some(watcher_power), Some(doubler_power)) => watcher_power > doubler_power,
                 _ => false,
             }
@@ -26197,9 +26201,14 @@ fn evaluate_trigger_condition_with_source(
             let matches_counter = |lki: &crate::types::game_state::LKISnapshot| match counter_type {
                 Some(counter_type) => lki
                     .counters
+                    .read(Reader::Ability)
                     .get(counter_type)
                     .is_some_and(|&count| count > 0),
-                None => lki.counters.values().any(|&count| count > 0),
+                None => lki
+                    .counters
+                    .read(Reader::Ability)
+                    .values()
+                    .any(|&count| count > 0),
             };
             match trigger_event {
                 Some(

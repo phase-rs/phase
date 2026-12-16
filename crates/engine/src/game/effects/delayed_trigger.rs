@@ -2221,7 +2221,7 @@ fn snapshot_quantity_ref(
         if !on_battlefield {
             if let Some(lki) = state.lki_cache.get(&source_id) {
                 return Some(crate::game::quantity::counter_count_from_map(
-                    &lki.counters,
+                    lki.counters.read(Reader::Ability),
                     counter_type.as_ref(),
                 ));
             }

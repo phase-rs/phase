@@ -1638,19 +1638,20 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: object.power(Reader::Bookkeeping),
-                    toughness: object.toughness(Reader::Bookkeeping),
+                    power: (object.power(Reader::Bookkeeping)).into(),
+                    toughness: (object.toughness(Reader::Bookkeeping)).into(),
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
                     mana_value: object.effective_mana_value(),
                     controller: object.controller,
                     owner: object.owner,
-                    counters: object
+                    counters: (object
                         .counters(Reader::Bookkeeping)
                         .iter()
                         .map(|(counter_type, count)| (counter_type.clone(), *count))
-                        .collect(),
+                        .collect::<HashMap<_, _>>())
+                    .into(),
                 })
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
@@ -3686,7 +3687,7 @@ fn put_source_counters(
     state
         .lki_cache
         .get(&source_id)
-        .map(|lki| lki.counters.clone())
+        .map(|lki| lki.counters.read(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3712,6 +3713,7 @@ fn captured_source_last_known_counters(
         .unwrap_or(source)
         .lki
         .counters
+        .read(Reader::Ability)
         .clone()
 }
 
@@ -3743,11 +3745,13 @@ fn departure_counters_for_counter_reproduction(
     // counters, not counters on a same-id object that later returned.
     Some(
         match crate::types::game_state::battlefield_departure_trigger_source_context(event) {
-            BattlefieldDepartureSourceContext::Present(context) => context.lki.counters.clone(),
+            BattlefieldDepartureSourceContext::Present(context) => {
+                context.lki.counters.read(Reader::Ability).clone()
+            }
             BattlefieldDepartureSourceContext::Absent => state
                 .lki_cache
                 .get(object_id)
-                .map(|lki| lki.counters.clone())
+                .map(|lki| lki.counters.read(Reader::Ability).clone())
                 .unwrap_or_default(),
             BattlefieldDepartureSourceContext::Malformed => Default::default(),
         },

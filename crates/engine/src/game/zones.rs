@@ -258,11 +258,11 @@ pub(super) fn capture_exit_lki(
     let lki = crate::types::game_state::LKISnapshot {
         name: obj.name.clone(),
         token_image_ref: obj.token_image_ref.clone(),
-        power: obj.power(Reader::Bookkeeping),
-        toughness: obj.toughness(Reader::Bookkeeping),
+        power: (obj.power(Reader::Bookkeeping)).into(),
+        toughness: (obj.toughness(Reader::Bookkeeping)).into(),
         // CR 208.4b + CR 613.4b: keep both current and layer-7b base values.
-        base_power: obj.effective_base_power(Reader::Bookkeeping),
-        base_toughness: obj.effective_base_toughness(Reader::Bookkeeping),
+        base_power: (obj.effective_base_power(Reader::Bookkeeping)).into(),
+        base_toughness: (obj.effective_base_toughness(Reader::Bookkeeping)).into(),
         // CR 202.3d + CR 709.4d + CR 709.5: reuse the zone-aware
         // characteristic readers, including fused spells and unlocked Rooms.
         mana_value: obj.effective_mana_value(),
@@ -274,7 +274,7 @@ pub(super) fn capture_exit_lki(
         keywords: obj.keywords.clone(),
         colors: obj.effective_colors(),
         chosen_attributes: obj.chosen_attributes.clone(),
-        counters: obj.counters(Reader::Bookkeeping).clone(),
+        counters: (obj.counters(Reader::Bookkeeping).clone()).into(),
         // CR 110.5d: the new off-battlefield object has no tap status.
         tapped: obj.tapped,
         // CR 701.60b: suspected status is read at exit.

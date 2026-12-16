@@ -3163,13 +3163,22 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         f,
         object,
         [
-            (power, Characteristic::Power),
-            (toughness, Characteristic::Toughness),
-            (base_power, Characteristic::BasePower),
-            (base_toughness, Characteristic::BaseToughness),
+            (power.read_mut(Reader::Outside), Characteristic::Power),
+            (
+                toughness.read_mut(Reader::Outside),
+                Characteristic::Toughness,
+            ),
+            (
+                base_power.read_mut(Reader::Outside),
+                Characteristic::BasePower,
+            ),
+            (
+                base_toughness.read_mut(Reader::Outside),
+                Characteristic::BaseToughness,
+            ),
         ],
     );
-    let mut counters: Vec<_> = counters.iter_mut().collect();
+    let mut counters: Vec<_> = counters.read_mut(Reader::Outside).iter_mut().collect();
     counters.sort_by(|a, b| a.0.cmp(b.0));
     for (kind, count) in counters {
         f(Operand::Reading(
@@ -4173,10 +4182,19 @@ impl AdvanceOperands for ZoneChangeRecord {
             f,
             *object_id,
             [
-                (power, Characteristic::Power),
-                (toughness, Characteristic::Toughness),
-                (base_power, Characteristic::BasePower),
-                (base_toughness, Characteristic::BaseToughness),
+                (power.read_mut(Reader::Outside), Characteristic::Power),
+                (
+                    toughness.read_mut(Reader::Outside),
+                    Characteristic::Toughness,
+                ),
+                (
+                    base_power.read_mut(Reader::Outside),
+                    Characteristic::BasePower,
+                ),
+                (
+                    base_toughness.read_mut(Reader::Outside),
+                    Characteristic::BaseToughness,
+                ),
             ],
         );
         attached_to.operands(f);

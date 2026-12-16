@@ -59,7 +59,11 @@ pub(crate) fn counter_condition_matches_lki(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&lki.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(lki.counters.read(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 122.1: Compare an exact counter total against a threshold band. The

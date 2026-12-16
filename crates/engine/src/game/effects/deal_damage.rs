@@ -1757,8 +1757,8 @@ fn emit_damage_dealt_at_recipient(
                 record.source_subtypes = lki.subtypes.clone();
                 record.source_supertypes = lki.supertypes.clone();
                 record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power;
-                record.source_toughness = lki.toughness;
+                record.source_power = lki.power.read(Reader::Bookkeeping);
+                record.source_toughness = lki.toughness.read(Reader::Bookkeeping);
                 record.source_colors = lki.colors.clone();
                 record.source_mana_value = lki.mana_value;
                 record.source_controller_snapshot = lki.controller;
@@ -8980,7 +8980,12 @@ fn object_power_with_lki(state: &GameState, id: ObjectId) -> i32 {
         .objects
         .get(&id)
         .and_then(|obj| obj.power(Reader::Ability))
-        .or_else(|| state.lki_cache.get(&id).and_then(|lki| lki.power))
+        .or_else(|| {
+            state
+                .lki_cache
+                .get(&id)
+                .and_then(|lki| lki.power.read(Reader::Ability))
+        })
         .unwrap_or(0)
 }
 
