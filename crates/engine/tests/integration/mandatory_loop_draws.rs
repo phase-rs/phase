@@ -5932,9 +5932,9 @@ fn a_reader_of_an_own_counter_writers_power_is_refused_on_either_library() {
 }
 
 /// CR 401.2 + CR 613.1f: Abzan Falconer ("Each creature you control with a +1/+1 counter on it has
-/// flying.") gives Slogurk flying once a land is milled, which Lurking Green Dragon's attack
-/// restriction reads, so the loop is refused on either hidden library and neither player is offered
-/// it on either.
+/// flying.") gives Slogurk flying once a land is milled, so the loop is refused on either hidden
+/// library whether or not Lurking Green Dragon's attack restriction reads that flying, and neither
+/// player is offered it on either.
 #[test]
 fn a_reader_of_what_a_counter_keyed_effect_grants_a_writer_is_refused_on_either_library() {
     let refused = |library| {
