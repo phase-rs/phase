@@ -241,6 +241,10 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
     if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight || manualTop.current === null) {
       manualTop.current = null;
       scroller.scrollTop = scrollTarget;
+    } else {
+      // A shrinking viewport may scroll-anchor the last entry back to
+      // the foot. Keep the position the reader actually saw instead.
+      scroller.scrollTop = Math.min(manualTop.current, scrollEnd);
     }
   }, [nextToResolveId, pileHeight, scrollTarget, scrollEnd]);
 
@@ -259,7 +263,7 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
       }}
       data-testid="stack-pile-scroller"
       data-stack-pile-scroller
-      className={`relative min-h-0 flex-1 ${overflowClassName}`}
+      className={`relative min-h-0 flex-1 [overflow-anchor:none] ${overflowClassName}`}
     >
       {children}
     </motion.div>
