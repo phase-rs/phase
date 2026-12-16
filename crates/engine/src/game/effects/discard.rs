@@ -805,10 +805,11 @@ pub fn resolve(
                 state.cost_payment_failed_flag = true;
             }
         } else if floor > hand_cards.len() {
-            // CR 118.12 + CR 608.2d: "discard one or more [filter] cards" requires
-            // more eligible cards than the hand holds, so the discard can't be
-            // started; veto downstream IfYouDo / WhenYouDo exactly as a mandatory
-            // discard that requires cards does above.
+            // CR 608.2d: "discard one or more [filter] cards" requires more
+            // eligible cards than the hand holds, so the discard can't be
+            // started; veto downstream IfYouDo (CR 118.12) / WhenYouDo
+            // (CR 603.12) exactly as a mandatory discard that requires cards
+            // does above.
             state.cost_payment_failed_flag = true;
         } else if random {
             // CR 701.9a: this is a resolving effect, so Library-of-Leng-class
@@ -1214,7 +1215,7 @@ pub(crate) fn discard_floor(effect: &Effect) -> usize {
     }
 }
 
-/// CR 118.12 + CR 608.2d: the number of cards `discard_player` must discard for
+/// CR 608.2d: the number of cards `discard_player` must discard for
 /// this discard to count as done: the floor ([`discard_floor`]) for an "up to"
 /// discard, the full [`discard_count`] otherwise. The single authority both the
 /// resolver's muzzled arm and [`optional_discard_is_infeasible`] read.
@@ -3431,7 +3432,7 @@ mod tests {
         card
     }
 
-    /// CR 118.12 + CR 608.2d: "discard one or more land cards" with
+    /// CR 608.2d: "discard one or more land cards" with
     /// no land card in hand is an impossible option, so the optional prompt is
     /// suppressed; one land makes it possible. The same effect with floor 0
     /// ("any number of land cards") is never impossible.
@@ -3509,8 +3510,9 @@ mod tests {
         assert!(state.players[0].hand.contains(&bear));
     }
 
-    /// CR 118.12 + CR 608.2d: a floor the eligible pool can't meet means the
-    /// discard never started: no prompt and the If/When-you-do veto is set. The
+    /// CR 608.2d: a floor the eligible pool can't meet means the discard
+    /// never started: no prompt, and the If-you-do (CR 118.12) / When-you-do
+    /// (CR 603.12) veto is set. The
     /// floor-0 control on the same hand discards zero without a veto.
     #[test]
     fn floored_discard_beyond_the_eligible_pool_vetoes() {
