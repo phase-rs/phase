@@ -27623,9 +27623,9 @@ mod stage2_injector_tests {
     ///
     /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
     /// for display, and `standalone_optional_unit` matches the prompt to its owning
-    /// producer's decided ability. Their opponent-may arms are outside this
-    /// OptionalEffectChoice census, so this adds two readers and leaves all four
-    /// producer keys unchanged.
+    /// producer's decided ability. The opponent-may arm in `choice_presentation` is
+    /// outside this OptionalEffectChoice census, so this adds two readers and leaves
+    /// all four producer keys unchanged.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
