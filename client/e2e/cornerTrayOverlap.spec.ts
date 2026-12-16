@@ -141,7 +141,9 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   const overviews = new Map<Element, number>();
   const overviewOf = (element: Element) => {
     const overview = element.closest("[data-creature-overview]");
-    if (!overview) return null;
+    // Only the one-face layout has a launcher badge. Count mounted
+    // faces, including any currently outside the scrollport.
+    if (!overview || overview.querySelectorAll("[data-permanent-card]").length !== 1) return null;
     if (!overviews.has(overview)) overviews.set(overview, overviews.size);
     return overviews.get(overview)!;
   };
@@ -250,15 +252,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   // share one surface - see `surfaceOf` above) covering each other is never
   // allowed, docked or detached (railOverlapGuard.spec.ts). Identity-only
   // exemption: containment is never exempted on its own (Astra R3-F3).
-  // A collapsed creature row's own "Open creatures drawer" launcher is
-  // painted as a badge over the one still-visible card in THAT row, by
-  // design - not a second card arriving on top of the first. Scoped to the
-  // same overview container (data-creature-overview), not merely the same
-  // seat: the old same-seat check also exempted the launcher against
-  // unrelated lands, support or commander cards in the same seat, which
-  // isn't the intentional relationship it was meant to cover (Astra round 5
-  // R5-F6, 2026-12-14). Same exemption the viewer's own `cards`/`localCards`
-  // already carries for it above.
+  // A drawer button may overlay its own sole face. overviewOf never
+  // assigns a shared identity to a row with multiple cards.
   const isLauncher = (card: { name: string | null | undefined }) => card.name?.startsWith("Open creatures drawer");
   const cardOverlaps = allCards.flatMap((a, i) => allCards.slice(i + 1).flatMap((b) => {
     if (a.group && a.group === b.group) return [];
@@ -343,6 +338,31 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     railHandCoverage,
   };
 }, traySelector));
+
+test("a creature drawer button cannot cover another card in its own overview", async ({ page }) => {
+  // Exercise the geometry audit directly. Both faces remain hittable even
+  // when the button crosses the second face by five pixels.
+  await page.setContent(`
+    <div data-game-board-column>
+      <div data-testid="player-area-0" data-creature-overview>
+        <button aria-label="Open creatures drawer" style="position:absolute;left:90px;top:10px;width:60px;height:24px;z-index:1"></button>
+        <div data-permanent-card="1" data-object-id="1" style="position:absolute;left:10px;top:40px;width:60px;height:80px"></div>
+        <div data-permanent-card="2" data-object-id="2" style="position:absolute;left:90px;top:40px;width:60px;height:80px"></div>
+      </div>
+    </div>`);
+  expect((await geometry(page)).cardOverlaps).toEqual([]);
+  await page.locator("button").evaluate((button) => { button.style.top = "21px"; });
+  const layout = await geometry(page);
+  expect(layout.reachableIds).toEqual(expect.arrayContaining(["1", "2"]));
+  expect(layout.cardOverlaps).toEqual([{
+    a: expect.objectContaining({ name: "Open creatures drawer" }),
+    b: expect.objectContaining({ name: "2" }),
+    area: 300,
+  }]);
+  // The same intersection is allowed when the row has a single face.
+  await page.locator('[data-permanent-card="1"]').evaluate((card) => card.remove());
+  expect((await geometry(page)).cardOverlaps).toEqual([]);
+});
 
 interface ErrorCaptureWindow extends Window {
   resizeObserverErrors: string[];
