@@ -17,7 +17,7 @@ use crate::types::events::GameEvent;
 /// (`SpellContext::discard_cause`, `PendingDiscardBatch::cause`) and
 /// re-exported for this layer's callers.
 pub(crate) use crate::types::game_state::DiscardCause;
-use crate::types::game_state::{DiscardOccurrenceOwner, GameState, WaitingFor};
+use crate::types::game_state::{DiscardNoun, DiscardOccurrenceOwner, GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent};
@@ -248,6 +248,7 @@ fn park_discard_batch(
     events_before_self: usize,
     completion: crate::types::game_state::PendingDiscardBatchCompletion,
     occurrence_owner: DiscardOccurrenceOwner,
+    noun: DiscardNoun,
 ) {
     let preceding_events = events[events_before_self..].to_vec();
     state.pending_discard_batch = Some(Box::new(crate::types::game_state::PendingDiscardBatch {
@@ -264,6 +265,7 @@ fn park_discard_batch(
         fan_out: None,
         preceding_events,
         occurrence_owner: Some(occurrence_owner),
+        noun: Some(noun),
     }));
     crate::game::triggers::defer_observer_triggers_for_paused_choice(
         state,
@@ -422,16 +424,23 @@ pub(crate) fn characteristic_noun(filter: Option<&TargetFilter>) -> Option<Box<T
     names_characteristic.then(|| Box::new(filter.clone()))
 }
 
-/// CR 701.9c + CR 603.12: the characteristic noun this discard latches for
-/// settlement, classified once when the discard is raised: the noun names a
-/// characteristic ([`characteristic_noun`]) AND the instruction's own
-/// continuation relies on it ([`super::reader_relies_on_discard_noun`]).
+/// CR 701.9c + CR 603.12: the noun this discard latches for settlement,
+/// classified once when the discard is raised. It is
+/// [`DiscardNoun::Characteristic`] only when the noun names a characteristic
+/// ([`characteristic_noun`]) AND the instruction's own continuation relies on
+/// it ([`super::reader_relies_on_discard_noun`]); every other discard counts
+/// each delivered card. Restore mirrors this classification for a save written
+/// before the noun was recorded (`GameState::restore_discard_nouns`).
 fn latched_discard_noun(
     ability: &ResolvedAbility,
     card_filter: Option<&TargetFilter>,
-) -> Option<Box<TargetFilter>> {
-    characteristic_noun(card_filter)
-        .filter(|_| super::reader_relies_on_discard_noun(ability.sub_ability.as_deref()))
+) -> DiscardNoun {
+    match characteristic_noun(card_filter) {
+        Some(filter) if super::reader_relies_on_discard_noun(ability.sub_ability.as_deref()) => {
+            DiscardNoun::Characteristic { filter }
+        }
+        Some(_) | None => DiscardNoun::Unrestricted,
+    }
 }
 
 /// CR 701.9a: To discard a card, move it from owner's hand to their graveyard.
@@ -520,6 +529,10 @@ pub fn resolve(
     };
     let mut member_positions =
         (occurrence_owner == DiscardOccurrenceOwner::Instruction).then(Vec::new);
+    // CR 701.9c + CR 603.12: the noun this instruction's settlement counts by,
+    // latched once here for every pause it can raise (its prompt, or the batch
+    // a replacement choice parks).
+    let noun = latched_discard_noun(ability, card_filter.as_ref());
 
     if let Some(specific_targets) = specific_discard_cards(state, ability) {
         // CR 608.2c: Apply `card_filter` to object-bound / declared-target hand
@@ -644,6 +657,7 @@ pub fn resolve(
                                     events_before_self,
                                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
                                     occurrence_owner,
+                                    noun.clone(),
                                 );
                                 return Ok(());
                             }
@@ -709,6 +723,7 @@ pub fn resolve(
                         events_before_self,
                         crate::types::game_state::PendingDiscardBatchCompletion::Standard,
                         occurrence_owner,
+                        noun.clone(),
                     );
                     return Ok(());
                 }
@@ -825,6 +840,7 @@ pub fn resolve(
                     events_before_self,
                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
                     occurrence_owner,
+                    noun.clone(),
                 );
                 return Ok(());
             }
@@ -840,18 +856,19 @@ pub fn resolve(
             // a replacement pauses it: the completion counts only the delivered
             // cards whose characteristics stay defined. Every other forced
             // discard parks as a `Standard` batch.
-            let completion = match latched_discard_noun(ability, card_filter.as_ref()) {
-                Some(filter) => {
+            let completion = match &noun {
+                DiscardNoun::Characteristic { .. } => {
                     crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                         chosen: hand_cards
                             .iter()
                             .filter_map(|id| state.objects.get(id))
                             .map(ObjectIncarnationRef::from_object)
                             .collect(),
-                        filter: Some(filter),
                     }
                 }
-                None => crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                DiscardNoun::Unrestricted => {
+                    crate::types::game_state::PendingDiscardBatchCompletion::Standard
+                }
             };
             for (i, obj_id) in hand_cards.iter().enumerate() {
                 let (outcome, position) = route_discard(
@@ -889,6 +906,7 @@ pub fn resolve(
                         events_before_self,
                         completion,
                         occurrence_owner,
+                        noun.clone(),
                     );
                     return Ok(());
                 }
@@ -914,9 +932,9 @@ pub fn resolve(
                 // this instruction's owner so its pauses hold the cards
                 // already discarded (Mind Rot choosing two from three).
                 occurrence_owner: Some(occurrence_owner),
-                // CR 701.9c + CR 603.12: latched once, here; the answer's
-                // completion counts by it.
-                filter: latched_discard_noun(ability, card_filter.as_ref()),
+                // CR 701.9c + CR 603.12: the answer's completion counts by
+                // the noun latched above.
+                noun: Some(noun),
             });
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
@@ -3348,7 +3366,7 @@ mod tests {
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
             min_count: 0,
-            filter: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
 
         // Select zero cards — should succeed with up_to=true
@@ -3531,7 +3549,7 @@ mod tests {
             unless_filter: None,
             discard_frame: None,
             occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::Instruction),
-            filter: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         };
         state.waiting_for = prompt(vec![forest], 2);
         assert!(

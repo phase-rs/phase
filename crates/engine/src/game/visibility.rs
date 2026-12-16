@@ -15478,6 +15478,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
         state.clause_minimum_snapshot =
             Some(crate::types::game_state::ClauseMinimumSnapshot::default());

@@ -8615,6 +8615,18 @@ pub struct PendingDiscardBatch {
     /// (`PersistedRestoreError::LegacyDiscardOccurrenceNotRestorable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence_owner: Option<DiscardOccurrenceOwner>,
+    /// CR 701.9c: the noun this instruction's settlement counts by, latched
+    /// when the discard was raised — directly when the resolver pauses, or
+    /// through the `WaitingFor::DiscardChoice` prompt that latched it when the
+    /// selected cards pause. A `DiscardChoice` completion counts by it. Every
+    /// live pause writes `Some`.
+    ///
+    /// `None` is only the reading of a save written before this field
+    /// existed. That writer recorded no noun, so restore rebuilds it only when
+    /// the save shows that nothing relies on it and refuses the save otherwise
+    /// (`PersistedRestoreError::LegacyDiscardNounNotRestorable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noun: Option<DiscardNoun>,
 }
 
 /// Who queues the ordinary trigger occurrence of a paused discard batch.
@@ -8687,17 +8699,47 @@ pub enum PendingDiscardBatchCompletion {
     /// A player already selected these cards through `WaitingFor::DiscardChoice`.
     /// Keep their incarnation references so neither an id-reused object nor a
     /// later hand card can satisfy the original selection after a pause.
-    DiscardChoice {
-        chosen: Vec<ObjectIncarnationRef>,
-        /// CR 701.9c: `Some` when the instruction names a characteristic
-        /// ("land cards") and its continuation relies on that noun: a
-        /// delivered discard whose characteristics are undefined does not
-        /// count toward a reader that relies on this noun. `None` = the
-        /// instruction names no characteristic ("a card", "cards"), or its
-        /// continuation does not rely on the noun, or it has no continuation.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        filter: Option<Box<crate::types::ability::TargetFilter>>,
+    DiscardChoice { chosen: Vec<ObjectIncarnationRef> },
+}
+
+/// The noun a discard instruction's settlement counts by, latched once when
+/// the discard is raised (its prompt, or the batch a replacement choice
+/// parks).
+///
+/// CR 701.9c: "If a card is discarded, but an effect causes it to be put into
+/// a hidden zone instead of into its owner's graveyard without being revealed,
+/// all values of that card's characteristics are considered to be undefined."
+/// Such a card is still discarded (CR 701.9a names only the default
+/// destination), so it counts toward a noun that names no characteristic, but
+/// nothing establishes it as the card a characteristic noun names ("land
+/// cards", "a nonland card").
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type")]
+pub enum DiscardNoun {
+    /// Every delivered card counts: the instruction names no characteristic
+    /// ("a card", "cards"), or no continuation relies on the noun it names.
+    Unrestricted,
+    /// The instruction names a characteristic its own continuation relies on
+    /// ("discard any number of land cards. ... draw that many cards"): only a
+    /// delivered card whose characteristics stay defined counts.
+    Characteristic {
+        filter: Box<crate::types::ability::TargetFilter>,
     },
+}
+
+impl DiscardNoun {
+    /// The characteristic a settlement restricts its count to, if any.
+    ///
+    /// `noun` is a latched `Option<DiscardNoun>`: every live writer records
+    /// `Some`, and restore repairs or refuses each `None` a save written
+    /// before the field existed left (`GameState::restore_discard_nouns`), so
+    /// a `None` reaching settlement names no characteristic.
+    pub fn characteristic(noun: Option<&Self>) -> Option<&crate::types::ability::TargetFilter> {
+        match noun? {
+            Self::Unrestricted => None,
+            Self::Characteristic { filter } => Some(filter),
+        }
+    }
 }
 
 /// The remainder of a `player_scope` discard clause whose fan-out was
@@ -26162,6 +26204,14 @@ pub enum PersistedRestoreError {
     /// could not be kept together as the one simultaneous discard they are.
     #[error("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE: This saved game was paused while a player chose cards to discard, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
     LegacyDiscardChoiceOccurrenceNotRestorable,
+    /// CR 701.9c: a discard paused at its card-selection prompt or at a
+    /// replacement choice by a writer that did not record the noun its
+    /// settlement counts by, while the saved continuation relies on that noun.
+    /// A card a replacement puts into a hidden zone unrevealed counts toward a
+    /// noun that names no characteristic but not toward one that does, and the
+    /// save no longer holds the instruction that would tell.
+    #[error("RESTORE_INCOMPATIBLE_DISCARD_NOUN: This saved game was paused during a discard whose result is used later in the same effect, and it was made by an earlier version of the game that did not record which cards that discard counts. The result cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
+    LegacyDiscardNounNotRestorable,
     /// CR 602.2a + CR 707.9a: a save written before activations bound "this
     /// ability" at announcement holds an announced activation whose copy
     /// effect keeps it, without that text. The text is never re-derived from
@@ -26639,6 +26689,7 @@ impl PersistedGameState {
             return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
         }
         state.restore_discard_occurrence_owners()?;
+        state.restore_discard_nouns()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
@@ -26659,6 +26710,7 @@ impl PersistedGameState {
                 return Err(PersistedRestoreError::LegacyEscapeEntryNotRestorable);
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
+            checkpoint.state.restore_discard_nouns()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -28198,16 +28250,14 @@ pub enum WaitingFor {
         /// (`GameState::restore_discard_occurrence_owners`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurrence_owner: Option<DiscardOccurrenceOwner>,
-        /// CR 701.9c: `Some` when the instruction names a characteristic
-        /// ("land cards") and its continuation relies on that noun: a
-        /// delivered discard whose characteristics are undefined does not
-        /// count toward a reader that relies on this noun. `None` = the
-        /// instruction names no characteristic ("a card", "cards"), or its
-        /// continuation does not rely on the noun, or it has no continuation.
-        /// Latched when the prompt is raised and carried into the answer's
-        /// completion.
+        /// CR 701.9c: the noun the answer's settlement counts by, latched
+        /// when the prompt is raised and carried onto the answer's batch if a
+        /// replacement choice pauses the selected cards (see
+        /// [`PendingDiscardBatch::noun`]). Every live writer records `Some`;
+        /// `None` is only a save written before this field existed, which
+        /// restore rebuilds or refuses (`GameState::restore_discard_nouns`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        filter: Option<Box<crate::types::ability::TargetFilter>>,
+        noun: Option<DiscardNoun>,
     },
     /// Turtle Team-Up: one hero's card-selection step inside a hero-choice
     /// Event ("each hero …" sequences and "as a team" captain choices). The
@@ -47901,6 +47951,108 @@ impl GameState {
         }
     }
 
+    /// CR 701.9c: restore the discard noun a writer from before the field
+    /// existed left out of a paused discard batch or a `DiscardChoice` prompt.
+    ///
+    /// The noun decides whether a card a replacement put into a hidden zone
+    /// unrevealed (Library of Leng) counts: it does toward a noun that names
+    /// no characteristic, and it does not toward one that does when the
+    /// instruction's own continuation relies on it (Nantuko Cultivator's
+    /// "draw that many", Loamcrafter Faun's "When you do"). The save no longer
+    /// holds the instruction node that named the noun, so the noun is never
+    /// recovered. It is rebuilt as [`DiscardNoun::Unrestricted`] only when the
+    /// save shows that nothing reads it (see
+    /// [`Self::legacy_discard_noun_is_unread`]); otherwise the save is refused.
+    fn restore_discard_nouns(&mut self) -> Result<(), PersistedRestoreError> {
+        if let Some(batch) = self
+            .pending_discard_batch
+            .as_deref()
+            .filter(|batch| batch.noun.is_none())
+        {
+            if !self.legacy_discard_noun_is_unread(
+                batch.effect_kind,
+                batch.discard_frame,
+                batch.source_id,
+                batch.fan_out.as_deref(),
+            ) {
+                return Err(PersistedRestoreError::LegacyDiscardNounNotRestorable);
+            }
+            if let Some(batch) = self.pending_discard_batch.as_deref_mut() {
+                batch.noun = Some(DiscardNoun::Unrestricted);
+            }
+        }
+        let WaitingFor::DiscardChoice {
+            noun: None,
+            effect_kind,
+            discard_frame,
+            source_id,
+            ..
+        } = &self.waiting_for
+        else {
+            return Ok(());
+        };
+        // CR 101.4: a seat's pick that the scoped-clause carrier answers is
+        // delivered and counted by the carrier, which never reads the noun.
+        let unread =
+            crate::game::effects::scoped_discard::carrier_collects_discard(self, *source_id)
+                || self.legacy_discard_noun_is_unread(
+                    *effect_kind,
+                    *discard_frame,
+                    *source_id,
+                    None,
+                );
+        if !unread {
+            return Err(PersistedRestoreError::LegacyDiscardNounNotRestorable);
+        }
+        self.edit_waiting_for(|prompt| {
+            if let WaitingFor::DiscardChoice { noun, .. } = prompt {
+                *noun = Some(DiscardNoun::Unrestricted);
+            }
+        });
+        Ok(())
+    }
+
+    /// CR 701.9c + CR 603.12: whether this save proves that no settlement
+    /// reads the noun of the discard it paused, mirroring the writer's own
+    /// classification (`effects::discard::latched_discard_noun`).
+    ///
+    /// Only a resolving `Effect::Discard` names a noun (a `DiscardCard`
+    /// discard names specific cards; a cost payment's prompt is the cost
+    /// layer's). A framed discard exists only for a continuation whose
+    /// condition reads the discarded card's own characteristics, which never
+    /// relies on the instruction's noun. Otherwise the noun is unread when the
+    /// discard's own continuation does not rely on it
+    /// (`effects::reader_relies_on_discard_noun`). An interrupted fan-out still
+    /// holds the instruction's scoped node, whose continuation is exactly the
+    /// one the writer classified. A single-subject pause parked that
+    /// continuation as an ability continuation of the same source when it
+    /// paused; it may sit beneath another resolution frame, so every parked
+    /// continuation of the source is checked, and having none means the
+    /// discard had none.
+    fn legacy_discard_noun_is_unread(
+        &self,
+        effect_kind: crate::types::ability::EffectKind,
+        discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+        source_id: ObjectId,
+        fan_out: Option<&PendingDiscardFanOut>,
+    ) -> bool {
+        if effect_kind != crate::types::ability::EffectKind::Discard || discard_frame.is_some() {
+            return true;
+        }
+        match fan_out {
+            Some(fan_out) => !crate::game::effects::reader_relies_on_discard_noun(
+                fan_out.scoped_template.sub_ability.as_deref(),
+            ),
+            None => self
+                .resolution_stack
+                .ability_continuations()
+                .filter(|pending| pending.chain.source_id == source_id)
+                .all(|pending| {
+                    !crate::game::effects::reader_relies_on_discard_noun(Some(&pending.chain))
+                }),
+        }
+    }
+
     fn validate_restored_life_setup(&self) -> Result<(), String> {
         if self.format_config.format == GameFormat::Horde {
             self.format_config.validate_restored_for_player_count(
@@ -61397,6 +61549,7 @@ mod tests {
             fan_out: None,
             preceding_events: vec![persisted_zone_change_event(record)],
             occurrence_owner: Some(DiscardOccurrenceOwner::EnclosingAction),
+            noun: Some(DiscardNoun::Unrestricted),
         })
     }
 
@@ -76879,7 +77032,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
             min_count: 0,
-            filter: None,
+            noun: Some(DiscardNoun::Unrestricted),
         }));
         variants.push(Box::new(WaitingFor::EffectZoneChoice {
             performed_by: None,

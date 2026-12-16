@@ -2556,6 +2556,11 @@ export interface Player {
 /** Engine-side target filter (opaque — frontend only checks presence, never inspects). */
 export type TargetFilter = Record<string, unknown>;
 
+/** The noun an engine discard counts by (engine-latched; display never inspects it). */
+export type DiscardNoun =
+  | { type: "Unrestricted" }
+  | { type: "Characteristic"; filter: TargetFilter };
+
 // ── Target Ref ───────────────────────────────────────────────────────────
 
 export type TargetRef =
@@ -3533,7 +3538,7 @@ export type WaitingFor =
   | { type: "AssistPayment"; data: { caster: PlayerId; chosen: PlayerId; max_generic: number; convoke_mode?: ConvokeMode } }
   | { type: "ChooseObjectsSelection"; data: { player: PlayerId; eligible: TargetRef[]; min: number; max?: number; trigger_event?: GameEvent } }
   | { type: "ConniveDiscard"; data: { player: PlayerId; conniver_id: ObjectId; source_id: ObjectId; cards: ObjectId[]; count: number } }
-  | { type: "DiscardChoice"; data: { player: PlayerId; count: number; cards: ObjectId[]; source_id: ObjectId; effect_kind: string; up_to?: boolean; min_count?: number; unless_filter?: TargetFilter; filter?: TargetFilter } }
+  | { type: "DiscardChoice"; data: { player: PlayerId; count: number; cards: ObjectId[]; source_id: ObjectId; effect_kind: string; up_to?: boolean; min_count?: number; unless_filter?: TargetFilter; noun?: DiscardNoun } }
   | { type: "HeroEventChoice"; data: { player: PlayerId; event: HeroEventKind; event_id: ObjectId; cards: ObjectId[]; count: number; up_to?: boolean; min?: number; remaining_heroes?: PlayerId[]; answers?: HeroEventAnswer[]; copies_pending: number; fired_baxters?: ObjectId[] } }
   | { type: "ManifestDreadChoice"; data: { player: PlayerId; cards: ObjectId[]; source_id: ObjectId } }
   | { type: "LearnChoice"; data: { player: PlayerId; hand_cards: ObjectId[] } }

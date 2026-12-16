@@ -2576,7 +2576,7 @@ mod tests {
             unless_filter: None,
             discard_frame: None,
             occurrence_owner: None,
-            filter: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
         }
     }
 

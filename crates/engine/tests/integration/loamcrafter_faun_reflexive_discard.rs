@@ -26,7 +26,7 @@ use engine::types::ability::{AbilityCondition, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, PendingDiscardBatchCompletion, PersistedGameState,
+    CastPaymentMode, DiscardNoun, PendingDiscardBatchCompletion, PersistedGameState,
     PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -1040,17 +1040,18 @@ fn library_of_leng_prompt_round_trip_keeps_the_latched_land_noun() {
         .pending_discard_batch
         .clone()
         .expect("the Faun's discard batch is parked behind Library of Leng");
-    let PendingDiscardBatchCompletion::DiscardChoice {
-        chosen,
-        filter: Some(_),
-    } = &parked.completion
-    else {
+    let PendingDiscardBatchCompletion::DiscardChoice { chosen } = &parked.completion else {
         panic!(
-            "expected a DiscardChoice batch with a latched noun, got {:?}",
+            "expected a DiscardChoice batch, got {:?}",
             parked.completion
         );
     };
     assert_eq!(chosen.len(), 1, "the Forest is the one chosen card");
+    assert!(
+        matches!(parked.noun, Some(DiscardNoun::Characteristic { .. })),
+        "the batch latched the \"land cards\" noun, got {:?}",
+        parked.noun
+    );
 
     board.runner = round_trip(&board.runner);
     assert_eq!(

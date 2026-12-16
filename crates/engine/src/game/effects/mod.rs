@@ -26200,7 +26200,9 @@ fn qualifying_discard_count(
 /// "this way" zone-change head names its own noun ("when you discard one or
 /// more cards this way", Borborygmos and Fblthp), and an "if you do" reader
 /// checks only whether the optional cost was paid (CR 118.12): both keep
-/// counting every delivered card.
+/// counting every delivered card. Restore applies the same test to the
+/// parked continuation of a save written before the noun was latched
+/// (`GameState::restore_discard_nouns`).
 pub(crate) fn reader_relies_on_discard_noun(sub: Option<&ResolvedAbility>) -> bool {
     match sub {
         None => false,
@@ -28910,6 +28912,7 @@ pub(crate) fn drain_pending_discard_batch(
         finalize_discard_choice_completion(
             state,
             &batch.completion,
+            batch.noun.as_ref(),
             batch.source_id,
             batch.discard_frame,
             &window,
@@ -29053,21 +29056,22 @@ pub(crate) fn drain_pending_discard_batch(
 /// terminal marker, whether the selected cards settled synchronously or after
 /// one or more replacement choices.
 ///
-/// Returns `Some(qualifying)` for a completion that latched a characteristic
-/// noun its continuation relies on (CR 701.9c), so a caller that later installs
-/// the window's delivered count can re-apply the qualifying one; `None`
-/// otherwise.
+/// `noun` is the instruction's latched noun (the prompt's, or the parked
+/// batch's). Returns `Some(qualifying)` when it is a characteristic noun its
+/// continuation relies on (CR 701.9c), so a caller that later installs the
+/// window's delivered count can re-apply the qualifying one; `None` otherwise.
 pub(crate) fn finalize_discard_choice_completion(
     state: &mut GameState,
     completion: &PendingDiscardBatchCompletion,
+    noun: Option<&crate::types::game_state::DiscardNoun>,
     source_id: ObjectId,
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
     events: &[GameEvent],
 ) -> Option<usize> {
-    let PendingDiscardBatchCompletion::DiscardChoice { chosen, filter } = completion else {
+    let PendingDiscardBatchCompletion::DiscardChoice { chosen } = completion else {
         return None;
     };
-    let restricted = filter.as_deref();
+    let restricted = crate::types::game_state::DiscardNoun::characteristic(noun);
     // CR 701.9a + CR 702.35a: a chosen card a replacement redirects on its way
     // out of the hand (Rest in Peace, Leyline of the Void, madness → exile) is
     // still discarded, so this completion — the single authority for what the
@@ -58328,6 +58332,7 @@ mod tests {
                 occurrence_owner: Some(
                     crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
             }));
     }
 

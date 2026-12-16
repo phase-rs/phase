@@ -2384,7 +2384,7 @@ fn pay_ability_cost_inner(
                     // CR 118.12: a cost discard belongs to the payment, never
                     // to a standalone discard instruction.
                     occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction), min_count: 0,
-                    filter: None,
+                    noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
                 });
             }
         }

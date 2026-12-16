@@ -6974,7 +6974,7 @@ mod tests {
                 unless_filter: None,
                 discard_frame: None,
                 occurrence_owner: None,
-                filter: None,
+                noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
             };
             bind_interaction_authority(&mut state, InteractionSessionId("floor".to_string()))
                 .expect("valid interaction authority binding");

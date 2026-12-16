@@ -1482,7 +1482,7 @@ mod tests {
                         engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                     ),
                     min_count: 0,
-                    filter: None,
+                    noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
                 },
             ),
         ];

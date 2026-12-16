@@ -88,6 +88,7 @@ mod dina_noff_turn5_loader;
 mod dionus_constrained_echo_observer;
 mod discard_all_matching_cards;
 mod discard_filtered_this_way_library_of_leng;
+mod discard_noun_legacy_restore;
 mod discard_your_hand_empty_hand;
 mod disjunctive_state_change_head_coverage_honesty;
 mod dismantle;

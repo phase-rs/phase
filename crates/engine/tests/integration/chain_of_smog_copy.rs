@@ -339,7 +339,7 @@ fn chain_of_smog_discard_choice_resumes_selected_tail_after_library_of_leng() {
     assert!(matches!(
         runner.state().pending_discard_batch.as_deref(),
         Some(engine::types::game_state::PendingDiscardBatch {
-            completion: engine::types::game_state::PendingDiscardBatchCompletion::DiscardChoice { chosen, filter: _ },
+            completion: engine::types::game_state::PendingDiscardBatchCompletion::DiscardChoice { chosen },
             ..
         }) if chosen.len() == 2
     ));
@@ -354,7 +354,7 @@ fn chain_of_smog_discard_choice_resumes_selected_tail_after_library_of_leng() {
     assert!(matches!(
         restored.pending_discard_batch.as_deref(),
         Some(engine::types::game_state::PendingDiscardBatch {
-            completion: engine::types::game_state::PendingDiscardBatchCompletion::DiscardChoice { chosen, filter: _ },
+            completion: engine::types::game_state::PendingDiscardBatchCompletion::DiscardChoice { chosen },
             ..
         }) if chosen.len() == 2
     ));

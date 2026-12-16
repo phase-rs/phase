@@ -7830,7 +7830,7 @@ pub(super) fn handle_resolution_choice(
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
-                filter,
+                noun,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7973,7 +7973,6 @@ pub(super) fn handle_resolution_choice(
                             completion:
                                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                                     chosen: chosen_refs,
-                                    filter,
                                 },
                             source_id,
                             effect_kind,
@@ -7992,6 +7991,9 @@ pub(super) fn handle_resolution_choice(
                             // and any later pause, and its completion queues
                             // every selected card as one occurrence.
                             occurrence_owner,
+                            // CR 701.9c: the noun latched when the prompt
+                            // was raised; the batch's completion counts by it.
+                            noun,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8007,7 +8009,6 @@ pub(super) fn handle_resolution_choice(
             let completion =
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
-                    filter,
                 };
             // The synchronous answer has no later count install, so the
             // completion's own count write stands; its return is only for the
@@ -8015,6 +8016,7 @@ pub(super) fn handle_resolution_choice(
             let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                noun.as_ref(),
                 source_id,
                 discard_frame,
                 &events[events_before_effect..],
