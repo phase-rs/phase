@@ -136,6 +136,13 @@ const CompanionFanCard = memo(function CompanionFanCard({
     onCancel: () => setDraggingCard(false),
   });
   const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
+  // Preserve the captured card node, but retire hover work belonging
+  // to the old surface before the new layout can paint.
+  const cancelRest = hover.cancelRest;
+  useLayoutEffect(() => () => {
+    cancelRest();
+    setHoldPatch(null);
+  }, [cancelRest, slimBar, interactionDisabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);

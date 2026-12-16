@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 /** A pointer moving faster than this is on its way somewhere else. */
 const PASSING_PX_PER_MS = 0.5;
@@ -106,13 +106,13 @@ export function useRestingHover(
     if (event.pointerId === owner.current) window.clearTimeout(timer.current);
   };
 
-  const reset = () => {
+  const reset = useCallback(() => {
     owner.current = null;
     pointing.current = false;
     last.current = null;
     restingRef.current = false;
     setResting(false);
-  };
+  }, []);
 
   const hold = (card: Element, pointerId: number) => {
     unhold.current?.();
@@ -165,11 +165,11 @@ export function useRestingHover(
 
   // A grabbed card moves under the pointer, so its old resting hover
   // may never get a leave until the card is already returning.
-  const cancelRest = () => {
+  const cancelRest = useCallback(() => {
     window.clearTimeout(timer.current);
     unhold.current?.();
     reset();
-  };
+  }, [reset]);
 
   return {
     cancelRest,

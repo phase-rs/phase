@@ -1374,6 +1374,13 @@ const HandCard = memo(function HandCard({
     position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
   });
   const zIndex = layer.zIndex;
+  // Preserve the captured card node, but retire hover work belonging
+  // to the old surface before the new layout can paint.
+  const cancelRest = hover.cancelRest;
+  useLayoutEffect(() => () => {
+    cancelRest();
+    setHoldPatch(null);
+  }, [cancelRest, slimBar, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
@@ -1766,6 +1773,13 @@ const ZoneFanCard = memo(function ZoneFanCard({
     },
   });
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
+  // Preserve the captured card node, but retire hover work belonging
+  // to the old surface before the new layout can paint.
+  const cancelRest = hover.cancelRest;
+  useLayoutEffect(() => () => {
+    cancelRest();
+    setHoldPatch(null);
+  }, [cancelRest, slimBar, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
