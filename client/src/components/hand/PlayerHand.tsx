@@ -114,6 +114,10 @@ type PlayPlan =
   | { readonly kind: "dispatch"; readonly action: ObjectAction }
   | { readonly kind: "choose"; readonly objectId: ObjectId; readonly actions: ObjectAction[] };
 
+// Separate the fan's transient hover from a deliberate inspection of
+// the same object, including a finger hold that outlives a mouse leave.
+const fanHoverOwner = (id: number) => `fan-hover:${id}`;
+
 export function PlayerHand({ interactionDisabled = false, slimBar = false }: PlayerHandProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
@@ -326,7 +330,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     // battlefield hover that has already closed no longer owns the view.
     if (!target || target.id === id || !target.stillOver()) return;
     if (next.touchHoldObjectId != null || next.deliberateInspection || next.previewSticky) return;
-    const show = () => inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
+    const show = () => inspectObject(target.id, undefined, "hover", "cursor", "playerHand", fanHoverOwner(target.id));
     if (next.cardReturnPreviewOwners.size === 0) {
       show();
       return;
@@ -689,7 +693,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const handleMouseEnter = useCallback((id: number, stillOver?: () => boolean) => {
     if (stillOver) restingPreview.current = { id, stillOver };
     if (useUiStore.getState().touchHoldObjectId != null) return;
-    inspectObject(id, undefined, "hover", "cursor", "playerHand");
+    inspectObject(id, undefined, "hover", "cursor", "playerHand", fanHoverOwner(id));
   }, [inspectObject]);
   const handleMouseLeave = useCallback((id: number) => {
     if (restingPreview.current?.id === id) restingPreview.current = null;
@@ -1380,7 +1384,8 @@ const HandCard = memo(function HandCard({
   useLayoutEffect(() => () => {
     cancelRest();
     setHoldPatch(null);
-  }, [cancelRest, slimBar, isMobile, disabled]);
+    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+  }, [cancelRest, objectId, slimBar, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
@@ -1779,7 +1784,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
   useLayoutEffect(() => () => {
     cancelRest();
     setHoldPatch(null);
-  }, [cancelRest, slimBar, isMobile, disabled]);
+    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+  }, [cancelRest, objectId, slimBar, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
