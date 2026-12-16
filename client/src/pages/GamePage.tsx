@@ -4618,13 +4618,22 @@ function DefilerPaymentModal() {
 // ── Optional Effect Choice Modal ────────────────────────────────────────
 
 function OptionalEffectModal() {
+  const derived = useGameStore((s) => s.gameState?.derived);
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
 
   if (waitingFor?.type !== "OptionalEffectChoice" && waitingFor?.type !== "OpponentMayChoice") return null;
 
-  return <OptionalEffectModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
+  return (
+    <OptionalEffectModalContent
+      waitingFor={waitingFor}
+      objects={objects}
+      dispatch={dispatch}
+      presentation={derived?.choice_presentation}
+      promptIdentity={derived?.waiting_for_identity}
+    />
+  );
 }
 
 function ResolutionOptionalPaymentModal() {
