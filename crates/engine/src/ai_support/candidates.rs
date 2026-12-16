@@ -7484,9 +7484,14 @@ fn survivable_fill_division(
     })
 }
 
-/// CR 601.2d: keep the announced order in each answer, but offer every
-/// recipient the unassigned points after the minimum, even and lethal fills.
-/// This bounds the number of answers by three per target even for large X.
+/// Maximum announced offers the chooser can simulate in one decision.
+pub const MAX_DIVISION_OFFERS: usize = 16;
+/// Total share budget for generation and simulation across all offers.
+pub const MAX_DIVISION_SHARES: usize = 128;
+
+/// CR 601.2d: every declared target needs a positive share. Budget whole
+/// answers before building them. If even one answer exceeds the share budget,
+/// the single complete even split is the unavoidable linear minimum.
 fn announced_division_distributions(
     state: &GameState,
     total: u32,
@@ -7496,32 +7501,66 @@ fn announced_division_distributions(
         return vec![Vec::new()];
     }
     let count = targets.len() as u32;
+    let limit = (MAX_DIVISION_SHARES / targets.len()).clamp(1, MAX_DIVISION_OFFERS);
+    let even = (total / count).max(1);
+    let extra = total.saturating_sub(even * count);
+    if limit == 1 || total == count {
+        // Avoid sorting, forecasting or allocating alternatives on wide boards.
+        let recipient = targets.iter().min().expect("nonempty targets");
+        return vec![targets
+            .iter()
+            .map(|target| {
+                let share = if target == recipient {
+                    even + extra
+                } else {
+                    even
+                };
+                (target.clone(), share)
+            })
+            .collect()];
+    }
+
+    // Give the highest-value recipients one turn at each fill before moving
+    // on. Identity breaks ties independently of the order of announcement.
     let mut recipients: Vec<_> = (0..targets.len()).collect();
-    recipients.sort_by_key(|&index| &targets[index]);
-    let mut seen = HashSet::new();
+    recipients.sort_by_key(|&index| {
+        let target = &targets[index];
+        let value = match target {
+            TargetRef::Object(id) => state
+                .objects
+                .get(id)
+                .map_or(0, |object| object.effective_mana_value()),
+            TargetRef::Player(_) => 0,
+        };
+        (Reverse(value), target)
+    });
+    let mut fills = vec![(vec![even; targets.len()], extra)];
+    if let Some(lethal) = lethal_first_distribution(state, total, targets, &recipients) {
+        fills.push(lethal);
+    }
+    if even > 1 {
+        fills.push((vec![1; targets.len()], total - count));
+    }
+
     let mut distributions = Vec::new();
-    let mut offer = |shares: &[u32], remainder: u32| {
-        for &index in &recipients {
-            let mut answer = shares.to_vec();
-            answer[index] += remainder;
-            if seen.insert(answer.clone()) {
-                distributions.push(targets.iter().cloned().zip(answer).collect());
+    for &index in &recipients {
+        for (shares, remainder) in &fills {
+            if *remainder == 0 && index != recipients[0] {
+                continue;
             }
-            if remainder == 0 {
-                break;
+            let mut answer: Vec<_> = targets
+                .iter()
+                .cloned()
+                .zip(shares.iter().copied())
+                .collect();
+            answer[index].1 += remainder;
+            if !distributions.contains(&answer) {
+                distributions.push(answer);
+                if distributions.len() == limit {
+                    return distributions;
+                }
             }
         }
-    };
-    let even = (total / count).max(1);
-    offer(
-        &vec![even; targets.len()],
-        total.saturating_sub(even * count),
-    );
-    if even > 1 {
-        offer(&vec![1; targets.len()], total - count);
-    }
-    if let Some((shares, remainder)) = lethal_first_distribution(state, total, targets) {
-        offer(&shares, remainder);
     }
     distributions
 }
@@ -7537,6 +7576,7 @@ fn lethal_first_distribution(
     state: &GameState,
     total: u32,
     targets: &[TargetRef],
+    by_value: &[usize],
 ) -> Option<(Vec<u32>, u32)> {
     let count = u32::try_from(targets.len()).ok()?;
     if targets.is_empty() || total < count {
@@ -7553,20 +7593,7 @@ fn lethal_first_distribution(
         _ => None,
     };
 
-    let mana_value = |target: &TargetRef| -> u32 {
-        match target {
-            TargetRef::Object(id) => state
-                .objects
-                .get(id)
-                .map_or(0, |object| object.mana_cost.mana_value()),
-            _ => 0,
-        }
-    };
-    // Use target identity to break ties independently of announcement order.
-    let mut by_value: Vec<usize> = (0..targets.len()).collect();
-    by_value.sort_by_key(|&index| (Reverse(mana_value(&targets[index])), &targets[index]));
-
-    for &index in &by_value {
+    for &index in by_value {
         if remainder == 0 {
             break;
         }
@@ -7921,6 +7948,123 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn capped_divisions_prioritize_value_independently_of_target_order() {
+        let mut state = GameState::new_two_player(42);
+        let mut targets: Vec<_> = (0..40)
+            .map(|index| TargetRef::Object(distribution_creature(&mut state, index, 3, 1)))
+            .collect();
+        let premium = TargetRef::Object(distribution_creature(&mut state, 40, 3, 7));
+        targets.push(premium.clone());
+        for _ in 0..2 {
+            let offers = distribution_candidates(&mut state, 83, &targets);
+            assert!(offers
+                .iter()
+                .any(|offer| offer.contains(&(premium.clone(), 43))));
+            assert!(offers
+                .iter()
+                .any(|offer| offer.contains(&(premium.clone(), 3))));
+            targets.reverse();
+        }
+    }
+
+    /// CR 601.2d: every offer must cover all declared targets, even when
+    /// the server has room to validate only one complete allocation.
+    #[test]
+    fn rolling_thunder_bounds_announced_divisions() {
+        use crate::ai_support::legal_actions_full;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::game_state::{DistributionScope, DistributionUnit};
+        use crate::types::mana::parse_mtgjson_mana_cost;
+
+        for count in [40, 65, 8] {
+            let x = 2 * count + 1;
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); x + 2],
+            );
+            let spell = scenario.add_spell_to_hand_from_oracle(
+                P0, "Rolling Thunder", false,
+                "Rolling Thunder deals X damage divided as you choose among any number of targets.",
+            ).with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}")).id();
+            let targets: Vec<_> = (0..count)
+                .map(|_| TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id()))
+                .collect();
+            let mut runner = scenario.build();
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: runner.state().objects[&spell].card_id,
+                    targets: vec![],
+                    payment_mode: Default::default(),
+                })
+                .expect("announce Rolling Thunder");
+            runner
+                .act(GameAction::ChooseX { value: x as u32 })
+                .expect("choose X");
+            runner
+                .act(GameAction::SelectTargets {
+                    targets: targets.clone(),
+                })
+                .expect("declare all creatures");
+            assert!(
+                matches!(&runner.state().waiting_for, WaitingFor::DistributeAmong {
+                player: P0, total, targets: declared, unit: DistributionUnit::Damage,
+                scope: DistributionScope::AnnouncedTargets,
+            } if *total == x as u32 && declared == &targets)
+            );
+
+            let (actions, _, _) = legal_actions_full(runner.state());
+            let offers: Vec<_> = actions
+                .iter()
+                .filter_map(|action| match action {
+                    GameAction::DistributeAmong { distribution } => Some(distribution),
+                    _ => None,
+                })
+                .collect();
+            let shares: usize = offers.iter().map(|offer| offer.len()).sum();
+            assert!(
+                offers.len() <= 16 && shares <= 128,
+                "{} offers, {shares} shares",
+                offers.len()
+            );
+            assert_eq!(offers.len(), (128 / count).min(16));
+            let even = offers
+                .into_iter()
+                .find(|offer| {
+                    offer.len() == count && offer.iter().all(|(_, share)| matches!(share, 2 | 3))
+                })
+                .expect("published even allocation");
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: even.clone(),
+                })
+                .expect("divide damage");
+            assert_eq!(runner.state().stack.last().unwrap().id, spell);
+            runner.resolve_top();
+            // CR 120.3e + CR 704.5g: only the recipient of the extra point dies.
+            for (target, share) in even {
+                let TargetRef::Object(id) = target else {
+                    panic!("creature target")
+                };
+                let object = &runner.state().objects[id];
+                if *share == 3 {
+                    assert_eq!(object.zone, Zone::Graveyard);
+                } else {
+                    assert_eq!(object.zone, Zone::Battlefield);
+                    assert_eq!(object.damage_marked, 2);
+                }
+            }
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
     }
 
     /// CR 608.2d: even when the forecast budget runs out, the controller
@@ -8439,11 +8583,11 @@ mod tests {
         // the pool on the casting and the triggered path alike — so the arm is
         // not asked to answer it.
         assert!(
-            lethal_first_distribution(&state, 1, &targets).is_none(),
+            lethal_first_distribution(&state, 1, &targets, &[0, 1]).is_none(),
             "a pool smaller than the target count has no lethal-first split"
         );
         assert!(
-            lethal_first_distribution(&state, 1, &[]).is_none(),
+            lethal_first_distribution(&state, 1, &[], &[]).is_none(),
             "an empty target list has no lethal-first split"
         );
     }

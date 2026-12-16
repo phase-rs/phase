@@ -11,7 +11,7 @@ use engine::ai_support::{
     certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
     is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
     targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
-    TargetedExchangeVerdict,
+    TargetedExchangeVerdict, MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -5685,11 +5685,6 @@ fn validated_declare_attackers(
 /// in a different entry order may differ by an ulp, and must still tie.
 const DIVISION_SCORE_EPSILON: f64 = 1e-9;
 
-/// Cap both whole-board simulations and the total number of damage events
-/// considered by this chooser. A large X doesn't buy extra search work.
-const MAX_DIVISION_SIMULATIONS: usize = 16;
-const MAX_DIVISION_SHARES: usize = 128;
-
 /// CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5i: rank actual eliminations
 /// above creature losses, planeswalker losses, then net life and loyalty lost.
 /// Field order defines the tie-breaks, with friendly losses counting against us.
@@ -5778,7 +5773,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
         DistributionScope::AnnouncedTargets => {
             let mut best = None;
             for (index, (action, distribution)) in divisions.enumerate() {
-                if index >= MAX_DIVISION_SIMULATIONS || distribution.len() > shares_left {
+                if index >= MAX_DIVISION_OFFERS || distribution.len() > shares_left {
                     return Some(first.clone());
                 }
                 shares_left -= distribution.len();

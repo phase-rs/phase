@@ -5062,13 +5062,16 @@ pub(crate) fn validate_distribution(
         return Ok(());
     }
     let mut seen = std::collections::HashSet::with_capacity(distribution.len());
-    for (recipient, amount) in distribution {
+    for (index, (recipient, amount)) in distribution.iter().enumerate() {
         if *amount == 0 {
             return Err(EffectError::InvalidParam(
                 "Each target must receive at least 1".to_string(),
             ));
         }
-        if !legal.contains(recipient) {
+        // Generated announced answers preserve target order. Check the matching
+        // slot first so validating one wide answer takes a single pass. Other
+        // legal orders and subsets still use the general membership check.
+        if legal.get(index) != Some(recipient) && !legal.contains(recipient) {
             return Err(EffectError::InvalidParam(
                 "Distribution target not in legal set".to_string(),
             ));
