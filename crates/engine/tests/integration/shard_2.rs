@@ -391,6 +391,7 @@ mod copy_retarget_past_rider;
 mod copy_target_walk_restore;
 mod copy_that_ability_referent;
 mod copy_token_except_keyword_and_quoted_ability;
+mod corrupted_intervening_if;
 mod corrupted_resolve_counter_poisoned;
 mod corrupted_zendikon_keeps_land_type;
 mod cosmic_intervention_graveyard_redirect;

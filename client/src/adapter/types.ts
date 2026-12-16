@@ -1718,6 +1718,7 @@ export type CounterCostChoice = {
 export interface AmountAssignmentControls {
   remaining: number | null;
   confirmable: boolean;
+  exactConfirmable: boolean;
   rows: { canIncrement: boolean; canDecrement: boolean }[];
 }
 
@@ -3025,6 +3026,23 @@ export interface PendingTriggerSummary {
   description: string;
 }
 
+// CR 614.9: distinct incoming hits can have the same current recipient.
+export interface DamageRow {
+  occurrence: number;
+  source?: ObjectId;
+  origin: TargetRef;
+  additional_origins?: TargetRef[];
+  recipient: TargetRef;
+  via: ObjectId[];
+  incoming: number;
+  max: number;
+}
+
+export interface DamageOption {
+  rows: DamageRow[];
+  destination?: TargetRef;
+}
+
 // CR 616.1 / CR 614: Display payload for one replacement-effect option — an
 // ordering candidate, or one branch (accept/decline) of an optional "you may".
 // Engine-derived; the modal must NOT re-derive name/description from
@@ -3033,10 +3051,11 @@ export interface ReplacementCandidateSummary {
   source_id: ObjectId;
   source_name: string;
   description: string;
+  damage?: DamageOption;
 }
 
 // CR 616.1: which kind of decision a ReplacementChoice is asking for. One
-// WaitingFor serves three structurally different prompts and the candidate list
+// WaitingFor serves several structurally different prompts and the candidate list
 // alone cannot distinguish them (an accept/decline pair and a two-effect
 // ordering prompt are both "two candidates"). Engine-owned — never infer this
 // from label text.
@@ -3046,8 +3065,10 @@ export interface ReplacementCandidateSummary {
 //   OptionalBranch         - CR 614.1: a "you may" yes/no; index 0 accepts,
 //                            index 1 declines. Never a sortable list.
 //   SearchFoundDestination - alternative destinations for a found card.
+//   DamageBatch            - choose the next operation across simultaneous hits.
 export type ReplacementChoiceKind =
   | { type: "Order" }
+  | { type: "DamageBatch" }
   | { type: "OptionalBranch" }
   | { type: "SearchFoundDestination" };
 
@@ -3504,6 +3525,7 @@ export type WaitingFor =
   | { type: "EffectZoneChoice"; data: {
       player: PlayerId;
       cards: ObjectId[];
+      prior_choices?: PublicZoneChoice[];
       count: number;
       min_count?: number;
       up_to?: boolean;
@@ -3735,6 +3757,7 @@ export type MulliganChoice =
  */
 export type DistributionScope =
   | { type: "AnnouncedTargets" }
+  | { type: "DamageReplacement"; data: { destination: TargetRef; rows: DamageRow[] } }
   | { type: "ResolutionCandidates"; data: { pending_effect: unknown } };
 
 export type DistributionUnit =
@@ -5617,7 +5640,15 @@ export type LocalCapture<T> =
   | { kind: "stale" };
 
 export type LocalCaptureWire = LocalCapture<{ json: string }>;
-export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState }>;
+export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState; json?: string }>;
+
+export function decodeTrustedCheckpoint(json: string): TrustedGameStateEnvelope {
+  const saved = JSON.parse(json) as TrustedGameStateEnvelope | null;
+  if (!saved?.state || !saved.state.waiting_for) {
+    throw new Error("Local engine returned an invalid trusted checkpoint");
+  }
+  return saved;
+}
 
 export type LocalPersistenceResult<T> =
   | { kind: "captured"; captured: T }

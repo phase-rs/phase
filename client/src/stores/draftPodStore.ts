@@ -1016,11 +1016,10 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
 
     adoptSavedDisplayName: () => {
       // `typeof` rather than a bare `.trim()`, even though the field is typed
-      // `string`: `multiplayerStore`'s persist `merge` normalizes five of its
-      // siblings under "Persisted state is external input" but spreads
-      // `displayName` through unvalidated, so a corrupt localStorage blob can
-      // hydrate a non-string. `PodSetup` calls this from a mount effect, where
-      // a throw takes the whole Draft Pod route down over a cosmetic prefill.
+      // `string`: `multiplayerStore`'s persist `merge` now validates
+      // `displayName`, but this read stays defensive because `PodSetup` calls
+      // it from a mount effect, where a throw takes the whole Draft Pod route
+      // down over a cosmetic prefill.
       const persisted: unknown = useMultiplayerStore.getState().displayName;
       const saved = typeof persisted === "string" ? persisted.trim() : "";
       if (!saved) return;

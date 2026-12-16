@@ -14,6 +14,7 @@ import {
   type LocalResumeInstall,
   type RestoredGameStateResult,
 } from "../../adapter/types";
+import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../../constants/storage";
 import { canUndo, getLocalGameBinding, requestLocalMutationPublication, retireLocalGameBinding, submitLocalMutation, useGameStore } from "../../stores/gameStore";
 import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate";
@@ -67,6 +68,13 @@ function projection(turn: number): GameState {
   return buildGameState({ waiting_for: PRIORITY, turn_number: turn });
 }
 
+function refuseFirstRead() {
+  const locks = new FifoWebLocks();
+  const request = vi.spyOn(locks, "request").mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+  vi.stubGlobal("navigator", { locks });
+  return request;
+}
+
 describe("engine recovery from the trusted save", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -110,6 +118,39 @@ describe("engine recovery from the trusted save", () => {
 
     await expect(attemptStateRehydrate()).resolves.toBe(false);
     expect(adapter.restoreState).not.toHaveBeenCalled();
+  });
+
+  it("restores the turn checkpoint when the game lock is refused once", async () => {
+    const gameId = "legacy-lock";
+    const checkpoint = projection(4);
+    checkpoints(gameId, [checkpoint]);
+    const adapter = buildEngineAdapterMock(checkpoint);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: null, gameId, gameSessionGeneration: 1 });
+    const request = refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate()).toBe(true);
+      expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
+      expect(adapter.restoreState).toHaveBeenCalledWith(checkpoint);
+      expect(useGameStore.getState().gameState?.turn_number).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retries the current save before falling back to a previous turn", async () => {
+    const gameId = "legacy-current";
+    const current = projection(6);
+    save(gameId, current);
+    checkpoints(gameId, [projection(4)]);
+    const adapter = buildEngineAdapterMock(current);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: null, gameId, gameSessionGeneration: 1 });
+    refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate()).toBe(true);
+      expect(adapter.restoreState).toHaveBeenCalledWith(current);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("migrates a pre-v42 checkpoint before the real restore path", async () => {
@@ -948,6 +989,46 @@ describe("engine recovery session fencing", () => {
     expect(useGameStore.getState().gameState).toBe(a.state);
     expect(getLocalGameBinding()).toBeUndefined();
     expect(vi.mocked(idbSet)).toHaveBeenCalledTimes(saves);
+  });
+
+  it("recovers the matching game from the ring after one lock refusal", async () => {
+    const { binding, resume } = await setup();
+    binding.trusted = undefined;
+    const restored = pair(2, "ring-recovery");
+    const gameId = "owned-game";
+    // This case exercises confirmed primary absence after the retry.
+    idb.records.delete(GAME_KEY_PREFIX + gameId);
+    const ring = [restored.state, { ...restored.state, game_number: binding.lastVerifiedGameNumber + 1 }];
+    checkpoints(gameId, ring);
+    resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(restored, false));
+    const request = refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate(binding)).toMatchObject({ kind: "installed" });
+      expect(request.mock.calls.slice(0, 2).map(([key]) => key)).toEqual([GAME_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId]);
+      expect(resume.mock.calls[2][0]).toEqual(restored.state);
+      expect(useGameStore.getState().gameState).toBe(restored.state);
+    } finally {
+      vi.unstubAllGlobals();
+      idb.records.delete(GAME_CHECKPOINTS_PREFIX + gameId);
+    }
+  });
+
+  it("retries the owned save instead of installing an older ring entry", async () => {
+    const { binding, resume } = await setup();
+    binding.trusted = undefined;
+    const current = pair(3, "current-recovery");
+    save("owned-game", current.state);
+    checkpoints("owned-game", [pair(2, "older").state]);
+    resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(current, false));
+    refuseFirstRead();
+    try {
+      expect(await attemptStateRehydrate(binding)).toMatchObject({ kind: "installed" });
+      expect(resume.mock.calls[2][0]).toEqual(current.state);
+    } finally {
+      vi.unstubAllGlobals();
+      idb.records.delete(GAME_KEY_PREFIX + "owned-game");
+      idb.records.delete(GAME_CHECKPOINTS_PREFIX + "owned-game");
+    }
   });
 
   it("uses already bound trusted bytes and reports an exact ordinary retry position only after installation", async () => {

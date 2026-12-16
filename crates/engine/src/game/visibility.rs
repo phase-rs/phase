@@ -9,8 +9,9 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
-    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -3112,7 +3113,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.waiting_for = WaitingFor::LoopShortcut {
             proposer,
             predicted_winner,
-            certificate: certificate.clone(),
+            // CR 732.2a: the repetition's statement reaches a viewer only through its bounded
+            // interaction field.
+            certificate: crate::analysis::loop_check::LoopCertificate {
+                period_objects: Default::default(),
+                ..certificate.clone()
+            },
             declaration,
             counted_take,
             period: Default::default(),
@@ -4035,6 +4041,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let WaitingFor::EffectZoneChoice {
         player,
         ref cards,
+        ref prior_choices,
         count,
         min_count,
         up_to,
@@ -4138,6 +4145,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 } else {
                     cards.iter().map(|_| ObjectId(0)).collect()
                 },
+                prior_choices: prior_choices.clone(),
                 count: if redact_bounds { 0 } else { count },
                 min_count: if redact_bounds { 0 } else { min_count },
                 // Normalize the selection mode too: an empty mixed prompt and
@@ -4526,8 +4534,99 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// CR 400.2 + CR 616.1: only the submitter needs the live operations or
+/// allocation bounds. Preserve row positions for that viewer, even if an
+/// earlier source or recipient has since moved to a hidden zone.
+fn redact_damage_decision(state: &GameState, filtered: &mut GameState, viewer: Option<PlayerId>) {
+    use crate::types::ability::TargetRef;
+
+    if !super::effects::deal_damage::is_damage_decision(&filtered.waiting_for) {
+        return;
+    }
+    // The floating registry can repeat private source and destination pins.
+    // The viewer needs only the projected rows, never the definitions.
+    filtered.pending_damage_replacements.clear();
+    let authorized = viewer.is_some_and(|id| turn_control::authorized_submitter(state) == Some(id));
+    let objects = &filtered.objects;
+    let visible = |id: &ObjectId| {
+        objects
+            .get(id)
+            .is_some_and(|object| object.display_visible_to_viewer)
+    };
+    let redact_target = |target: &mut TargetRef| {
+        if let TargetRef::Object(id) = target {
+            // CR 708.5 + CR 708.6: the face stays hidden, but a battlefield
+            // permanent must remain distinguishable by its public reference.
+            if !visible(id)
+                && !objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield && object.face_down)
+            {
+                *id = ObjectId(0);
+            }
+        }
+    };
+    let redact_rows = |rows: &mut [DamageRow]| {
+        for row in rows {
+            row.source = row.source.filter(visible);
+            row.via.retain(visible);
+            redact_target(&mut row.origin);
+            row.additional_origins.iter_mut().for_each(redact_target);
+            redact_target(&mut row.recipient);
+        }
+    };
+    match &mut filtered.waiting_for {
+        WaitingFor::DistributeAmong {
+            total,
+            targets,
+            scope: DistributionScope::DamageReplacement { destination, rows },
+            ..
+        } => {
+            if authorized {
+                redact_target(destination);
+                targets.iter_mut().for_each(redact_target);
+                redact_rows(rows);
+            } else {
+                *total = 0;
+                targets.clear();
+                *destination = TargetRef::Object(ObjectId(0));
+                rows.clear();
+            }
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            candidate_count,
+            remember_identity,
+            ..
+        } => {
+            *remember_identity = None;
+            if !authorized {
+                candidates.clear();
+                *candidate_count = 0;
+                return;
+            }
+            for candidate in candidates {
+                if candidate.source_id != ObjectId(0) && !visible(&candidate.source_id) {
+                    candidate.source_id = ObjectId(0);
+                    candidate.source_name = HIDDEN_CARD_NAME.to_string();
+                    candidate.description = HIDDEN_CARD_NAME.to_string();
+                }
+                if let Some(damage) = &mut candidate.damage {
+                    if let Some(destination) = &mut damage.destination {
+                        redact_target(destination);
+                    }
+                    redact_rows(&mut damage.rows);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Views reference seat metadata directly so unchanged back assignments can be
@@ -10485,6 +10584,64 @@ mod tests {
 
         // Authoritative state still carries the provenance for the resume.
         assert!(members(&state.waiting_for).is_some());
+    }
+
+    /// CR 400.2 + CR 614.9: historical recipients can now be in a hidden zone.
+    #[test]
+    fn damage_allocation_redacts_each_origin_without_reordering_rows() {
+        let mut state = GameState::new_two_player(42);
+        let hidden = create_object(&mut state, CardId(1), P1, "Hidden".into(), Zone::Hand);
+        let public = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let first = DamageRow {
+            occurrence: 1,
+            source: None,
+            origin: TargetRef::Object(public),
+            additional_origins: vec![],
+            recipient: TargetRef::Object(public),
+            via: vec![],
+            incoming: 1,
+            max: 1,
+        };
+        let mut merged = DamageRow {
+            occurrence: 2,
+            origin: TargetRef::Player(P1),
+            additional_origins: vec![TargetRef::Object(hidden), TargetRef::Object(public)],
+            recipient: TargetRef::Player(P0),
+            incoming: 3,
+            max: 2,
+            ..first.clone()
+        };
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: vec![first.recipient.clone(), merged.recipient.clone()],
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows: vec![first.clone(), merged.clone()],
+            },
+        };
+        let rows_for = |viewer| {
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, .. },
+                ..
+            } = filter_state_for_scope(&state, viewer).waiting_for
+            else {
+                panic!("expected the damage allocation prompt");
+            };
+            rows
+        };
+        assert_ne!(hidden, ObjectId(0));
+        merged.additional_origins[0] = TargetRef::Object(ObjectId(0));
+        assert_eq!(rows_for(Some(P0)), vec![first, merged]);
+        assert!(rows_for(Some(P1)).is_empty());
+        assert!(rows_for(None).is_empty());
     }
 
     fn dummy_pending_mana_ability(
@@ -16888,6 +17045,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,

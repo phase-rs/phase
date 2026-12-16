@@ -1,4 +1,4 @@
-const ARROW_SCROLLPORTS = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-card-swing-clip]";
+const ARROW_SCROLLPORTS = "[data-stack-pile-scroller], [data-opponent-rows-scroller], [data-opponent-dock-scroller], [data-card-swing-clip]";
 
 /** Clip an arrow anchor to its vertical scrollports. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
