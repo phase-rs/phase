@@ -1678,10 +1678,8 @@ function GamePageContent({
     "--hand-profile-width": plan.profileWidth === undefined ? undefined : `${plan.profileWidth}px`,
     "--hand-fan-tightening": `${plan.fanTightening}px`,
     "--hand-piles-reserve": `${plan.pileWidth}px`,
-    // PlayerArea's HUD margin clamp reads this against 50vw on a narrow board;
-    // its only writer was dropped in the same merge as --corner-hand-reserve's
-    // (Astra F1, 2026-12-14).
-    "--game-log-width": logPanelOpen ? "20rem" : "0px",
+    // Only the side log narrows the board. Below lg it takes height instead.
+    "--game-log-width": logPanelOpen && !isMobile ? "20rem" : "0px",
     // The HUD plate (PlayerArea) nets this against --hand-piles-reserve to stay centred
     // between the two reserved corners. rail.width (gameLayout.ts) already folds in
     // railScale AND its own 2*gap margin (railWidth = ceil(railInline*railScale) + 2*gap),
