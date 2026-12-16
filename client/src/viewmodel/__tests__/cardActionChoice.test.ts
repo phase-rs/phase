@@ -1002,7 +1002,17 @@ describe("delveActionsForObject", () => {
 
   it("does not report a creature tapped for convoke", () => {
     // CR 702.51a: the same action on a permanent is convoke, not delve.
-    const creature = makeGameObject({ zone: "Battlefield" });
+    const creature = makeGameObject({
+      zone: "Battlefield",
+      name: "Llanowar Elves",
+      power: 1,
+      toughness: 1,
+      base_power: 1,
+      base_toughness: 1,
+      card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 0 },
+      back_face: null,
+    });
 
     expect(delveActionsForObject(payment, { 1: [payWith("Green")] }, creature)).toEqual([]);
   });
