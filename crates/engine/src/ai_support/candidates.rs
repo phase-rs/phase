@@ -7489,9 +7489,13 @@ pub const MAX_DIVISION_OFFERS: usize = 16;
 /// Total share budget for generation and simulation across all offers.
 pub const MAX_DIVISION_SHARES: usize = 128;
 
+fn announced_division_limit(target_count: usize) -> usize {
+    (MAX_DIVISION_SHARES / target_count).clamp(1, MAX_DIVISION_OFFERS)
+}
+
 /// CR 601.2d: every declared target needs a positive share. Budget whole
 /// answers before building them. If even one answer exceeds the share budget,
-/// the single complete even split is the unavoidable linear minimum.
+/// a single complete allocation is the unavoidable linear minimum.
 fn announced_division_distributions(
     state: &GameState,
     total: u32,
@@ -7501,13 +7505,12 @@ fn announced_division_distributions(
         return vec![Vec::new()];
     }
     let count = targets.len() as u32;
-    let limit = (MAX_DIVISION_SHARES / targets.len()).clamp(1, MAX_DIVISION_OFFERS);
+    let limit = announced_division_limit(targets.len());
     let even = (total / count).max(1);
     let extra = total.saturating_sub(even * count);
-    if limit == 1 || total == count {
-        // Avoid sorting, forecasting or allocating alternatives on wide boards.
+    let even_split = || {
         let recipient = targets.iter().min().expect("nonempty targets");
-        return vec![targets
+        vec![targets
             .iter()
             .map(|target| {
                 let share = if target == recipient {
@@ -7517,7 +7520,19 @@ fn announced_division_distributions(
                 };
                 (target.clone(), share)
             })
-            .collect()];
+            .collect()]
+    };
+    if total == count
+        || (limit == 1
+            && !matches!(
+                state.waiting_for,
+                WaitingFor::DistributeAmong {
+                    unit: crate::types::game_state::DistributionUnit::Damage,
+                    ..
+                }
+            ))
+    {
+        return even_split();
     }
 
     // Give the highest-value recipients one turn at each fill before moving
@@ -7534,10 +7549,16 @@ fn announced_division_distributions(
         };
         (Reverse(value), target)
     });
-    let mut fills = vec![(vec![even; targets.len()], extra)];
-    if let Some(lethal) = lethal_first_distribution(state, total, targets, &recipients) {
-        fills.push(lethal);
+    let lethal = lethal_first_distribution(state, total, targets, &recipients);
+    if limit == 1 {
+        let Some((mut shares, remainder)) = lethal.filter(|(_, rest)| *rest < total - count) else {
+            return even_split();
+        };
+        shares[recipients[0]] += remainder;
+        return vec![targets.iter().cloned().zip(shares).collect()];
     }
+    let mut fills = vec![(vec![even; targets.len()], extra)];
+    fills.extend(lethal);
     if even > 1 {
         fills.push((vec![1; targets.len()], total - count));
     }
@@ -7593,6 +7614,7 @@ fn lethal_first_distribution(
         _ => None,
     };
 
+    let single_offer = announced_division_limit(targets.len()) == 1;
     for &index in by_value {
         if remainder == 0 {
             break;
@@ -7603,12 +7625,19 @@ fn lethal_first_distribution(
         };
         let needed = match &mut damage {
             Some(damage) => {
-                let threshold = damage.lethal_share(target, remainder + 1);
-                if damage.probe_budget_spent() {
-                    // The even split is already available to the caller.
+                let threshold = if single_offer {
+                    damage.shared_lethal_share(target, remainder + 1)
+                } else {
+                    damage.lethal_share(target, remainder + 1)
+                };
+                if !single_offer && damage.probe_budget_spent() {
                     return None;
                 }
                 let Some(needed) = threshold else {
+                    if damage.probe_budget_spent() {
+                        // Keep all completed top-ups, including the last affordable probe.
+                        break;
+                    }
                     continue;
                 };
                 needed
@@ -7973,7 +8002,7 @@ mod tests {
     fn rolling_thunder_prompt(
         count: usize,
         x: usize,
-        setup: impl FnOnce(&mut crate::game::scenario::GameScenario),
+        setup: impl FnOnce(&mut crate::game::scenario::GameScenario, &[TargetRef]),
     ) -> (crate::game::scenario::GameRunner, ObjectId) {
         use crate::game::scenario::{GameScenario, P0, P1};
         use crate::types::game_state::{DistributionScope, DistributionUnit};
@@ -7997,7 +8026,7 @@ mod tests {
         let targets: Vec<_> = (0..count)
             .map(|_| TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id()))
             .collect();
-        setup(&mut scenario);
+        setup(&mut scenario, &targets);
         let mut runner = scenario.build();
         runner
             .act(GameAction::CastSpell {
@@ -8031,7 +8060,7 @@ mod tests {
         use crate::game::scenario::P0;
         use crate::types::counter::CounterType;
 
-        let (mut runner, spell) = rolling_thunder_prompt(40, 80, |scenario| {
+        let (mut runner, spell) = rolling_thunder_prompt(40, 80, |scenario, _| {
             scenario.add_enchantment_from_oracle(
                 P0, "Everlasting Torment",
                 "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
@@ -8094,6 +8123,55 @@ mod tests {
         ));
     }
 
+    /// CR 122.1c: the second Watchwolf's shield prevents its hit, even
+    /// though its printed toughness matches both neighbors.
+    #[test]
+    fn rolling_thunder_rechecks_lethal_share_for_shielded_recipient() {
+        use crate::ai_support::legal_actions_full;
+        use crate::types::counter::CounterType;
+
+        let (mut runner, _) = rolling_thunder_prompt(65, 69, |scenario, targets| {
+            let TargetRef::Object(id) = targets[1] else {
+                panic!("creature target")
+            };
+            scenario.with_counter(id, CounterType::Shield, 1);
+        });
+        let (actions, _, _) = legal_actions_full(runner.state());
+        let allocation = actions
+            .into_iter()
+            .find_map(|action| match action {
+                GameAction::DistributeAmong { distribution } => Some(distribution),
+                _ => None,
+            })
+            .expect("published division");
+        let [first, shielded, third] = [0, 1, 2].map(|index| {
+            let (TargetRef::Object(id), share) = allocation[index] else {
+                panic!("creature target")
+            };
+            (id, share)
+        });
+        assert_eq!([first.1, shielded.1, third.1], [3, 1, 3]);
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: allocation,
+            })
+            .expect("divide damage");
+        runner.resolve_top();
+        let objects = &runner.state().objects;
+        assert_eq!(objects[&first.0].zone, Zone::Graveyard);
+        assert_eq!(objects[&third.0].zone, Zone::Graveyard);
+        assert_eq!(objects[&shielded.0].zone, Zone::Battlefield);
+        assert_eq!(objects[&shielded.0].damage_marked, 0);
+        assert!(!objects[&shielded.0]
+            .counters
+            .contains_key(&CounterType::Shield));
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
     /// CR 601.2d: every offer must cover all declared targets, even when
     /// the server has room to validate only one complete allocation.
     #[test]
@@ -8101,7 +8179,7 @@ mod tests {
         use crate::ai_support::legal_actions_full;
 
         for count in [40, 65, 8] {
-            let (mut runner, spell) = rolling_thunder_prompt(count, 2 * count + 1, |_| {});
+            let (mut runner, spell) = rolling_thunder_prompt(count, 2 * count + 1, |_, _| {});
             let (actions, _, _) = legal_actions_full(runner.state());
             let offers: Vec<_> = actions
                 .iter()
@@ -8117,21 +8195,29 @@ mod tests {
                 offers.len()
             );
             assert_eq!(offers.len(), (128 / count).min(16));
-            let even = offers
+            let survivor_share = if count == 65 { 1 } else { 2 };
+            let allocation = offers
                 .into_iter()
                 .find(|offer| {
-                    offer.len() == count && offer.iter().all(|(_, share)| matches!(share, 2 | 3))
+                    offer.len() == count
+                        && offer
+                            .iter()
+                            .all(|(_, share)| *share == survivor_share || *share == 3)
                 })
-                .expect("published even allocation");
+                .expect("lethal-first when only one offer fits, otherwise even");
+            assert_eq!(
+                allocation.iter().filter(|(_, share)| *share == 3).count(),
+                if count == 65 { 33 } else { 1 }
+            );
             runner
                 .act(GameAction::DistributeAmong {
-                    distribution: even.clone(),
+                    distribution: allocation.clone(),
                 })
                 .expect("divide damage");
             assert_eq!(runner.state().stack.last().unwrap().id, spell);
             runner.resolve_top();
-            // CR 120.3e + CR 704.5g: only the recipient of the extra point dies.
-            for (target, share) in even {
+            // CR 120.3e + CR 704.5g: each three-point share kills a Watchwolf.
+            for (target, share) in allocation {
                 let TargetRef::Object(id) = target else {
                     panic!("creature target")
                 };
@@ -8140,7 +8226,7 @@ mod tests {
                     assert_eq!(object.zone, Zone::Graveyard);
                 } else {
                     assert_eq!(object.zone, Zone::Battlefield);
-                    assert_eq!(object.damage_marked, 2);
+                    assert_eq!(object.damage_marked, survivor_share);
                 }
             }
             assert!(runner.state().stack.is_empty());

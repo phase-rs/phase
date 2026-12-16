@@ -19207,21 +19207,169 @@ mod tests {
         );
     }
 
+    fn master_scenario(controller: PlayerId, draws: usize) -> (GameScenario, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &vec!["Forest"; draws]);
+        }
+        let master = scenario.add_creature_from_oracle(
+            controller, "Master of the Wild Hunt", 3, 3,
+            "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+        ).id();
+        (scenario, master)
+    }
+
+    fn play_until_wolves(runner: &mut GameRunner, ready: impl Fn(&GameRunner) -> bool) {
+        // Play through the turns, including the discard prompts after seven draws.
+        for _ in 0..5000 {
+            if ready(runner) {
+                return;
+            }
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                    cards: cards
+                        .iter()
+                        .copied()
+                        .filter(|id| runner.state().objects[id].name == "Forest")
+                        .take(*count)
+                        .collect(),
+                },
+                other => panic!("unexpected wait while creating Wolves: {other:?}"),
+            };
+            runner
+                .act(action)
+                .expect("advance through Master's upkeeps");
+        }
+        panic!("did not reach the requested Wolf board");
+    }
+
+    /// CR 601.2d + CR 704.5g: the 32 points left after covering every
+    /// target can finish 32 Wolves even when only one division fits.
+    #[test]
+    fn rolling_thunder_kills_32_wolves_after_65_upkeeps() {
+        use engine::ai_support::{
+            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
+        };
+        use engine::game::replacement::measure_replacement_work;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        let (mut scenario, master) = master_scenario(P1, 66);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Rolling Thunder",
+                false,
+                "Rolling Thunder deals X damage divided as you choose among any number of targets.",
+            )
+            .with_mana_cost(parse_mtgjson_mana_cost("{X}{R}{R}"))
+            .id();
+        let mut runner = scenario.build();
+        play_until_wolves(&mut runner, |runner| {
+            runner.battlefield_count(P1) == 66
+                && runner.state().active_player == P0
+                && runner.state().phase == Phase::PreCombatMain
+                && matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0, .. }
+                )
+        });
+        let targets: Vec<_> = runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| *id != master)
+            .map(TargetRef::Object)
+            .collect();
+        assert_eq!(targets.len(), 65);
+        add_mana(runner.state_mut(), P0, ManaType::Red, 99);
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Rolling Thunder");
+        runner
+            .act(GameAction::ChooseX { value: 97 })
+            .expect("choose X");
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("declare all Wolves");
+        let state = runner.state();
+        assert!(matches!(&state.waiting_for, WaitingFor::DistributeAmong {
+            player: P0, total: 97, targets: declared, unit: DistributionUnit::Damage,
+            scope: DistributionScope::AnnouncedTargets,
+        } if declared == &targets));
+
+        let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+        let candidates = candidate_actions(state);
+        let ((), validation) = measure_replacement_work(|| {
+            for candidate in &candidates {
+                assert!(SimulationFilter.accept(state, candidate));
+            }
+        });
+        assert_eq!(full.pipeline_entries, validation.pipeline_entries);
+        assert!(full.static_walks <= validation.static_walks + 1);
+        assert!(full.index_rebuilds <= validation.index_rebuilds + 1);
+        let offers: Vec<_> = published
+            .iter()
+            .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
+            .collect();
+        assert_eq!(offers.len(), 1);
+        let contract = test_contract(state);
+        let choice = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("choose a division");
+        assert!(contract.contains_action(state, &choice));
+        assert_eq!(offers[0], &choice);
+        let GameAction::DistributeAmong { distribution } = &choice else {
+            panic!("expected a division");
+        };
+        assert_eq!(distribution.len(), 65);
+        assert_eq!(
+            distribution.iter().filter(|(_, share)| *share == 2).count(),
+            32
+        );
+        assert_eq!(
+            distribution.iter().filter(|(_, share)| *share == 1).count(),
+            33
+        );
+        runner.act(choice).expect("divide damage");
+        assert_eq!(runner.state().stack.last().unwrap().id, spell);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.battlefield.contains(&master));
+        assert_eq!(runner.battlefield_count(P1), 34);
+        // CR 120.3e: every surviving Wolf has one damage marked.
+        for id in state.battlefield.iter().filter(|id| **id != master) {
+            assert_eq!(state.objects[id].damage_marked, 1);
+        }
+    }
+
     /// CR 608.2d: the defending creature's controller can divide its return
     /// damage among any subset of the Wolves tapped by Master's ability.
     #[test]
     fn master_chooses_two_lethal_shares_after_eleven_upkeeps() {
         use engine::game::replacement::measure_replacement_work;
 
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::End);
-        for player in [P0, P1] {
-            scenario.with_library_top(player, &["Forest"; 12]);
-        }
-        let master = scenario.add_creature_from_oracle(
-            P0, "Master of the Wild Hunt", 3, 3,
-            "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
-        ).id();
+        let (mut scenario, master) = master_scenario(P0, 12);
         let zetalpa = scenario
             .add_creature(P1, "Zetalpa, Primal Dawn", 4, 8)
             .as_legendary()
@@ -19237,26 +19385,7 @@ mod tests {
             )
             .id();
         let mut runner = scenario.build();
-        // Play through the turns, including the discard prompts after seven draws.
-        for _ in 0..600 {
-            if runner.battlefield_count(P0) == 12 {
-                break;
-            }
-            let action = match &runner.state().waiting_for {
-                WaitingFor::Priority { .. } => GameAction::PassPriority,
-                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
-                    attacks: vec![],
-                    bands: vec![],
-                },
-                WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
-                    cards: cards[..*count].to_vec(),
-                },
-                other => panic!("unexpected wait while creating Wolves: {other:?}"),
-            };
-            runner
-                .act(action)
-                .expect("advance through Master's upkeeps");
-        }
+        play_until_wolves(&mut runner, |runner| runner.battlefield_count(P0) == 12);
         assert_eq!(runner.battlefield_count(P0), 12);
         runner
             .act(GameAction::ActivateAbility {

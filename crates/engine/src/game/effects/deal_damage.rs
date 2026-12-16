@@ -7530,6 +7530,8 @@ pub struct DivisionDamage<'a> {
     // The board and dealer are fixed for this scope. Cache even unresolved
     // hits so a follow-up certainty check never replays replacements.
     forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
+    // Only for proven unmodified hits, keyed by live toughness and marked damage.
+    marked_damage_thresholds: HashMap<(i32, u32), u32>,
 }
 
 /// CR 120.3d + CR 120.3e: contributions of one hit to a creature.
@@ -7561,6 +7563,7 @@ impl<'a> DivisionDamage<'a> {
             replacements: replacement::PreparedDamageReplacements::new(state),
             probes_left: MAX_DIVISION_PROBES,
             forecasts: HashMap::new(),
+            marked_damage_thresholds: HashMap::new(),
         }
     }
 
@@ -7614,15 +7617,14 @@ impl<'a> DivisionDamage<'a> {
     }
 
     pub(crate) fn probe_budget_spent(&self) -> bool {
+        self.probes_left == 0
+            || (self.forecasts.len() >= MAX_DIVISION_PROBES && self.has_costly_discovery())
+    }
+
+    fn has_costly_discovery(&self) -> bool {
         use crate::game::functioning_abilities::static_kind_present;
         use crate::types::replacements::ReplacementEvent;
 
-        if self.probes_left == 0 {
-            return true;
-        }
-        if self.forecasts.len() < MAX_DIVISION_PROBES {
-            return false;
-        }
         // CR 120.4b + CR 120.4c: even a miss scans the relevant damage,
         // life-loss and counter buckets, plus floating replacements. After
         // the first hit, discovery always uses this scope's prepared index.
@@ -7852,6 +7854,57 @@ impl<'a> DivisionDamage<'a> {
             minus_counters,
             deathtouch,
         })
+    }
+
+    /// CR 120.3e + CR 704.5g + CR 702.12b: for a fixed dealer, ordinary
+    /// marked damage has the same lethal boundary on destructible creatures
+    /// with the same toughness and damage already marked.
+    fn marked_damage_key(&mut self, target: &TargetRef) -> Option<(i32, u32)> {
+        let source = self.source.as_ref()?;
+        if source.has_infect || source.has_wither || self.probe_budget_spent() {
+            return None;
+        }
+        self.replacements.prepare();
+        if self.has_costly_discovery() || !self.replacements.damage_statics().is_empty() {
+            return None;
+        }
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let state = self.replacements.board();
+        let object = state.objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature)
+            || object
+                .card_types
+                .core_types
+                .contains(&CoreType::Planeswalker)
+            || object.has_keyword(&Keyword::Indestructible)
+        {
+            return None;
+        }
+        // CR 120.4b: even with empty indexed and floating replacement lists,
+        // protection and shield counters can still prevent any positive hit.
+        let DamageGateOutcome::Proposed(proposed) =
+            pre_replacement_damage_gate(state, source, target, 1, false)
+        else {
+            return None;
+        };
+        if self.replacements.damage_has_replacement(&proposed) {
+            return None;
+        }
+        Some((object.toughness?, object.damage_marked))
+    }
+
+    pub(crate) fn shared_lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        let Some(key) = self.marked_damage_key(target) else {
+            return self.lethal_share(target, budget);
+        };
+        if let Some(&needed) = self.marked_damage_thresholds.get(&key) {
+            return (needed <= budget).then_some(needed);
+        }
+        let needed = self.lethal_share(target, budget)?;
+        self.marked_damage_thresholds.insert(key, needed);
+        Some(needed)
     }
 
     /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
@@ -9660,6 +9713,27 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn division_reuses_a_verified_lethal_boundary() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let dealer = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let [first, second] = std::array::from_fn(|_| {
+            TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id())
+        });
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let mut damage = DivisionDamage::from_source(runner.state(), dealer);
+        assert_eq!(damage.shared_lethal_share(&first, 67), Some(3));
+        let prior = damage.forecasts.len();
+        assert!(prior > 0);
+        assert_eq!(damage.shared_lethal_share(&second, 65), Some(3));
+        assert_eq!(damage.shared_lethal_share(&second, 2), None);
+        assert_eq!(damage.forecasts.len(), prior);
+        assert_eq!(damage.probes_left, MAX_DIVISION_PROBES);
+    }
 
     #[test]
     fn division_forecasts_bound_unrelated_replacement_discovery() {
