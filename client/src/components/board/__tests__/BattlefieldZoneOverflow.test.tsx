@@ -83,6 +83,7 @@ function makeCreature(id: number, power = 2, toughness = 2): GameObject {
 }
 
 function renderOverflow(options: {
+  capacity?: number;
   groups?: GroupedPermanentType[];
   includePreview?: boolean;
   objects?: Record<string, GameObject>;
@@ -99,7 +100,7 @@ function renderOverflow(options: {
     ...groups.flatMap((group) => group.ids).map((id) => makeObject(id)),
   );
   useGameStore.setState({ gameState: makeState(objects) });
-  return render(
+  const view = (capacity?: number) => (
     <BoardInteractionContext.Provider
       value={{
         activatableObjectIds: options.activatableObjectIds ?? new Set(),
@@ -119,11 +120,14 @@ function renderOverflow(options: {
       <BattlefieldZoneOverflow
         groups={groups}
         zone={options.zone ?? "lands"}
+        capacity={capacity}
         side="left"
       />
       {options.includePreview ? <GameCardPreview /> : null}
-    </BoardInteractionContext.Provider>,
+    </BoardInteractionContext.Provider>
   );
+  const rendered = render(view(options.capacity));
+  return { ...rendered, resize: (capacity: number) => rendered.rerender(view(capacity)) };
 }
 
 describe("BattlefieldZoneOverflow", () => {
@@ -180,6 +184,27 @@ describe("BattlefieldZoneOverflow", () => {
     cleanup();
     restoreEnvironment();
     vi.clearAllMocks();
+  });
+
+  it.each(["lands", "support"] as const)("keeps %s inline when collapse is off even over capacity", (zone) => {
+    usePreferencesStore.setState({ collapseLands: "off", collapseSupport: "off" });
+    const { container } = renderOverflow({ zone, groups: makeGroups(2), capacity: 1 });
+    expect(container.querySelector("[data-zone-summary]")).toBeNull();
+    expect(container.querySelectorAll("[data-permanent-card]")).toHaveLength(2);
+  });
+
+  it("keeps the open drawer dismissible when its row fits again under auto", () => {
+    usePreferencesStore.setState({ collapseLands: "auto" });
+    const original = document.body.style.overflow;
+    const { resize } = renderOverflow({ groups: makeGroups(2), capacity: 1 });
+    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+    expect(document.body.style.overflow).toBe("hidden");
+    resize(2);
+    const dialog = screen.getByRole("dialog", { name: /lands/i });
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.style.overflow).toBe(original);
+    expect(screen.queryByRole("button", { name: /open lands drawer/i })).toBeNull();
   });
 
   it("collapses crowded zones into a summary tile with animation anchor ids", () => {
