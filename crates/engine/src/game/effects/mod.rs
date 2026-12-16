@@ -6343,7 +6343,7 @@ fn reflexive_zone_change_damage_referent(
         .map(ObjectIncarnationRef::from_object)
 }
 
-/// CR 603.2g + CR 603.6a + CR 101.2: A reflexive trigger created by "When a
+/// CR 603.6a + CR 101.2: A reflexive trigger created by "When a
 /// creature is put onto the battlefield this way" is an enters-the-battlefield
 /// triggered ability caused by that entering permanent, so an active
 /// `SuppressTriggers` static (Torpor Orb, Hushbringer) prevents it from being

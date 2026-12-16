@@ -518,7 +518,7 @@ fn vivien_invocation_declined_dig_creates_no_reflexive_trigger() {
     assert_eq!(fx.runner.life(P0), life_before);
 }
 
-/// CR 603.2g + CR 603.6a + CR 603.12: Vivien's Invocation's "When a creature is
+/// CR 101.2 + CR 603.6a + CR 603.12: Vivien's Invocation's "When a creature is
 /// put onto the battlefield this way" reflexive is an enters-the-battlefield
 /// triggered ability caused by that entering creature, so Torpor Orb stops it
 /// from being created: Vampire Nighthawk still enters, but there is no reflexive
@@ -578,11 +578,11 @@ fn vivien_invocation_reflexive_is_suppressed_by_torpor_orb() {
     assert_eq!(out.dig_choices, 1, "reach guard: DigChoice opened");
     assert_eq!(
         out.target_prompts, 0,
-        "CR 603.2g: Torpor Orb suppresses the reflexive target prompt"
+        "CR 101.2: Torpor Orb suppresses the reflexive target prompt"
     );
     assert_eq!(
         out.reflexive_on_stack, 0,
-        "CR 603.2g: Torpor Orb suppresses the reflexive trigger"
+        "CR 101.2: Torpor Orb suppresses the reflexive trigger"
     );
     assert!(out.damage_events.is_empty());
     assert_eq!(
