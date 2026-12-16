@@ -163,7 +163,16 @@ export function useRestingHover(
     reset();
   };
 
+  // A grabbed card moves under the pointer, so its old resting hover
+  // may never get a leave until the card is already returning.
+  const cancelRest = () => {
+    window.clearTimeout(timer.current);
+    unhold.current?.();
+    reset();
+  };
+
   return {
+    cancelRest,
     resting,
     pointing,
     visited,

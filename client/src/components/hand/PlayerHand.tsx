@@ -1304,6 +1304,8 @@ const HandCard = memo(function HandCard({
       // This card's touch hold ends its centred view at once when it turns into
       // a drag; another card's hold and a newer inspection are left alone.
       // Its own long press may still be waiting: a drag under way is not a hold.
+      hover.cancelRest();
+      setHoldPatch(null);
       cancelLongPress();
       endTouchHold(objectId);
       onMouseLeave(objectId);
@@ -1717,6 +1719,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
       // a flick-to-cast; the deferred inspectObject(null) below can be swallowed
       // by the pointer still resting on the card. Another card's hold stays.
       // Its own long press may still be waiting: a drag under way is not a hold.
+      hover.cancelRest();
+      setHoldPatch(null);
       cancelLongPress();
       endTouchHold(objectId);
       onMouseLeave(objectId);

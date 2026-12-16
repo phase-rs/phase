@@ -127,7 +127,11 @@ const CompanionFanCard = memo(function CompanionFanCard({
       disabled: interactionDisabled,
     }),
     commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
-    onLift: () => setDraggingCard(true),
+    onLift: () => {
+      hover.cancelRest();
+      setHoldPatch(null);
+      setDraggingCard(true);
+    },
     onRelease: () => setDraggingCard(false),
     onCancel: () => setDraggingCard(false),
   });
