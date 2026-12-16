@@ -426,6 +426,7 @@ fn prompt_resolution_tap_untap_choice(
     }
 
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: ability.controller,
         cards: eligible,

@@ -565,9 +565,25 @@ fn goblin_psychopath_loss_redirects_every_blocked_portion_to_its_controller() {
     // simultaneous combat damage instance go to its controller instead.
     assert_eq!(runner.life(P0), 15);
     assert_eq!(runner.life(P1), 20);
-    let mut redirected = damage_amounts(&events, attacker, TargetRef::Player(P0));
-    redirected.sort_unstable();
-    assert_eq!(redirected, vec![2, 3]);
+    // CR 510.2 + CR 614.9 + CR 120.4b: after redirection the same source
+    // deals both assignments to one player in a single combat damage hit.
+    assert_eq!(
+        damage_amounts(&events, attacker, TargetRef::Player(P0)),
+        [5]
+    );
+    let player_hits: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id,
+                source_amounts,
+                total_damage,
+                ..
+            } => Some((*player_id, source_amounts.as_slice(), *total_damage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(player_hits, [(P0, &[(attacker, 5)][..], 5)]);
     assert!(damage_amounts(&events, attacker, TargetRef::Player(P1)).is_empty());
     assert_eq!(runner.state().objects[&attacker].zone, Zone::Battlefield);
     assert_eq!(

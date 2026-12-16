@@ -617,6 +617,20 @@ function queuedLocalActionDropCause(next: PendingLocalAction): QueueDropCause | 
     || selected.position !== localPosition.position);
   if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return null;
   if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return "queue-dropped";
+  // A spoken-payment observation is a host-stamped decision the engine
+  // validates itself: payment identity, monotonic sequence and the pace
+  // deadline. A first click's reply can advance the prompt (fewer sayings
+  // owed) while a second rapid click is still queued; that advance does not
+  // make the second observation stale. `SayPhrase` is never a legal action the
+  // engine mints (it carries host stamps the engine cannot produce), so it
+  // cannot rely on the legal-action match below.
+  if (
+    next.action.type === "SayPhrase" &&
+    waitingFor?.type === "UnlessPayment" &&
+    waitingFor.data.cost.type === "SayPhrase"
+  ) {
+    return null;
+  }
   if (legalActions.some((action) => actionsEqual(action, next.action))) return null;
   // Resolve All begins from Priority but is deliberately absent from normal
   // legal actions: it opens its own engine-authored consent protocol.
@@ -1046,7 +1060,9 @@ async function runAction(
   // A hidden tab (e.g. a P2P host whose AI keeps acting in the background)
   // skips presentation entirely: queued animation steps, notices and SFX would
   // only pile up behind throttled timers and replay stale on return.
-  const skipPresentation = isDocumentHidden();
+  // SayPhrase actions are real-time spoken observations: skip presentation and animation
+  // delays so subsequent sayings are not blocked behind earlier acknowledgements.
+  const skipPresentation = isDocumentHidden() || action.type === "SayPhrase";
 
   // 5b. Surface in-game dice/coin rolls out-of-band (DiceRollOverlay), the same
   // way the turn banner bypasses the animation queue. These events are marked
@@ -1357,6 +1373,17 @@ async function admitAction(
   }
 
   if (isAnimating) {
+    if (submittedAction.type === "SayPhrase") {
+      return processAction(
+        submittedAction,
+        actor,
+        dispatchGeneration,
+        session,
+        proposal,
+        proposalOutcome,
+        automated,
+      );
+    }
     // Same action + same actor + same prompt is a duplicate. A changed prompt
     // is a new decision even when the payload is structurally identical. An
     // Un-card touch is an event, not a decision: each one is its own instance,

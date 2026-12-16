@@ -17,7 +17,7 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore.ts"
 import { useUiStore } from "../../stores/uiStore.ts";
 import { displayedBuildHash } from "../../services/buildInfo.ts";
 import { useCardDataMeta } from "../../hooks/useCardDataMeta.ts";
-import { useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
+import { useExitAfterConcede, useConcedeHandler } from "../../hooks/useConcedeHandler.ts";
 import type { ResolvedMultiplayerBoardLayout } from "../../stores/preferencesStore.ts";
 
 /**
@@ -133,6 +133,7 @@ export function GameMenu({
     ? t("gameMenu.switchToLegacyView")
     : t("gameMenu.switchToSplitView");
 
+  const exitAfterConcede = useExitAfterConcede(gameId);
   const handleConcede = useConcedeHandler({
     gameId,
     isOnlineMode,
@@ -403,7 +404,7 @@ export function GameMenu({
                     .endCommanderSession()
                     .finally(() => navigate("/draft-pod"));
                 } else {
-                  navigate("/");
+                  exitAfterConcede(() => navigate("/"));
                 }
               }}
             />
