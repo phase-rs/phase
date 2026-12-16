@@ -27622,8 +27622,10 @@ mod stage2_injector_tests {
     /// partition is `4 / 11 / 49`.
     ///
     /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
-    /// for display. Its opponent-may arm is outside this OptionalEffectChoice census,
-    /// so this adds one reader and leaves all four producer keys unchanged.
+    /// for display, and `standalone_optional_unit` matches the prompt to its owning
+    /// producer's decided ability. Their opponent-may arms are outside this
+    /// OptionalEffectChoice census, so this adds two readers and leaves all four
+    /// producer keys unchanged.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27666,7 +27668,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            71,
+            72,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27674,10 +27676,10 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 15, 52),
+            (4, 16, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 15 PRODUCTION \
-             readers (including choice_presentation, the two optional-subject projection reads, the two \
+             search's offer_acceptance), 16 PRODUCTION \
+             readers (including choice_presentation and standalone_optional_unit, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
