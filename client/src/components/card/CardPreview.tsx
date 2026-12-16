@@ -1872,7 +1872,7 @@ function ParsedAbilitiesPanel({
   );
 }
 
-/** A battlefield-activatable ability's cost summary for the preview panel.
+/** The display label for an available battlefield activation.
  * `loyalty` is set only for planeswalker Loyalty costs (rendered as a badge). */
 type ActivateLabel = {
   rawLabel: string;
