@@ -307,11 +307,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (objectId: number) => hasPriority && playableObjectIds.has(objectId),
     [hasPriority, playableObjectIds],
   );
-  /**
-   * Whether a mobile release arms casting. Any offered action arms — a card
-   * with several of them opens the same chooser a tap does (plan §2); gating on
-   * one *direct* action made multi-action cards unreleasable.
-   */
   // A resting mouse can lift a neighbour while a finger owns the preview.
   // Keep one live target for this fan, including its graveyard and exile wings.
   const restingPreview = useRef<{ id: number; stillOver: () => boolean } | null>(null);
@@ -325,6 +320,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
 
+  /**
+   * Whether a mobile release arms casting. Any offered action arms — a card
+   * with several of them opens the same chooser a tap does (plan §2); gating on
+   * one *direct* action made multi-action cards unreleasable.
+   */
   const canReleaseMobileHandCardToCast = isMobileHandCardPlayable;
   const {
     handlers: handScrubHandlers,

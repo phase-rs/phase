@@ -219,9 +219,11 @@ export function useHandScrubPreview(
 
   const retireScrubPreview = useCallback(() => {
     const state = useUiStore.getState();
-    // A pen can acquire the wing while this finger still owns the fan
-    // gesture. Retire only the gesture if the inspection changed hands.
+    // A mouse can replace the inspection without taking touch ownership.
+    // A pen takes both. endTouchHold only releases the scrubbed card and
+    // preserves a newer deliberate inspection, including the mouse's.
     if (state.deliberateInspection && state.deliberateInspection.mark > scrubMark.current) {
+      if (state.mobileHandGesture) state.endTouchHold(state.mobileHandGesture.objectId);
       state.setMobileHandGesture(null);
     } else {
       state.dismissPreview();
