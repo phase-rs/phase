@@ -4325,9 +4325,20 @@ fn mandatory_outcome(
             residual,
             period,
             count,
+            signature,
+            objects,
         } => {
             super::play_trace::note_offered(state, span);
-            offer_draw(state, result, residual, counted_take, *period, count);
+            offer_draw(
+                state,
+                result,
+                residual,
+                counted_take,
+                *period,
+                count,
+                signature.map(|signature| *signature),
+                objects,
+            );
             true
         }
         Witnessed::Refused | Witnessed::Breakable => false,
@@ -4384,11 +4395,14 @@ fn decide_mandatory_span(
         if profile.is_forced() {
             Witnessed::Declared
         } else if profile.is_offered() {
+            let (signature, objects) = reading.statement(state, span);
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
                 count: reading.offered.count(state, span, &reading.delta),
+                signature: signature.map(Box::new),
+                objects,
             }
         } else {
             Witnessed::Refused
@@ -4400,7 +4414,7 @@ fn decide_mandatory_span(
     if !continuing.is_forced() && !continuing.is_offered() {
         return MandatoryDecision::Keep(Witnessed::Refused);
     }
-    let profile = reading.profile;
+    let profile = reading.profile.clone();
     let verdict = if profile.holds_unproven_option() {
         // An option tree costs more than the replay, so only a period that holds is asked it.
         super::period_confirm::mandatory_period_holds(state, span)
@@ -4421,7 +4435,9 @@ fn decide_mandatory_span(
 
 /// CR 732.2a + CR 732.5: offers the priority holder `count` repetitions of a recurring period nobody
 /// is forced to stop, a draw only when `count` is `WithoutEnd` (CR 104.4b). `period` is the one its
-/// take performs.
+/// take performs, `signature` what one repetition of it moves and `objects` what that repetition
+/// names.
+#[allow(clippy::too_many_arguments)]
 fn offer_draw(
     state: &mut GameState,
     result: &mut ActionResult,
@@ -4429,6 +4445,8 @@ fn offer_draw(
     counted_take: crate::analysis::loop_check::CountedTake,
     period: super::period_confirm::ConfirmedPeriod,
     count: crate::analysis::decision_template::IterationCount,
+    signature: Option<crate::analysis::resource::PeriodSignature>,
+    objects: crate::analysis::resource::PeriodObjects,
 ) {
     let WaitingFor::Priority { player: proposer } = state.waiting_for else {
         unreachable!("the recorded block only runs during priority")
@@ -4443,7 +4461,8 @@ fn offer_draw(
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: residual,
-            per_cycle: None,
+            per_cycle: signature,
+            period_objects: objects,
         },
         schema: build_shortcut_schema(Vec::new(), count, None),
         declaration: None,
@@ -4500,10 +4519,10 @@ fn build_cert(
         // The offer is only reached for an OPTIONAL loop.
         mandatory: false,
         residual_board_delta: crate::analysis::resource::board_delta(prior, state),
-        // CR 732.2a: only a producer that NARROWED the repetition bound states a per-period
-        // signature. The bounded-cycle offer overrides this field with functional-update
-        // syntax at its own call site; every other producer publishes none.
+        // CR 732.2a: a producer that states a per-period signature or its objects sets them at
+        // its own call site.
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -4788,9 +4807,10 @@ fn bounded_offer_tail(
         base.rising.push(ResourceAxis::ExtraTurns);
     }
     let certificate = crate::analysis::loop_check::LoopCertificate {
-        per_cycle: Some(crate::analysis::resource::PeriodSignature::EveryRepetition(
-            periodic,
-        )),
+        per_cycle: Some(crate::analysis::resource::PeriodSignature {
+            period: periodic,
+            scope: crate::analysis::resource::SignatureScope::EveryRepetition,
+        }),
         // CR 732.5: read by nothing in production.
         mandatory: false,
         ..base
@@ -6348,7 +6368,7 @@ struct ConsumptionBound {
 /// reduction measures nothing here published a prediction THIS board no longer supports. A consumer
 /// that cannot tell them apart grants the second the first's fall-through.
 enum ConsumptionDerivation {
-    /// No per-period signature: nothing to re-derive, and no prediction to diverge from.
+    /// No signature a producer bounded the count with: nothing to re-derive, and no prediction to diverge from.
     Unsigned,
     /// Signed, and the re-derived reduction consumed no living seat on this board, so it measured
     /// no CR 704 threshold — CR 800.4 + CR 102.1 put the period's victims outside the population
@@ -6420,14 +6440,17 @@ fn shortcut_consumption_bound(
                 .collect(),
         );
     }
+    use crate::analysis::resource::SignatureScope;
     let per_cycle = match proposal.per_cycle.as_ref() {
         None => return ConsumptionDerivation::Unsigned,
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(per_cycle)) => per_cycle,
-        // CR 732.2a: one repetition's signature bounds no other; a take of it predicts no
-        // departure, so any departure refuses it whole.
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) => {
-            return ConsumptionDerivation::Replayed(Vec::new());
-        }
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => &signature.period,
+            // CR 732.2a: one repetition's signature bounds no other; a take of it predicts no
+            // departure, so any departure refuses it whole.
+            SignatureScope::OneRepetition => return ConsumptionDerivation::Replayed(Vec::new()),
+            // CR 732.2a: no producer bounded the count with it, so it predicts as none does.
+            SignatureScope::Unbounded => return ConsumptionDerivation::Unsigned,
+        },
     };
     // CR 732.2a + CR 601.2c: the declaration the drive REPLAYS is the one the cascade is taken
     // under, resolved exactly as `handle_declare_shortcut` resolves it — the proposal's own
@@ -7090,7 +7113,11 @@ fn materialize_fixed_shortcut(
     // the shortcut is taken" — the accepted count is performed here.
     // CR 732.2b: a shortened take declines the unbounded advance, so only an unbounded,
     // unshortened accept keeps the board it started from for the display below.
-    let before = (proposal.per_cycle.is_none()
+    let before = (proposal
+        .per_cycle
+        .as_ref()
+        .and_then(crate::analysis::resource::PeriodSignature::bounding)
+        .is_none()
         && proposal.shortened_by.is_none()
         && !proposal.unbounded.is_empty())
     .then(|| state.clone());
@@ -7639,13 +7666,13 @@ fn new_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| !before.battlefield.contains(id) && !before.objects.contains_key(id))
+        .filter(|id| !before.objects.contains_key(id) && !before.battlefield.contains(id))
         .collect()
 }
 
 /// CR 111.7 + CR 111.3: each battlefield object of `before` that has ceased to exist in `after`,
 /// with one object `after` made that has its tapped status, its content and its copiable values.
-fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
+pub(crate) fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
     let spent: Vec<_> = before
         .battlefield
         .iter()
@@ -7823,12 +7850,15 @@ fn try_offer_object_growth_shortcut(
     })?;
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
-    if let Some(parts) = confirmation.bounded {
+    if let Some(mut parts) = confirmation.bounded {
+        parts.certificate.period_objects = confirmation
+            .stated
+            .objects(state, parts.certificate.per_cycle.as_ref());
         super::play_trace::note_offered(state, span);
         return Some((parts, confirmation.period));
     }
     let [s_n1, s_n2] = *confirmation.frames;
-    let certificate = build_cert(
+    let mut certificate = build_cert(
         &s_n1,
         &s_n2,
         &confirmation.delta,
@@ -7868,6 +7898,14 @@ fn try_offer_object_growth_shortcut(
         None,
         budget,
     );
+    // CR 707.2 + CR 732.2a: a multiplying period states no fixed per-repetition signature.
+    certificate.per_cycle = confirmation
+        .multiplying
+        .is_none()
+        .then(|| confirmation.stated.signature(state));
+    certificate.period_objects = confirmation
+        .stated
+        .objects(state, certificate.per_cycle.as_ref());
     super::play_trace::note_offered(state, span);
     Some((
         super::period_confirm::BoundedOfferParts {
@@ -8071,8 +8109,9 @@ pub(crate) fn counted_offer(
         win_kind_at: ending.map(|_| count),
         mandatory: false,
         residual_board_delta: crate::analysis::resource::board_delta(prior, current),
-        per_cycle: Some(crate::analysis::resource::PeriodSignature::OneRepetition(
-            crate::analysis::resource::PeriodicDelta {
+        per_cycle: Some(crate::analysis::resource::PeriodSignature {
+            scope: crate::analysis::resource::SignatureScope::OneRepetition,
+            period: crate::analysis::resource::PeriodicDelta {
                 delta: crate::analysis::resource::ResourceVector::published_period(
                     prior, current, holder,
                 ),
@@ -8087,7 +8126,8 @@ pub(crate) fn counted_offer(
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
             },
-        )),
+        }),
+        period_objects: Default::default(),
     };
     let schema = build_shortcut_schema(
         points,
@@ -8692,36 +8732,37 @@ fn declare_step<'t>(
     ),
     EngineError,
 > {
-    let deliverable_capacity =
-        if let Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) =
-            &offer.certificate.per_cycle
-        {
-            let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
-                periodic,
-                state,
-                offer.schema.deliverable_capacity,
-            );
-            rep.map_or(offer.schema.deliverable_capacity, |r| {
-                offer.schema.deliverable_capacity.min(r)
-            })
-        } else if !offer.period.is_empty() {
-            representable_on_replay(
-                state,
-                offer.proposer,
-                offer.period,
-                offer.schema.deliverable_capacity,
-            )
-            .map_or(offer.schema.deliverable_capacity, |r| {
-                offer.schema.deliverable_capacity.min(r)
-            })
-        } else {
-            match offer.schema.headroom {
-                crate::analysis::decision_template::RepresentableHeadroom::Measured => {
-                    offer.schema.deliverable_capacity
-                }
-                crate::analysis::decision_template::RepresentableHeadroom::Unmeasured => 0,
+    let deliverable_capacity = if let Some(crate::analysis::resource::PeriodSignature {
+        period: periodic,
+        scope: crate::analysis::resource::SignatureScope::EveryRepetition,
+    }) = &offer.certificate.per_cycle
+    {
+        let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
+            periodic,
+            state,
+            offer.schema.deliverable_capacity,
+        );
+        rep.map_or(offer.schema.deliverable_capacity, |r| {
+            offer.schema.deliverable_capacity.min(r)
+        })
+    } else if !offer.period.is_empty() {
+        representable_on_replay(
+            state,
+            offer.proposer,
+            offer.period,
+            offer.schema.deliverable_capacity,
+        )
+        .map_or(offer.schema.deliverable_capacity, |r| {
+            offer.schema.deliverable_capacity.min(r)
+        })
+    } else {
+        match offer.schema.headroom {
+            crate::analysis::decision_template::RepresentableHeadroom::Measured => {
+                offer.schema.deliverable_capacity
             }
-        };
+            crate::analysis::decision_template::RepresentableHeadroom::Unmeasured => 0,
+        }
+    };
     // CR 732.2a fail-closed firewall: validate the declared pins against the offered schema
     // BEFORE `template` is moved into `proposal` and BEFORE APNAP opens. Coverage
     // (`predictability_gate`) and value-legality (`validate_pins`) both consult the SAME
@@ -21890,9 +21931,7 @@ pub(super) struct PendingTriggerDepartureAnswers {
 fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
     // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
     // ability being put on the stack.
-    state
-        .pending_trigger_entry
-        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+    super::triggers::trigger_entry_under_construction(state).map(|entry| entry.id)
 }
 
 /// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.
@@ -25983,6 +26022,62 @@ mod shortcut_schema_tests {
     }
 }
 
+#[cfg(test)]
+mod consumption_bound_scope_tests {
+    use super::{shortcut_consumption_bound, ConsumptionDerivation};
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::loop_check::ShortcutProposal;
+    use crate::analysis::resource::{
+        PeriodSignature, PeriodicDelta, ResourceVector, SignatureScope,
+    };
+    use crate::types::game_state::GameState;
+    use crate::types::player::PlayerId;
+
+    /// CR 732.2a: a signature no producer bounded the count with predicts no departure, as no
+    /// signature does; the same period bounding the count is re-derived by the cascade.
+    #[test]
+    fn an_unbounded_signature_is_unsigned_at_consumption() {
+        let state = GameState::new_two_player(0);
+        let derive = |scope| {
+            let proposal = ShortcutProposal {
+                proposer: PlayerId(0),
+                predicted_winner: None,
+                count: IterationCount::Fixed(30),
+                unbounded: Vec::new(),
+                rising: Vec::new(),
+                win_kind: None,
+                win_kind_at: None,
+                template: None,
+                per_cycle: Some(PeriodSignature {
+                    period: PeriodicDelta {
+                        delta: ResourceVector {
+                            life: std::collections::BTreeMap::from([(PlayerId(1), -1)]),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    scope,
+                }),
+                shortened_by: None,
+                published_declaration: None,
+                leading_aims: Vec::new(),
+                counted_take: Default::default(),
+                period: Default::default(),
+                deliverable_capacity: Some(30),
+            };
+            shortcut_consumption_bound(&state, &proposal, 30)
+        };
+        assert!(matches!(
+            derive(SignatureScope::Unbounded),
+            ConsumptionDerivation::Unsigned
+        ));
+        assert!(matches!(
+            derive(SignatureScope::EveryRepetition),
+            ConsumptionDerivation::Measured(_)
+        ));
+    }
+}
+
 /// item-4 C2b — `build_bounded_declaration`, the consumer that turns the window's observed
 /// answers into the offer's own CR 732.2a declaration.
 ///
@@ -26458,6 +26553,7 @@ mod stage2_injector_tests {
                 mandatory: false,
                 residual_board_delta: BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema,
             declaration: None,

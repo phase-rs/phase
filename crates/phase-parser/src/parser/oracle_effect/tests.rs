@@ -121597,12 +121597,11 @@ fn source_subject_itself_binds_the_source_on_printed_cards() {
     }
 }
 
-/// CR 608.2c + CR 120.1: under a chosen or group subject "itself" is NOT the
-/// ability's source, so the clause keeps `ParentTarget` + `DamageSource::Target`.
-/// The group cards (Solar Blaze class) must not become an
-/// `EachSourceDealsDamage` with one shared recipient. Printed text throughout.
+/// CR 608.2c + CR 120.1: under a chosen subject "itself" is NOT the ability's
+/// source, so the clause keeps `ParentTarget` + `DamageSource::Target` and
+/// reads the declared target. Printed text throughout.
 #[test]
-fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
+fn chosen_subject_itself_keeps_target_binding_on_printed_cards() {
     let subject_bound =
         DamageBinding::Single(TargetFilter::ParentTarget, Some(DamageSource::Target));
     for (name, types, text) in [
@@ -121621,16 +121620,6 @@ fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
             "Instant",
             "Target creature deals damage to itself equal to its power. If that creature has flying, it deals twice that much damage to itself instead.",
         ),
-        (
-            "Solar Blaze",
-            "Sorcery",
-            "Each creature deals damage to itself equal to its power.",
-        ),
-        (
-            "Wave of Reckoning",
-            "Sorcery",
-            "Each creature deals damage to itself equal to its power.",
-        ),
     ] {
         let bindings = printed_damage_bindings(&parse_printed(name, &[types], &[], text));
         assert!(
@@ -121640,11 +121629,73 @@ fn non_source_subject_itself_keeps_target_binding_on_printed_cards() {
     }
 }
 
-/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
-/// is parsed as a Saga so chapter III is the production trigger definition, and
-/// it stays on the same fail-closed shape as the two sorceries.
+/// Every `EachSourceDealsDamage` anywhere in `def`, as (sources, amount, recipient).
+fn each_source_damage(
+    def: &AbilityDefinition,
+) -> Vec<(TargetFilter, QuantityExpr, EachDamageRecipient)> {
+    let mut found = Vec::new();
+    let _ = crate::types::ability_visit::visit_ability_def(def, &mut |effect| {
+        if let Effect::EachSourceDealsDamage {
+            sources,
+            amount,
+            recipient,
+        } = effect
+        {
+            found.push((sources.clone(), amount.clone(), recipient.clone()));
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    found
+}
+
+/// CR 120.1 + CR 120.3 + CR 208.1: "each creature deals damage to itself equal
+/// to its power" — every creature is the source AND the recipient of its own
+/// damage, and "its power" is that creature's power (`BatchSource`). Printed
+/// text of the Solar Blaze class.
 #[test]
-fn akroan_war_chapter_three_keeps_target_binding() {
+fn group_subject_itself_is_each_source_self_damage_on_printed_cards() {
+    for name in ["Solar Blaze", "Wave of Reckoning"] {
+        let parsed = parse_printed(
+            name,
+            &["Sorcery"],
+            &[],
+            "Each creature deals damage to itself equal to its power.",
+        );
+        let found: Vec<_> = parsed
+            .abilities
+            .iter()
+            .flat_map(each_source_damage)
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "{name}: one each-source damage, got {found:?}"
+        );
+        let (sources, amount, recipient) = &found[0];
+        assert_eq!(*recipient, EachDamageRecipient::Itself, "{name}");
+        assert!(
+            matches!(sources, TargetFilter::Typed(typed)
+                if typed.type_filters == vec![TypeFilter::Creature]),
+            "{name}: sources must be every creature, got {sources:?}"
+        );
+        assert!(
+            crate::types::ability::quantity_expr_contains_scope(amount, ObjectScope::BatchSource),
+            "{name}: amount must read each source's own power, got {amount:?}"
+        );
+        assert!(
+            !printed_damage_bindings(&parsed)
+                .iter()
+                .any(|binding| matches!(binding, DamageBinding::Single(..))),
+            "{name}: no clause may wait on a declared target"
+        );
+    }
+}
+
+/// CR 714.2b: the group form printed as a Saga chapter ability. The whole card
+/// is parsed as a Saga so chapter III is the production trigger definition:
+/// each tapped creature deals damage to itself equal to its own power.
+#[test]
+fn akroan_war_chapter_three_is_each_tapped_creature_self_damage() {
     let parsed = parse_printed(
         "The Akroan War",
         &["Enchantment"],
@@ -121669,13 +121720,20 @@ fn akroan_war_chapter_three_keeps_target_binding() {
         .execute
         .as_deref()
         .expect("chapter III has an effect");
-    assert_eq!(
-        damage_bindings(execute),
-        vec![DamageBinding::Single(
-            TargetFilter::ParentTarget,
-            Some(DamageSource::Target)
-        )],
+    let found = each_source_damage(execute);
+    assert_eq!(found.len(), 1, "got {found:?}");
+    let (sources, amount, recipient) = &found[0];
+    assert_eq!(*recipient, EachDamageRecipient::Itself);
+    assert!(
+        matches!(sources, TargetFilter::Typed(typed)
+            if typed.type_filters == vec![TypeFilter::Creature]
+                && typed.properties.contains(&FilterProp::Tapped)),
+        "sources must be every tapped creature, got {sources:?}"
     );
+    assert!(crate::types::ability::quantity_expr_contains_scope(
+        amount,
+        ObjectScope::BatchSource
+    ));
 }
 
 #[test]
@@ -122620,6 +122678,86 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
         assert_eq!(
             spread, expected,
             "a {width}-space run must read as the same amount and audience"
+        );
+    }
+}
+
+#[test]
+fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
+    use crate::types::ability::{
+        DamageKindFilter, HistoryWindow, PlayerRelation, TriggerConstraint,
+    };
+    use crate::types::phase::Phase;
+    use crate::types::triggers::TriggerMode;
+
+    const NAME: &str = "Gollum, Obsessed Stalker";
+    const ORACLE: &str = "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            NAME,
+            &["Skulk".to_owned()],
+            &["Creature".to_owned()],
+            &[],
+        )
+    };
+    let parsed = parse(ORACLE);
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one end step trigger: {:?}", parsed.triggers);
+    };
+    assert!(matches!(trigger.mode, TriggerMode::Phase));
+    assert_eq!(trigger.phase, Some(Phase::End));
+    assert_eq!(
+        trigger.constraint,
+        Some(TriggerConstraint::OnlyDuringYourTurn)
+    );
+    let ability = trigger.execute.as_deref().expect("end step ability");
+    assert_eq!(ability.duration, None);
+    assert!(
+        matches!(
+            &ability.player_scope,
+            Some(PlayerFilter::OpponentDealtDamage {
+                window: HistoryWindow::ThisGame,
+                kind: DamageKindFilter::CombatOnly,
+                source: Some(source),
+                min_sources: 1,
+                relation: PlayerRelation::Opponent,
+            }) if **source == TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::Named { name: NAME.to_owned() }
+            ]))
+        ),
+        "{ability:?}"
+    );
+    assert!(
+        matches!(
+            &*ability.effect,
+            Effect::LoseLife {
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeGainedThisTurn {
+                        player: PlayerScope::Controller
+                    },
+                },
+                target: None,
+            }
+        ),
+        "{ability:?}"
+    );
+
+    for source in [
+        "a creature named",
+        "a Dragon",
+        "a creature named Gollum, Obsessed Stalker you control",
+    ] {
+        let oracle = ORACLE.replace("a creature named Gollum, Obsessed Stalker", source);
+        let parsed = parse(&oracle);
+        let effect = &parsed.triggers[0]
+            .execute
+            .as_ref()
+            .expect("strict gap")
+            .effect;
+        assert!(
+            matches!(&**effect, Effect::Unimplemented { name, .. } if name == "player_damage_history_subject"),
+            "{source}: {effect:?}"
         );
     }
 }

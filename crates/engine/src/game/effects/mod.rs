@@ -70,7 +70,7 @@ use crate::types::identifiers::{
 };
 use crate::types::mana::ManaCost;
 use crate::types::phase::Phase;
-use crate::types::player::{Player, PlayerId};
+use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::resolution::{
     AbilityContinuationFrame, ChildStackDepth, FrameGate, OptionalEffectFrame,
     PendingRepeatedOptionalPayment, RepeatedOptionalPaymentFrame, ResolutionFrame,
@@ -969,14 +969,9 @@ pub(crate) fn candidate_scalar_reads_spell_attr(attr: &QuantityRef) -> bool {
     )
 }
 
-/// CR 402.1 / 119.1 / 119.3 / 122.1f: Read scalar `attr` for one
-/// candidate player DIRECTLY off the candidate `Player` (NOT via the
-/// controller-scoped `resolve_quantity`), so `PlayerFilter::PlayerAttribute`
-/// reads each player's own hand size / life total / life lost or gained /
-/// player-counter rather than the controller's. Returns `None` for
-/// any non-scalar `QuantityRef`; the parser
-/// invariant guarantees only the scalar subset reaches here, and `None` fails
-/// the candidate predicate closed.
+/// Read attributes available directly on the candidate `Player`.
+/// Return `None` for unsupported attributes and those that require
+/// [`candidate_player_scalar_with_state`], including life and poison totals.
 pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<i32> {
     use crate::game::arithmetic::{u32_to_i32_saturating, usize_to_i32_saturating};
     match attr {
@@ -1007,7 +1002,12 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
         QuantityRef::LifeGainedThisTurn { .. } => {
             Some(u32_to_i32_saturating(p.life_gained_this_turn))
         }
-        // CR 122.1f (poison) + CR 122.1: the candidate's named player-counter total.
+        // CR 810.10a: poison needs the candidate's team membership.
+        QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            ..
+        } => None,
+        // CR 122.1 + CR 810.5: other counters belong to the individual player.
         QuantityRef::PlayerCounter { kind, .. } => {
             Some(u32_to_i32_saturating(p.player_counter(kind)))
         }
@@ -1036,9 +1036,8 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
     }
 }
 
-/// CR 402.1 / 119.1 / 401.3 / 404.1 / 403.3 / 608.2h: Per-candidate scalar lookup that needs game-state
-/// backing (battlefield entry ledger, shared-zone library and graveyard). Used by `PlayerFilter::PlayerAttribute`
-/// in `resolve_player_count` when `candidate_player_scalar` returns `None`.
+/// Read a `PlayerFilter::PlayerAttribute` for the candidate. Game state
+/// supplies team totals, shared zones and the battlefield entry ledger.
 pub(crate) fn candidate_player_scalar_with_state(
     state: &crate::types::game_state::GameState,
     candidate: &Player,
@@ -1057,6 +1056,14 @@ pub(crate) fn candidate_player_scalar_with_state(
         QuantityRef::LifeTotal { .. } => {
             Some(crate::game::players::team_life_total(state, candidate.id))
         }
+        // CR 810.10a: use the candidate's shared poison total in Two-Headed
+        // Giant and their own count in formats with individual poison.
+        QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            ..
+        } => Some(crate::game::arithmetic::u32_to_i32_saturating(
+            crate::game::players::team_poison_total(state, candidate.id),
+        )),
         // CR 404.1 + CR 400.1: cards in the candidate's graveyard, read through
         // the storage authority so a shared-graveyard format counts the pile.
         QuantityRef::GraveyardSize { .. } => {
@@ -12919,7 +12926,7 @@ fn effect_fields_read_filter_population(
                     EachDamageRecipient::OtherBatchSource { source_filters } => {
                         source_filters.iter().any(|filter| has_filter(filter))
                     }
-                    EachDamageRecipient::EachController => false,
+                    EachDamageRecipient::EachController | EachDamageRecipient::Itself => false,
                 }
         }
         Effect::Counter {
@@ -76110,14 +76117,13 @@ mod tests {
         );
     }
 
-    /// CR 402.1 / 119.1 / 119.3 / 122.1f / 404.1: `candidate_player_scalar` reads each
-    /// scalar `QuantityRef` attribute directly off the candidate
-    /// `Player`, and returns `None` for any non-scalar `QuantityRef` (failing
-    /// the predicate closed). Exercises the building block across its full input
-    /// range, not a single card.
+    /// Check direct and state-dependent candidate attributes in Commander.
+    /// Unsupported quantities fail the candidate predicate closed.
     #[test]
     fn candidate_player_scalar_reads_each_attribute() {
         let mut state = GameState::new(FormatConfig::commander(), 3, 42);
+        state.players[0].poison_counters = 1;
+        state.players[2].poison_counters = 2;
         // Give the player distinguishable scalar values so the wrong attribute
         // can never accidentally pass.
         {
@@ -76190,15 +76196,15 @@ mod tests {
             candidate_player_scalar_with_state(&state, p, PlayerId(0), &graveyard_size),
             Some(2)
         );
-        // CR 122.1f: poison reads the dedicated poison_counters field.
+        // CR 810.10a: the stateful reader determines whether poison is
+        // shared. In Commander only the candidate's four counters count.
+        let poison = QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope: crate::types::ability::CountScope::ScopedPlayer,
+        };
+        assert_eq!(candidate_player_scalar(p, &poison), None);
         assert_eq!(
-            candidate_player_scalar(
-                p,
-                &QuantityRef::PlayerCounter {
-                    kind: PlayerCounterKind::Poison,
-                    scope: crate::types::ability::CountScope::ScopedPlayer,
-                }
-            ),
+            candidate_player_scalar_with_state(&state, p, P0, &poison),
             Some(4)
         );
         // CR 122.1: a generic player counter reads the player_counters map.
@@ -76228,6 +76234,39 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn candidate_player_scalar_shares_only_poison_counters_in_two_headed_giant() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.players[0].poison_counters = 1;
+        state.players[1].poison_counters = 2;
+        state.players[2].poison_counters = 4;
+        state.players[3].poison_counters = 5;
+        state.players[2].add_player_counters(&PlayerCounterKind::Experience, 6);
+        state.players[3].add_player_counters(&PlayerCounterKind::Experience, 8);
+
+        let counter = |kind| QuantityRef::PlayerCounter {
+            kind,
+            scope: crate::types::ability::CountScope::ScopedPlayer,
+        };
+        let poison = counter(PlayerCounterKind::Poison);
+        let experience = counter(PlayerCounterKind::Experience);
+        for (seat, personal) in [(2, 6), (3, 8)] {
+            let candidate = &state.players[seat];
+            // CR 810.10a: both opponents read their team's nine poison
+            // counters. The controller's team has three.
+            assert_eq!(candidate_player_scalar(candidate, &poison), None);
+            assert_eq!(
+                candidate_player_scalar_with_state(&state, candidate, P0, &poison),
+                Some(9)
+            );
+            // CR 810.5: each teammate retains their own experience.
+            assert_eq!(
+                candidate_player_scalar_with_state(&state, candidate, P0, &experience),
+                Some(personal)
+            );
+        }
     }
 
     /// CR 400.1 + CR 401.3 / CR 402.1 / CR 404.1: an unfiltered
@@ -87225,7 +87264,7 @@ mod cycling_candidate_scalar_tests {
     use crate::game::quantity::resolve_quantity_with_targets;
     use crate::game::scenario::{GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
-    use crate::types::ability::{Comparator, CountScope, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, CountScope, HistoryWindow};
     use crate::types::actions::GameAction;
     use crate::types::game_state::CastPaymentMode;
 
@@ -87309,10 +87348,7 @@ mod cycling_candidate_scalar_tests {
         ));
         assert_eq!(count(predicate(graveyard)), 1);
 
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             let attr = QuantityRef::CardsCycled {
                 scope: CountScope::ScopedPlayer,
                 window,

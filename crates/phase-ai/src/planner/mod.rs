@@ -542,6 +542,18 @@ fn fold_object_keywords(keywords: &[Keyword], hasher: &mut DefaultHasher) {
     }
 }
 
+/// Shared position digest for caches whose results can depend on lifetime damage.
+pub(crate) fn cached_position_hash(state: &GameState) -> u64 {
+    let board = quick_state_hash(state);
+    if state.player_damage_history.is_empty() {
+        return board;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    board.hash(&mut hasher);
+    state.player_damage_history_digest().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Position hash for the transposition table. Field dependency is a strict
 /// **superset** of `quick_state_hash`, adding the axes a *bound-returning* TT
 /// cannot tolerate aliasing on that the search's own caches don't already
@@ -552,7 +564,7 @@ fn fold_object_keywords(keywords: &[Keyword], hasher: &mut DefaultHasher) {
 pub fn search_position_hash(state: &GameState) -> u64 {
     let mut hasher = DefaultHasher::new();
     // Base: reuse the existing digest, then extend its field dependency.
-    quick_state_hash(state).hash(&mut hasher);
+    cached_position_hash(state).hash(&mut hasher);
 
     // Exile contents (cast-from-exile candidate gen reads these; quick_state_hash
     // hashes only exile.len()). Mirror the graveyard treatment.
@@ -596,8 +608,8 @@ pub fn search_position_hash(state: &GameState) -> u64 {
     hasher.finish()
 }
 
-/// Cache key for `AiDecisionContext` — combines `quick_state_hash` (board
-/// state) with the full `WaitingFor` payload that drives `candidate_actions`.
+/// Cache key for `AiDecisionContext` combining board state and observable
+/// lifetime damage with the full `WaitingFor` payload that drives `candidate_actions`.
 ///
 /// `quick_state_hash` alone is NOT sufficient: `candidate_actions` dispatches
 /// on `state.waiting_for` (e.g., `Priority` vs `TargetSelection` vs
@@ -609,7 +621,7 @@ pub fn search_position_hash(state: &GameState) -> u64 {
 /// `HashMap` iteration order.
 pub fn candidate_cache_key(state: &GameState) -> u64 {
     let mut hasher = DefaultHasher::new();
-    quick_state_hash(state).hash(&mut hasher);
+    cached_position_hash(state).hash(&mut hasher);
     hash_waiting_for(&state.waiting_for, &mut hasher);
     hasher.finish()
 }
@@ -1456,7 +1468,7 @@ impl<'a> PlannerServices<'a> {
     /// Cached evaluation: returns a previously computed result if the state hash matches,
     /// avoiding redundant evaluation of identical positions reached via different action orders.
     pub fn evaluate_state_cached(&mut self, state: &GameState) -> f64 {
-        let hash = quick_state_hash(state);
+        let hash = cached_position_hash(state);
         if let Some(&cached) = self.eval_cache.get(&hash) {
             return cached;
         }
@@ -2576,6 +2588,123 @@ pub(crate) mod tests {
     use crate::config::{create_config, create_config_for_players, AiDifficulty, Platform};
     use crate::policies::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
     use crate::session::AiSession;
+
+    #[test]
+    fn gollum_lifetime_damage_separates_sibling_cache_keys() {
+        use crate::projection::ProjectionHorizon;
+        use engine::game::combat::AttackTarget;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+        use engine::util::Deadline;
+
+        const SALVE: &str = "Choose one —\n• Target player gains 3 life.\n• Prevent the next 3 damage that would be dealt to any target this turn.";
+        const GOLLUM: &str = "Skulk (This creature can't be blocked by creatures with greater power.)\nAt the beginning of your end step, each opponent dealt combat damage this game by a creature named Gollum, Obsessed Stalker loses life equal to the amount of life you gained this turn.";
+        let mut board = GameScenario::new();
+        board.at_phase(Phase::PreCombatMain);
+        let stalker = board
+            .add_creature(P0, "Gollum, Obsessed Stalker", 1, 1)
+            .as_legendary()
+            .with_plus_counters(2)
+            .from_oracle_text_with_keywords(&["Skulk"], GOLLUM)
+            .id();
+        let make_salve = |board: &mut GameScenario, player| {
+            board.add_basic_land(player, ManaColor::White);
+            board
+                .add_spell_to_hand_from_oracle(player, "Healing Salve", true, SALVE)
+                .with_mana_cost(parse_mtgjson_mana_cost("{W}"))
+                .id()
+        };
+        let defense = make_salve(&mut board, P1);
+        let payoff = make_salve(&mut board, P0);
+        let base = board.build();
+        let successor = |defense_mode| {
+            let mut runner = GameRunner::from_state(base.state().clone());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            runner.pass_holding_team().expect("give P1 priority");
+            runner
+                .cast(defense)
+                .modes(&[defense_mode])
+                .target_player(P1)
+                .resolve();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(stalker, AttackTarget::Player(P1))])
+                .expect("Gollum attacks");
+            runner.advance_to_phase(Phase::DeclareBlockers);
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                runner.declare_blockers(&[]).expect("no blockers");
+            }
+            runner.combat_damage();
+            assert_eq!(runner.state().phase, Phase::EndCombat);
+            runner
+        };
+        let mut dealt = successor(0);
+        let mut prevented = successor(1);
+        let a = dealt.state();
+        let b = prevented.state();
+        assert_eq!(dealt.life(P1), prevented.life(P1));
+        assert_eq!(quick_state_hash(a), quick_state_hash(b));
+        assert_eq!(a.player_damage_history.len(), 1);
+        assert!(b.player_damage_history.is_empty());
+        assert_ne!(cached_position_hash(a), cached_position_hash(b));
+        assert_ne!(candidate_cache_key(a), candidate_cache_key(b));
+        assert_ne!(transposition_key(a), transposition_key(b));
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let policies = PolicyRegistry::default();
+        let mut services = PlannerServices::new_default(P0, &config, &policies);
+        services.evaluate_state_cached(a);
+        assert_eq!(services.eval_cache.len(), 1);
+        services.evaluate_state_cached(b);
+        assert_eq!(
+            services.eval_cache.len(),
+            2,
+            "sibling positions share a leaf cache entry"
+        );
+
+        let session = AiSession::default();
+        let horizon = ProjectionHorizon::OpponentCombatDamage;
+        for state in [a, b] {
+            assert!(session.cached_projection(state, P1, P0, horizon).is_none());
+            let projected = session
+                .get_or_project(state, P1, P0, horizon, Deadline::none())
+                .expect("already at horizon");
+            assert_eq!(
+                projected.state.player_damage_history,
+                state.player_damage_history
+            );
+            let cached = session
+                .cached_projection(state, P1, P0, horizon)
+                .expect("projection cached");
+            assert_eq!(
+                cached.state.player_damage_history,
+                state.player_damage_history
+            );
+        }
+        let lines_a = session.get_or_reachable_lines(a, P1, Vec::new);
+        let lines_b = session.get_or_reachable_lines(b, P1, Vec::new);
+        assert!(!std::sync::Arc::ptr_eq(&lines_a, &lines_b));
+
+        let before = dealt.life(P1);
+        for runner in [&mut dealt, &mut prevented] {
+            runner.cast(payoff).modes(&[0]).target_player(P0).resolve();
+            runner.advance_to_end_step();
+            assert!(runner
+                .state()
+                .stack
+                .iter()
+                .any(|entry| entry.source_id == stalker));
+            runner.advance_until_stack_empty();
+            assert!(runner.state().stack.is_empty());
+        }
+        assert_eq!(dealt.life(P1), before - 3);
+        assert_eq!(prevented.life(P1), before);
+    }
 
     fn make_state() -> GameState {
         let mut state = GameState::new_two_player(42);

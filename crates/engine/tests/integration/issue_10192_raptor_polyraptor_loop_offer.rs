@@ -175,7 +175,11 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
         "unbounded offer must carry unbounded axes (got empty: {certificate:?})"
     );
     assert!(
-        certificate.per_cycle.is_none(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_none(),
         "unbounded offer must not carry a counted per_cycle signature: {certificate:?}"
     );
 

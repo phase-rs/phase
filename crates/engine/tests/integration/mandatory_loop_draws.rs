@@ -14,7 +14,9 @@ use engine::analysis::repetition_delta::{
     arm_group_refusal, condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between,
     take_forced_group_refusal, RepetitionSlice,
 };
-use engine::analysis::resource::{ObjectGrowthVerdict, PeriodSignature, ResourceAxis};
+use engine::analysis::resource::{
+    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+};
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
@@ -1061,6 +1063,41 @@ fn worldgorger_with_an_optional_action_is_not_a_draw() {
             return;
         };
         assert_out_offer(&run, &format!("{drive:?}"));
+        // CR 732.2a: one repetition returns every permanent it moves, so it states no change.
+        let signature = offered_signature(run.state()).expect("the draw states its signature");
+        assert_eq!(signature.scope, SignatureScope::Unbounded, "{drive:?}");
+        assert!(signature.period.delta.is_zero(), "{drive:?}: {signature:?}");
+        assert!(
+            signature.period.growth.is_zero(),
+            "{drive:?}: {signature:?}"
+        );
+        let (_, preview, _) = crate::loop_period_remade_token_source::p0_shortcut(run.state());
+        assert!(
+            preview.is_empty(),
+            "{drive:?}: a draw without end states no count"
+        );
+        // CR 400.7: every card the repetition moves comes back a new object, so none is changed.
+        let period = crate::loop_period_remade_token_source::p0_period(run.state())
+            .expect("the draw states its period");
+        assert_eq!(period.entries, Some(Vec::new()), "{drive:?}");
+        assert!(period.changes.is_empty(), "{drive:?}: {period:?}");
+        assert_eq!(
+            crate::loop_period_remade_token_source::names(&period.sources),
+            ["Worldgorger Dragon", "Animate Dead"],
+            "{drive:?}"
+        );
+        // CR 400.2: the Dragon is stated from the graveyard, a public zone.
+        assert!(
+            matches!(
+                period.sources[0],
+                engine::types::interaction::InteractionPresentationSurface::Object {
+                    zone: Some(engine::types::interaction::InteractionZoneCode::Graveyard),
+                    ..
+                }
+            ),
+            "{drive:?}: {:?}",
+            period.sources[0]
+        );
     }
     for drive in EVERY_DRIVE {
         let Some(run) = run(board, LoopDetectionMode::Off, drive, 40) else {
@@ -4294,6 +4331,8 @@ fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
         state.rng.outcome_draws() > 0,
         "reach: the trigger drew an outcome"
     );
+    // CR 705.1 + CR 706.1: the replay saw one outcome of many, so no fixed repetition states it.
+    assert_eq!(offered_signature(state), None);
     assert!(offered.entries >= 1, "reach: the Dragon entered");
     assert!(
         offered.token_entries >= tokens,
@@ -4304,10 +4343,20 @@ fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
         offered_residual(state),
         &engine::analysis::resource::BoardDelta::default()
     );
+    // CR 705.1 + CR 706.1: nothing is stated of a repetition its holder's view cannot replay
+    // without an outcome.
+    assert_eq!(
+        crate::loop_period_remade_token_source::p0_period(state),
+        None
+    );
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        unreachable!("an offer")
+    };
+    assert!(certificate.period_objects.is_empty());
     offer_accepted_is_a_draw(offered);
     for drive in EVERY_DRIVE {
         if run_off(board, drive, 40).is_none() {
-            return;
+            break;
         }
     }
 }
@@ -4377,6 +4426,50 @@ fn a_coin_flip_beside_an_out_is_offered() {
         CountedTake::Performs,
         0,
     );
+}
+
+/// CR 732.2a + CR 705.1: Crazed Firecat ("When this creature enters, flip a coin until you lose a
+/// flip. Put a +1/+1 counter on this creature for each flip you won.") beside Simic Ascendancy
+/// ("Whenever one or more +1/+1 counters are put on a creature you control, put that many growth
+/// counters on this enchantment.") acts in the next repetition only if its first flip is won, so
+/// neither the offer's certificate nor the statement its proposer is shown names anything.
+#[test]
+fn a_coin_flip_offer_states_nothing_the_next_flip_decides() {
+    let statement = |seed| {
+        let board = Board {
+            p0_cards: &["Crazed Firecat", "Simic Ascendancy"],
+            seed: Some(seed),
+            ..PLAIN
+        };
+        let run = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)?;
+        let state = run.state();
+        let won = state.rng.clone().draw(RandomDraw::Outcome).random_bool(0.5);
+        let per_cycle = [P0, P1].map(|viewer| {
+            let view = filter_state_for_viewer(state, viewer);
+            let WaitingFor::LoopShortcut { certificate, .. } = &view.waiting_for else {
+                panic!("seed {seed}: no offer: {:?}", view.waiting_for)
+            };
+            certificate.per_cycle.clone()
+        });
+        let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+            unreachable!("seed {seed}: the views saw an offer")
+        };
+        let objects = certificate.period_objects.clone();
+        let period = crate::loop_period_remade_token_source::p0_period(state);
+        Some((won, per_cycle, objects, period))
+    };
+    let (Some(at_won), Some(at_lost)) = (statement(1), statement(3)) else {
+        return;
+    };
+    assert!(
+        at_won.0 && !at_lost.0,
+        "reach: the next flip is won at one seed, lost at the other"
+    );
+    for (_, per_cycle, objects, period) in [at_won, at_lost] {
+        assert!(per_cycle.iter().all(Option::is_none));
+        assert!(objects.is_empty(), "{objects:?}");
+        assert_eq!(period, None);
+    }
 }
 
 /// CR 104.4b + CR 732.4 + CR 706.1 + CR 111.7: Swarming Goblins rolls a d20 each cycle and makes
@@ -5596,6 +5689,17 @@ const ALTAR_MILL: Board = Board {
     ..PLAIN
 };
 
+/// The standing offer's per-repetition signature.
+fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!(
+            "expected a loop-shortcut offer, got {:?}",
+            state.waiting_for
+        );
+    };
+    certificate.per_cycle.as_ref()
+}
+
 /// The life one repetition of the offer at `state` moves, by seat.
 fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
@@ -5604,15 +5708,14 @@ fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
             state.waiting_for
         );
     };
-    match certificate
+    certificate
         .per_cycle
         .as_ref()
         .expect("the offer states its period")
-    {
-        PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period) => {
-            period.delta.life.clone()
-        }
-    }
+        .period
+        .delta
+        .life
+        .clone()
 }
 
 /// Asserts `board`'s loop replays a period, runs past P1 library 58, where the board without its

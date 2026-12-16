@@ -57,6 +57,9 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
+import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
+import { useStripRoom } from "../hooks/useStripRoom.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -170,6 +173,7 @@ import { TurnStatusLine } from "../components/hud/TurnStatusLine.tsx";
 import { DayNightBadge } from "../components/hud/HudBadges.tsx";
 import { GraveyardPile } from "../components/zone/GraveyardPile.tsx";
 import { LibraryPile } from "../components/zone/LibraryPile.tsx";
+import { CommandDock } from "../components/zone/CommandDock.tsx";
 import { ExilePile } from "../components/zone/ExilePile.tsx";
 import { ZoneViewer } from "../components/zone/ZoneViewer.tsx";
 import {
@@ -1329,6 +1333,48 @@ function GamePageContent({
     effectiveMultiplayerBoardLayout,
     seatCount,
   );
+  // The focused opponent's command dock sits under their piles wherever the top
+  // row renders and the page has room for it (the slim bar's layouts); a window below `lg`
+  // or a short one keeps it in the opponent's middle row. So does a saved Customize Layout
+  // offset on the opponent's piles or HUD: the clearances below are held at the places the
+  // layout puts them, and do not follow a moved one.
+  // In an Archenemy game the scheme panel holds that corner of the board, so the dock stays inline too.
+  // It is the dock of one seat, so the board hands the seat's own area the same id: a seat the
+  // page did not draw (the eliminated opponent of a finished 1v1) keeps drawing its own dock.
+  const opponentAnchorsHome = usePreferencesStore((s) =>
+    [s.flexLayout.widgets.opponentPiles, s.flexLayout.opponentHudByTableSize[seatCount === 2 ? "oneVsOne" : "multiplayer"]]
+      .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
+  // And where the seat strip cannot give up the dock's width (many seats on a narrow board).
+  // The key is everything the dock is drawn from, so a narrower dock gets another look.
+  // `showOwnerPrintings` splits or groups the emblem chips; `language` sets the labels' widths.
+  const dockPreferences = usePreferencesStore((s) =>
+    [s.commandZoneDisplay, s.cardSize, s.battlefieldCardDisplay, s.showOwnerPrintings, s.language].join());
+  const stripRoom = useStripRoom([
+    activeOpponentId, seatCount, gameState?.eliminated_players?.length, effectiveMultiplayerBoardLayout, slimBar,
+    dockPreferences, gameState?.command_zone?.join(), gameState?.commander_damage?.map((entry) => entry.damage).join(),
+  ].join(":"));
+  const opponentDockPlayerId =
+    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy && stripRoom.fits
+      ? activeOpponentId : null;
+  // Its measured width is what the board holds back for it, as right padding on the seat strip and
+  // on the opponent's rows the dock reaches; their own command cell is left empty.
+  const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
+  const opponentDockBox = useMeasuredChild(opponentDockHost, `${opponentDockPlayerId}:${stripRoom.at}`);
+  const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
+  // A dock taller than what is left of the opponent's half (many commander-damage badges, a short
+  // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
+  // The half's height does not follow its cards, so an empty board does not squeeze the dock.
+  const opponentDockRoom = useDockRoom(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"]`, opponentDockPlayerId);
+  // The width the strip will be asked for, scrollbar included.
+  stripRoom.noteDockWidth(opponentDockBox.w > 0 ? opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0) : 0);
+  // Its creature row lies under the bottom of a tall dock; only then does that row give up the width too.
+  const opponentDockReachesCreatures = useReachesRow(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"] [data-creature-row]`, opponentDockPlayerId);
+  // One object until the measurements change: the board is memoized.
+  const commandReserve = useMemo(() => ({
+    ...opponentDockBox,
+    w: opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0),
+    reachesCreatures: opponentDockReachesCreatures,
+  }), [opponentDockBox, opponentDockRoom?.scrollbar, opponentDockReachesCreatures]);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
@@ -2036,27 +2082,40 @@ function GamePageContent({
           style={{ gridArea: "2 / 1 / 3 / 2" }}
         />
 
-        {/* Row 1: Opponent hand + zone piles. Equal flexible side tracks keep
+        {/* Row 1: Opponent hand + zone piles. When the page draws the opponent's command
+            dock under the piles, the dock reaches down into the battlefield's rows, so it
+            rises to z-[31] above the battlefield (z-30) and the row gives up its own z-20 so
+            that rise is not trapped under it; the pile row takes that z-20 itself, and the hand
+            is isolated, which keeps its per-card z-indexes inside its own box. While the viewer's
+            own commander is carried the dock drops the rise, so the card passes over it; other
+            carried cards paint above the dock already, and it keeps taking the pointer. With no dock the row is
+            exactly as it was. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
         <div
-          className={`relative z-20 min-w-0 w-full ${renderFocusedOpponentTopRow ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex"} ${splitBoardActive ? "overflow-hidden" : "overflow-visible"}`}
+          className={`relative ${opponentDockDrawn ? "" : "z-20"} min-w-0 w-full ${renderFocusedOpponentTopRow ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex"} ${splitBoardActive ? "overflow-hidden" : "overflow-visible"}`}
           data-flex-zone="opp-row"
         >
           {renderFocusedOpponentTopRow && (
             <>
               <div aria-hidden />
-              <div className="min-w-0">
+              {/* Isolated: each hand card carries its own z-index, which must stay inside this row
+                  now that the row is no stacking context of its own. */}
+              <div className={`min-w-0 ${opponentDockDrawn ? "isolate" : ""}`}>
                 <OpponentHand />
               </div>
               <DraggableWidget
                 target={{ kind: "widget", key: "opponentPiles" }}
                 flexZone="opponentPiles"
-                className="flex items-start justify-self-end gap-1.5 px-1 py-1"
+                // With the dock over the board, the widget takes taps only where it draws: the dock is narrower than
+                // the pile row above it, and the room beside it belongs to the battlefield. The board's reconnect
+                // gate (`--tap-through-events`) keeps what it draws switched off too.
+                className={`${opponentDockDrawn ? "pointer-events-none *:[pointer-events:var(--tap-through-events,auto)] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
                 style={playerZoneRailStyle}
               >
                 {activeOpponentId != null ? (
                   <>
+                    <div data-pile-row="" className={`flex items-start gap-1.5 ${opponentDockDrawn ? "relative z-20" : ""}`}>
                     <ExilePile
                       playerId={activeOpponentId}
                       size={pileSize}
@@ -2082,6 +2141,22 @@ function GamePageContent({
                         }
                       />
                     )}
+                    </div>
+                    {opponentDockPlayerId != null && (
+                      // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
+                      // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
+                      // While it scrolls, the padding keeps the ribbon above the card and the badge beside it
+                      // inside the scroll box, which ends at the board column's edge so its scrollbar shows.
+                      <div
+                        ref={setOpponentDockHost}
+                        data-opponent-cards=""
+                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
+                        {...(opponentDockRoom == null ? {} : { "data-opponent-dock-scroller": "", role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
+                      >
+                        <CommandDock playerId={opponentDockPlayerId} isMirrored underPiles />
+                      </div>
+                    )}
                   </>
                 ) : null}
               </DraggableWidget>
@@ -2095,6 +2170,8 @@ function GamePageContent({
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
             playerHud={slimBar ? undefined : playerHud}
+            commandUnderPilesFor={opponentDockPlayerId}
+            commandReserve={commandReserve}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}
