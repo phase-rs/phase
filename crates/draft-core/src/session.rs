@@ -6713,7 +6713,7 @@ mod tests {
             .expect("the committed integration card fixture loads");
         let session = deckbuilding_session(DraftKind::Premier);
         let forests = |count: usize| vec!["Forest".to_string(); count];
-        // Control: lands are exempt, so forty Forests meet Gyruda's condition.
+        // Control: forty Forests meet Gyruda's condition because each has mana value 0.
         check_submission_companion(&session, Some(&db), &forests(40), &[], Some(GYRUDA))
             .expect("an all-land deck admits Gyruda");
 
