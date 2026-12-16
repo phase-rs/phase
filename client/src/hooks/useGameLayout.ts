@@ -189,7 +189,10 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     for (const mover of frame.querySelectorAll(MOVABLE_CHROME)) {
       updates.observe(mover, { attributes: true, attributeFilter: ["style"] });
       const side = mover.querySelector("[data-player-hud-side-controls]");
-      if (side) resize?.observe(side);
+      if (side) {
+        resize?.observe(side);
+        updates.observe(side, { attributes: true, attributeFilter: ["data-placement"] });
+      }
     }
     updates.observe(widget, { attributes: true, attributeFilter: ["data-widget-dragging"] });
     board.addEventListener("scroll", schedule, true);

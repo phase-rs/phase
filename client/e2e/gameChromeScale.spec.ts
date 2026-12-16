@@ -2179,6 +2179,50 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
   await checkClear();
 });
 
+test("Undo beside a moved HUD keeps the floating stack clear of both controls", async ({ page }) => {
+  // Passing from Draw to the first main phase creates the undo checkpoint.
+  // Cast Grizzly Bears to open the stack with Undo still beside the bar.
+  const base = boardState(2, false, "pair");
+  const tap = [{ kind: "Activated", effect: { type: "Mana", produced: { type: "Fixed", colors: ["Green"] } },
+    cost: { type: "Tap" }, is_mana_ability: true }];
+  const forest = boardObject("forest", 190, 0, "Battlefield", { abilities: tap, base_abilities: tap, entered_battlefield_turn: 0 });
+  const state = {
+    ...base, active_player: 0, priority_player: 0, phase: "Draw",
+    objects: { ...base.objects, 190: forest, 191: { ...forest, id: 191 }, 1: boardObject("grizzly bears", 1, 0, "Hand") },
+    battlefield: [...base.battlefield, 190, 191],
+  };
+  const { hud, panel, board } = await desktopStack(page, state);
+  await page.locator('[data-flex-zone="actionRail"] .corner-action-panel button:visible').first().click();
+  await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible();
+  const undo = hud.locator("[data-undo-button]");
+  await expect(undo).toBeVisible();
+  const hand = page.locator("[data-hand-card]");
+  await expect(async () => {
+    if (!await panel.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2000 });
+    await expect(panel).toBeVisible({ timeout: 3000 });
+  }).toPass({ timeout: 15000 });
+  await openCustomizeLayout(page);
+  const width = async () => (await board.boundingBox())!.width;
+  await expect.poll(width).toBe(1920);
+  const home = (await hud.boundingBox())!;
+  const free = (await panel.boundingBox())!;
+  // The plate stops short. Only its side column crosses the stack.
+  const dx = free.x - 2 - home.x - home.width;
+  const dy = free.y + free.height / 2 - home.y - home.height / 2;
+  await dragFromCentre(page, hud, dx, dy);
+  await expect.poll(width).toBeLessThan(1920);
+  const moved = (await hud.boundingBox())!;
+  const side = (await undo.boundingBox())!;
+  expect(moved.x + moved.width).toBeLessThan(free.x);
+  expect(side.x).toBeGreaterThan(free.x);
+  expect(side.x + side.width).toBeLessThanOrEqual((await panel.boundingBox())!.x);
+  await undo.click({ trial: true });
+  await panel.getByRole("button", { name: "Collapse stack panel" }).click({ trial: true });
+  await dragFromCentre(page, hud, -dx, -dy);
+  await expect.poll(width).toBe(1920);
+  await undo.click({ trial: true });
+});
+
 test("dragging a stack out of the reserved column keeps its drop point", async ({ page }) => {
   const { hud, panel, board } = await desktopStack(page);
   await openCustomizeLayout(page);

@@ -1,7 +1,6 @@
 const ARROW_SCROLLPORTS =
   "[data-stack-pile-scroller], [data-seat-rows-scroller], [data-opponent-rows-scroller], [data-card-swing-clip], [data-split-seats], [data-board-scrollport]";
 
-
 /** The painted client box, excluding borders and scrollbar gutters. */
 export function scrollportRect(element: Element): DOMRect {
   const frame = element.getBoundingClientRect();
