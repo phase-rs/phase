@@ -1,6 +1,7 @@
 //! CR 608.2i: discover the lifetime look-backs this game can execute.
 use std::cell::RefCell;
 use std::ops::ControlFlow;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::database::CardDatabase;
 use crate::game::effects::{create_token_copy_from_pool, open_booster_pack};
@@ -16,7 +17,7 @@ use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card::{CardFace, PrintedCardRef};
 use crate::types::game_state::{BoosterShelf, GameState, OutsideGameChoiceSource, WaitingFor};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LifetimeDamagePredicate {
     pub kind: DamageKindFilter,
     pub source_name: String,
@@ -43,6 +44,92 @@ pub(crate) fn lifetime_damage_predicates(state: &GameState) -> Vec<LifetimeDamag
     scan.predicates.into_inner()
 }
 
+/// Immutable database facts only. An entry can lead to a reader through
+/// another producer even when it has no direct predicate of its own.
+struct Findings {
+    predicates: Vec<LifetimeDamagePredicate>,
+    producers: Vec<Effect>,
+}
+
+struct ShelfReaders {
+    shelf: Weak<BoosterShelf>,
+    entries: Arc<[(CardFace, Findings)]>,
+}
+
+#[derive(Default)]
+pub(crate) struct ReaderIndex {
+    pool: OnceLock<Vec<(String, Findings)>>,
+    shelves: Mutex<Vec<ShelfReaders>>,
+}
+
+pub(crate) fn has_reader_or_producer(face: &CardFace) -> bool {
+    let scan = ReaderScan::default();
+    scan.face(face);
+    scan.finish().is_some()
+}
+
+fn pool_readers(db: &CardDatabase) -> &[(String, Findings)] {
+    db.damage_readers.pool.get_or_init(|| {
+        db.potential_damage_readers()
+            .filter_map(|(key, face)| {
+                let scan = ReaderScan::default();
+                scan.face(face);
+                // CR 707.2 + CR 722.2b: the copy carries a prepare spell,
+                // but it does not acquire an arbitrary second face.
+                if let Some(prepare) = printed_prepare_face(db, face) {
+                    scan.back(&prepare);
+                }
+                scan.finish().map(|facts| (key.to_owned(), facts))
+            })
+            .collect()
+    })
+}
+
+// Membership is specific to the actual stocked shelf, including duplicates,
+// custom faces and their printed siblings. Never retain a game's full shelf.
+fn shelf_readers(state: &GameState) -> Arc<[(CardFace, Findings)]> {
+    let shelf = &state.booster_shelf;
+    let db = state.card_db.as_deref();
+    let identity = Arc::downgrade(shelf);
+    let mut cache = db.map(|db| db.damage_readers.shelves.lock().expect("reader index lock"));
+    if let Some(shelves) = cache.as_mut() {
+        shelves.retain(|entry| entry.shelf.strong_count() != 0);
+        if let Some(entry) = shelves.iter().find(|entry| entry.shelf.ptr_eq(&identity)) {
+            return Arc::clone(&entry.entries);
+        }
+    }
+    let mut entries = Vec::new();
+    let mut visit = |face: &CardFace| {
+        let scan = ReaderScan::default();
+        scan.outside(face, db);
+        if let Some(facts) = scan.finish() {
+            entries.push((face.clone(), facts));
+        }
+    };
+    match shelf.as_ref() {
+        BoosterShelf::Cube(cards) => cards.iter().for_each(visit),
+        BoosterShelf::Products(products) => {
+            for product in products {
+                product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                    .for_each(&mut visit);
+            }
+        }
+    }
+    let entries = Arc::from(entries);
+    if let Some(mut shelves) = cache {
+        shelves.push(ShelfReaders {
+            shelf: identity,
+            entries: Arc::clone(&entries),
+        });
+    }
+    entries
+}
+
 #[derive(Default)]
 struct ReaderScan {
     // Grammar predicates take Fn. Always return false so the walk collects
@@ -54,6 +141,30 @@ struct ReaderScan {
 }
 
 impl ReaderScan {
+    fn finish(self) -> Option<Findings> {
+        let predicates = self.predicates.into_inner();
+        let producers = self.producers.into_inner();
+        (!predicates.is_empty() || !producers.is_empty()).then_some(Findings {
+            predicates,
+            producers,
+        })
+    }
+
+    fn include(&self, facts: &Findings) {
+        let mut predicates = self.predicates.borrow_mut();
+        for predicate in &facts.predicates {
+            if !predicates.contains(predicate) {
+                predicates.push(predicate.clone());
+            }
+        }
+        let mut producers = self.producers.borrow_mut();
+        for producer in &facts.producers {
+            if !producers.contains(producer) {
+                producers.push(producer.clone());
+            }
+        }
+    }
+
     fn collect(&self, node: FilterGrammarNode<'_>) -> bool {
         if let FilterGrammarNode::Player(PlayerFilter::OpponentDealtDamage {
             window: HistoryWindow::ThisGame,
@@ -139,17 +250,15 @@ impl ReaderScan {
                         QuantityExpr::Fixed { value } => Some((mv, value)),
                         _ => None,
                     };
-                    for key in
-                        create_token_copy_from_pool::candidate_keys(db, &type_filter, constraint)
-                    {
-                        let face = db
-                            .face_for_key(key)
-                            .expect("candidate belongs to this database");
-                        self.face(face);
-                        // CR 707.2 + CR 722.2b: the copy carries a prepare spell,
-                        // but it does not acquire an arbitrary second face.
-                        if let Some(prepare) = printed_prepare_face(db, face) {
-                            self.back(&prepare);
+                    let admits =
+                        create_token_copy_from_pool::candidate_filter(db, &type_filter, constraint);
+                    for (key, facts) in pool_readers(db) {
+                        let header = db
+                            .face_index
+                            .header(key)
+                            .expect("indexed face belongs to this database");
+                        if admits(key, header) {
+                            self.include(facts);
                         }
                     }
                 }
@@ -158,23 +267,9 @@ impl ReaderScan {
                     {
                         continue;
                     }
-                    let visit = |face: &CardFace| {
+                    for (face, facts) in shelf_readers(state).iter() {
                         if open_booster_pack::can_take(state, face, &filter) {
-                            self.outside(face, db);
-                        }
-                    };
-                    match state.booster_shelf.as_ref() {
-                        BoosterShelf::Cube(cards) => cards.iter().for_each(visit),
-                        BoosterShelf::Products(products) => {
-                            for product in products {
-                                product
-                                    .commons
-                                    .iter()
-                                    .chain(&product.uncommons)
-                                    .chain(&product.rares)
-                                    .chain(&product.mythics)
-                                    .for_each(visit);
-                            }
+                            self.include(facts);
                         }
                     }
                 }
@@ -378,6 +473,95 @@ mod tests {
         assert_reader(&state);
     }
 
+    fn lazy_pool(size: usize, second_reader: bool) -> Arc<CardDatabase> {
+        let source = gollum_db();
+        let mut face = source.get_face_by_name(NAME).unwrap().clone();
+        let mut records = serde_json::Map::new();
+        records.insert(NAME.to_owned(), serde_json::to_value(&face).unwrap());
+        face.scryfall_oracle_id = None;
+        if second_reader {
+            face.name = "Second reader".into();
+            let Some(PlayerFilter::OpponentDealtDamage { kind, .. }) = face.triggers[0]
+                .execute
+                .as_mut()
+                .unwrap()
+                .player_scope
+                .as_mut()
+            else {
+                panic!("expected a damage reader")
+            };
+            *kind = DamageKindFilter::NoncombatOnly;
+            records.insert(face.name.clone(), serde_json::to_value(&face).unwrap());
+        }
+        face.triggers.clear();
+        for n in 0..size {
+            face.name = format!("Other creature {n}");
+            records.insert(face.name.clone(), serde_json::to_value(&face).unwrap());
+        }
+        Arc::new(CardDatabase::from_export_bytes(serde_json::to_vec(&records).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn momir_discovery_only_reads_the_indexed_face() {
+        let db = lazy_pool(512, false);
+        let mut state = GameState::new_two_player(1);
+        crate::game::install_card_db(&mut state, db.clone());
+        grant_emblem(&mut state, P0, vec![], vec![], vec![momir_emblem_ability()]);
+        assert_eq!(db.typed_face_count(), 0);
+        assert_reader(&state);
+        assert_eq!(pool_readers(&db).len(), 1);
+        assert_reader(&state.clone());
+        assert_eq!(db.typed_face_count(), 1);
+        assert_eq!(
+            create_token_copy_from_pool::candidate_keys(&db, &TargetFilter::Any, None).count(),
+            513
+        );
+    }
+
+    #[test]
+    fn indexed_momir_matches_exhaustive_pool_walk_for_all_readers() {
+        use crate::types::ability::Comparator;
+        let db = lazy_pool(16, true);
+        for (filter, bound, expected) in [
+            (TargetFilter::Any, None, 2),
+            (TargetFilter::Typed(TypedFilter::creature()), Some(2), 2),
+            (TargetFilter::Any, Some(1), 0),
+            (TargetFilter::Typed(TypedFilter::land()), None, 0),
+        ] {
+            let exhaustive = ReaderScan::default();
+            for key in create_token_copy_from_pool::candidate_keys(
+                &db,
+                &filter,
+                bound.map(|n| (Comparator::EQ, n)),
+            ) {
+                let face = db.face_for_key(key).unwrap();
+                exhaustive.face(face);
+                if let Some(prepare) = printed_prepare_face(&db, face) {
+                    exhaustive.back(&prepare);
+                }
+            }
+            let mut state = GameState::new_two_player(1);
+            crate::game::install_card_db(&mut state, db.clone());
+            let mut ability = momir_emblem_ability();
+            let Effect::CreateTokenCopyFromPool {
+                mv_bound,
+                type_filter,
+                ..
+            } = ability.effect.as_mut()
+            else {
+                panic!("expected a pool ability")
+            };
+            *type_filter = filter;
+            if let Some(value) = bound {
+                *mv_bound = QuantityExpr::Fixed { value };
+            }
+            grant_emblem(&mut state, P0, vec![], vec![], vec![ability]);
+            let brute_force = exhaustive.predicates.into_inner();
+            assert_eq!(brute_force.len(), expected);
+            assert_eq!(lifetime_damage_predicates(&state), brute_force);
+        }
+    }
+
     #[test]
     fn pool_readers_respect_mana_value_and_type_filter() {
         let db = gollum_db();
@@ -442,6 +626,37 @@ mod tests {
             vec![opener(TypedFilter::creature())],
         );
         assert_reader(&state);
+    }
+
+    #[test]
+    fn shelf_membership_and_transitive_producers_follow_the_live_handles() {
+        let db = lazy_pool(1, false);
+        let mut state = GameState::new_two_player(1);
+        crate::game::install_card_db(&mut state, db.clone());
+        let opener = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::OpenBoosterPack {
+                filter: TargetFilter::Any,
+                count: QuantityExpr::Fixed { value: 1 },
+                destination: Zone::Hand,
+                reveal: true,
+            },
+        );
+        grant_emblem(&mut state, P0, vec![], vec![], vec![opener]);
+        let mut other = db.get_face_by_name("Other creature 0").unwrap().clone();
+        state.booster_shelf = Arc::new(BoosterShelf::Cube(vec![other.clone()]));
+        assert!(lifetime_damage_predicates(&state).is_empty());
+        let original = state.clone();
+        other.abilities.push(momir_emblem_ability());
+        state.booster_shelf = Arc::new(BoosterShelf::Products(vec![BoosterProduct {
+            commons: vec![other],
+            ..Default::default()
+        }]));
+        assert_reader(&state);
+        assert_reader(&state);
+        assert!(lifetime_damage_predicates(&original).is_empty());
+        crate::game::install_card_db(&mut state, Arc::new(CardDatabase::default()));
+        assert!(lifetime_damage_predicates(&state).is_empty());
     }
 
     #[test]

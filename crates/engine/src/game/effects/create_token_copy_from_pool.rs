@@ -191,20 +191,27 @@ pub(crate) fn candidate_keys<'a>(
     type_filter: &'a TargetFilter,
     constraint: Option<(Comparator, i32)>,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    let read = face_filter_read(type_filter);
+    let admits = candidate_filter(db, type_filter, constraint);
     db.face_headers_in_scan_order()
-        .filter_map(move |(key, header)| {
-            if !header_is_eligible(header, constraint) {
-                return None;
+        .filter_map(move |(key, header)| admits(key, header).then_some(key))
+}
+
+/// Apply the same header-first admission to a full draw or a sparse reader index.
+pub(crate) fn candidate_filter<'a>(
+    db: &'a CardDatabase,
+    type_filter: &'a TargetFilter,
+    constraint: Option<(Comparator, i32)>,
+) -> impl Fn(&str, FaceHeaderView<'_>) -> bool + 'a {
+    let read = face_filter_read(type_filter);
+    move |key, header| {
+        header_is_eligible(header, constraint)
+            && match read {
+                FaceFilterRead::AdmitsEveryFace => true,
+                FaceFilterRead::ReadsFace => db
+                    .face_for_key(key)
+                    .is_some_and(|face| matches_target_filter_against_face(face, type_filter)),
             }
-            match read {
-                FaceFilterRead::AdmitsEveryFace => Some(key),
-                FaceFilterRead::ReadsFace => {
-                    matches_target_filter_against_face(db.face_for_key(key)?, type_filter)
-                        .then_some(key)
-                }
-            }
-        })
+    }
 }
 
 /// Whether a typed `face` may be copied by this effect: `header_is_eligible` on the face's

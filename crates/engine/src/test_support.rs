@@ -60,6 +60,7 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         creature_type_vocabulary,
         valid_subtypes: _,
         card_names: _,
+        damage_readers: _,
     } = expected;
     assert!(!face_index.is_empty(), "face_index is empty");
     assert!(!name_alias_index.is_empty(), "name_alias_index is empty");
@@ -164,6 +165,7 @@ fn overlay_parser_backed_fixture_card(
     );
     // The face set changed, so drop any cached name list with the other derived indexes.
     db.card_names = OnceLock::new();
+    db.damage_readers = Default::default();
     db
 }
 
