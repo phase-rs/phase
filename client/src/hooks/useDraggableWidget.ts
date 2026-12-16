@@ -9,7 +9,7 @@ import {
   type WidgetOffset,
 } from "../stores/preferencesStore.ts";
 
-import { stackFootprint } from "../utils/visibleRect.ts";
+import { stackFootprint } from "../components/stack/stackLayout.ts";
 import { resetPlateAdjustment } from "./railPlateSpot.ts";
 
 /** Release within this many pixels of the docked home (offset 0,0) and the

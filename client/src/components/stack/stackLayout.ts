@@ -1,5 +1,11 @@
 import { screenScale } from "../../utils/screenScale.ts";
 
+/** The stack retains its expanded wrapper while the contents slide off
+ * screen. Only the tab still occupies the board after collapse. */
+export function stackFootprint(widget: Element) {
+  return (widget.querySelector("[data-collapsed-peek]") ?? widget).getBoundingClientRect();
+}
+
 // The tag hugs the title line above it: the title starts 9px down the card and
 // is 1.25 lines of text, and the tag sits just under it, so the gap stays the
 // same at every stack scale.

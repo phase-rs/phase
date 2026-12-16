@@ -2122,17 +2122,32 @@ test("an unobstructed desktop stack keeps its original inset and leaves the boar
   await expect(panel).toBeVisible();
 });
 
-test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
-  // Leave height for the Customize toolbar without pushing the Battle
-  // under the stack. Only the player bar should change the placement.
+async function desktopStack(page: Page, restoredState?: object) {
+  // Leave room for the Customize toolbar without pushing the Battle
+  // under the stack. Only the player bar should change its placement.
   await page.setViewportSize({ width: 1920, height: 1440 });
   await loadBoard(page, {
     seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed",
-    dismissedHints: ["flow", "sandbox", "report"],
+    dismissedHints: ["flow", "sandbox", "report"], restoredState,
   });
   const panel = page.getByTestId("stack-panel");
   const board = page.locator('[data-flex-zone="battlefield"]');
   const hud = page.locator('[data-flex-zone="playerHud"]');
+  return { panel, board, hud };
+}
+
+async function dragFromCentre(page: Page, widget: Locator, dx: number, dy: number) {
+  const b = (await widget.boundingBox())!;
+  const x = b.x + b.width / 2;
+  const y = b.y + b.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 16 });
+  await page.mouse.up();
+}
+
+test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
+  const { hud, panel, board } = await desktopStack(page);
   await expect(panel).toBeVisible();
   await openCustomizeLayout(page);
   const boardWidth = async () => (await board.boundingBox())!.width;
@@ -2140,15 +2155,6 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
   await hud.hover({ trial: true });
   const home = (await hud.boundingBox())!;
   const floating = (await panel.boundingBox())!;
-  const drag = async (dx: number, dy: number) => {
-    const b = (await hud.boundingBox())!;
-    const x = b.x + b.width / 2;
-    const y = b.y + b.height / 2;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + dx, y + dy, { steps: 16 });
-    await page.mouse.up();
-  };
   const checkClear = async () => {
     const h = (await hud.boundingBox())!;
     const p = (await panel.boundingBox())!;
@@ -2159,7 +2165,7 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
   // Drag past the floating inset into the space the dock will occupy.
   const dx = floating.x + 180 - (home.x + home.width);
   const dy = floating.y + floating.height / 2 - (home.y + home.height / 2);
-  await drag(dx, dy);
+  await dragFromCentre(page, hud, dx, dy);
   await expect.poll(boardWidth).toBeLessThan(1920);
   expect((await hud.boundingBox())!.x + home.width).toBeGreaterThan(floating.x + 50);
   await checkClear();
@@ -2167,10 +2173,60 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
     JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.widgets.playerHud);
   expect(saved.dx).toBeCloseTo(dx, 0);
   const fitted = (await hud.boundingBox())!;
-  await drag(home.x - fitted.x, home.y - fitted.y);
+  await dragFromCentre(page, hud, home.x - fitted.x, home.y - fitted.y);
   await expect.poll(boardWidth).toBe(1920);
   await expect.poll(async () => (await panel.boundingBox())!.x).toBeCloseTo(floating.x, 0);
   await checkClear();
+});
+
+test("dragging a stack out of the reserved column keeps its drop point", async ({ page }) => {
+  const { hud, panel, board } = await desktopStack(page);
+  await openCustomizeLayout(page);
+  const bar = (await hud.boundingBox())!;
+  const free = (await panel.boundingBox())!;
+  await dragFromCentre(page, hud, free.x + 60 - bar.x - bar.width, free.y + free.height / 2 - bar.y - bar.height / 2);
+  await expect.poll(async () => (await board.boundingBox())!.width).toBeLessThan(1920);
+  const widget = page.locator('[data-flex-zone="stackPanel"]');
+  const dock = (await widget.boundingBox())!;
+  const x = dock.x + 100;
+  const y = dock.y + 20;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 60, y, { steps: 12 });
+  const atDrop = async () => {
+    const box = (await widget.boundingBox())!;
+    return Math.max(Math.abs(box.x - (dock.x - 60)), Math.abs(box.y - dock.y));
+  };
+  await expect.poll(atDrop).toBeLessThan(1);
+  await page.mouse.up();
+  await expect.poll(async () => (await board.boundingBox())!.width).toBe(1920);
+  await expect(widget).not.toHaveAttribute("data-widget-dragging");
+  await expect.poll(atDrop).toBeLessThan(1);
+  // Collapse and restore to read the saved position afresh.
+  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Collapse stack panel" }).click();
+  await page.getByTestId("stack-collapsed-tab").click();
+  await expect(panel.getByRole("button", { name: "Collapse stack panel" })).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect.poll(atDrop).toBeLessThan(1);
+});
+
+test("only the visible tab of a collapsed stack displaces a moved desktop HUD", async ({ page }) => {
+  const { hud, panel, board } = await desktopStack(page);
+  await panel.getByRole("button", { name: "Collapse stack panel" }).click();
+  const tab = page.getByTestId("stack-collapsed-tab");
+  await expect(tab).toBeVisible();
+  await openCustomizeLayout(page);
+  await tab.hover({ trial: true });
+  const t = (await tab.boundingBox())!;
+  const bar = (await hud.boundingBox())!;
+  const dx = Math.round(t.x - 56 - bar.x - bar.width);
+  await dragFromCentre(page, hud, dx, t.y + t.height / 2 - bar.y - bar.height / 2);
+  await expect.poll(async () => (await hud.boundingBox())!.x).toBeCloseTo(bar.x + dx, 0);
+  await page.keyboard.press("Escape");
+  await tab.click({ trial: true });
+  expect((await board.boundingBox())!.width).toBe(1920);
+  expect((await hud.boundingBox())!.x).toBeCloseTo(bar.x + dx, 0);
 });
 
 test("filtering the hand releases and reclaims space beside the same live stack", async ({ page }) => {

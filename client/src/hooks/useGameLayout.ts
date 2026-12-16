@@ -3,7 +3,8 @@ import { resolveGameLayout } from "../components/flexlayout/gameLayout.ts";
 import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../components/hand/handFanPresentation.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
-import { stackFootprint, visibleRect } from "../utils/visibleRect.ts";
+import { stackFootprint } from "../components/stack/stackLayout.ts";
+import { visibleRect } from "../utils/visibleRect.ts";
 
 // These widgets can cross a stationary stack without resizing the board.
 const MOVABLE_CHROME = '[data-flex-zone="playerHud"], [data-flex-zone="opponentHud"], [data-flex-zone="actionRail"]';
