@@ -31774,7 +31774,8 @@ impl WaitingFor {
     }
 
     /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
-    /// the pending spell-cast or a pre-cost keyword-activation announcement.
+    /// the pending spell-cast, a pre-cost keyword-activation announcement, or
+    /// a mana ability at its own payment window.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
     /// so their pre-cost target/crew-choice steps (Equip CR 702.6a, Crew
@@ -31784,6 +31785,12 @@ impl WaitingFor {
     /// granting a cancellation action. Keyword activations and turn-face-up
     /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
     pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
+        // CR 733.1: a nested mana-ability withdrawal concerns the inner prompt
+        // and resumes the enclosing payment, so the enclosing activation's
+        // commitment cannot decide it.
+        if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
+            return true;
+        }
         if self
             .pending_cast_ref()
             .is_some_and(|pending| pending.activation_cost_committed)
@@ -77968,6 +77975,21 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(mana_payment.allows_cancel_cast(Some(&uncommitted)));
         assert!(!mana_payment.allows_cancel_cast(Some(&committed)));
         assert!(mana_payment.allows_cancel_cast(None));
+
+        let mana_ability_payment = WaitingFor::ManaAbilityManaPayment {
+            player: PlayerId(0),
+            pending_mana_ability: Box::new(
+                super::announcement_in_flight_recipient_tests::mana_pending(
+                    ManaAbilityResume::Priority,
+                ),
+            ),
+        };
+        assert!(mana_ability_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(
+            mana_ability_payment.allows_cancel_cast(Some(&committed)),
+            "a nested mana-ability withdrawal resumes the enclosing payment"
+        );
+        assert!(mana_ability_payment.allows_cancel_cast(None));
     }
 
     /// The broadening flips exactly the four keyword states: Priority,
@@ -85217,7 +85239,7 @@ mod announcement_in_flight_recipient_tests {
     }
 
     /// The exact field list the engine's own triggered-mana fixture uses.
-    fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
+    pub(super) fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
         PendingManaAbility {
             player: P1,
             source_id: ObjectId(1),

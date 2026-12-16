@@ -396,6 +396,100 @@ describe("ManaPaymentUI", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
   });
 
+  it("hides Cancel for a ManaAbilityManaPayment with allows_cancel_cast false while keeping Pay", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = {
+      ...manualSignetWindowState(),
+      allows_cancel_cast: false,
+    };
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [{ type: "PassPriority" }],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  });
+
+  it("shows Cancel for a ManaAbilityManaPayment with allows_cancel_cast true while keeping Pay", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = {
+      ...manualSignetWindowState(),
+      allows_cancel_cast: true,
+    };
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [{ type: "CancelCast" }, { type: "PassPriority" }],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
+  it("hides Cancel for an automatic ManaAbilityManaPayment with allows_cancel_cast false", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = createGameState({
+      allows_cancel_cast: false,
+      waiting_for: {
+        type: "ManaAbilityManaPayment",
+        data: { player: 0, pending_mana_ability: {} },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  });
+
+  it("shows Cancel for an automatic ManaAbilityManaPayment with allows_cancel_cast true", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = createGameState({
+      allows_cancel_cast: true,
+      waiting_for: {
+        type: "ManaAbilityManaPayment",
+        data: { player: 0, pending_mana_ability: {} },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [{ type: "CancelCast" }],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dispatch).toHaveBeenCalledWith({ type: "CancelCast" });
+  });
+
   // Issue #457 — CR 601.2f: ManaPaymentUI must display the engine-resolved
   // locked-in cost (`pending_cast.cost`), not the printed base `mana_cost`.
   // Call the Coppercoats is a Strive spell; with multiple target opponents the

@@ -49,7 +49,7 @@ export function ManaPaymentUI() {
   const isPhyrexianPayment = waitingFor?.type === "PhyrexianPayment";
   const isManaAbilityPayment = waitingFor?.type === "ManaAbilityManaPayment";
   // Hide Cancel when the engine reports a committed activation cost (Phase's withdrawal policy).
-  const canCancel = isManaAbilityPayment || (gameState?.allows_cancel_cast ?? true);
+  const canCancel = gameState?.allows_cancel_cast ?? true;
   const isAnyPayment = isManaPayment || isPhyrexianPayment || isManaAbilityPayment;
   const playerId = isManaPayment || isPhyrexianPayment || isManaAbilityPayment
     ? waitingFor.data.player
@@ -341,8 +341,8 @@ export function ManaPaymentUI() {
   if (!isAnyPayment || !player || !canAct) return null;
 
   // CR 605.3a + CR 117.1d: an automatic mana ability's payment window is paid
-  // only by board taps, so it shows the prompt and the cancel that withdraws the
-  // activation.
+  // only by board taps, so it shows the prompt and, while the engine permits
+  // withdrawal, the cancel that withdraws the activation.
   if (isManaAbilityPayment && !manaAbilityPayment) {
     return (
       <div className="game-board-x pointer-events-none fixed bottom-0 z-40 flex justify-center pb-4">
@@ -354,12 +354,14 @@ export function ManaPaymentUI() {
             {t("mana.paymentPending")}
           </p>
           <div className="flex justify-center">
-            <button
-              onClick={handleCancel}
-              className={gameButtonClass({ tone: "slate", size: "md" })}
-            >
-              {t("common:actions.cancel")}
-            </button>
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                className={gameButtonClass({ tone: "slate", size: "md" })}
+              >
+                {t("common:actions.cancel")}
+              </button>
+            )}
           </div>
         </div>
       </div>
