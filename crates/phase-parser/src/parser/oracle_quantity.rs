@@ -598,6 +598,7 @@ pub(crate) fn parse_quantity_ref_with_context(
         if let Ok((_, (kind, source))) = parse_opponent_dealt_damage_clause(rest) {
             return Some(QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind,
                     source: source.map(Box::new),
                     // Count context ("for each opponent dealt …") has no
@@ -1626,15 +1627,7 @@ fn parse_opponent_dealt_damage_clause(
     let (input, _) = tag(" ").parse(input)?;
     let (input, _) = alt((tag("were"), tag("was"))).parse(input)?;
     let (input, _) = tag(" dealt ").parse(input)?;
-    // CR 120.2a/120.2b: the damage-kind literal. Order matters — the
-    // combat/noncombat qualifiers precede the bare "damage" so they win; the
-    // three literals start with c/n/d, so no prefix collision.
-    let (input, kind) = alt((
-        value(DamageKindFilter::CombatOnly, tag("combat damage")),
-        value(DamageKindFilter::NoncombatOnly, tag("noncombat damage")),
-        value(DamageKindFilter::Any, tag("damage")),
-    ))
-    .parse(input)?;
+    let (input, kind) = parse_damage_kind_literal(input)?;
     // CR 120.9: optional "by <source>" restriction. The source phrase is
     // isolated from the optional trailing " this turn" with a combinator
     // (`take_until` / `eof`), then parsed via the `parse_target` + " or " +
@@ -1643,6 +1636,15 @@ fn parse_opponent_dealt_damage_clause(
     let (input, _) = opt(tag(" this turn")).parse(input)?;
     let (input, _) = eof.parse(input)?;
     Ok((input, (kind, source)))
+}
+
+pub(super) fn parse_damage_kind_literal(input: &str) -> OracleResult<'_, DamageKindFilter> {
+    alt((
+        value(DamageKindFilter::CombatOnly, tag("combat damage")),
+        value(DamageKindFilter::NoncombatOnly, tag("noncombat damage")),
+        value(DamageKindFilter::Any, tag("damage")),
+    ))
+    .parse(input)
 }
 
 /// CR 120.9 + CR 608.2i: Parse a damage-source phrase ("~", "a Dragon", "~ or a
@@ -1661,21 +1663,33 @@ fn parse_damage_source_chain(input: &str) -> OracleResult<'_, TargetFilter> {
             nom::error::ErrorKind::Tag,
         )));
     }
-    let filter = parse_source_chain_phrase(phrase);
+    let (_, filter) = parse_source_chain_phrase(phrase)?;
     Ok((rest, filter))
 }
 
 /// Recursively parse "X or Y or ..." over a fully-isolated source phrase using
 /// `parse_target` (which maps "~" → `SelfRef` and "a Dragon" → `Typed{Dragon}`)
 /// and `merge_or_filters` to fold the disjunction.
-fn parse_source_chain_phrase(phrase: &str) -> TargetFilter {
-    let (first, rest) = parse_target(phrase);
+fn parse_source_chain_phrase(phrase: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, first) = parse_damage_source(phrase)?;
     let rest = rest.trim_start();
     if let Ok((after, _)) = tag::<_, _, OracleError<'_>>("or ").parse(rest) {
-        let second = parse_source_chain_phrase(after);
-        return merge_or_filters(first, second);
+        let (rest, second) = parse_source_chain_phrase(after)?;
+        return Ok((rest, merge_or_filters(first, second)));
     }
-    first
+    let (rest, _) = eof.parse(rest)?;
+    Ok((rest, first))
+}
+
+pub(super) fn parse_damage_source(phrase: &str) -> OracleResult<'_, TargetFilter> {
+    let (source, rest) = parse_target(phrase);
+    if source == TargetFilter::None {
+        return Err(nom::Err::Error(OracleError::new(
+            phrase,
+            nom::error::ErrorKind::Tag,
+        )));
+    }
+    Ok((rest, source))
 }
 
 /// CR 508.6: "opponents you attacked [this turn]". Trailing " this turn"
@@ -4051,6 +4065,7 @@ fn parse_for_each_clause_with_they_controller(
     if let Ok((_, (kind, source))) = parse_opponent_dealt_damage_clause(clause) {
         return Some(QuantityRef::PlayerCount {
             filter: PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind,
                 source: source.map(Box::new),
                 // Count context has no "N or more distinct sources" restriction — default 1.
@@ -5725,6 +5740,7 @@ mod tests {
                 parse_for_each_clause(phrase),
                 Some(QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::CombatOnly,
                         source: None,
                         min_sources: 1,
@@ -5752,6 +5768,7 @@ mod tests {
                 parse_for_each_clause(phrase),
                 Some(QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::Any,
                         source: None,
                         min_sources: 1,
@@ -5775,6 +5792,7 @@ mod tests {
                 parse_for_each_clause(phrase),
                 Some(QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::NoncombatOnly,
                         source: None,
                         min_sources: 1,
@@ -6870,6 +6888,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::CombatOnly,
                         source: None,
                         min_sources: 1,
@@ -6893,6 +6912,7 @@ mod tests {
             QuantityExpr::Ref {
                 qty: QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::CombatOnly,
                         source: None,
                         min_sources: 1,
@@ -6928,6 +6948,7 @@ mod tests {
                 QuantityExpr::Ref {
                     qty: QuantityRef::PlayerCount {
                         filter: PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: None,
                             min_sources: 1,
@@ -6958,6 +6979,7 @@ mod tests {
             qty,
             QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::CombatOnly,
                     source: Some(Box::new(TargetFilter::Or {
                         filters: vec![
@@ -6988,6 +7010,7 @@ mod tests {
             qty,
             QuantityRef::PlayerCount {
                 filter: PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::CombatOnly,
                     source: Some(Box::new(TargetFilter::SelfRef)),
 
@@ -7013,6 +7036,7 @@ mod tests {
                 parse_quantity_ref(phrase),
                 Some(QuantityRef::PlayerCount {
                     filter: PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::CombatOnly,
                         source: None,
                         min_sources: 1,

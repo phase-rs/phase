@@ -402,10 +402,9 @@ pub struct ResourceVector {
     ///
     /// A THIRD writer measures a DIFFERENT subject: the object-growth producer in `game::engine`
     /// adds `minted_battlefield_ids(..).len()` — the same mint set WITHOUT `period`'s `is_token`
-    /// filter — so there the axis counts minted BATTLEFIELD OBJECTS, not tokens. The two never
-    /// meet on one signature today (that producer's certificate carries `per_cycle: None`), so
-    /// the divergence is latent; it is named because unifying the writers without reconciling
-    /// the filter would silently change what the axis means at one of them.
+    /// filter — so there the axis counts minted BATTLEFIELD OBJECTS, not tokens. It is named
+    /// because unifying the writers without reconciling the filter would silently change what the
+    /// axis means at one of them.
     #[serde(with = "map_key_pairs")]
     pub tokens_created: BTreeMap<PlayerId, i64>,
 
@@ -704,44 +703,29 @@ pub struct InstructedMill {
 }
 
 /// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
-/// reader that multiplies it by a count names the arm it multiplies.
+/// reader that multiplies it by a count names the scope it multiplies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SignatureWire", into = "SignatureWire")]
-pub enum PeriodSignature {
+pub struct PeriodSignature {
+    #[serde(flatten)]
+    pub period: PeriodicDelta,
+    /// Absent on the wire for `EveryRepetition`, so a signature saved before the scope existed
+    /// reads as every repetition's.
+    #[serde(default, skip_serializing_if = "SignatureScope::is_every_repetition")]
+    pub scope: SignatureScope,
+}
+
+/// Which repetitions a [`PeriodSignature`] states, and whether a producer bounded the count with it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureScope {
     /// The threshold authority's period: every repetition moves what it states, so a count's
     /// consequence is it times the count.
-    EveryRepetition(PeriodicDelta),
-    /// The counting replay's period: what one performed repetition moved; a later one may move a
-    /// different amount, so no multiple of it is a count's consequence.
-    OneRepetition(PeriodicDelta),
-}
-
-impl PeriodSignature {
-    /// The signature a count's consequence is read from; a one-repetition signature has none.
-    pub fn every_repetition(&self) -> Option<&PeriodicDelta> {
-        match self {
-            PeriodSignature::EveryRepetition(period) => Some(period),
-            PeriodSignature::OneRepetition(_) => None,
-        }
-    }
-}
-
-/// The wire shape of a [`PeriodSignature`]: the period's own fields, and `scope` only when it
-/// states one repetition, so a signature saved before the scope existed reads as every
-/// repetition's.
-#[derive(Serialize, Deserialize)]
-struct SignatureWire {
-    #[serde(flatten)]
-    period: PeriodicDelta,
-    #[serde(default, skip_serializing_if = "SignatureScope::is_every_repetition")]
-    scope: SignatureScope,
-}
-
-#[derive(Default, PartialEq, Serialize, Deserialize)]
-enum SignatureScope {
     #[default]
     EveryRepetition,
+    /// The counting replay's period: what one performed repetition moved; a later one may move a
+    /// different amount, so no multiple of it is a count's consequence.
     OneRepetition,
+    /// Every repetition moves what it states, but no producer bounded the count with it.
+    Unbounded,
 }
 
 impl SignatureScope {
@@ -750,22 +734,124 @@ impl SignatureScope {
     }
 }
 
-impl From<SignatureWire> for PeriodSignature {
-    fn from(wire: SignatureWire) -> Self {
-        match wire.scope {
-            SignatureScope::EveryRepetition => PeriodSignature::EveryRepetition(wire.period),
-            SignatureScope::OneRepetition => PeriodSignature::OneRepetition(wire.period),
+impl PeriodSignature {
+    /// The signature a count's consequence is read from; a one-repetition signature has none.
+    pub fn every_repetition(&self) -> Option<&PeriodicDelta> {
+        match self.scope {
+            SignatureScope::EveryRepetition | SignatureScope::Unbounded => Some(&self.period),
+            SignatureScope::OneRepetition => None,
+        }
+    }
+
+    /// The signature when a producer bounded the count with it; an unbounded one reads as absent.
+    pub fn bounding(&self) -> Option<&Self> {
+        match self.scope {
+            SignatureScope::EveryRepetition | SignatureScope::OneRepetition => Some(self),
+            SignatureScope::Unbounded => None,
         }
     }
 }
 
-impl From<PeriodSignature> for SignatureWire {
-    fn from(signature: PeriodSignature) -> Self {
-        let (period, scope) = match signature {
-            PeriodSignature::EveryRepetition(period) => (period, SignatureScope::EveryRepetition),
-            PeriodSignature::OneRepetition(period) => (period, SignatureScope::OneRepetition),
-        };
-        SignatureWire { period, scope }
+/// CR 732.2a: the objects one repetition of an offered period names, by offer-frame identity —
+/// the cards whose abilities make it up and the changes it leaves on objects that outlast it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodObjects {
+    pub sources: Vec<ObjectId>,
+    pub changes: Vec<PeriodObjectChange>,
+    /// What the same repetition moves; kept only beside a one-repetition signature, whose net change reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Box<PeriodicDelta>>,
+}
+
+/// One change a repetition leaves on one offer-frame object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodObjectChange {
+    pub object: ObjectId,
+    pub change: ObjectChange,
+}
+
+/// What one repetition does to an object that outlasts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectChange {
+    /// CR 120.3e + CR 120.6: damage marked on it, which stays until the cleanup step.
+    DamageMarked { amount: i64 },
+    /// CR 122.1: counters of one type put on it (positive) or removed (negative).
+    Counters {
+        counter_type: CounterType,
+        amount: i64,
+    },
+    /// CR 111.7 + CR 111.1: the token is spent, ceasing to exist, and a token like it is made.
+    Remade,
+}
+
+impl PeriodObjects {
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty() && self.changes.is_empty() && self.delta.is_none()
+    }
+
+    /// What the repetition `before → after` names among `frame`'s objects, `executed` the sources
+    /// it carried out.
+    pub(crate) fn measure(
+        frame: &GameState,
+        executed: &ExecutedSources,
+        before: &GameState,
+        after: &GameState,
+    ) -> Self {
+        // CR 400.2: a card in a hidden zone is not stated.
+        let sources = (executed.0.iter().copied())
+            .filter(|id| frame.objects.get(id).is_some_and(|o| o.zone.is_public()))
+            .collect();
+        let mut changes = Vec::new();
+        for &id in &frame.battlefield {
+            let (Some(f), Some(b), Some(a)) = (
+                frame.objects.get(&id),
+                before.objects.get(&id),
+                after.objects.get(&id),
+            ) else {
+                continue;
+            };
+            // CR 400.7: an object that left and returned in the repetition is a new object.
+            let same =
+                |o: &GameObject| o.zone == Zone::Battlefield && o.incarnation == f.incarnation;
+            if !(same(b) && same(a)) {
+                continue;
+            }
+            let damage = i64::from(a.damage_marked) - i64::from(b.damage_marked);
+            if damage != 0 {
+                changes.push(PeriodObjectChange {
+                    object: id,
+                    change: ObjectChange::DamageMarked { amount: damage },
+                });
+            }
+            changes.extend(
+                counter_changes(b, a)
+                    .into_iter()
+                    .map(|(counter_type, amount)| PeriodObjectChange {
+                        object: id,
+                        change: ObjectChange::Counters {
+                            counter_type,
+                            amount,
+                        },
+                    }),
+            );
+        }
+        changes.extend(
+            crate::game::engine::remade_tokens(before, after)
+                .into_iter()
+                .map(|(spent, _)| spent)
+                .filter(|spent| {
+                    (frame.objects.get(spent)).is_some_and(|o| o.zone == Zone::Battlefield)
+                })
+                .map(|object| PeriodObjectChange {
+                    object,
+                    change: ObjectChange::Remade,
+                }),
+        );
+        Self {
+            sources,
+            changes,
+            delta: None,
+        }
     }
 }
 
@@ -6256,6 +6342,8 @@ fn floating_replacement_can_name_object(
         mode,
         valid_card,
         triggering_spell,
+        chosen_damage_source,
+        redirect_destination,
         purpose: _,
         condition,
         damage_modification,
@@ -6300,8 +6388,10 @@ fn floating_replacement_can_name_object(
         || runtime_execute.is_some()
         || !matches!(mode, crate::types::ability::ReplacementMode::Mandatory)
         || valid_card.is_some()
-        // Conservatively retain object-naming authority carried by the pin.
+        // Conservatively retain object-naming authority carried by the pins.
         || triggering_spell.is_some()
+        || chosen_damage_source.is_some()
+        || redirect_destination.is_some()
         || condition.is_some()
         || damage_modification.is_some()
         || damage_source_filter.is_some()
@@ -7197,17 +7287,31 @@ pub(crate) fn grown_beneficial_counter_deltas(
         let Some(po) = prior.objects.get(id) else {
             continue;
         };
-        for (ct, &a) in co.counters.iter() {
-            if !counter_is_beneficial_materializable(ct) {
-                continue;
-            }
-            let b = po.counters.get(ct).copied().unwrap_or(0);
-            if a > b {
-                deltas.push((*id, ct.clone(), a - b));
+        for (ct, change) in counter_changes(po, co) {
+            if counter_is_beneficial_materializable(&ct) {
+                if let Ok(grown) = u32::try_from(change) {
+                    deltas.push((*id, ct, grown));
+                }
             }
         }
     }
     deltas
+}
+
+/// CR 122.1: each counter type whose count on `after` differs from `before`'s, with the signed
+/// difference, in `CounterType` order.
+pub(crate) fn counter_changes(before: &GameObject, after: &GameObject) -> Vec<(CounterType, i64)> {
+    let count = |object: &GameObject, ct: &CounterType| {
+        i64::from(object.counters.get(ct).copied().unwrap_or(0))
+    };
+    (before.counters.keys().chain(after.counters.keys()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|ct| {
+            let change = count(after, ct) - count(before, ct);
+            (change != 0).then(|| (ct.clone(), change))
+        })
+        .collect()
 }
 
 /// CR 122.1: return a clone of `current` with every SHARED object's `Generic`
@@ -9816,6 +9920,58 @@ fn projected_stale_rows(frame: &GameState) -> smallvec::SmallVec<[usize; 4]> {
         .collect()
 }
 
+/// CR 608.2i + CR 732.2a: keep one witness per observable answer, regardless
+/// of who controls the reader now. Specific kinds already witness Any. When
+/// only Any matched, choose a kind that cannot make a negative answer true.
+fn lifetime_damage_witnesses(
+    state: &GameState,
+) -> std::collections::BTreeSet<crate::types::game_state::PlayerDamageFact> {
+    use crate::game::filter::card_names_match;
+    use crate::game::player_damage_history::lifetime_damage_predicates;
+    use crate::game::quantity::lifetime_source_matches;
+    use crate::types::ability::DamageKindFilter::{Any, CombatOnly, NoncombatOnly};
+    use crate::types::game_state::{DamageKind, PlayerDamageFact};
+
+    let readers = lifetime_damage_predicates(state);
+    let mut witnesses = std::collections::BTreeSet::new();
+    for reader in readers
+        .iter()
+        .filter(|r| r.kind != Any)
+        .chain(readers.iter().filter(|r| r.kind == Any))
+    {
+        let name = &reader.source_name;
+        let recipients = state
+            .player_damage_history
+            .iter()
+            .filter(|hit| lifetime_source_matches(hit, reader.kind, name))
+            .map(|hit| hit.recipient);
+        for recipient in recipients {
+            let fact = |kind| PlayerDamageFact::named_creature(recipient, name, kind);
+            let kind = match reader.kind {
+                CombatOnly => DamageKind::Combat,
+                NoncombatOnly => DamageKind::Noncombat,
+                Any => {
+                    if witnesses.contains(&fact(DamageKind::Combat))
+                        || witnesses.contains(&fact(DamageKind::Noncombat))
+                    {
+                        continue;
+                    }
+                    if readers
+                        .iter()
+                        .any(|r| r.kind == NoncombatOnly && card_names_match(&r.source_name, name))
+                    {
+                        DamageKind::Combat
+                    } else {
+                        DamageKind::Noncombat
+                    }
+                }
+            };
+            witnesses.insert(fact(kind));
+        }
+    }
+    witnesses
+}
+
 /// Clone a state through the loop sample form (`normalize_for_loop_sample`), reduce
 /// damage history to the bounded recipient classes, rank only those witnesses, then
 /// apply what the relaxed comparison needs.
@@ -9836,6 +9992,14 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    if !s.player_damage_history.is_empty() {
+        s.player_damage_history = std::sync::Arc::new(
+            lifetime_damage_witnesses(state)
+                .into_iter()
+                .map(crate::types::game_state::PlayerDamageFact::into_projected_record)
+                .collect(),
+        );
+    }
     let stale_witnesses = project_damage_recipient_relations_for_loop(&mut s);
     // Rank the bounded witnesses before the axes/objects they may name are
     // projected away. `canonicalize_loop_identities` is the strict rank pass;
@@ -10699,6 +10863,187 @@ mod tests {
             ));
         }
         state
+    }
+
+    #[test]
+    fn player_damage_history_recurrence_preserves_new_facts_and_collapses_fresh_sources() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::DamageRecord;
+        let db = crate::test_support::gollum_db();
+        let caster = PlayerId(0);
+        let mut board = GameScenario::new_n_player(3, 331);
+        board.add_real_card(caster, "Gollum, Obsessed Stalker", Zone::Battlefield, &db);
+        let mut prior = board.build().state().clone();
+        let recipient = PlayerId(1);
+        let row = DamageRecord {
+            source_id: ObjectId(331),
+            source_incarnation: Some(1),
+            target: TargetRef::Player(recipient),
+            target_controller: recipient,
+            amount: 1,
+            is_combat: true,
+            source_name: "Gollum, Obsessed Stalker".to_owned(),
+            source_core_types: vec![CoreType::Creature],
+            ..DamageRecord::default()
+        };
+        prior.record_player_damage_history(&row);
+
+        let other_recipient = PlayerId(2);
+        let mut next = prior.clone();
+        next.record_player_damage_history(&DamageRecord {
+            target: TargetRef::Player(other_recipient),
+            target_controller: other_recipient,
+            ..row.clone()
+        });
+        next.players[0].life += 1;
+        assert_eq!(prior.player_damage_history.len(), 1);
+        assert_eq!(next.player_damage_history.len(), 2);
+        // A hit on a new opponent changes the lifetime predicate even with history on both laps.
+        assert_eq!(
+            resource_recurrence_covers(&prior, &next, caster, None, None),
+            None
+        );
+
+        let mut repeat = next.clone();
+        repeat.record_player_damage_history(&DamageRecord {
+            source_id: ObjectId(332),
+            source_incarnation: Some(2),
+            ..row
+        });
+        repeat.players[0].life += 1;
+        assert_eq!(repeat.player_damage_history.len(), 3);
+        assert_eq!(
+            next.player_damage_history_digest(),
+            repeat.player_damage_history_digest()
+        );
+        assert!(!loop_states_equal(
+            &next.normalize_for_loop(),
+            &repeat.normalize_for_loop()
+        ));
+        assert_eq!(
+            resource_recurrence_covers(&next, &repeat, caster, None, None),
+            Some(PairCover::Certified(RecurrenceCover::Equal))
+        );
+    }
+
+    #[test]
+    fn lifetime_damage_projection_follows_reachable_readers_and_damage_time_characteristics() {
+        use crate::game::deck_loading::DeckEntry;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{DamageKindFilter, PlayerFilter};
+        use crate::types::game_state::{DamageRecord, PlayerDeckPool};
+        use std::sync::Arc;
+
+        let name = "Gollum, Obsessed Stalker";
+        let db = crate::test_support::gollum_db();
+        let hit = DamageRecord {
+            target: TargetRef::Player(PlayerId(1)),
+            target_controller: PlayerId(1),
+            source_name: name.into(),
+            source_core_types: vec![CoreType::Creature],
+            is_combat: true,
+            amount: 1,
+            ..DamageRecord::default()
+        };
+        let after = |state: &GameState, row: &DamageRecord| {
+            let mut next = state.clone();
+            next.record_player_damage_history(row);
+            assert_eq!(
+                next.player_damage_history.len(),
+                state.player_damage_history.len() + 1
+            );
+            next
+        };
+        let recurs = |state: &GameState, row: &DamageRecord| {
+            loop_states_equal_modulo_resources(state, &after(state, row))
+        };
+        let mut bare = GameState::new_two_player(331);
+        assert!(recurs(&bare, &hit));
+        crate::game::install_card_db(&mut bare, db.clone());
+        assert!(recurs(&bare, &hit));
+
+        // CR 608.2i: a later pool draw can read the hit after the token is gone.
+        crate::game::effects::create_emblem::grant_emblem(
+            &mut bare,
+            PlayerId(0),
+            Vec::new(),
+            Vec::new(),
+            vec![crate::game::deck_loading::momir_emblem_ability()],
+        );
+        assert!(!recurs(&bare, &hit));
+
+        let mut board = GameScenario::new();
+        board.add_real_card(PlayerId(0), name, Zone::Library, &db);
+        let hidden = board.build().state().clone();
+        assert!(!recurs(&hidden, &hit));
+        let noncombat = DamageRecord {
+            is_combat: false,
+            ..hit.clone()
+        };
+        assert!(recurs(&hidden, &noncombat));
+        assert!(recurs(
+            &hidden,
+            &DamageRecord {
+                source_name: "Grizzly Bears".into(),
+                ..hit.clone()
+            }
+        ));
+        assert!(recurs(
+            &hidden,
+            &DamageRecord {
+                source_core_types: vec![CoreType::Artifact],
+                ..hit.clone()
+            }
+        ));
+        let extra = DamageRecord {
+            source_name: name.to_uppercase(),
+            source_core_types: vec![CoreType::Artifact, CoreType::Creature],
+            ..hit.clone()
+        };
+        assert!(!recurs(&hidden, &extra));
+        let first = after(&hidden, &hit);
+        assert!(recurs(&first, &extra));
+        assert_ne!(
+            first.player_damage_history_digest(),
+            after(&first, &extra).player_damage_history_digest()
+        );
+
+        let mut entry = DeckEntry::from_resolved_face(&db, db.get_face_by_name(name).unwrap(), 1);
+        let pool = |entry| {
+            let mut state = GameState::new_two_player(331);
+            state.deck_pools.push(PlayerDeckPool {
+                current_sideboard: Arc::new(vec![entry]),
+                ..Default::default()
+            });
+            state
+        };
+        assert!(!recurs(&pool(entry.clone()), &hit));
+        let mut any = entry.card.triggers[0].clone();
+        let Some(PlayerFilter::OpponentDealtDamage { kind, .. }) =
+            &mut any.execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *kind = DamageKindFilter::Any;
+        entry.card.triggers.push(any.clone());
+        let mixed = pool(entry.clone());
+        assert!(recurs(&after(&mixed, &hit), &noncombat));
+        assert!(!recurs(&after(&mixed, &noncombat), &hit));
+        entry.card.triggers = vec![any];
+        let either = pool(entry.clone());
+        assert!(!recurs(&either, &noncombat));
+        assert!(loop_states_equal_modulo_resources(
+            &after(&either, &hit),
+            &after(&either, &noncombat)
+        ));
+
+        entry.card.triggers.clear();
+        let mut stale = pool(entry);
+        assert!(recurs(&stale, &hit));
+        crate::game::install_card_db(&mut stale, db);
+        assert!(!recurs(&stale, &hit));
     }
 
     fn relational_projection_feeds(a: &GameState, b: &GameState, expected: bool) {
@@ -13949,7 +14294,7 @@ mod tests {
         state: &GameState,
         player: PlayerId,
         scope: crate::types::ability::CountScope,
-        window: crate::types::ability::CyclingHistoryWindow,
+        window: crate::types::ability::HistoryWindow,
         name: Option<&str>,
     ) -> i32 {
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), player);
@@ -13967,14 +14312,14 @@ mod tests {
     }
 
     fn with_added_cycle(current: &GameState) -> GameState {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow};
+        use crate::types::ability::{CountScope, HistoryWindow};
         let caster = PlayerId(0);
         let count = |state: &GameState| {
             cycling_count(
                 state,
                 caster,
                 CountScope::Controller,
-                CyclingHistoryWindow::ThisTurn,
+                HistoryWindow::ThisTurn,
                 None,
             )
         };
@@ -14022,7 +14367,7 @@ mod tests {
 
     #[test]
     fn phase4_v2_resource_comparison_retains_cycling_ledger_shape() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         let caster = PlayerId(0);
         let other = PlayerId(1);
         let yidaro = "Yidaro, Wandering Monster";
@@ -23246,7 +23591,32 @@ mod tests {
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: BoardDelta::default(),
-            per_cycle: Some(PeriodSignature::EveryRepetition(populated.clone())),
+            per_cycle: Some(PeriodSignature {
+                period: populated.clone(),
+                scope: SignatureScope::EveryRepetition,
+            }),
+            // CR 732.2a: every `ObjectChange` leaf rides the payload.
+            period_objects: PeriodObjects {
+                sources: vec![ObjectId(1), ObjectId(2)],
+                changes: vec![
+                    PeriodObjectChange {
+                        object: ObjectId(1),
+                        change: ObjectChange::DamageMarked { amount: 1 },
+                    },
+                    PeriodObjectChange {
+                        object: ObjectId(3),
+                        change: ObjectChange::Counters {
+                            counter_type: CounterType::Generic("charge".to_string()),
+                            amount: -2,
+                        },
+                    },
+                    PeriodObjectChange {
+                        object: ObjectId(4),
+                        change: ObjectChange::Remade,
+                    },
+                ],
+                delta: Some(Box::new(populated.clone())),
+            },
         };
         let offer = WaitingFor::LoopShortcut {
             proposer: PlayerId(0),
@@ -23259,6 +23629,7 @@ mod tests {
         };
         let offer_json =
             serde_json::to_string(&offer).expect("the LoopShortcut payload carrying it must too");
+        assert!(offer_json.contains("period_objects"), "{offer_json}");
         assert_eq!(
             serde_json::from_str::<WaitingFor>(&offer_json).expect("and round-trip"),
             offer
@@ -23271,6 +23642,7 @@ mod tests {
             predicted_winner: None,
             certificate: LoopCertificate {
                 per_cycle: None,
+                period_objects: PeriodObjects::default(),
                 ..cert
             },
             schema: ShortcutDecisionSchema::default(),
@@ -23284,11 +23656,15 @@ mod tests {
             "an offer stating no per-period signature must be byte-identical to BASE; got \
              {shipped_json}"
         );
+        assert!(!shipped_json.contains("period_objects"), "{shipped_json}");
 
-        // CR 732.2a: a signature's scope rides beside the period's own fields, named only for
-        // one repetition, so a signature saved before the scope reads as every repetition's.
+        // CR 732.2a: a signature's scope rides beside the period's own fields, named for every
+        // scope but every repetition's, so a signature saved before the scope reads as that.
         let period_json = serde_json::to_value(&populated).expect("serializes");
-        let every = PeriodSignature::EveryRepetition(populated.clone());
+        let every = PeriodSignature {
+            period: populated.clone(),
+            scope: SignatureScope::EveryRepetition,
+        };
         assert_eq!(
             serde_json::to_value(&every).expect("serializes"),
             period_json
@@ -23297,14 +23673,47 @@ mod tests {
             serde_json::from_value::<PeriodSignature>(period_json.clone()).expect("decodes"),
             every
         );
-        let one = PeriodSignature::OneRepetition(populated);
-        let one_json = serde_json::to_value(&one).expect("serializes");
-        assert_eq!(one_json["scope"], "OneRepetition");
-        assert_eq!(one_json["delta"], period_json["delta"]);
-        assert_eq!(
-            serde_json::from_value::<PeriodSignature>(one_json).expect("decodes"),
-            one
-        );
+        for (scope, name) in [
+            (SignatureScope::OneRepetition, "OneRepetition"),
+            (SignatureScope::Unbounded, "Unbounded"),
+        ] {
+            let signature = PeriodSignature {
+                period: populated.clone(),
+                scope,
+            };
+            let json = serde_json::to_value(&signature).expect("serializes");
+            assert_eq!(json["scope"], name);
+            assert_eq!(json["delta"], period_json["delta"]);
+            assert_eq!(
+                serde_json::from_value::<PeriodSignature>(json).expect("decodes"),
+                signature
+            );
+        }
+    }
+
+    /// CR 122.1: a counter change is read over both objects' counter types, signed, in
+    /// `CounterType` order.
+    #[test]
+    fn counter_changes_are_signed_over_both_sides() {
+        let mut state = GameState::new_two_player(7);
+        let id = bf_object(&mut state, 200);
+        let mut before = state.objects[&id].clone();
+        before.counters.insert(CounterType::Plus1Plus1, 3);
+        before.counters.insert(CounterType::Stun, 1);
+        before.counters.insert(CounterType::Lore, 2);
+        let mut after = before.clone();
+        after.counters.remove(&CounterType::Stun);
+        after.counters.insert(CounterType::Plus1Plus1, 5);
+        after
+            .counters
+            .insert(CounterType::Generic("charge".to_string()), 1);
+        let mut expected = vec![
+            (CounterType::Plus1Plus1, 2),
+            (CounterType::Stun, -1),
+            (CounterType::Generic("charge".to_string()), 1),
+        ];
+        expected.sort();
+        assert_eq!(counter_changes(&before, &after), expected);
     }
 
     /// CR 616.1 — an EMPTY derivation must not discharge the replacement obligation.
@@ -23430,19 +23839,22 @@ mod tests {
             // A populated crossing rides the wire beside the populated signature.
             win_kind_at: Some(1),
             template: None,
-            per_cycle: Some(PeriodSignature::EveryRepetition(PeriodicDelta {
-                delta,
-                victim_slot: vec![],
-                declarable_victims: vec![],
-                forced_aims: Vec::new(),
-                seat_life_charge: vec![],
-                cleanup: None,
-                instructed_mills: None,
-                growth: Default::default(),
-                seat_life_charge_growth: Vec::new(),
-                seat_takes: Vec::new(),
-                zero_lifetimes: Vec::new(),
-            })),
+            per_cycle: Some(PeriodSignature {
+                scope: SignatureScope::EveryRepetition,
+                period: PeriodicDelta {
+                    delta,
+                    victim_slot: vec![],
+                    declarable_victims: vec![],
+                    forced_aims: Vec::new(),
+                    seat_life_charge: vec![],
+                    cleanup: None,
+                    instructed_mills: None,
+                    growth: Default::default(),
+                    seat_life_charge_growth: Vec::new(),
+                    seat_takes: Vec::new(),
+                    zero_lifetimes: Vec::new(),
+                },
+            }),
             shortened_by: None,
             published_declaration: None,
             leading_aims: Vec::new(),
@@ -25865,7 +26277,7 @@ mod tests {
 
     #[test]
     fn phase4_v3_turn_cycle_preserves_current_turn_membership() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         use crate::types::format::FormatConfig;
         let caster = PlayerId(0);
         let other = PlayerId(1);
@@ -28696,6 +29108,7 @@ mod tests {
         };
         let stack_reading = crate::types::ability::TriggerCondition::DuringPlayersTurn {
             player: crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: crate::types::ability::DamageKindFilter::Any,
                 source: Some(Box::new(TargetFilter::SourceController)),
                 min_sources: 1,

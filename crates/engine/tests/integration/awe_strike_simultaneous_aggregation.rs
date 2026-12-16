@@ -260,7 +260,7 @@ fn one_shot_prevention_covering_redirected_and_trample_portions_aggregates() {
                         });
                     let awe_door = candidates
                         .iter()
-                        .position(|c| c.description == "Prevent damage")
+                        .position(|c| c.description == "Prevent damage with Awe Strike")
                         .unwrap_or_else(|| {
                             panic!("Awe must be offered alongside, got {candidates:?}")
                         });

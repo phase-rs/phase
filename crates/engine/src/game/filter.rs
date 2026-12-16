@@ -11836,7 +11836,7 @@ fn source_chosen_player(source: &SourceContext<'_>) -> Option<PlayerId> {
         })
 }
 
-/// CR 201.2 + CR 400.7: Resolve the printed name of the first
+/// CR 201.2 + CR 400.7: Resolve the effective names of the first
 /// `TargetRef::Object` in the resolving ability's targets, falling back to the
 /// LKI cache when the targeted object has already left its zone (e.g. exiled
 /// by the immediately preceding sub-effect).
@@ -11854,70 +11854,18 @@ fn source_chosen_player(source: &SourceContext<'_>) -> Option<PlayerId> {
 /// incarnation is no longer current, its exit last-known information answers. An
 /// unpinned target or one with no exit record falls through to the live read.
 ///
-/// Returns `None` when no ability is in scope, when the ability has no object
-/// targets, or when the referenced object has no record in either `state.objects`
-/// or `state.lki_cache`.
-fn parent_target_name(state: &GameState, ability: Option<&ResolvedAbility>) -> Option<String> {
-    read_parent_target_name(
-        state,
-        ability?,
-        |object| object.name.clone(),
-        |snapshot| snapshot.name.clone(),
-    )
-}
-
-/// CR 201.2a + CR 608.2h + CR 709.4a: a captured multi-name object keeps each
-/// name from its last-known name identity. Room subtypes are mutable, so they
-/// cannot be used to decide whether a captured joined name has two names.
+/// A missing target returns `None`. A nameless target has an empty name set.
 pub(crate) fn parent_target_names(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<Vec<String>> {
-    fn names(room_names: Option<(&str, &str)>, name: &str) -> Vec<String> {
-        match room_names {
-            Some((left, right)) if !card_names_match(left, right) => [left, right]
-                .into_iter()
-                .filter_map(name_value)
-                .map(str::to_owned)
-                .collect(),
-            Some((left, _)) => vec![left.to_owned()],
-            None => name_value(name).map(str::to_owned).into_iter().collect(),
-        }
-    }
-    read_parent_target_name(
-        state,
-        ability,
-        |object| {
-            let door_names = super::room::effective_battlefield_door_names(object);
-            names(
-                door_names
-                    .as_ref()
-                    .map(|[left, right]| (left.as_str(), right.as_str())),
-                &object.name,
-            )
-        },
-        |snapshot| {
-            names(
-                snapshot.name.split_once(super::room::DOOR_NAME_SEPARATOR),
-                &snapshot.name,
-            )
-        },
-    )
-}
-
-fn read_parent_target_name<T>(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    live_name: impl FnOnce(&GameObject) -> T,
-    captured_name: impl FnOnce(&LKISnapshot) -> T,
-) -> Option<T> {
     let id = first_object_target(ability)?;
     if let Some(snapshot) = ability
         .effect_context_object
         .as_ref()
         .filter(|snapshot| snapshot.object_id == id && snapshot.is_current(state))
     {
-        return Some(captured_name(&snapshot.lki));
+        return Some(captured_names(&snapshot.lki.name));
     }
     if let Some(lki) = ability
         .targets
@@ -11927,12 +11875,72 @@ fn read_parent_target_name<T>(
         .filter(|pin| !pin.is_current(state))
         .and_then(|pin| exit_lki_for_incarnation(state, id, pin.incarnation))
     {
-        return Some(captured_name(lki));
+        return Some(captured_names(&lki.name));
     }
     if let Some(obj) = state.objects.get(&id) {
-        return Some(live_name(obj));
+        return Some(live_object_names(obj).into_owned());
     }
-    state.lki_cache.get(&id).map(captured_name)
+    state
+        .lki_cache
+        .get(&id)
+        .map(|lki| captured_names(&lki.name))
+}
+
+/// CR 709.5 + CR 707.2: use the unlocked names of the effective halves, or
+/// the layer-derived name when only one name (or none) remains.
+fn live_object_names(object: &GameObject) -> Cow<'_, [String]> {
+    if let Some(doors) = super::room::effective_battlefield_door_names(object) {
+        return Cow::Owned(distinct_door_names(doors));
+    }
+    // CR 613.1d + CR 709.5c: a later type change can remove the Room
+    // subtype while leaving the unlocked names intact.
+    if object.zone == Zone::Battlefield
+        && object.room_unlocks.is_some()
+        && !object.face_down
+        && !super::room::is_room(object)
+    {
+        return Cow::Owned(captured_names(&object.name));
+    }
+    // Borrow the common single-name case during battlefield scans.
+    Cow::Borrowed(match name_value(&object.name) {
+        Some(_) => std::slice::from_ref(&object.name),
+        None => &[],
+    })
+}
+
+/// CR 608.2h + CR 709.4a: the joined name preserves both names even
+/// when the object's subtypes no longer identify it as a Room.
+fn captured_names(name: &str) -> Vec<String> {
+    match name.split_once(super::room::DOOR_NAME_SEPARATOR) {
+        Some((left, right)) => distinct_door_names([left.to_owned(), right.to_owned()]),
+        None => name_value(name).map(str::to_owned).into_iter().collect(),
+    }
+}
+
+fn distinct_door_names([left, right]: [String; 2]) -> Vec<String> {
+    if card_names_match(&left, &right) {
+        return vec![left];
+    }
+    [left, right]
+        .into_iter()
+        .filter(|name| name_value(name).is_some())
+        .collect()
+}
+
+/// CR 201.2a: one common name suffices, regardless of which object has
+/// additional names. A nameless object cannot match even itself.
+fn shares_parent_target_name(
+    state: &GameState,
+    ability: Option<&ResolvedAbility>,
+    candidate: &[String],
+) -> bool {
+    ability
+        .and_then(|ability| parent_target_names(state, ability))
+        .is_some_and(|target| {
+            candidate
+                .iter()
+                .any(|name| target.iter().any(|other| names_shared(name, other)))
+        })
 }
 
 fn first_object_target(ability: &ResolvedAbility) -> Option<ObjectId> {
@@ -13054,19 +13062,10 @@ fn matches_filter_prop(
         // SameName: matches objects with the same name as the tracked card from context.
         // At runtime, this checks against the source object's name (the event context card).
         FilterProp::SameName => obj.name == source.lki.name,
-        // CR 201.2 + CR 201.2a: Match objects whose name equals the resolving
-        // ability's first object target (the target captured by the chained
-        // sub-ability). The reference is the move-time name when an earlier
-        // instruction of this ability moved that object. CR 201.2a: a face-down
-        // parent target has no name (CR 708.2a), so it shares its name with
-        // nothing — not with another face-down permanent, and not with itself —
-        // which is what stops the "target creature and all other creatures with
-        // the same name" class (Bile Blight) and the destroy/exile-first class
-        // (Maelstrom Pulse, Deputy of Detention) from sweeping every nameless
-        // permanent. Names are compared through `names_shared`, the single
-        // CR 201.2a name-equality rule.
-        FilterProp::SameNameAsParentTarget => parent_target_name(state, source.ability)
-            .is_some_and(|name| names_shared(&obj.name, &name)),
+        // CR 201.2a + CR 708.2a: a face-down creature with no name shares none.
+        FilterProp::SameNameAsParentTarget => {
+            shares_parent_target_name(state, source.ability, &live_object_names(obj))
+        }
         FilterProp::SameNameAsExiledBySource => {
             crate::game::exile_links::live_links_for_source(state, source.id).any(|link| {
                 state
@@ -14158,8 +14157,9 @@ fn zone_change_record_matches_property(
         // first object target (parent target). Mirrors the live-object evaluator,
         // including its CR 201.2a reading: a nameless record (a face-down
         // permanent that departed, CR 708.2a) shares no name with anything.
-        FilterProp::SameNameAsParentTarget => parent_target_name(state, source.ability)
-            .is_some_and(|name| names_shared(&record.name, &name)),
+        FilterProp::SameNameAsParentTarget => {
+            shares_parent_target_name(state, source.ability, &captured_names(&record.name))
+        }
         // CR 608.2c + CR 400.7j + CR 608.2h: a departed member judged
         // against the resolving ability's selected target reads the same
         // reference the live door reads — `parent_target_shared_quality_values`,
@@ -25174,6 +25174,7 @@ mod tests {
             vec![FilterProp::DealtDamageThisTurn {
                 kind: DamageKindFilter::Any,
                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::Any,
                     source: Some(Box::new(TargetFilter::LastCreated)),
                     min_sources: 1,
@@ -25685,6 +25686,7 @@ mod tests {
                             FilterProp::DealtDamageThisTurn {
                                 kind: DamageKindFilter::Any,
                                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                                    window: crate::types::ability::HistoryWindow::ThisTurn,
                                     kind: DamageKindFilter::Any,
                                     source: Some(Box::new(owned())),
                                     min_sources: 1,
@@ -25968,6 +25970,7 @@ mod tests {
                 FilterProp::DealtDamageThisTurn {
                     kind: DamageKindFilter::Any,
                     recipient: Some(PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::Any,
                         source: Some(Box::new(chosen())),
                         min_sources: 1,
@@ -30460,6 +30463,7 @@ mod tests {
         TargetFilter::Typed(TypedFilter::default().properties(vec![
             FilterProp::ControllerMatches {
                 player: Box::new(crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: crate::types::ability::DamageKindFilter::CombatOnly,
                     source: Some(Box::new(TargetFilter::Typed(
                         TypedFilter::creature().with_type(
