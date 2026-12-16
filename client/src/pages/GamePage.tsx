@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router";
 import { AnimatePresence, motion } from "framer-motion";
 import { Trans, useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
@@ -226,6 +226,7 @@ import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore.ts";
 import { assertNever } from "../utils/assertNever.ts";
 import { SpectatorChrome } from "../components/spectator/SpectatorChrome.tsx";
 import { useSpectatorMode } from "../hooks/useSpectatorMode.ts";
+import { useExitAfterConcede } from "../hooks/useConcedeHandler.ts";
 import { GameProvider } from "../providers/GameProvider.tsx";
 import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../hooks/usePlayerId.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../viewmodel/abilityBlockReason.ts";
@@ -322,6 +323,7 @@ export function GamePage() {
   const { id: gameId } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
   const location = useLocation();
+  const navigationType = useNavigationType();
   // `useBroker` is threaded through React Router's location state from
   // `MultiplayerPage` — intentionally not a URL param, so a hard refresh
   // re-evaluates broker reachability instead of pinning the "no lobby"
@@ -332,7 +334,7 @@ export function GamePage() {
   // Full-mode server would attempt `openBrokerClient` and surface an
   // "Expected LobbyOnly server, got Full" error to the user.
   const locationState = location.state as
-    | { useBroker?: boolean; formatConfig?: FormatConfig }
+    | { useBroker?: boolean; formatConfig?: FormatConfig; freshAiGameId?: string }
     | null;
   const cachedServerMode = useMultiplayerStore((s) => s.serverInfo?.mode);
   const useBroker = locationState?.useBroker ?? (cachedServerMode === "LobbyOnly");
@@ -939,6 +941,7 @@ export function GamePage() {
       serverUrl={serverParam}
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
+      freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
@@ -3818,6 +3821,7 @@ export function GameOverScreen({
   const isDraftPodMatch = mode === "draft-match";
   const gameId = useGameStore((s) => s.gameId);
 
+  const exitAfterConcede = useExitAfterConcede(gameId);
   const [resultRecorded, setResultRecorded] = useState(false);
   const [runOver, setRunOver] = useState(false);
 
@@ -3868,7 +3872,7 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config },
+      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
     });
   };
 
@@ -4043,7 +4047,7 @@ export function GameOverScreen({
             ) : (
               <>
                 <button
-                  onClick={() => navigate("/")}
+                  onClick={() => exitAfterConcede(() => navigate("/"))}
                   className={gameButtonClass({
                     tone: isVictory ? "amber" : "slate",
                     size: "lg",
@@ -4053,7 +4057,7 @@ export function GameOverScreen({
                   {t("gamePage.actions.returnToMenu")}
                 </button>
                 <button
-                  onClick={handleRematch}
+                  onClick={() => exitAfterConcede(handleRematch)}
                   className={gameButtonClass({
                     tone: isVictory ? "emerald" : "neutral",
                     size: "lg",

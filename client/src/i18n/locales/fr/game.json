@@ -1420,6 +1420,9 @@
       "connectionFailed": "Échec de la connexion. Réessayez ou changez de serveur dans les paramètres.",
       "eliminatedSpectating": "Vous avez été éliminé. Vous êtes désormais spectateur.",
       "retainedTerminalUnreadable": "Impossible de lire la livraison conservée du résultat final",
+      "hostCheckpointMismatch": "La partie hébergée et son point de sauvegarde ne correspondent pas. Essayez de rouvrir la partie.",
+      "turnHistoryUnavailable": "Impossible de lire l’historique des tours enregistré. Essayez de rouvrir la partie.",
+      "concedeDiscardFailed": "Impossible de supprimer la partie abandonnée. Essayez de la quitter à nouveau.",
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
