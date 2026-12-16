@@ -2354,6 +2354,42 @@ async function dragFromCentre(page: Page, widget: Locator, dx: number, dy: numbe
   await page.mouse.up();
 }
 
+test("scrolling an action dock reserves and releases space only for painted controls", async ({ page }) => {
+  const { panel, board } = await desktopStack(page);
+  await expect(panel).toBeVisible();
+  const width = async () => (await board.boundingBox())!.width;
+  const dock = page.locator("[data-action-dock]");
+  const actions = dock.locator("[data-action-button-panel]");
+  // Hold the clip and the viewport fixed while the controls cross the
+  // floating panel. The tall rail models additional offers above them.
+  await page.addStyleTag({ content: `
+    [data-action-dock] {
+      height: 300px !important; bottom: 450px !important; overflow-y: auto !important;
+      flex-direction: column-reverse !important; justify-content: flex-start !important;
+    }
+    [data-flex-zone="actionRail"] { min-height: 800px !important; }
+  ` });
+  await expect.poll(width).toBe(1920);
+  const floating = (await panel.boundingBox())!;
+  const clip = (await dock.boundingBox())!;
+  expect(clip.y).toBeLessThan(floating.y + floating.height);
+  expect(clip.x).toBeLessThan(floating.x + floating.width);
+  const scroll = async (top: number) => {
+    await dock.evaluate((el, y) => { el.scrollTop = y; }, top);
+    await expect.poll(() => dock.evaluate(el => el.scrollTop)).toBe(top);
+    return (await actions.boundingBox())!;
+  };
+  const into = await scroll(-450);
+  expect(into.y + into.height).toBeGreaterThan(clip.y);
+  expect(into.y).toBeLessThan(floating.y + floating.height);
+  await expect.poll(width).toBeLessThan(1920);
+  // The raw box still meets the original stack, but the dock clips it all.
+  const away = await scroll(-300);
+  expect(away.y + away.height).toBeGreaterThan(floating.y);
+  expect(away.y + away.height).toBeLessThan(clip.y);
+  await expect.poll(width).toBe(1920);
+});
+
 test("a moved desktop HUD reserves and releases the floating stack column", async ({ page }) => {
   const { hud, panel, board } = await desktopStack(page);
   await expect(panel).toBeVisible();
