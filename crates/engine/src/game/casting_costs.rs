@@ -24192,8 +24192,10 @@ fn finalize_mana_payment_with_resume(
                     }
                 }
             }
-            // CR 601.2h + CR 602.2b: Only an actual positive mana-leg payment
-            // (or a resume after prepaid cost) commits the activation; a
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
             // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
             // after X) has paid nothing and stays cancellable.
             if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {
@@ -24649,8 +24651,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     }
                 }
             }
-            // CR 601.2h + CR 602.2b: Only an actual positive mana-leg payment
-            // (or a resume after prepaid cost) commits the activation; a
+            // CR 601.2h + CR 602.2b: the mana leg is part of paying the
+            // activation's total cost. Phase's withdrawal policy: only an
+            // actual positive mana-leg payment (or a resume after prepaid
+            // cost) commits the activation and ends `CancelCast`; a
             // NoCost/zero-obligation activation (e.g. Chthonian Nightmare
             // after X) has paid nothing and stays cancellable.
             if pays_mana_leg || resumed_prepaid_actual_mana_spent.is_some() {

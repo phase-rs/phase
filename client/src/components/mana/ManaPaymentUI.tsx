@@ -48,7 +48,7 @@ export function ManaPaymentUI() {
   const isManaPayment = waitingFor?.type === "ManaPayment";
   const isPhyrexianPayment = waitingFor?.type === "PhyrexianPayment";
   const isManaAbilityPayment = waitingFor?.type === "ManaAbilityManaPayment";
-  // CR 601.2h + CR 602.2b: hide Cancel when the engine reports a committed activation cost.
+  // Hide Cancel when the engine reports a committed activation cost (Phase's withdrawal policy).
   const canCancel = isManaAbilityPayment || (gameState?.allows_cancel_cast ?? true);
   const isAnyPayment = isManaPayment || isPhyrexianPayment || isManaAbilityPayment;
   const playerId = isManaPayment || isPhyrexianPayment || isManaAbilityPayment

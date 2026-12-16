@@ -1,6 +1,8 @@
-//! CR 601.2h + CR 602.2b: an activated ability can be withdrawn while no cost
-//! has been paid, but once a cost component (such as a mana-leg payment) is
-//! actually paid, the activation is committed and `CancelCast` is refused.
+//! CR 601.2h + CR 602.2b: an activated ability's total cost is paid during
+//! activation. Withdrawing with `CancelCast` is Phase's own policy rather than
+//! a rule: an activation can be withdrawn while no cost has been paid, but once
+//! a cost component (such as a mana-leg payment) is actually paid, the
+//! activation is committed and `CancelCast` is refused.
 //! A `NoCost` activation (Chthonian Nightmare after its X energy announcement)
 //! still has an unpaid cost component and stays cancellable at its sacrifice
 //! prompt.
