@@ -23,6 +23,7 @@
 
 use engine::game::effects;
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::planeswalker;
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -98,8 +99,9 @@ fn create_planeswalker(
     let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Planeswalker);
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(vec![make_loyalty_ability(1)]);
     obj.entered_battlefield_turn = Some(state.turn_number);
     id
@@ -379,7 +381,10 @@ fn targeted_loyalty_activation_cancel_does_not_spend_loyalty_window() {
             .copied(),
         None
     );
-    assert_eq!(state.objects[&pw].counters[&CounterType::Loyalty], 3);
+    assert_eq!(
+        state.objects[&pw].counters(Reader::Outside)[&CounterType::Loyalty],
+        3
+    );
     assert!(
         planeswalker::can_activate_loyalty_ability(&state, pw, PlayerId(0), 0),
         "cancelled targeted loyalty activation must leave the planeswalker activatable"

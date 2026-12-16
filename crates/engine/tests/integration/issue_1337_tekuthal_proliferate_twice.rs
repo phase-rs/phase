@@ -8,6 +8,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::effects::proliferate::resolve;
+use engine::game::object_reads::Reader;
 use engine::game::replacement::{replace_event, ReplacementResult};
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -109,7 +110,7 @@ fn tekuthal_proliferate_opens_two_choices_and_adds_two_counters() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let ability = ResolvedAbility::new(Effect::Proliferate, vec![], creature, P0);
@@ -166,7 +167,7 @@ fn tekuthal_proliferate_opens_two_choices_and_adds_two_counters() {
         "first proliferate action should have fired"
     );
     assert_eq!(
-        runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2,
         "first proliferate should add one +1/+1 counter"
     );
@@ -191,7 +192,7 @@ fn tekuthal_proliferate_opens_two_choices_and_adds_two_counters() {
         "second proliferate action should fire in its own step"
     );
     assert_eq!(
-        runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         3,
         "two proliferates should add two +1/+1 counters total"
     );
@@ -208,7 +209,7 @@ fn proliferate_without_tekuthal_remains_single_choice() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let ability = ResolvedAbility::new(Effect::Proliferate, vec![], creature, P0);
@@ -225,7 +226,7 @@ fn proliferate_without_tekuthal_remains_single_choice() {
         "baseline proliferate should not open a second choice"
     );
     assert_eq!(
-        runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
 }
@@ -249,7 +250,7 @@ fn two_tekuthals_compound_proliferate_to_four() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let ability = ResolvedAbility::new(Effect::Proliferate, vec![], creature, P0);
@@ -277,7 +278,7 @@ fn two_tekuthals_compound_proliferate_to_four() {
     }
 
     assert_eq!(
-        runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         5,
         "two Tekuthal compound to four proliferations (1 base + 4), not two"
     );
@@ -389,7 +390,7 @@ fn proliferate_under_doubling_season_still_doubles() {
         "reach-guard: the trailing draw took one library card"
     );
     assert_eq!(
-        runner.state().objects[&pumped].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&pumped].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         3,
         "CR 701.34a + CR 614.16: the proliferated counter must double (1 + 2)"
     );

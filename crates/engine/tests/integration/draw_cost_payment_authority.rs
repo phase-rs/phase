@@ -14,6 +14,7 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef,
@@ -1999,7 +2000,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         ],
     );
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(2)
+    );
     let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
     let window_before = runner.state().priority_windows_opened;
@@ -2051,7 +2055,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         }})]
     );
     assert!(!runner.state().battlefield.contains(&norn));
-    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(4)
+    );
     let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
         runner.state(),
         Some(P1),
@@ -3680,9 +3687,10 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
         scenario.with_library_top(PlayerId(player), &STAGED_LIBRARY);
     }
     let source = scenario.add_creature(P0, "Draw Cost Source", 1, 1).id();
-    scenario
+    let mine = scenario
         .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
-        .from_oracle_text(STINKWEED_IMP_ORACLE);
+        .from_oracle_text(STINKWEED_IMP_ORACLE)
+        .id();
     let theirs = scenario
         .add_creature_to_graveyard(PlayerId(3), "Their Graveyard Creature", 1, 1)
         .id();
@@ -3694,7 +3702,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
                 AbilityCost::Exile {
                     count: 1,
                     zone: Some(Zone::Graveyard),
-                    filter: None,
+                    filter: Some(TargetFilter::Typed(TypedFilter::card())),
                 },
             ],
         }),
@@ -3712,10 +3720,9 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
             state.waiting_for
         );
     };
-    assert!(
-        cards.contains(&theirs),
-        "reach guard: P3's graveyard card is listed: {cards:?}"
-    );
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&mine));
+    assert!(cards.contains(&theirs));
     let hand_before = state.players[P0.0 as usize].hand.len();
 
     apply(
@@ -3736,11 +3743,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
     let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
         panic!("leg 2 still asks: {:?}", state.waiting_for);
     };
-    assert!(
-        !cards.is_empty() && !cards.contains(&theirs),
-        "P3's card is no longer listed: {cards:?}"
-    );
-    let mine = cards[0];
+    assert_eq!(cards.as_slice(), &[mine]);
     let mut restored = checked_round_trip(state).expect("the re-derived prompt restores");
     apply(
         &mut restored,

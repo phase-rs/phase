@@ -16,6 +16,7 @@
 //! damage they took. Foe-Razer Regent ("Whenever a creature you control fights")
 //! observes whether a fight happened.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::database::card_db::CardDatabase;
@@ -296,7 +297,7 @@ fn settle(runner: &mut GameRunner, watch: &mut Watch, observer: Option<ObjectId>
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
@@ -469,7 +470,7 @@ fn warbriar_blessing_enchanted_creature_fights_the_chosen_creature() {
     );
     assert_eq!(damage(&b.runner, b.aura), 0, "the Aura is not a fighter");
     assert_eq!(
-        b.runner.state().objects[&b.host].toughness,
+        b.runner.state().objects[&b.host].toughness(Reader::Outside),
         Some(5),
         "+0/+2"
     );
@@ -558,7 +559,9 @@ fn warbriar_blessing_departed_aura_phased_out_host_fights_nothing() {
     );
     assert!(!host_obj.is_phased_in(), "the host phased out");
     assert_eq!(
-        host_obj.counters.get(&CounterType::Plus1Plus1),
+        host_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1),
         "Slip Out the Back resolved: the host has its +1/+1 counter"
     );

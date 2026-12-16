@@ -266,6 +266,7 @@ pub fn resolve(
                 // (`engine_resolution_choices.rs`) which honors `destination`
                 // for the battlefield → hand move.
                 state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: ability.controller,
                     cards: eligible,
@@ -367,6 +368,7 @@ pub fn resolve(
                 // `EffectZoneChoice` intake (`engine_resolution_choices.rs`)
                 // which honors `destination` for the graveyard → hand move.
                 state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: selecting_player,
                     cards: matching,
@@ -571,6 +573,7 @@ fn set_scoped_bounce_waiting_for(
     // (a departure took everything, CR 800.4a) admits only the empty answer.
     let count = cards.len().min(1);
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         player,
         cards,
         count,
@@ -970,6 +973,7 @@ pub fn resolve_all(
 
         if matching.len() > count {
             state.set_waiting_for(crate::types::game_state::WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: ability.controller,
                 cards: matching,
@@ -1069,6 +1073,7 @@ pub fn resolve_all(
 mod tests {
     use super::*;
     use crate::game::effects::change_zone;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{CastingVariant, StackEntry};
@@ -1255,7 +1260,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

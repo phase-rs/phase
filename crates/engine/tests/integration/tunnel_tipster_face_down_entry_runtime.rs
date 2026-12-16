@@ -14,6 +14,7 @@
 //! `ledger_filter_is_evaluable` or delete the matcher's `FaceDown` arm — the
 //! face-down row below loses its counter while the controls keep passing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::AlternativeCastDecision;
 use engine::types::counter::CounterType;
@@ -88,7 +89,7 @@ fn blink_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -154,8 +155,14 @@ fn face_down_entry_fires_tunnel_tipster() {
         1,
         "Tunnel Tipster must get a +1/+1 counter from the face-down entry"
     );
-    assert_eq!(runner.state().objects[&tipster].power, Some(2));
-    assert_eq!(runner.state().objects[&tipster].toughness, Some(2));
+    assert_eq!(
+        runner.state().objects[&tipster].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&tipster].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 608.2i: every entry keeps its own entry-time snapshot. Casting Sagu

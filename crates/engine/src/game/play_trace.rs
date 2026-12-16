@@ -981,7 +981,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
             ability_index,
             ..
         } => Choice::Play(Play::Activate(*source_id, *ability_index)),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. } | GameAction::ActivateManaSource { selection } => {
             Choice::Play(Play::Mana(
                 selection.source.object_id,
                 selection.ability_index,
@@ -1102,6 +1102,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -2046,13 +2047,15 @@ fn period_start(
 pub(crate) enum Witnessed {
     Declared,
     /// Offered, with the counted take, the board residual the replay that read it minted, the
-    /// period its take performs, and the count the offer names; the residual is empty when that
-    /// replay kept a random outcome.
+    /// period its take performs, the count the offer names, one repetition's signature and the
+    /// objects that repetition names; the residual is empty when that replay kept a random outcome.
     Offered {
         counted_take: crate::analysis::loop_check::CountedTake,
         residual: crate::analysis::resource::BoardDelta,
         period: Box<crate::game::period_confirm::ConfirmedPeriod>,
         count: crate::analysis::decision_template::IterationCount,
+        signature: Option<Box<crate::analysis::resource::PeriodSignature>>,
+        objects: crate::analysis::resource::PeriodObjects,
     },
     Refused,
     /// CR 704.5a + CR 732.2a: a loss period the mandatory pass cannot crown, which its holder may
@@ -2602,6 +2605,8 @@ mod tests {
             residual: Default::default(),
             period: Default::default(),
             count: crate::analysis::decision_template::IterationCount::WithoutEnd,
+            signature: None,
+            objects: Default::default(),
         };
         note_witnessed(&mut state, 3, Held, offered.clone());
         assert_eq!(witnessed(&state, 3, Held), Some(offered));

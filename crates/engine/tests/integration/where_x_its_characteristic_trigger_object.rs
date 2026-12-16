@@ -22,6 +22,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{Effect, TargetRef};
@@ -124,7 +125,10 @@ fn pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     runner.state_mut().layers_dirty.mark_full();
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn has_trample(runner: &mut GameRunner, id: ObjectId) -> bool {
@@ -246,7 +250,7 @@ fn mask_of_griselbrand_pays_and_draws_equipped_creature_lki_power() {
         "reach guard: the equipped creature died"
     );
     assert_eq!(
-        runner.state().objects[&creature].power,
+        runner.state().objects[&creature].power(Reader::Outside),
         Some(2),
         "LKI discriminator: in the graveyard the counter is gone"
     );

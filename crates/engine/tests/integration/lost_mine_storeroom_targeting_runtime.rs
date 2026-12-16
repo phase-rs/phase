@@ -10,6 +10,7 @@
 
 use engine::game::dungeon::DungeonId;
 use engine::game::effects::venture;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{Effect, ResolvedAbility};
 use engine::types::actions::GameAction;
@@ -59,7 +60,7 @@ fn lost_mine_storeroom_counters_opponent_creature_at_runtime() {
 
     assert_eq!(
         runner.state().objects[&opp]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),

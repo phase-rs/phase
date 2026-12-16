@@ -35,6 +35,7 @@ use super::statics::{ActivationExemption, CastFrequency, CostModifyMode, StaticM
 use super::stickers::{AppliedSticker, StickerKind};
 use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
 use super::triggers::TriggerMode;
+use super::un_actions::PhrasePace;
 use super::zones::{EtbTapState, Zone};
 use crate::types::object_data::{BackFaceData, DisplayIdentity};
 
@@ -5046,7 +5047,7 @@ pub enum ForceBlockAttackerRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum GameRestriction {
-    /// CR 614.16: Damage prevention effects are suppressed.
+    /// CR 615.12: Damage can’t be prevented within the restriction’s scope.
     DamagePreventionDisabled {
         source: ObjectId,
         expiry: RestrictionExpiry,
@@ -8069,6 +8070,34 @@ impl AttachmentReferent {
     }
 }
 
+/// CR 105.4 + CR 110.2: whose named color an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenColorBy {
+    #[default]
+    Source,
+    ObjectController,
+}
+
+impl ChosenColorBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
+/// CR 205.3e + CR 205.3m: whose named creature type an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenCreatureTypeBy {
+    #[default]
+    Source,
+    AnyPlayer,
+}
+
+impl ChosenCreatureTypeBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
 /// Individual filter properties that can be combined in a Typed filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -8425,7 +8454,10 @@ pub enum FilterProp {
     },
     /// Matches objects whose subtypes include the source object's chosen creature type.
     /// Used for "of the chosen type" patterns (Cavern of Souls, Metallic Mimic).
-    IsChosenCreatureType,
+    IsChosenCreatureType {
+        #[serde(default, skip_serializing_if = "ChosenCreatureTypeBy::is_source")]
+        chosen_by: ChosenCreatureTypeBy,
+    },
     /// CR 205.3m + CR 701.23a: Matches creature cards whose creature type is
     /// tied for the highest count among creature cards in the named player's
     /// named zone. CR 205.3m defines the creature subtype set being counted;
@@ -8447,7 +8479,10 @@ pub enum FilterProp {
     /// Matches objects whose colors include the source object's chosen color.
     /// Used for "of the chosen color" patterns (Hall of Triumph, Runed Stalactite).
     /// Reads `ChosenAttribute::Color` from the source permanent.
-    IsChosenColor,
+    IsChosenColor {
+        #[serde(default, skip_serializing_if = "ChosenColorBy::is_source")]
+        chosen_by: ChosenColorBy,
+    },
     /// Matches objects whose core type includes the source object's chosen card type.
     /// Used for "spells of the chosen type" patterns (Archon of Valor's Reach).
     /// Reads `ChosenAttribute::CardType` from the source permanent.
@@ -8833,6 +8868,13 @@ pub enum FilterProp {
 }
 
 impl FilterProp {
+    pub const CHOSEN_COLOR: Self = Self::IsChosenColor {
+        chosen_by: ChosenColorBy::Source,
+    };
+    pub const CHOSEN_CREATURE_TYPE: Self = Self::IsChosenCreatureType {
+        chosen_by: ChosenCreatureTypeBy::Source,
+    };
+
     /// Returns true if `self` and `other` are the same enum variant (ignoring inner values).
     /// Used by `distribute_properties_to_or` to avoid duplicating property kinds.
     pub fn same_kind(&self, other: &Self) -> bool {
@@ -8923,9 +8965,9 @@ impl FilterProp {
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -10202,9 +10244,9 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10469,9 +10511,9 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10774,9 +10816,9 @@ pub fn filter_prop_grammar_any(
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -11002,6 +11044,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -11091,7 +11134,7 @@ pub fn retarget_chosen_card_type_to_creature_type(filter: &mut TargetFilter) -> 
         &mut |_, _, _| {},
         &mut |prop| {
             if matches!(prop, FilterProp::IsChosenCardType) {
-                *prop = FilterProp::IsChosenCreatureType;
+                *prop = FilterProp::CHOSEN_CREATURE_TYPE;
             }
         },
         &mut |_| {},
@@ -11454,9 +11497,9 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -11883,6 +11926,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -13309,11 +13353,21 @@ impl TurnWindow {
     }
 }
 
-/// Time span of a completed-cycling history read.
+/// Time span of a per-game history read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CyclingHistoryWindow {
+pub enum HistoryWindow {
     ThisTurn,
     ThisGame,
+}
+
+impl HistoryWindow {
+    pub fn is_this_turn(&self) -> bool {
+        *self == Self::ThisTurn
+    }
+}
+
+fn history_window_this_turn() -> HistoryWindow {
+    HistoryWindow::ThisTurn
 }
 
 /// CR 102 + CR 119 + CR 402: Player axis for player-scoped quantity references.
@@ -14076,8 +14130,8 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -14307,6 +14361,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         // likewise consult ability-carried records.
         QuantityRef::Variable { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
         QuantityRef::PropertyAggregate(aggregate) => {
@@ -15244,6 +15299,13 @@ impl PowerTargetSlot {
     }
 }
 
+/// CR 615.5 + CR 615.12: The two amounts a prevention rider can refer to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PreventionDamageBasis {
+    Offered,
+    Prevented,
+}
+
 /// A dynamic game quantity — a runtime lookup into the game state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -15830,6 +15892,8 @@ pub enum QuantityRef {
     /// CR 603.7c: Numeric value from the triggering event.
     /// Extracts amount/count from DamageDealt, LifeChanged, CardsDrawn, CounterAdded, etc.
     EventContextAmount,
+    /// CR 615.5 + CR 615.12: Damage measured at this prevention's application.
+    PreventionDamageAmount { basis: PreventionDamageBasis },
     /// CR 120.1 + CR 603.2c + CR 608.2c: Count distinct players named by the
     /// current triggering event batch, after applying a player filter relative
     /// to the resolving ability's controller. Used by "for each opponent dealt
@@ -16132,7 +16196,7 @@ pub enum QuantityRef {
     /// including typecycling, optionally restricted to a recorded card name.
     CardsCycled {
         scope: CountScope,
-        window: CyclingHistoryWindow,
+        window: HistoryWindow,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
@@ -16419,6 +16483,7 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -16587,6 +16652,7 @@ impl QuantityRef {
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::Speed { .. }
             | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
             | QuantityRef::EventContextSourceModesChosen
@@ -16699,6 +16765,7 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -17045,6 +17112,77 @@ pub enum CombatHistoryScope {
     ThisCombat,
 }
 
+/// Returns the damage-time creature name when the predicate can be answered
+/// solely by the canonical lifetime damage facts.
+pub fn lifetime_damage_source_name(
+    source: Option<&TargetFilter>,
+    min_sources: u32,
+) -> Option<&str> {
+    let Some(TargetFilter::Typed(TypedFilter {
+        type_filters,
+        controller: None,
+        properties,
+    })) = source
+    else {
+        return None;
+    };
+    match properties.as_slice() {
+        [FilterProp::Named { name }]
+            if min_sources == 1
+                && type_filters.as_slice() == [TypeFilter::Creature]
+                && name != "~" =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+type OpponentDealtDamageFields = (
+    HistoryWindow,
+    DamageKindFilter,
+    Option<Box<TargetFilter>>,
+    u32,
+    PlayerRelation,
+);
+
+fn deserialize_opponent_dealt_damage<'de, D>(
+    deserializer: D,
+) -> Result<OpponentDealtDamageFields, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(default = "history_window_this_turn")]
+        window: HistoryWindow,
+        #[serde(default = "damage_kind_combat_only")]
+        kind: DamageKindFilter,
+        #[serde(default)]
+        source: Option<Box<TargetFilter>>,
+        #[serde(default = "default_one")]
+        min_sources: u32,
+        #[serde(default = "player_relation_opponent")]
+        relation: PlayerRelation,
+    }
+
+    let Fields {
+        window,
+        kind,
+        source,
+        min_sources,
+        relation,
+    } = Fields::deserialize(deserializer)?;
+    if window == HistoryWindow::ThisGame
+        && lifetime_damage_source_name(source.as_deref(), min_sources).is_none()
+    {
+        return Err(serde::de::Error::custom(
+            "ThisGame damage history requires min_sources = 1 and a named creature source",
+        ));
+    }
+    Ok((window, kind, source, min_sources, relation))
+}
+
 /// A filter matching players by game-state conditions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -17093,28 +17231,31 @@ pub enum PlayerFilter {
     /// was dealt …", Steel Hellkite — CR 608.2c reads the English as written)
     /// emit `All`, so a damaged player who later gains control of the source
     /// still qualifies. The name stays `OpponentDealtDamage` (and the
-    /// historical `player != controller` gate stays for `Opponent`) so existing
-    /// card-data and saves resolve byte-identically; only `All` widens.
-    #[serde(alias = "OpponentDealtCombatDamage")]
+    /// historical `player != controller` gate stays for turn-scoped `Opponent`)
+    /// for compatibility with existing card data and saves.
+    #[serde(
+        alias = "OpponentDealtCombatDamage",
+        deserialize_with = "deserialize_opponent_dealt_damage"
+    )]
     OpponentDealtDamage {
+        /// CR 608.2i: Lifetime Oracle predicates are existential reads of
+        /// damage-time source name and core type.
+        #[serde(skip_serializing_if = "HistoryWindow::is_this_turn")]
+        window: HistoryWindow,
         /// CR 120.2a/120.2b: which damage kind counts. Defaults to `CombatOnly`
         /// on absence for back-compat with the pre-rename combat-only variant.
-        #[serde(default = "damage_kind_combat_only")]
         kind: DamageKindFilter,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<Box<TargetFilter>>,
         /// CR 120.9: minimum number of DISTINCT matching sources (by
         /// `source_id`) that must have dealt the qualifying damage. Defaults to
         /// `1` (any matching source) for back-compat; Beckett sets `3`.
-        #[serde(default = "default_one", skip_serializing_if = "is_one")]
+        #[serde(skip_serializing_if = "is_one")]
         min_sources: u32,
         /// CR 102.2 + CR 608.2c: which players may qualify. Defaults to
         /// `Opponent` on absence (preserving the historical opponents-only
         /// gate for legacy data) and is omitted from serialized output then.
-        #[serde(
-            default = "player_relation_opponent",
-            skip_serializing_if = "is_player_relation_opponent"
-        )]
+        #[serde(skip_serializing_if = "is_player_relation_opponent")]
         relation: PlayerRelation,
     },
     /// CR 508.6: Each opponent that `subject` attacked (declared one or more
@@ -17632,7 +17773,8 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectCount | QuantityRef::UnspentMana { .. }
-        | QuantityRef::EventContextAmount | QuantityRef::EventContextSourceCostX
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ } | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
@@ -20212,9 +20354,9 @@ impl StaticCondition {
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
-    /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
+    /// Short-circuiting projection of `walk_leaves`. Combinator nodes
     /// are never passed to `predicate`.
-    fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
+    pub fn any_leaf(&self, mut predicate: impl FnMut(&StaticCondition) -> bool) -> bool {
         self.walk_leaves(&mut |leaf| {
             if predicate(leaf) {
                 ControlFlow::Break(())
@@ -21507,6 +21649,15 @@ pub enum AbilityCost {
     /// (`un_actions::player_can_say_phrases`).
     SayPhrase {
         phrase: String,
+        /// How the phrase must be delivered: at the payer's own pace, or (Toy
+        /// Boat's "Say \"Toy Boat\" quickly") within a fixed gap per repetition.
+        #[serde(default)]
+        pace: PhrasePace,
+        /// CR 702.24a: how many times the phrase must be said. `PerCounter`
+        /// expansion multiplies it by the age counters (Toy Boat: "say \"Toy
+        /// Boat\" once for each age counter on it").
+        #[serde(default = "default_say_repetitions")]
+        repetitions: u32,
     },
     Sacrifice(SacrificeCost),
     /// CR 119.4: Pay life as an activation or additional cost. `amount` is a
@@ -21762,6 +21913,23 @@ pub enum AbilityCost {
     Unimplemented {
         description: String,
     },
+}
+
+/// Un-card (no CR entry): a say-it cost is said once; `expand_per_counter`
+/// (CR 702.24a) raises the count for a per-age-counter upkeep.
+fn default_say_repetitions() -> u32 {
+    1
+}
+
+impl AbilityCost {
+    /// Un-card (no CR entry): a spoken payment said once, at the payer's pace.
+    pub fn say_phrase(phrase: impl Into<String>) -> Self {
+        Self::SayPhrase {
+            phrase: phrase.into(),
+            pace: PhrasePace::Said,
+            repetitions: 1,
+        }
+    }
 }
 
 /// CR 608.2d: choices made while applying an effect must be legal; CR 118.12:
@@ -22492,6 +22660,11 @@ impl AbilityCost {
             // folded by `expand_per_counter` and paid by the `remaining`
             // re-prompt loop in `handle_unless_payment` end-to-end.
             | AbilityCost::Discard { .. } => true,
+            // CR 702.24a + Un-card (no CR entry): Toy Boat's "Cumulative
+            // upkeep—Say \"Toy Boat\" quickly". The phrase costs no resource, so
+            // the per-counter expansion only raises the repetition count and the
+            // ordinary unless-payment prompt pays it for an opted-in player.
+            | AbilityCost::SayPhrase { .. } => true,
             // CR 702.24a: Thought Lash-style "exile the top card of your
             // library" is payable as a deterministic top-library cost. Other
             // exile costs still need interactive object selection and stay
@@ -23720,6 +23893,11 @@ pub enum EachDamageRecipient {
     /// ("each creature deals 1 damage to its controller"). A per-source recipient
     /// computed at resolution — surfaces no player-selectable target slot.
     EachController,
+    /// CR 120.1 + CR 120.3: each source deals its damage to itself ("each
+    /// creature deals damage to itself equal to its power" — Solar Blaze, Wave
+    /// of Reckoning, The Akroan War chapter III). A per-source recipient
+    /// computed at resolution — surfaces no player-selectable target slot.
+    Itself,
     /// CR 120.1 + CR 608.2c: in an exactly two-object targeted batch, each
     /// source deals to the other source ("each of those creatures ... to the
     /// other"). Zero or one surviving/chosen object has no "other" and deals
@@ -27586,7 +27764,7 @@ pub enum Effect {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
     },
-    /// CR 614.16: Apply a game-level restriction (e.g., disable damage prevention).
+    /// Apply a game-level restriction (e.g., disable damage prevention per CR 615.12).
     AddRestriction {
         restriction: GameRestriction,
     },
@@ -31511,6 +31689,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -31772,9 +31951,9 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -32023,9 +32202,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -35348,8 +35527,8 @@ impl Effect {
             // CR 115.1 / CR 608.2c: a `Shared` recipient is resolved exactly like
             // `DealDamage::target` — surface it so the same target-slot collection
             // and event-context hydration build / bind the recipient. The
-            // `EachController` carries no slot; `OtherBatchSource` reuses the
-            // two preceding `TargetOnly` slots. Both fall through to `None`.
+            // `EachController` and `Itself` carry no slot; `OtherBatchSource`
+            // reuses the two preceding `TargetOnly` slots. All fall through to `None`.
             Effect::EachSourceDealsDamage {
                 recipient: EachDamageRecipient::Shared(filter),
                 ..
@@ -35737,12 +35916,14 @@ impl Effect {
             // spec, the recipient is one mandatory slot), not by `target_filter()`.
             | Effect::EachDealsDamageEqualToPower { .. }
             // CR 109.4 + CR 120.3a: `EachController` resolves per-source at the
-            // resolver; `OtherBatchSource` reuses the preceding declared object
-            // slots. Neither surfaces another selectable slot. Exhaustive match
-            // ensures future recipient variants are explicitly decided here.
+            // resolver. CR 115.10a: `Itself` affects each source without
+            // targeting it. `OtherBatchSource` reuses the preceding declared
+            // object slots. None surfaces another selectable slot. Exhaustive
+            // match ensures future recipient variants are explicitly decided here.
             | Effect::EachSourceDealsDamage {
                 recipient:
                     EachDamageRecipient::EachController
+                        | EachDamageRecipient::Itself
                         | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
@@ -36251,7 +36432,9 @@ impl Effect {
             | Effect::EachDealsDamageEqualToPower { .. }
             | Effect::EachSourceDealsDamage {
                 recipient:
-                    EachDamageRecipient::EachController | EachDamageRecipient::OtherBatchSource { .. },
+                    EachDamageRecipient::EachController
+                    | EachDamageRecipient::Itself
+                    | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
             | Effect::ExchangeLifeTotals { .. }
@@ -46999,13 +47182,13 @@ pub struct StaticDefinition {
     /// uses the same axis). `None` means the creature cannot attack at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attack_defended: Option<crate::types::triggers::AttackTargetFilter>,
-    /// Optional installing-player anchor for the grafted combat modes that
+    /// Optional installing-player anchor for the grafted modes that
     /// explicitly materialize one. `GrantStaticAbility` sets it only for an
     /// unconditional, bare-`SelfRef` `CantAttack` / `CantAttackOrBlock` with an
     /// eligible controller-relative defended scope. `AddStaticMode` separately
     /// sets it for controller-relative `MustBeBlocked*` filters and
-    /// `MustAttackAwayFromSource`. `AddStaticMode` also copies an
-    /// installer-bound transient's `bound_actor` here, so an actor-scoped
+    /// `MustAttackAwayFromSource`. `AddStaticMode` also copies an installer-bound
+    /// transient's `bound_actor` here, so an actor-scoped
     /// prohibition graft (Call for Aid) carries its exact bound player while
     /// object-wide grafts stay `None`. Other granted statics, including quoted
     /// statics with a nontrivial scope or condition, retain the carrier
@@ -47652,11 +47835,20 @@ pub enum DamageTargetFilter {
     },
 }
 
-/// CR 614.1a: Restricts whether a damage replacement applies to combat, noncombat, or all damage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 614.1a + CR 615.12: Restricts a damage rule to combat or noncombat damage.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CombatDamageScope {
     CombatOnly,
     NoncombatOnly,
+}
+
+impl CombatDamageScope {
+    pub fn matches(&self, is_combat: bool) -> bool {
+        match self {
+            Self::CombatOnly => is_combat,
+            Self::NoncombatOnly => !is_combat,
+        }
+    }
 }
 
 /// CR 121.2 + CR 616.1g: Which stage of a draw a `ReplacementEvent::Draw`
@@ -47853,6 +48045,22 @@ pub enum ReplacementPurpose {
     CastGrantedGraveyardRedirect,
 }
 
+/// CR 700.1 + CR 615.5: the event that a prevention rider applies to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreventionApplicationScope {
+    /// Damage dealt to the same recipient in one event.
+    #[default]
+    PerRecipient,
+    /// Each source's damage to the recipient in that event.
+    PerSource,
+}
+
+impl PreventionApplicationScope {
+    fn is_per_recipient(&self) -> bool {
+        *self == Self::PerRecipient
+    }
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -47933,6 +48141,22 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// A permanent spell also covers the permanent it becomes on resolution.
+    /// Older shields have no recorded incarnation to recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_damage_source: Option<ObjectIncarnationRef>,
+    /// CR 614.9 + CR 400.7: the legal object destination at resolution.
+    /// A player destination is represented entirely by `redirect_target`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_destination: Option<ObjectIncarnationRef>,
+    /// CR 700.1: how often the prevention's additional effect applies within
+    /// a damage event. The source filter independently determines eligibility.
+    #[serde(
+        default,
+        skip_serializing_if = "PreventionApplicationScope::is_per_recipient"
+    )]
+    pub prevention_application_scope: PreventionApplicationScope,
     /// CR 614.1a: Restricts which damage target this replacement matches.
     /// Dedicated enum because TargetRef can be Player (not handled by matches_target_filter).
     /// None = any target.
@@ -48301,6 +48525,9 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            chosen_damage_source: None,
+            redirect_destination: None,
+            prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
             combat_scope: None,
@@ -49447,6 +49674,43 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn player_damage_history_decode_validates_lifetime_predicate() {
+        let source = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).properties(vec![
+            FilterProp::Named {
+                name: "Gollum, Obsessed Stalker".to_owned(),
+            },
+        ]));
+        let expected = PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind: DamageKindFilter::CombatOnly,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        };
+        let valid = serde_json::to_value(&expected).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlayerFilter>(valid.clone()).unwrap(),
+            expected
+        );
+
+        let unnamed = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        for (field, value) in [
+            ("min_sources", serde_json::json!(2)),
+            ("source", serde_json::to_value(unnamed).unwrap()),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            let error = serde_json::from_value::<PlayerFilter>(invalid.clone()).unwrap_err();
+            assert!(
+                error.to_string().contains("ThisGame damage history"),
+                "{error}"
+            );
+            invalid["window"] = serde_json::json!("ThisTurn");
+            assert!(serde_json::from_value::<PlayerFilter>(invalid).is_ok());
+        }
+    }
 
     #[test]
     fn whenever_event_next_turn_expiry_serde() {
@@ -54552,6 +54816,22 @@ mod tests {
     }
 
     #[test]
+    fn finite_redirect_pins_roundtrip_without_inventing_legacy_identities() {
+        let mut definition = ReplacementDefinition::new(ReplacementEvent::DamageDone);
+        let legacy = serde_json::to_value(&definition).unwrap();
+        assert!(legacy.get("chosen_damage_source").is_none());
+        assert!(legacy.get("redirect_destination").is_none());
+        let restored: ReplacementDefinition = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, definition);
+
+        definition.chosen_damage_source = Some(ObjectIncarnationRef::of(ObjectId(3), 2));
+        definition.redirect_destination = Some(ObjectIncarnationRef::of(ObjectId(5), 4));
+        let json = serde_json::to_string(&definition).unwrap();
+        let restored: ReplacementDefinition = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored, definition);
+    }
+
+    #[test]
     fn prevention_formula_keeps_legacy_fixed_json_shape() {
         let legacy = r#"{"type":"PreventionMinus","value":2}"#;
         let formula: DamageModification = serde_json::from_str(legacy).unwrap();
@@ -59472,10 +59752,7 @@ mod cycling_quantity_serde_tests {
     #[test]
     fn phase3_v6_cycling_quantity_roundtrips_and_legacy_cast_history_decodes() {
         let named = "Yidaro, Wandering Monster".to_owned();
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             for name in [None, Some(named.clone())] {
                 let expected_name = name
                     .as_ref()
@@ -59713,5 +59990,25 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod chosen_quality_serde_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_chosen_quality_filters_default_to_source() {
+        for (tag, expected) in [
+            ("IsChosenColor", FilterProp::CHOSEN_COLOR),
+            ("IsChosenCreatureType", FilterProp::CHOSEN_CREATURE_TYPE),
+        ] {
+            let legacy = serde_json::json!({ "type": tag });
+            assert_eq!(
+                serde_json::from_value::<FilterProp>(legacy.clone()).unwrap(),
+                expected
+            );
+            assert_eq!(serde_json::to_value(expected).unwrap(), legacy);
+        }
     }
 }

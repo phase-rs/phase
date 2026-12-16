@@ -6,6 +6,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::database::synthesis::{merge_extracted_keywords, synthesize_all};
 use engine::game::deck_loading::{load_deck_into_state, DeckEntry, DeckPayload, PlayerDeckPayload};
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turns;
@@ -1129,7 +1130,7 @@ fn begin_combat_halana_targets_angelic_cub_while_sentinel_pauses_and_resolves_on
     assert_eq!(runner.state().stack.len(), 2);
     assert_eq!(
         runner.state().objects[&cub]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1150,7 +1151,7 @@ fn begin_combat_halana_targets_angelic_cub_while_sentinel_pauses_and_resolves_on
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&cub]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1363,9 +1364,18 @@ fn untap_pandorica_delayed_trigger_joins_upkeep_batch_across_target_pause_and_re
             !runner.state().objects[&phased_bear].is_phased_out(),
             "The Pandorica's delayed trigger must resolve once and phase Grizzly Bears back in"
         );
-        assert_eq!(runner.state().objects[&hill_giant].power, Some(1));
-        assert_eq!(runner.state().objects[&hill_giant].toughness, Some(2));
-        assert_eq!(runner.state().objects[&runeclaw].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&hill_giant].power(Reader::Outside),
+            Some(1)
+        );
+        assert_eq!(
+            runner.state().objects[&hill_giant].toughness(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            runner.state().objects[&runeclaw].power(Reader::Outside),
+            Some(2)
+        );
     }
 }
 
@@ -1487,7 +1497,7 @@ fn place_priority_batch_order_pause_does_not_double_collect_persistent_delayed_t
     );
     assert_eq!(
         runner.state().objects[&pridemate]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1596,7 +1606,7 @@ fn tap_land_for_mana(runner: &mut GameRunner, player: PlayerId, land: ObjectId) 
         player,
     )
     .into_iter()
-    .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == land))
+    .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land))
     .unwrap_or_else(|| panic!("expected TapLandForMana action for {land:?}"));
     runner.act(action).expect("tap land for mana");
 }
@@ -1869,7 +1879,7 @@ fn yurlok_pre_entry_mana_loss_joins_begin_combat_apnap_batch_before_sentinel() {
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1878,7 +1888,7 @@ fn yurlok_pre_entry_mana_loss_joins_begin_combat_apnap_batch_before_sentinel() {
     );
     assert_eq!(
         runner.state().objects[&yurlok]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1979,7 +1989,7 @@ fn yurlok_pre_entry_mana_loss_survives_paused_mana_replacement_into_begin_combat
     assert!(runner.state().objects[&yurlok].tapped);
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2155,7 +2165,7 @@ fn yurlok_pre_entry_mana_loss_joins_declare_attackers_batch() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2299,7 +2309,7 @@ fn yurlok_pre_entry_mana_loss_joins_combat_damage_batch() {
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2530,7 +2540,7 @@ fn non_active_yurlok_mana_loss_in_declare_blockers_returns_priority_to_active_pl
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2634,7 +2644,7 @@ fn non_active_yurlok_mana_loss_in_combat_damage_returns_priority_to_active_playe
     );
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2725,7 +2735,7 @@ fn non_active_yurlok_mana_loss_in_declare_attackers_returns_priority_to_active_p
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -2808,7 +2818,7 @@ fn non_active_yurlok_mana_loss_in_cleanup_returns_priority_to_active_player() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -3085,7 +3095,7 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&inkling]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

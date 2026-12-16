@@ -19,6 +19,7 @@
 
 use engine::game::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityCondition, Effect, TargetRef};
@@ -168,7 +169,7 @@ fn wick_otherwise_attaches_as_token_else_ability() {
                 .objects
                 .get(&existing_snail)
                 .and_then(|o| o
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&engine::types::counter::CounterType::Plus1Plus1))
                 .copied()
                 .unwrap_or(0),
@@ -296,7 +297,10 @@ fn royal_treatment_creates_role_token_attached_to_target() {
     engine::game::layers::evaluate_layers(runner.state_mut());
     let buffed = &runner.state().objects[&target];
     assert_eq!(
-        (buffed.power, buffed.toughness),
+        (
+            buffed.power(Reader::Outside),
+            buffed.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "Royal Role must grant the enchanted creature +1/+1 (2/2 -> 3/3)"
     );

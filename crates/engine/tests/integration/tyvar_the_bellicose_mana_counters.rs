@@ -1,6 +1,7 @@
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, interaction_action_id,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, Effect};
@@ -80,7 +81,7 @@ fn activate(runner: &mut GameRunner, source_id: ObjectId) -> ActionResult {
 
 fn counters(runner: &GameRunner, source: ObjectId) -> u32 {
     runner.state().objects[&source]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -575,7 +576,7 @@ fn tap_ashaya_creature_for_its_intrinsic_forest_mana(runner: &mut GameRunner, cr
     assert!(
         matches!(
             &tap,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == creature && selection.ability_index.is_some()
         ),
         "the creature land taps through its installed Forest ability, got {tap:?}"

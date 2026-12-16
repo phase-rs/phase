@@ -687,7 +687,7 @@ fn selenias_curse_enchants_the_targeted_opponent() {
         .objects
         .get_mut(&selenia)
         .expect("Selenia is on the battlefield")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     assert_eq!(

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -9,8 +10,8 @@ use crate::game::functioning_abilities::{
 use crate::game::game_object::GameObject;
 use crate::game::layers::{evaluate_condition, evaluate_condition_with_context, ConditionContext};
 use crate::types::ability::{
-    ContinuousModification, ControllerRef, CostCategory, ManaSpendPermission, StaticCondition,
-    StaticDefinition, TargetFilter, TypedFilter,
+    CombatDamageScope, ContinuousModification, ControllerRef, CostCategory, ManaSpendPermission,
+    StaticCondition, StaticDefinition, TargetFilter, TypedFilter,
 };
 use crate::types::game_state::{GameState, TransientContinuousEffect};
 use crate::types::identifiers::ObjectId;
@@ -120,6 +121,17 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     // CR 120.6 + CR 704.5g + CR 613.11: rule modification read at query time by
     // game/lethal_damage.rs::lethal_damage_basis.
     registry.insert(StaticMode::LethalDamageDeterminedByPower, handle_rule_mod);
+    // CR 615.12: the replacement pipeline consults this rule modification live.
+    for combat_scope in [
+        None,
+        Some(CombatDamageScope::CombatOnly),
+        Some(CombatDamageScope::NoncombatOnly),
+    ] {
+        registry.insert(
+            StaticMode::DamagePreventionDisabled { combat_scope },
+            handle_rule_mod,
+        );
+    }
     registry.insert(StaticMode::MustAttack, handle_rule_mod);
     registry.insert(StaticMode::MustBlock, handle_rule_mod);
     // Note: CantDraw is a data-carrying variant — runtime enforcement is in
@@ -2971,7 +2983,7 @@ pub fn object_crew_power_contribution(
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    let mut base = obj.power.unwrap_or(0);
+    let mut base = obj.power(Reader::Keyword).unwrap_or(0);
     let mut delta = 0;
     for def in super::functioning_abilities::active_static_definitions(state, obj) {
         if let StaticMode::CrewContribution { kind, actions } = &def.mode {
@@ -2980,7 +2992,7 @@ pub fn object_crew_power_contribution(
             }
             match kind {
                 CrewContributionKind::ToughnessInsteadOfPower => {
-                    base = obj.toughness.unwrap_or(0);
+                    base = obj.toughness(Reader::Keyword).unwrap_or(0);
                 }
                 CrewContributionKind::PowerDelta { delta: d } => delta += *d,
             }

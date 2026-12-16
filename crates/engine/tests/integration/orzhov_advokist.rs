@@ -3,6 +3,7 @@
 //! controller's planeswalkers until the controller's next turn.
 
 use engine::game::combat::{declare_attackers, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::triggers::process_triggers;
 use engine::game::turns::execute_untap;
@@ -104,7 +105,7 @@ fn orzhov_advokist_parser_keeps_scoped_player_and_trigger_controller_distinct() 
 
 fn plus_counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -116,10 +117,10 @@ fn add_creature(state: &mut GameState, controller: PlayerId, name: &str) -> Obje
     let creature = state.objects.get_mut(&object).expect("created object");
     creature.card_types.core_types = vec![CoreType::Creature];
     creature.base_card_types = creature.card_types.clone();
-    creature.power = Some(2);
-    creature.toughness = Some(2);
-    creature.base_power = Some(2);
-    creature.base_toughness = Some(2);
+    creature.set_power(Some(2));
+    creature.set_toughness(Some(2));
+    creature.set_copiable_base_power(Some(2));
+    creature.set_copiable_base_toughness(Some(2));
     creature.summoning_sick = false;
     object
 }

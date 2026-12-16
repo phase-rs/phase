@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::types::ability::{
@@ -254,10 +255,10 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if let Some(p) = power {
-                obj.base_power = Some(p);
+                obj.set_copiable_base_power(Some(p));
             }
             if let Some(t) = toughness {
-                obj.base_toughness = Some(t);
+                obj.set_copiable_base_toughness(Some(t));
             }
             crate::game::layers::mark_layers_full(state);
         }
@@ -269,37 +270,44 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if delta > 0 {
-                *obj.counters.entry(counter_type.clone()).or_insert(0) += delta as u32;
+                *obj.counters_mut(Reader::Bookkeeping)
+                    .entry(counter_type.clone())
+                    .or_insert(0) += delta as u32;
             } else if delta < 0 {
-                let remove_counter = if let Some(entry) = obj.counters.get_mut(&counter_type) {
-                    *entry = entry.saturating_sub(delta.unsigned_abs());
-                    *entry == 0
-                } else {
-                    false
-                };
+                let remove_counter =
+                    if let Some(entry) = obj.counters_mut(Reader::Outside).get_mut(&counter_type) {
+                        *entry = entry.saturating_sub(delta.unsigned_abs());
+                        *entry == 0
+                    } else {
+                        false
+                    };
                 if remove_counter {
-                    obj.counters.remove(&counter_type);
+                    obj.counters_mut(Reader::Bookkeeping).remove(&counter_type);
                 }
             }
             // Sync derived fields with counter map
             if matches!(counter_type, CounterType::Loyalty) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0);
-                obj.loyalty = Some(val);
+                obj.set_loyalty(Some(val));
             }
             if matches!(counter_type, CounterType::Defense) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0);
-                obj.defense = Some(val);
+                obj.set_defense(Some(val));
             }
             if matches!(counter_type, CounterType::Lore) && obj.class_level.is_some() {
-                let lore = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+                let lore = obj
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Lore)
+                    .copied()
+                    .unwrap_or(0);
                 obj.class_level = Some((lore as u8).max(1));
             }
             crate::game::layers::mark_layers_full(state);
@@ -2379,8 +2387,8 @@ mod tests {
             .expect("TokenCreated event should fire");
         let token = state.objects.get(&token_id).expect("token remains live");
 
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(5));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(5));
     }
 
     #[test]
@@ -2434,7 +2442,9 @@ mod tests {
             .expect("token should still exist on battlefield after SBA");
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(
-            obj.counters.get(&CounterType::Plus1Plus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(2),
             "token should carry the 2 +1/+1 counters supplied at create-time",
         );
@@ -2508,7 +2518,7 @@ mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let result = crate::game::engine::apply(
@@ -2545,10 +2555,10 @@ mod tests {
         let source = state.objects.get_mut(&source_id).unwrap();
         source.base_card_types.core_types.push(CoreType::Creature);
         source.card_types.core_types.push(CoreType::Creature);
-        source.base_power = Some(2);
-        source.power = Some(2);
-        source.base_toughness = Some(3);
-        source.toughness = Some(3);
+        source.set_copiable_base_power(Some(2));
+        source.set_power(Some(2));
+        source.set_copiable_base_toughness(Some(3));
+        source.set_toughness(Some(3));
 
         let result = crate::game::engine::apply(
             &mut state,
@@ -2588,8 +2598,8 @@ mod tests {
         assert!(token.is_token);
         assert_eq!(token.controller, PlayerId(1));
         assert_eq!(token.name, "Copy Source");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -2935,7 +2945,7 @@ mod tests {
         let obj = &state.objects[&staged];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(
-            obj.counters.is_empty(),
+            obj.counters(Reader::Outside).is_empty(),
             "a debug-staged entry must not receive delivery-tail counters"
         );
         assert_eq!(
@@ -3039,7 +3049,7 @@ mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("test".to_string()), 1);
 
         crate::game::engine::apply(
@@ -3053,7 +3063,9 @@ mod tests {
         )
         .expect("the largest representable decrement must saturate safely");
 
-        assert!(state.objects[&object_id].counters.is_empty());
+        assert!(state.objects[&object_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     #[test]
@@ -3322,7 +3334,7 @@ mod tests {
 
         pub(super) fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -3608,7 +3620,7 @@ mod tests {
         fn assert_shadow_toughness_one(runner: &mut GameRunner, shadow: ObjectId) {
             crate::game::layers::evaluate_layers(runner.state_mut());
             assert_eq!(
-                runner.state().objects[&shadow].toughness,
+                runner.state().objects[&shadow].toughness(Reader::Outside),
                 Some(1),
                 "reach guard: Death's Shadow is 1 toughness at 12 life"
             );

@@ -12,6 +12,7 @@
 //! aggregation, etc.). This module is a thin presentation-facing wrapper
 //! that composes those helpers into a client-ready shape.
 
+use crate::game::object_reads::Reader;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -2625,13 +2626,13 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
         }
         let object = state.objects.get(id);
         let count = object
-            .and_then(|obj| obj.counters.get(ct).copied())
+            .and_then(|obj| obj.counters(Reader::Outside).get(ct).copied())
             .unwrap_or(0);
         // A battlefield id with no `state.objects` entry cannot answer the CR 306.5c question, so
         // the row goes to the pill strip — matching what this channel published before it widened.
         push_counter_row(
             display.entry(*id).or_default(),
-            object.is_some_and(|obj| obj.loyalty.is_some()),
+            object.is_some_and(|obj| obj.loyalty(Reader::Outside).is_some()),
             CounterRowView {
                 counter: ct.clone(),
                 count,
@@ -2643,13 +2644,14 @@ fn counter_display_views(state: &GameState) -> HashMap<ObjectId, ObjectCounterDi
 
     for (id, object) in &state.objects {
         let annotated_here = annotated.get(id);
-        let finite: BTreeMap<&CounterType, u32> = positive_counter_entries(&object.counters)
-            .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
-            .collect();
+        let finite: BTreeMap<&CounterType, u32> =
+            positive_counter_entries(object.counters(Reader::Outside))
+                .filter(|(counter, _)| !annotated_here.is_some_and(|set| set.contains(counter)))
+                .collect();
         for (counter, count) in finite {
             push_counter_row(
                 display.entry(*id).or_default(),
-                object.loyalty.is_some(),
+                object.loyalty(Reader::Outside).is_some(),
                 CounterRowView {
                     counter: counter.clone(),
                     count,
@@ -3332,7 +3334,7 @@ fn attribution_player(axis: ResourceAxis, controller: PlayerId) -> PlayerId {
 ///    (CR 101.2 / 602.5 / 601.2a / 702.50b); `source` is the imposing card.
 ///
 /// Deliberately excluded: `GameRestriction::DamagePreventionDisabled` has no
-/// per-player axis (it scopes by source/target, CR 614.16) so it is not a
+/// per-player axis (it scopes by source/target, CR 615.12) so it is not a
 /// player condition; `player_ignores_hexproof` / `player_has_protection_from_everything`
 /// are beneficial capabilities, not afflictions; `player_cant_sacrifice_as_cost`
 /// is an object-parameterized per-payment query, not a player-level status.
@@ -5966,8 +5968,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&hidden).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7211,10 +7213,10 @@ mod tests {
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
                 departure_copy: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 colors: Vec::new(),
                 mana_value: 0,
                 controller: PlayerId(1),
@@ -7964,7 +7966,7 @@ mod tests {
         );
     }
 
-    /// CR 101.2 / CR 614.16 / CR 702.50b: stored restrictions and epic locks
+    /// CR 101.2 / CR 615.12 / CR 702.50b: stored restrictions and epic locks
     /// project into per-player status rows; the scope is resolved to concrete
     /// players, kinds map correctly, and `DamagePreventionDisabled` (no
     /// per-player axis) contributes nothing.
@@ -7997,7 +7999,7 @@ mod tests {
                 only_tag: None,
             },
         });
-        // CR 614.16: no per-player axis — must NOT produce a status row.
+        // CR 615.12: no per-player axis — must NOT produce a status row.
         state
             .restrictions
             .push(GameRestriction::DamagePreventionDisabled {
@@ -9172,7 +9174,8 @@ mod tests {
             .get_mut(&id)
             .expect("the bearer was just created");
         for (counter, count) in counters {
-            obj.counters.insert(counter.clone(), *count);
+            obj.counters_mut(Reader::Outside)
+                .insert(counter.clone(), *count);
         }
         id
     }
@@ -9377,7 +9380,7 @@ mod tests {
             .objects
             .get_mut(&walker)
             .expect("the walker exists")
-            .loyalty = Some(4);
+            .set_loyalty(Some(4));
         let creature = make_counter_bearer(
             &mut state,
             2,
@@ -9385,7 +9388,7 @@ mod tests {
             &[(CounterType::Loyalty, 1)],
         );
         assert!(
-            state.objects[&creature].loyalty.is_none(),
+            state.objects[&creature].loyalty(Reader::Outside).is_none(),
             "reach-guard: arm 2's object must have NO loyalty characteristic, or it is arm 1 again"
         );
 
@@ -9483,7 +9486,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hidden).expect("the bearer exists");
             obj.face_down = true;
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
         let viewer = PlayerId(1);
         let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
@@ -9499,7 +9503,8 @@ mod tests {
 
         // ARM 2 — THE PIN: `hide_card` does not clear counters.
         assert_eq!(
-            filtered.objects[&hidden].counters, state.objects[&hidden].counters,
+            filtered.objects[&hidden].counters(Reader::Outside),
+            state.objects[&hidden].counters(Reader::Outside),
             "`hide_card` must leave the counter map alone; clearing it there turns the widened \
              projection into a leak"
         );

@@ -266,6 +266,11 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! With Toy Boat's boxed `say_payment` (8 B inline) merged alongside
+//! `priority_passing_returns` (#12051), x86_64 Linux measured 16,912 B. Boxing
+//! `pending_search_found_batch` (88 B inline, parked only across a search-found
+//! replacement choice) brings it back under the 16,896 B ceiling (16,832 B).
+//!
 //! `GameState` overflowed 16,896 on x86_64-unknown-linux-gnu (CI E0080) when
 //! #12036's `CombatState::declared_block_pairs` landed: a 24 B `Vec` written
 //! on every block declaration and read in the validation hot loop. The base

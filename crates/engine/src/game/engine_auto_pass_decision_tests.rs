@@ -1,4 +1,5 @@
 use super::*;
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use crate::ai_support::AiDecisionContract;
@@ -79,10 +80,10 @@ fn add_untapped_creature(state: &mut GameState, controller: PlayerId, card_id: u
     let object = state.objects.get_mut(&object_id).unwrap();
     object.card_types.core_types.push(CoreType::Creature);
     object.base_card_types = object.card_types.clone();
-    object.base_power = Some(2);
-    object.power = object.base_power;
-    object.base_toughness = Some(2);
-    object.toughness = object.base_toughness;
+    object.set_copiable_base_power(Some(2));
+    object.set_power(object.copiable_base_power(Reader::Outside));
+    object.set_copiable_base_toughness(Some(2));
+    object.set_toughness(object.copiable_base_toughness(Reader::Outside));
     object.summoning_sick = false;
     object_id
 }
@@ -226,6 +227,7 @@ fn declare_blockers_accepts_turn_boundary_auto_pass_but_rejects_stack_empty() {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     let mut state = priority_state();
     state.phase = Phase::DeclareBlockers;
@@ -385,6 +387,7 @@ fn blockers_declaration_state(must_block: bool) -> GameState {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     state
 }
@@ -487,6 +490,7 @@ fn no_legal_blockers_auto_submit_without_a_turn_boundary_preference() {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     let waiting_for = state.waiting_for.clone();
     let mut result = ActionResult::applied(Vec::new(), waiting_for);
@@ -722,10 +726,10 @@ fn add_prodigal_pyromancer(state: &mut GameState, controller: PlayerId) -> Objec
     object.card_types.subtypes.push("Human".to_string());
     object.card_types.subtypes.push("Wizard".to_string());
     object.base_card_types = object.card_types.clone();
-    object.base_power = Some(1);
-    object.power = object.base_power;
-    object.base_toughness = Some(1);
-    object.toughness = object.base_toughness;
+    object.set_copiable_base_power(Some(1));
+    object.set_power(object.copiable_base_power(Reader::Outside));
+    object.set_copiable_base_toughness(Some(1));
+    object.set_toughness(object.copiable_base_toughness(Reader::Outside));
     object.summoning_sick = false;
     object.abilities = Arc::new(parsed.abilities);
     object.base_abilities = Arc::clone(&object.abilities);
@@ -1184,6 +1188,7 @@ fn declare_blockers_opponents_turns_stop_pauses_empty_blocker_submit() {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     // Living two-player board: the scope predicates consult liveness, and a
     // stateless default is not a real board.
@@ -1269,6 +1274,7 @@ fn declare_blockers_own_turn_stop_does_not_pause_on_opponents_turn() {
         blocker_constraints: Default::default(),
         must_be_blocked_targets: Default::default(),
         block_capacities: Default::default(),
+        block_draft_rooms: Default::default(),
     };
     state.waiting_for = waiting_for.clone();
     state.phase_stops.insert(
@@ -1948,7 +1954,10 @@ fn representative_mana_action_ends_session_without_resolving_frozen_entry() {
     let result = apply(
         &mut state,
         PlayerId(0),
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .unwrap();
 
@@ -2026,7 +2035,10 @@ fn turn_controller_action_ends_controlled_representative_session_without_resolvi
     let result = apply(
         &mut state,
         PlayerId(2),
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .unwrap();
 
@@ -6807,7 +6819,10 @@ fn a_mana_ability_keeps_the_auto_pass_interruption() {
     apply(
         runner.state_mut(),
         P0,
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .expect("P0 taps the land");
 
@@ -9263,6 +9278,7 @@ fn bound_pass_turn_submission_roundtrips_at_priority() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the captured capability admits once");
 
@@ -9324,6 +9340,7 @@ fn a_preference_write_cannot_downgrade_a_captured_pass_turn_submission() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the captured press still admits");
     assert_eq!(
@@ -9370,6 +9387,7 @@ fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
                 blocker_constraints: Default::default(),
                 must_be_blocked_targets: Default::default(),
                 block_capacities: Default::default(),
+                block_draft_rooms: Default::default(),
             },
         ),
     ];
@@ -9394,6 +9412,7 @@ fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
             &mut state,
             PlayerId(0),
             submission,
+            0,
         )
         .unwrap_or_else(|rejection| panic!("{phase:?}: {rejection:?}"));
 
@@ -9452,6 +9471,7 @@ fn bound_pass_turn_is_offered_to_an_already_passed_teammate() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the already-passed seat may still arm");
     assert_eq!(
@@ -9490,6 +9510,7 @@ fn a_captured_pass_turn_submission_is_stale_after_a_teammate_pass() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect_err("the captured slot rotated with the teammate's decision");
     assert_eq!(

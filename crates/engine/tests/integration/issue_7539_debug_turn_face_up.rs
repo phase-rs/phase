@@ -12,6 +12,7 @@
 //! through `transform::transform_permanent` by #3684. The `face_down` write in
 //! the same match arm was never carried over.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
@@ -43,7 +44,11 @@ fn board() -> (
     assert!(obj.face_down, "setup: the permanent is face down");
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(obj.name, "", "CR 708.2a: a face-down permanent has no name");
-    assert_eq!(obj.base_power, Some(2), "CR 708.2a: it is a 2/2");
+    assert_eq!(
+        obj.copiable_base_power(Reader::Outside),
+        Some(2),
+        "CR 708.2a: it is a 2/2"
+    );
 
     (runner, id)
 }
@@ -67,7 +72,10 @@ fn the_sandbox_turn_face_up_restores_the_stored_face() {
     assert!(!obj.face_down);
     assert_eq!(obj.name, "Hidden Bear", "the stored face is restored");
     assert_eq!(
-        (obj.base_power, obj.base_toughness),
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "with its printed power and toughness, not the CR 708.2a 2/2"
     );
@@ -120,7 +128,10 @@ fn the_sandbox_turn_face_down_snapshots_the_real_face_and_the_round_trip_closes(
     assert!(obj.face_down);
     assert_eq!(obj.name, "", "CR 708.2a: no name while face down");
     assert_eq!(
-        (obj.base_power, obj.base_toughness),
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "CR 708.2a: a 2/2, not the printed 4/4"
     );
@@ -133,7 +144,13 @@ fn the_sandbox_turn_face_down_snapshots_the_real_face_and_the_round_trip_closes(
     let obj = &runner.state().objects[&id];
     assert!(!obj.face_down);
     assert_eq!(obj.name, "Open Bear");
-    assert_eq!((obj.base_power, obj.base_toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
 }
 
 /// CR 708.2b: "A face-down permanent can't be turned face down. If a spell or
@@ -222,7 +239,7 @@ fn a_modified_permanent_round_trips_to_its_base_face() {
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let down = runner
@@ -259,12 +276,15 @@ fn a_modified_permanent_round_trips_to_its_base_face() {
         .expect("the debug face-up write runs");
     let obj = &runner.state().objects[&id];
     assert_eq!(
-        (obj.base_power, obj.base_toughness),
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "CR 708.8: the restored base is the printed face"
     );
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(5),
         "the surviving counter applies ON TOP of the printed base — exactly once"
     );

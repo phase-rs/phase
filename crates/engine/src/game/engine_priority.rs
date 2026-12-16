@@ -1950,7 +1950,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -2028,11 +2028,11 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&victim).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.base_power = Some(2);
-                obj.base_toughness = Some(2);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
-                obj.damage_marked = 2;
+                obj.set_copiable_base_power(Some(2));
+                obj.set_copiable_base_toughness(Some(2));
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
+                obj.set_damage_marked(2);
             }
             // Exiled card linked "until victim leaves the battlefield" so
             // `check_exile_returns` runs and emits a `ZoneChanged` event between
@@ -2347,6 +2347,9 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),

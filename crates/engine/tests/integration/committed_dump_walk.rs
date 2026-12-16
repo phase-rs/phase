@@ -91,7 +91,11 @@ fn offer_line(state: &GameState) -> Option<String> {
     };
     Some(format!(
         "bounded={} bound={:?} unbounded={:?} winner={predicted_winner:?}",
-        certificate.per_cycle.is_some(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_some(),
         schema.repetition_bound,
         certificate.unbounded
     ))

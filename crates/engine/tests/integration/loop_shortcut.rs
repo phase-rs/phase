@@ -15,9 +15,10 @@ use engine::analysis::decision_template::{
 use engine::analysis::loop_check::{LoopCertificate, ShortcutProposal, ShortcutResponse, WinKind};
 use engine::analysis::resource::{
     loop_detect_cost, loop_states_equal_modulo_resources, reset_loop_detect_cost, BoardDelta,
-    ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis,
+    ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
 };
@@ -832,7 +833,7 @@ fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_tally_limit(
         "the payment lands the tally exactly on its stored limit"
     );
     assert_eq!(
-        runner.state().objects[&ogre].damage_marked,
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "Harnessed Lightning deals the amount paid"
     );
@@ -886,14 +887,79 @@ fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
         runner.state().waiting_for
     );
 
-    // The predecessor's payload: the same parked prompt, its `max` the bare reserve.
-    let mut predecessor = serde_json::to_value(runner.state()).expect("the prompt serializes");
-    let prompt = &mut predecessor["waiting_for"]["data"];
-    assert_eq!(
-        prompt["max"], 4,
-        "reach guard: the key being rewritten is the maximum"
-    );
+    use engine::types::game_state::PersistedGameState;
+    for save in [
+        serde_json::to_value(runner.state()).unwrap(),
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap(),
+    ] {
+        check_predecessor_energy_save(save, ogre);
+    }
+}
+
+fn check_predecessor_energy_save(mut predecessor: serde_json::Value, ogre: ObjectId) {
+    use engine::types::game_state::{PersistedGameState, PersistedRestoreError};
+    use engine::types::resolved_commands::{
+        ResolvedRulesJournalError::{CommandOrdinalOverflow, SettlementNodeOrdinalOverflow},
+        RESTORE_ORDINAL_RESERVE,
+    };
+    let bare = predecessor.get("state").is_none();
+    let at = |save: &serde_json::Value, allocator: &str, ordinal: u64| {
+        let mut save = save.clone();
+        let state = if bare { &mut save } else { &mut save["state"] };
+        state["resolved_rules_journal"][allocator] = ordinal.into();
+        save
+    };
+    let unchanged = predecessor.clone();
+    let state = if bare {
+        &mut predecessor
+    } else {
+        &mut predecessor["state"]
+    };
+    let prompt = &mut state["waiting_for"]["data"];
+    assert_eq!(prompt["max"], 4, "the live maximum is already payable");
     prompt["max"] = serde_json::json!(12);
+    for (allocator, ordinal, error) in [
+        ("next_command_ordinal", u64::MAX, CommandOrdinalOverflow),
+        ("next_command_ordinal", u64::MAX - 1, CommandOrdinalOverflow),
+        (
+            "next_settlement_node_ordinal",
+            u64::MAX,
+            SettlementNodeOrdinalOverflow,
+        ),
+    ] {
+        let expected = PersistedRestoreError::ExhaustedRulesJournal(error);
+        let clean =
+            serde_json::from_value::<PersistedGameState>(at(&unchanged, allocator, ordinal))
+                .expect("an unchanged prompt decodes without spending ordinals");
+        assert_eq!(clean.into_game_state().err(), Some(expected.clone()));
+        let dirty = at(&predecessor, allocator, ordinal);
+        if bare {
+            let error = serde_json::from_value::<GameState>(dirty.clone()).unwrap_err();
+            assert!(error.to_string().contains(&expected.to_string()), "{error}");
+        }
+        let error = serde_json::from_value::<PersistedGameState>(dirty).unwrap_err();
+        assert!(error.to_string().contains(&expected.to_string()), "{error}");
+    }
+    let limit = u64::MAX - RESTORE_ORDINAL_RESERVE;
+    let repaired = serde_json::from_value::<PersistedGameState>(at(
+        &predecessor,
+        "next_command_ordinal",
+        limit,
+    ))
+    .expect("one repair can spend the last admitted reserve");
+    assert_eq!(
+        repaired.into_game_state().err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            CommandOrdinalOverflow
+        ))
+    );
+    if bare {
+        let decoded: GameState = serde_json::from_value(predecessor.clone()).unwrap();
+        assert!(matches!(
+            decoded.waiting_for,
+            WaitingFor::PayAmountChoice { max: 4, .. }
+        ));
+    }
 
     let mut restored = restore_runner(predecessor);
     assert!(
@@ -940,7 +1006,11 @@ fn a_restored_predecessor_energy_prompt_publishes_the_payable_maximum() {
         .expect("the restored maximum is payable");
     assert_eq!(restored.state().players[P0.0 as usize].energy, 8);
     assert_eq!(
-        restored.state().objects[&ogre].damage_marked,
+        restored.state().players[P0.0 as usize].energy_paid_or_lost_this_turn,
+        u32::MAX
+    );
+    assert_eq!(
+        restored.state().objects[&ogre].damage_marked(Reader::Outside),
         4,
         "the restored prompt continues to Harnessed Lightning's damage"
     );
@@ -2039,6 +2109,7 @@ fn loop_shortcut_acting_player_reads_proposer() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     let wf_a = WaitingFor::LoopShortcut {
         proposer: P1,
@@ -2430,6 +2501,7 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -4170,6 +4242,7 @@ fn loop_shortcut_schema_redacts_hidden_targets_for_non_controller() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
         proposer: P0,
@@ -8964,6 +9037,26 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
         serde_json::json!(ShortcutDecisionSchema::default().deliverable_capacity),
     );
 
+    // Retiring a negotiation needs no journal ordinals, even on transport decode.
+    let mut exhausted = predecessor.clone();
+    exhausted["resolved_rules_journal"]["next_command_ordinal"] = u64::MAX.into();
+    let decoded: GameState = serde_json::from_value(exhausted.clone()).unwrap();
+    assert_eq!(decoded.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(
+        serde_json::to_value(&decoded.resolved_rules_journal).unwrap(),
+        exhausted["resolved_rules_journal"]
+    );
+    let persisted: engine::types::game_state::PersistedGameState =
+        serde_json::from_value(exhausted).unwrap();
+    assert_eq!(
+        persisted.into_game_state().err(),
+        Some(
+            engine::types::game_state::PersistedRestoreError::ExhaustedRulesJournal(
+                engine::types::resolved_commands::ResolvedRulesJournalError::CommandOrdinalOverflow,
+            )
+        )
+    );
+
     // Checked restore retires an unprovable predecessor offer to Priority.
     let restored = restore_runner(predecessor);
     assert_eq!(
@@ -9044,6 +9137,67 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
             .iter()
             .any(|a| matches!(a, GameAction::DeclareShortcut { .. })),
         "unprovable offer exposes no shortcut declaration to AI; got {unproven_candidates:?}"
+    );
+
+    // CR 732.2a: an unprovable offer whose signature no producer bounded the count with is still
+    // unprovable; one a producer bounded is not.
+    let signed_reads = |scope: SignatureScope| {
+        let mut signed = runner.state().clone();
+        if let WaitingFor::LoopShortcut {
+            schema,
+            certificate,
+            period,
+            ..
+        } = &mut signed.waiting_for
+        {
+            schema.headroom =
+                engine::analysis::decision_template::RepresentableHeadroom::Unmeasured;
+            certificate.per_cycle = Some(PeriodSignature {
+                period: PeriodicDelta {
+                    delta: engine::analysis::resource::ResourceVector {
+                        life: std::collections::BTreeMap::from([(P1, -1)]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                scope,
+            });
+            certificate.win_kind_at = None;
+            *period = engine::game::period_confirm::ConfirmedPeriod::default();
+        }
+        let mut restored = signed.clone();
+        engine::types::game_state::normalize_restored_loop_shortcut_offer(&mut restored);
+        let declares = engine::ai_support::legal_actions(&signed)
+            .iter()
+            .any(|a| matches!(a, GameAction::DeclareShortcut { .. }));
+        engine::game::interaction::bind_interaction_authority(
+            &mut signed,
+            engine::types::interaction::InteractionSessionId("signed".into()),
+        )
+        .expect("binds authority");
+        let filtered = engine::game::visibility::filter_state_for_viewer(&signed, P0);
+        let view = engine::game::interaction::derive_viewer_interaction(&signed, &filtered, P0);
+        let publishes = view.opportunities.iter().any(|o| {
+            matches!(
+                &o.response,
+                engine::types::interaction::InteractionOpportunityResponse::Schema {
+                    spec: engine::types::interaction::InteractionResponseSpec::Shortcut { .. },
+                    ..
+                }
+            )
+        });
+        let survives = matches!(restored.waiting_for, WaitingFor::LoopShortcut { .. });
+        (publishes, declares, survives)
+    };
+    assert_eq!(
+        signed_reads(SignatureScope::Unbounded),
+        (false, false, false),
+        "an unbounded signature proves no count: (interaction, AI, restore)"
+    );
+    assert_eq!(
+        signed_reads(SignatureScope::EveryRepetition),
+        (true, true, true),
+        "a bounding signature proves the count: (interaction, AI, restore)"
     );
 
     // Declaring against an unprovable offer returns to priority without opening a response window
@@ -9817,7 +9971,10 @@ fn restored_proposal(
         win_kind: certificate.win_kind,
         win_kind_at: None,
         template: None,
-        per_cycle: Some(PeriodSignature::EveryRepetition(per_cycle)),
+        per_cycle: Some(PeriodSignature {
+            period: per_cycle,
+            scope: SignatureScope::EveryRepetition,
+        }),
         shortened_by: None,
         published_declaration: None,
         leading_aims: Vec::new(),
@@ -13500,8 +13657,8 @@ fn object_growth_self_damage_recast_is_counted() {
             .find(|id| capture.start.objects[id].name == "Test Drain Engine")
             .expect("reach: the engine is on the battlefield");
         assert_eq!(
-            capture.end.objects[&drain_engine].damage_marked,
-            capture.start.objects[&drain_engine].damage_marked + 1,
+            capture.end.objects[&drain_engine].damage_marked(Reader::Outside),
+            capture.start.objects[&drain_engine].damage_marked(Reader::Outside) + 1,
             "reach: the engine marks its own damage each repetition"
         );
         let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
@@ -15035,4 +15192,60 @@ fn a_seat_that_may_not_answer_performs_nothing() {
     assert_eq!(cost, 0);
     let (_, cost) = with_entries(|| apply(state, P2, shorten_at(1)));
     assert!(cost > 0, "reach: P2's own Shorten performs the take");
+}
+
+/// CR 732.2a: a signature no producer bounded the count with predicts no crossing, so a
+/// declaration aiming every repetition at the seat its period drains conforms; the same period
+/// bounding the count departs that seat first.
+#[test]
+fn an_unbounded_signature_predicts_no_crossing_for_an_aim() {
+    use engine::analysis::decision_template::{
+        aims_survive_the_crossings, AimContext, AimViolation, ChoicePoint, DecisionGroupKey,
+        DecisionKind, DecisionSlot, DecisionTemplate, PinnedDecision, ReplayMode, TargetPin,
+    };
+    use engine::types::game_state::YieldTarget;
+    let state = GameState::new_two_player(7);
+    let source = YieldTarget::ThisObject {
+        source_id: ObjectId(10),
+        incarnation: None,
+        trigger_description: None,
+    };
+    let template = DecisionTemplate {
+        owner: P0,
+        decisions: vec![PinnedDecision::Targets {
+            slot: DecisionSlot::first(source.clone(), ChoicePoint::AnnouncedTarget),
+            targets: vec![TargetPin::Player(P1)],
+        }],
+        replay: ReplayMode::Static,
+        key: DecisionGroupKey::from_sources(&[source], DecisionKind::LoopChoice),
+    };
+    let aims = |scope| {
+        let signature = PeriodSignature {
+            period: PeriodicDelta {
+                delta: engine::analysis::resource::ResourceVector {
+                    life: std::collections::BTreeMap::from([(P1, -1)]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            scope,
+        };
+        aims_survive_the_crossings(
+            &[],
+            &template,
+            30,
+            AimContext {
+                proposer: P0,
+                per_cycle: Some(&signature),
+                published: None,
+            },
+            &state,
+        )
+    };
+    assert_eq!(aims(SignatureScope::Unbounded), Ok(()));
+    let bounded = aims(SignatureScope::EveryRepetition);
+    assert!(
+        matches!(bounded, Err(AimViolation::AimsAtDepartedSeat { .. })),
+        "{bounded:?}"
+    );
 }

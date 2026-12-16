@@ -30,6 +30,7 @@
 //! emitted `DieRolled` results, never a hard-coded total.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, ChoiceType, Effect, PostReplacementContinuation, TargetRef,
@@ -501,7 +502,7 @@ fn roll_resolved_for(events: &[GameEvent], source: ObjectId) -> usize {
 
 fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -3066,7 +3067,11 @@ fn assert_counter_prompt(state: &GameState) {
 }
 
 fn counters_of(state: &GameState, id: ObjectId, kind: &CounterType) -> u32 {
-    state.objects[&id].counters.get(kind).copied().unwrap_or(0)
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(kind)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn vigilance_counter() -> CounterType {
@@ -5590,7 +5595,13 @@ fn a_batch_held_copy_entry_is_collected_once_and_attacks() {
     assert_eq!(life(state, P0), p0_before + 1, "Warden once");
     assert_eq!(zone(state, clone), Zone::Battlefield);
     let copied = &state.objects[&clone];
-    assert_eq!((copied.power, copied.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            copied.power(Reader::Outside),
+            copied.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(
         attacks_of(state, clone),
         vec![(P1, AttackTarget::Player(P1))]
@@ -10094,7 +10105,13 @@ fn a_saw_in_half_copy_under_humility_rolls_nothing_and_records_nothing() {
             "reach: Humility removed it"
         );
         assert_eq!(plus_counters(state, *token), 0);
-        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
     }
     assert!(recorded_unsupported(state).is_empty());
     assert_finished(state, &[], "S1h");
@@ -10448,7 +10465,10 @@ fn an_as_enters_roll_does_not_apply_without_the_ability_on_the_battlefield() {
                     assert_eq!(zone(state, jammer), Zone::Battlefield, "{what}");
                     let jammer_object = &state.objects[&jammer];
                     assert_eq!(
-                        (jammer_object.power, jammer_object.toughness),
+                        (
+                            jammer_object.power(Reader::Outside),
+                            jammer_object.toughness(Reader::Outside)
+                        ),
                         (Some(1), Some(1)),
                         "{what}"
                     );
@@ -10514,7 +10534,10 @@ fn an_as_enters_roll_does_not_apply_under_a_resident_humility_on_any_entry() {
         assert_eq!(zone(state, entrant), Zone::Battlefield, "{what}: reach");
         let object = &state.objects[&entrant];
         assert_eq!(
-            (object.power, object.toughness),
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
             (Some(1), Some(1)),
             "{what}"
         );
@@ -10549,7 +10572,10 @@ fn a_stolen_identity_copy_under_humility_enters_without_rolling() {
             assert!(rolls.is_empty());
             assert_eq!(plus_counters(state, token), 0);
             assert_eq!(
-                (state.objects[&token].power, state.objects[&token].toughness),
+                (
+                    state.objects[&token].power(Reader::Outside),
+                    state.objects[&token].toughness(Reader::Outside)
+                ),
                 (Some(1), Some(1))
             );
         } else {

@@ -2038,10 +2038,10 @@ pub fn create_horde_library_token(
     obj.source_related_token_ids = token_image_ref
         .map(|image_ref| vec![image_ref.preset_id])
         .unwrap_or_default();
-    obj.power = body.power;
-    obj.toughness = body.toughness;
-    obj.base_power = body.power;
-    obj.base_toughness = body.toughness;
+    obj.set_power(body.power);
+    obj.set_toughness(body.toughness);
+    obj.set_copiable_base_power(body.power);
+    obj.set_copiable_base_toughness(body.toughness);
     obj.card_types = crate::types::card_type::CardType {
         supertypes: body.supertypes.clone(),
         core_types: body.core_types.clone(),
@@ -3836,6 +3836,7 @@ pub(crate) fn hydrate_loaded_game_from_card_db(state: &mut GameState, db: &CardD
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ContinuousModification, Effect, PtValue, QuantityExpr,
         StaticDefinition, TargetFilter,
@@ -4239,10 +4240,10 @@ mod tests {
 
         let obj = &state.objects[&obj_id];
         assert_eq!(obj.name, "Grizzly Bears");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert_eq!(obj.keywords, vec![Keyword::Trample]);
         assert_eq!(obj.base_keywords, vec![Keyword::Trample]);
         assert_eq!(obj.color, vec![ManaColor::Green]);
@@ -4279,10 +4280,10 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert_eq!(obj.power, Some(0));
-        assert_eq!(obj.toughness, Some(0));
-        assert_eq!(obj.base_power, Some(0));
-        assert_eq!(obj.base_toughness, Some(0));
+        assert_eq!(obj.power(Reader::Outside), Some(0));
+        assert_eq!(obj.toughness(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(0));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(0));
     }
 
     #[test]
@@ -4292,8 +4293,8 @@ mod tests {
 
         let obj_id = create_object_from_card_face(&mut state, &face, PlayerId(0));
         let obj = &state.objects[&obj_id];
-        assert!(obj.power.is_none());
-        assert!(obj.toughness.is_none());
+        assert!(obj.power(Reader::Outside).is_none());
+        assert!(obj.toughness(Reader::Outside).is_none());
     }
 
     #[test]

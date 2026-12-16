@@ -3932,7 +3932,7 @@ fn essence_burn_ir_and_lowered() {
 #[test]
 fn yidaro_cycle_history_two_layer() {
     use crate::types::ability::{
-        AbilityCondition, Comparator, CountScope, CyclingHistoryWindow, LibraryShuffleMode,
+        AbilityCondition, Comparator, CountScope, HistoryWindow, LibraryShuffleMode,
     };
     use crate::types::{triggers::TriggerMode, zones::Zone};
 
@@ -4008,7 +4008,7 @@ fn yidaro_cycle_history_two_layer() {
                 lhs: QuantityExpr::Ref {
                     qty: QuantityRef::CardsCycled {
                         scope: CountScope::Controller,
-                        window: CyclingHistoryWindow::ThisGame,
+                        window: HistoryWindow::ThisGame,
                         name: Some("yidaro, wandering monster".into()),
                     },
                 },
@@ -4158,7 +4158,7 @@ fn kogla_and_yidaro_discard_shuffle_draw_two_layer() {
 
 #[test]
 fn spellpyre_phoenix_turn_history_two_layer() {
-    use crate::types::ability::{Comparator, CountScope, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, CountScope, HistoryWindow};
     use crate::types::{phase::Phase, triggers::TriggerMode, zones::Zone};
 
     let (ir, lowered) = parse_two_layer_with_keywords(
@@ -4172,7 +4172,7 @@ fn spellpyre_phoenix_turn_history_two_layer() {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::CardsCycled {
                 scope: CountScope::Controller,
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 name: None,
             },
         },

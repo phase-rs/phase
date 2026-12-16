@@ -1,9 +1,16 @@
+import "fake-indexeddb/auto";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { clear as idbClear } from "idb-keyval";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActiveDraftGuestMeta, ActiveDraftPodMeta } from "../../services/draftPersistence";
+import { ACTIVE_DRAFT_GUEST_KEY } from "../../constants/storage";
+import type {
+  ActiveDraftGuestMeta,
+  ActiveDraftPodMeta,
+  ActiveNativeDraftLoadResult,
+} from "../../services/draftPersistence";
 import type { ActiveQuickDraftMeta } from "../../services/quickDraftPersistence";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 
@@ -16,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   clearActiveDraftPod: vi.fn(),
   clearActiveDraftGuest: vi.fn(),
   loadGame: vi.fn(async () => null),
+  inspectActiveNativeDraft: vi.fn((): ActiveNativeDraftLoadResult => ({ type: "absent" })),
 }));
 
 vi.mock("react-router", async (importOriginal) => ({
@@ -38,6 +46,7 @@ vi.mock("../../services/draftPersistence", () => ({
   loadActiveDraftGuest: mocks.loadActiveDraftGuest,
   clearActiveDraftPod: mocks.clearActiveDraftPod,
   clearActiveDraftGuest: mocks.clearActiveDraftGuest,
+  inspectActiveNativeDraft: mocks.inspectActiveNativeDraft,
 }));
 vi.mock("../../services/gamePersistence", () => ({ loadGame: mocks.loadGame }));
 
@@ -304,5 +313,79 @@ describe("DraftLandingPage Commander Draft entry", () => {
       expect(podCard.getByText("Drafting")).toBeInTheDocument();
       expect(podCard.queryByText(/cards? picked/)).toBeNull();
     });
+  });
+});
+
+describe("DraftLandingPage server-hosted seat", () => {
+  type Persistence = typeof import("../../services/draftPersistence");
+  let persistence: Persistence;
+
+  beforeEach(async () => {
+    // The real reader over real storage, so the card reads the pointer a
+    // committed native join leaves.
+    persistence = await vi.importActual<Persistence>("../../services/draftPersistence");
+    mocks.navigate.mockClear();
+    mocks.inspectActiveNativeDraft.mockImplementation(() => persistence.inspectActiveNativeDraft());
+    localStorage.clear();
+    await idbClear(persistence.getDraftStore());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    mocks.inspectActiveNativeDraft.mockReset();
+    mocks.inspectActiveNativeDraft.mockReturnValue({ type: "absent" });
+    localStorage.clear();
+  });
+
+  /** Stores the record and pointer a committed native join leaves, and returns the pointer's text. */
+  async function storeNativeSeat(): Promise<string | null> {
+    const pointer = await persistence.saveNativeDraftCapability({
+      capabilityId: "cap-native",
+      endpoint: "ws://native.example:9374/ws",
+      draftCode: "NAT001",
+      playerToken: "tok-guest",
+      seatIndex: 3,
+      participant: "guest",
+    });
+    await persistence.publishActiveNativeDraft(pointer);
+    return localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY);
+  }
+
+  it.each([
+    ["current", 0, "present"],
+    ["lapsed", 5 * 60 * 60 * 1000, "lapsed"],
+  ] as const)("offers a %s seat and reopens it through the native route, changing nothing", async (_label, age, reading) => {
+    const stored = await storeNativeSeat();
+    if (age > 0) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + age);
+    }
+    // Reach guard: the stored pointer reads as this leg's classification.
+    expect(persistence.inspectActiveNativeDraft().type).toBe(reading);
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(screen.getByText("Server Draft in Progress")).toBeInTheDocument();
+    expect(screen.getByText("Room NAT001")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Server-Hosted Pod/ }));
+
+    expect(mocks.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
+    expect(localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY)).toBe(stored);
+  });
+
+  it.each([
+    ["no pointer", null],
+    ["a malformed native pointer", JSON.stringify({ transport: "native", capabilityId: "" })],
+    ["a player-hosted guest pointer", JSON.stringify({ roomCode: "ABCDE", displayName: "Guest", hostPeerId: "host-peer", timestamp: Date.now() })],
+  ])("offers no server-hosted seat for %s, and changes nothing", (_label, raw) => {
+    if (raw !== null) localStorage.setItem(ACTIVE_DRAFT_GUEST_KEY, raw);
+    renderPage();
+
+    // Reach guards: the reader ran and the page rendered its tiles.
+    expect(mocks.inspectActiveNativeDraft).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Commander Draft/ })).toBeInTheDocument();
+    expect(screen.queryByText("Server Draft in Progress")).toBeNull();
+    expect(localStorage.getItem(ACTIVE_DRAFT_GUEST_KEY)).toBe(raw);
   });
 });

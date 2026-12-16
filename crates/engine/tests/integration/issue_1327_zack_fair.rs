@@ -10,6 +10,7 @@
 
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityDefinition, Effect, TargetFilter, TargetRef};
@@ -29,7 +30,11 @@ fn p1p1(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -127,7 +132,7 @@ fn zack_fair_sacrifice_moves_counters_and_reattaches_equipment() {
         .objects
         .get_mut(&zack)
         .expect("Zack on battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     runner

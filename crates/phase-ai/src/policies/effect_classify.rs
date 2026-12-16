@@ -1,5 +1,6 @@
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::quantity::try_resolve_quantity_in_source_context;
 use engine::game::restrictions::{
     ability_confined_to_sorcery_timing, spell_confined_to_sorcery_timing,
@@ -825,7 +826,7 @@ pub(crate) fn lethal_to_creature(
     effects: &[&Effect],
 ) -> Option<bool> {
     let object = state.objects.get(&object_id)?;
-    let base_toughness = object.toughness?;
+    let base_toughness = object.toughness(Reader::Outside)?;
 
     let mut toughness_reduction = 0i32; // from negative pumps and -1/-1 counters
     let mut total_damage = 0i32;
@@ -887,7 +888,7 @@ pub(crate) fn lethal_to_creature(
     // an indestructible permanent ignores that state-based action, so damage
     // alone can never kill it.
     if total_damage > 0 && !object.has_keyword(&Keyword::Indestructible) {
-        let marked = object.damage_marked as i32;
+        let marked = object.damage_marked(Reader::Outside) as i32;
         if marked + total_damage >= new_toughness {
             return Some(true);
         }
@@ -2643,6 +2644,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         // Exhaustive: classify each new StaticMode explicitly here to decide
         // whether it rides a trick.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttackOrBlock
@@ -2959,7 +2961,7 @@ mod lethality_tests {
             .objects
             .get_mut(&wall)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
         let state = runner.state();
         assert_eq!(
             lethal_to_creature(state, wall, &[&deal_damage(2)]),

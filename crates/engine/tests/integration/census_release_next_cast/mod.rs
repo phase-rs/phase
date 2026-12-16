@@ -17,6 +17,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, OptionalPolicy, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, Effect, ReplacementDefinition, TargetFilter, TargetRef};
@@ -404,7 +405,7 @@ fn delayed(r: &GameRunner) -> usize {
 
 fn counters(r: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -536,12 +537,12 @@ fn seat_library_top(r: &mut GameRunner, ids: &[ObjectId]) {
 
 /// Set the Saga's lore counters directly: entry through `add_real_card` is not a lore-counter event.
 fn set_lore(r: &mut GameRunner, saga: ObjectId, lore: u32) {
-    let counters = &mut r
+    let counters = r
         .state_mut()
         .objects
         .get_mut(&saga)
         .expect("Saga on the battlefield")
-        .counters;
+        .counters_mut(Reader::Outside);
     if lore == 0 {
         counters.remove(&CounterType::Lore);
     } else {
@@ -2231,8 +2232,11 @@ fn gadwicks_first_duel_chapter_one_attaches_a_cursed_role() {
         .objects
         .values()
         .any(|o| o.name == "Cursed Role" && o.zone == Zone::Battlefield));
-    assert_eq!(r.state().objects[&giant].power, Some(1));
-    assert_eq!(r.state().objects[&giant].toughness, Some(1));
+    assert_eq!(r.state().objects[&giant].power(Reader::Outside), Some(1));
+    assert_eq!(
+        r.state().objects[&giant].toughness(Reader::Outside),
+        Some(1)
+    );
     assert_idle(&r);
 }
 
@@ -2247,7 +2251,9 @@ fn magus_lucea_kane_copies_the_next_x_activation() {
     let mut r = s.build();
     activate(&mut r, magus, 0, vec![]);
     assert_eq!(delayed(&r), 1);
-    let power = r.state().objects[&magus].power.expect("power");
+    let power = r.state().objects[&magus]
+        .power(Reader::Outside)
+        .expect("power");
     activate(
         &mut r,
         wolf_run,
@@ -2262,7 +2268,7 @@ fn magus_lucea_kane_copies_the_next_x_activation() {
     );
     engine::game::layers::evaluate_layers(r.state_mut());
     assert_eq!(
-        r.state().objects[&magus].power,
+        r.state().objects[&magus].power(Reader::Outside),
         Some(power + 4),
         "the activation and its copy"
     );

@@ -3,6 +3,7 @@
 // The declined-first-tap and Sleep controls also pass without branch-answer retention.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TapStateChange};
@@ -84,7 +85,7 @@ fn assert_observer_waits(runner: &GameRunner, source: ObjectId) {
 
 fn counters(runner: &GameRunner, source: ObjectId, kind: &str) -> u32 {
     runner.state().objects[&source]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic(kind.into()))
         .copied()
         .unwrap_or_default()

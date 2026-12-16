@@ -6,6 +6,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::derived_views::derive_views;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, PhaseOutCause};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, ManaProduction,
@@ -125,7 +126,7 @@ fn a_batched_attack_trigger_targets_none_of_the_attackers_it_holds() {
     give_keyword(&mut runner, attacker, Keyword::Shroud);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&attacker].power,
+        runner.state().objects[&attacker].power(Reader::Outside),
         Some(1),
         "CR 115.10a + CR 702.18a: shroud does not stop an ability that does not target"
     );
@@ -320,7 +321,7 @@ fn opponent_attack_destination_resolves_each_firing_against_its_own_creatures() 
                 let object = &runner.state().objects[&id];
                 if name == "Gahiji, Honored One" {
                     assert_eq!(
-                        object.power,
+                        object.power(Reader::Outside),
                         Some(if granted.contains(&id) { 4 } else { 2 })
                     );
                 } else {
@@ -1286,7 +1287,7 @@ fn assert_earthbend_finished(runner: &GameRunner, land: ObjectId) {
         .contains(&engine::types::card_type::CoreType::Creature));
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -2873,7 +2874,10 @@ fn a_landfall_trigger_whose_only_legal_target_is_its_source_targets_its_source()
     runner.advance_until_stack_empty();
     let imago = &runner.state().objects[&imago];
     assert_eq!(
-        (imago.power, imago.toughness),
+        (
+            imago.power(Reader::Outside),
+            imago.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "CR 115.1"
     );
@@ -3193,7 +3197,7 @@ fn hindering_light_counters_a_spell_restored_from_a_save_without_target_records(
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(runner.state().objects[&shock].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "CR 701.6a: the Shock was countered"
     );
@@ -4040,8 +4044,8 @@ fn bolt_bend_moves_the_target_of_a_spell_whose_target_sits_below_its_gift() {
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(
         (
-            runner.state().objects[&first].damage_marked,
-            runner.state().objects[&second].damage_marked
+            runner.state().objects[&first].damage_marked(Reader::Outside),
+            runner.state().objects[&second].damage_marked(Reader::Outside)
         ),
         (0, 2),
         "CR 115.9a + CR 115.7"

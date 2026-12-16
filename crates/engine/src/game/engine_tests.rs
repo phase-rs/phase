@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ fn tap_land_action(state: &GameState, object_id: ObjectId) -> GameAction {
     super::mana_sources::activatable_mana_actions_for_player(state, player)
         .into_iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == object_id)
         })
         .expect("land must expose a semantic mana action")
@@ -969,7 +970,7 @@ fn chalice_of_the_void_enters_with_x_and_counters_matching_spell() {
     assert_eq!(state.objects[&chalice].zone, Zone::Battlefield);
     assert_eq!(
         state.objects[&chalice]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string()))
             .copied()
             .unwrap_or_default(),
@@ -1057,8 +1058,8 @@ fn walking_ballista_enters_with_x_counters_and_survives_zero_zero_sba() {
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Construct".to_string());
-        obj.power = Some(0);
-        obj.toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![ManaCostShard::X, ManaCostShard::X],
             generic: 0,
@@ -1109,11 +1110,11 @@ fn walking_ballista_enters_with_x_counters_and_survives_zero_zero_sba() {
              Got zone {:?}, cost_x_paid={:?}, counters={:?}",
             state.objects[&ballista].zone,
             state.objects[&ballista].cost_x_paid,
-            state.objects[&ballista].counters,
+            state.objects[&ballista].counters(Reader::Outside),
         );
     assert_eq!(
         state.objects[&ballista]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -1185,7 +1186,7 @@ fn walking_ballista_db_load_path_enters_with_x_counters() {
         "DB-loaded Walking Ballista with X=4 must survive 0/0 SBA. \
              cost_x_paid={:?}, counters={:?}, replacements={:?}",
         state.objects[&ballista].cost_x_paid,
-        state.objects[&ballista].counters,
+        state.objects[&ballista].counters(Reader::Outside),
         state.objects[&ballista]
             .replacement_definitions
             .0
@@ -1195,7 +1196,7 @@ fn walking_ballista_db_load_path_enters_with_x_counters() {
     );
     assert_eq!(
         state.objects[&ballista]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -1275,8 +1276,8 @@ fn walking_ballista_enters_with_counters_survives_with_two_material_replacements
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Construct".to_string());
-        obj.power = Some(0);
-        obj.toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![ManaCostShard::X, ManaCostShard::X],
             generic: 0,
@@ -1356,10 +1357,10 @@ fn walking_ballista_enters_with_counters_survives_with_two_material_replacements
         Zone::Battlefield,
         "Walking Ballista must survive once its entering counters are placed. \
          counters={:?}",
-        state.objects[&ballista].counters,
+        state.objects[&ballista].counters(Reader::Outside),
     );
     let counters = state.objects[&ballista]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or_default();
@@ -1465,7 +1466,7 @@ fn dragonstorm_globe_counters_created_dragon_token() {
         .expect("Dragon token should be on the battlefield");
     assert_eq!(
         dragon
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -1519,8 +1520,8 @@ fn cathars_crusade_puts_one_counter_on_each_creature_you_control_on_etb() {
     for id in [existing_a, existing_b] {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
     // Cast a vanilla 2/2 from hand. Cathars' Crusade's trigger should
     // fire on its ETB and place one counter on all three creatures.
@@ -1534,8 +1535,8 @@ fn cathars_crusade_puts_one_counter_on_each_creature_you_control_on_etb() {
     {
         let obj = state.objects.get_mut(&entering).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![],
             generic: 2,
@@ -1577,7 +1578,7 @@ fn cathars_crusade_puts_one_counter_on_each_creature_you_control_on_etb() {
         (existing_b, "existing creature B"),
     ] {
         let n = state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default();
@@ -1634,8 +1635,8 @@ fn cathars_crusade_db_load_path_puts_counter_on_each_creature_you_control() {
     for id in [existing_a, existing_b] {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
     let entering = create_object(
         &mut state,
@@ -1647,8 +1648,8 @@ fn cathars_crusade_db_load_path_puts_counter_on_each_creature_you_control() {
     {
         let obj = state.objects.get_mut(&entering).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![],
             generic: 2,
@@ -1690,7 +1691,7 @@ fn cathars_crusade_db_load_path_puts_counter_on_each_creature_you_control() {
         (existing_b, "existing creature B"),
     ] {
         let n = state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default();
@@ -1720,8 +1721,8 @@ fn broadside_bombardiers_boast_activates_after_attacking_and_requires_sacrifice(
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Goblin".to_string());
         obj.card_types.subtypes.push("Pirate".to_string());
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
     }
     apply_oracle_to_object(
@@ -1740,8 +1741,8 @@ fn broadside_bombardiers_boast_activates_after_attacking_and_requires_sacrifice(
     {
         let obj = state.objects.get_mut(&sacrifice).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
     }
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
@@ -3235,8 +3236,8 @@ fn setup_face_down_morph(state: &mut GameState, player: PlayerId) -> ObjectId {
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Beast".to_string()],
         };
-        obj.power = Some(4);
-        obj.toughness = Some(5);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(5));
         obj.keywords = vec![crate::types::keywords::Keyword::morph(ManaCost::Cost {
             generic: 3,
             shards: vec![],
@@ -4961,7 +4962,9 @@ fn played_land_receives_enters_with_additional_counters_static() {
     let obj = &state.objects[&land];
     assert_eq!(obj.zone, Zone::Battlefield, "land entered the battlefield");
     assert_eq!(
-        *obj.counters.get(&CounterType::Plus1Plus1).unwrap_or(&0),
+        *obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .unwrap_or(&0),
         1,
         "played land must receive the EntersWithAdditionalCounters static \
              (CR 614.1c) — the divergent land-play Execute arm dropped the \
@@ -7234,7 +7237,7 @@ fn multi_mana_land_exposes_one_semantic_action_per_option() {
         super::mana_sources::activatable_mana_actions_for_player(&state, PlayerId(0))
             .into_iter()
             .filter(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
         if selection.source.object_id == dual_id)
             })
             .collect();
@@ -8083,10 +8086,10 @@ fn disciple_of_bolas_uses_sacrificed_creature_power_for_life_and_draw() {
         let obj = state.objects.get_mut(&disciple).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(1);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(1));
         obj.mana_cost = ManaCost::Cost {
             shards: vec![ManaCostShard::Black],
             generic: 3,
@@ -8110,10 +8113,10 @@ fn disciple_of_bolas_uses_sacrificed_creature_power_for_life_and_draw() {
         let obj = state.objects.get_mut(&hill_giant).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
     }
     let library_cards: Vec<_> = (0..3)
         .map(|i| {
@@ -8283,10 +8286,10 @@ fn add_squadron_hawk_to_library(state: &mut GameState, card_id: u64) -> ObjectId
         let obj = state.objects.get_mut(&hawk).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
     }
     hawk
 }
@@ -8304,10 +8307,10 @@ fn resolve_squadron_hawk_etb_to_search_choice() -> (GameState, [ObjectId; 3], Ob
         let obj = state.objects.get_mut(&entering_hawk).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
     }
     apply_oracle_to_object(
         &mut state,
@@ -8525,10 +8528,10 @@ fn add_tempest_hawk_to_library(state: &mut GameState, card_id: u64) -> ObjectId 
         let obj = state.objects.get_mut(&hawk).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     hawk
 }
@@ -8555,10 +8558,10 @@ fn setup_tempest_hawk_attack(library_hawk_ids: &[u64]) -> (GameState, ObjectId, 
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.color = vec![ManaColor::White];
         obj.base_color = vec![ManaColor::White];
         obj.entered_battlefield_turn = Some(4);
@@ -8809,8 +8812,8 @@ fn fizzle_target_removed_before_resolution() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Create Lightning Bolt targeting the creature
@@ -8923,8 +8926,8 @@ fn lightning_bolt_deals_3_damage_to_creature() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(3);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(3));
     }
 
     // Create Lightning Bolt in P0's hand
@@ -9176,8 +9179,8 @@ fn giant_growth_gives_plus_3_3() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Create Giant Growth in P0's hand
@@ -9228,8 +9231,11 @@ fn giant_growth_gives_plus_3_3() {
     apply_as_current(&mut state, GameAction::PassPriority).unwrap();
 
     assert!(state.stack.is_empty());
-    assert_eq!(state.objects[&creature_id].power, Some(5));
-    assert_eq!(state.objects[&creature_id].toughness, Some(5));
+    assert_eq!(state.objects[&creature_id].power(Reader::Outside), Some(5));
+    assert_eq!(
+        state.objects[&creature_id].toughness(Reader::Outside),
+        Some(5)
+    );
     assert!(state.players[0].graveyard.contains(&growth_id));
 }
 
@@ -9248,8 +9254,8 @@ fn fizzle_bolt_target_removed() {
     {
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
     }
 
     // Create Lightning Bolt
@@ -10137,7 +10143,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
         .expect("Holdout Settlement should expose legal mana actions");
     assert!(holdout_actions.iter().any(|action| matches!(
         action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
             if selection.source.object_id == holdout && selection.ability_index == Some(0)
     )));
     let green_action = holdout_actions
@@ -10145,7 +10151,7 @@ fn holdout_settlement_second_mana_ability_prompts_for_creature_then_adds_mana() 
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == holdout
                         && selection.ability_index == Some(1)
                         && selection.mana_type == ManaType::Green
@@ -10408,8 +10414,8 @@ mod equip_tests {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.controller = player;
         id
     }
@@ -11404,10 +11410,10 @@ fn add_face_down_castable_to_hand(
     // would be wiped before the face-down offer block runs.
     obj.card_types = card_types.clone();
     obj.base_card_types = card_types;
-    obj.power = Some(4);
-    obj.toughness = Some(5);
-    obj.base_power = Some(4);
-    obj.base_toughness = Some(5);
+    obj.set_power(Some(4));
+    obj.set_toughness(Some(5));
+    obj.set_copiable_base_power(Some(4));
+    obj.set_copiable_base_toughness(Some(5));
     obj.mana_cost = real_cost.clone();
     obj.base_mana_cost = real_cost;
     obj.keywords = vec![keyword.clone()];
@@ -11471,8 +11477,8 @@ fn non_morph_creature_offers_no_face_down_cast() {
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Beast".to_string()],
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
     }
     add_mana(&mut state, PlayerId(0), ManaType::Colorless, 5);
@@ -11548,9 +11554,13 @@ fn face_down_cast_puts_blank_2_2_on_stack() {
         obj.back_face.is_some(),
         "the real card must be stashed in back_face (redaction + turn-up depend on it)"
     );
-    assert_eq!(obj.power, Some(2), "CR 708.2: a face-down spell is a 2/2");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(2),
+        "CR 708.2: a face-down spell is a 2/2"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(2),
         "CR 708.2: a face-down spell is a 2/2"
     );
@@ -11622,7 +11632,11 @@ fn face_down_cast_resolves_to_face_down_permanent() {
         obj.back_face.is_some(),
         "the real card must still be stashed for the eventual turn-up"
     );
-    assert_eq!(obj.power, Some(2), "the face-down permanent is a 2/2");
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(2),
+        "the face-down permanent is a 2/2"
+    );
 }
 
 /// D10 CLOSURE (constraint 1) — CR 106.6 + CR 708.4: Tin Street Gossip's mana,
@@ -11962,7 +11976,11 @@ fn morph_creature_in_graveyard_offers_and_casts_face_down() {
         obj.zone,
         obj.face_down
     );
-    assert_eq!(obj.power, Some(2), "CR 708.2: a face-down spell is a 2/2");
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(2),
+        "CR 708.2: a face-down spell is a 2/2"
+    );
     assert!(
         obj.name.is_empty(),
         "CR 708.2: a face-down spell has no name"
@@ -11993,10 +12011,10 @@ fn non_morph_creature_in_graveyard_offers_no_face_down_cast() {
         };
         obj.card_types = card_types.clone();
         obj.base_card_types = card_types;
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(3);
         obj.base_mana_cost = ManaCost::generic(3);
     }
@@ -12258,9 +12276,13 @@ fn nocost_morph_auto_casts_face_down_for_three() {
         "the NoCost morph must auto-route onto the stack face down (no free face-up offer)"
     );
     assert!(obj.face_down, "CR 708.4: the spell must be face down");
-    assert_eq!(obj.power, Some(2), "CR 708.2: a face-down spell is a 2/2");
     assert_eq!(
-        obj.toughness,
+        obj.power(Reader::Outside),
+        Some(2),
+        "CR 708.2: a face-down spell is a 2/2"
+    );
+    assert_eq!(
+        obj.toughness(Reader::Outside),
         Some(2),
         "CR 708.2: a face-down spell is a 2/2"
     );
@@ -12294,8 +12316,8 @@ fn nocost_non_morph_creature_rejected_from_hand() {
         let obj = state.objects.get_mut(&vanilla).unwrap();
         obj.card_types = card_types.clone();
         obj.base_card_types = card_types;
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::NoCost;
         obj.base_mana_cost = ManaCost::NoCost;
     }
@@ -12528,7 +12550,11 @@ fn assert_prohibited_morph_still_casts_face_down(axis: ProhibitionAxis) {
         obj.face_down,
         "CR 708.4: the spell is on the stack face down"
     );
-    assert_eq!(obj.power, Some(2), "CR 708.2a: a face-down spell is a 2/2");
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(2),
+        "CR 708.2a: a face-down spell is a 2/2"
+    );
     assert!(
         obj.name.is_empty(),
         "CR 708.2a: a face-down spell has no name"
@@ -12589,8 +12615,8 @@ fn non_morph_under_name_prohibition_not_castable() {
             core_types: vec![CoreType::Creature],
             subtypes: vec!["Beast".to_string()],
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = ManaCost::generic(2);
         id
     };
@@ -12703,7 +12729,11 @@ fn morph_casts_face_down_under_multiple_name_prohibitions() {
         obj.face_down,
         "CR 708.4: the spell is face down on the stack"
     );
-    assert_eq!(obj.power, Some(2), "CR 708.2a: a face-down spell is a 2/2");
+    assert_eq!(
+        obj.power(Reader::Outside),
+        Some(2),
+        "CR 708.2a: a face-down spell is a 2/2"
+    );
     assert!(
         obj.name.is_empty(),
         "CR 708.2a: a face-down spell has no name"
@@ -12858,7 +12888,7 @@ fn derived_fodder_classes_group_a_multiset_by_class() {
             .objects
             .get_mut(&b)
             .expect("fixture object b exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
     });
     assert_eq!(
@@ -12978,10 +13008,10 @@ fn derived_fodder_classes_group_a_multiset_by_class() {
             subtypes: vec!["Human".to_string(), "Warlock".to_string()],
         };
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(3);
-        obj.toughness = Some(2);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(2));
         obj.back_face = Some(BackFaceData {
             name: "Have a Bite".to_string(),
             card_types: CardType {
@@ -13274,10 +13304,10 @@ fn object_growth_offer_refuses_counterless_transformed_incubator_tokens() {
             subtypes: vec!["Saproling".to_string()],
         };
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
     });
     let saprolings = certify_object_growth_frames_for_tests([&s0, &s1, &s2], &[], PlayerId(0));
     assert!(
@@ -13293,7 +13323,7 @@ fn object_growth_offer_refuses_counterless_transformed_incubator_tokens() {
     let member = &s1.objects[&minted[0]];
     assert!(
         member.transformed
-            && member.counters.is_empty()
+            && member.counters(Reader::Outside).is_empty()
             && crate::game::transform::stored_double_face(member).is_some(),
         "reach-guard: the member is a counterless transformed Incubator token"
     );

@@ -32,6 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
+import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
@@ -309,7 +310,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
 
 /** Observe both the viewport and its intrinsic content: either can change
  * overflow without a window resize (cards, Card Size, or the row cap). */
-function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
+function OpponentRowsScroller({ children, gap, dockReserve }: { children: ReactNode; gap: string; dockReserve: number }) {
   const { t } = useTranslation("game");
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -346,12 +347,15 @@ function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: str
       ref={viewportRef}
       data-opponent-rows-scroller
       data-opponent-rows
+      // A scrollbar at the board's edge would sit under the dock. While there is one, the viewport ends
+      // where the dock starts and the content keeps its width: the rows' own padding lies in the clip.
+      style={overflows && dockReserve > 0 ? { marginRight: dockReserve, overflowX: "hidden" } : undefined}
       role={overflows ? "region" : undefined}
       tabIndex={overflows ? 0 : -1}
       aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
       className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
     >
-      <div ref={contentRef} className={`flex flex-col ${gap}`}>
+      <div ref={contentRef} className={`flex flex-col ${gap}`} style={overflows && dockReserve > 0 ? { marginRight: -dockReserve } : undefined}>
         {children}
       </div>
     </div>
@@ -375,6 +379,9 @@ interface PlayerAreaProps {
   splitOverview?: boolean;
   /** Zoom this area to fit when a many-seat split board leaves it too little room. */
   fitSeat?: boolean;
+  /** The page draws this opponent's command dock under their piles: the command cell stays empty,
+   *  and the rows under the dock keep its measured width clear (0 until it is measured). */
+  commandReserve?: (MeasuredBox & { reachesCreatures?: boolean }) | null;
 }
 
 export function PlayerArea({
@@ -387,6 +394,7 @@ export function PlayerArea({
   hud,
   splitOverview = false,
   fitSeat = false,
+  commandReserve = null,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -453,8 +461,13 @@ export function PlayerArea({
       const { card_types, attached_to } = gameState.objects[id];
       return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
     }).join(",") ?? "";
+  // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
+  // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
+  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
+  // the next turn retries.
+  const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
-  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
+  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
   // The action rail docks over the viewer's board: its rows lay out beside it.
   useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
 
@@ -530,6 +543,10 @@ export function PlayerArea({
       paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + max(${inlines.join(", ")})))`,
     } as CSSProperties;
   };
+  // The focused opponent's Battle row sits above the middle row, in the strip the
+  // page-drawn command dock reaches down into. It is right-aligned, so it keeps
+  // the dock's width and a gap clear on top of its own tap clearance.
+  const commandDockReserve = commandReserve != null && commandReserve.w > 0 ? commandReserve.w + 8 : 0;
   const otherPaintStyle = constrainOpponentRows ? tapPadding(battlefieldView?.other ?? []) : undefined;
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
   // boundary markers so the editor grabs a single, predictable divider — the
@@ -636,7 +653,9 @@ export function PlayerArea({
       labelKey: "zone.commandZone",
       editClass: "ring-2 ring-amber-400/70 bg-amber-400/10",
       badgeClass: "bg-amber-400",
-      content: (
+      // The page draws the opponent's dock under their piles: this cell stays empty and the middle
+      // row below keeps the dock's width clear instead, so a reordered cell cannot slide under it.
+      content: commandReserve ? null : (
         <CommandDock
           playerId={playerId}
           isMirrored={isMirrored}
@@ -696,6 +715,7 @@ export function PlayerArea({
     ) : (
       <div
         className={middleRowClass}
+        style={commandReserve && commandReserve.w > 0 ? { paddingRight: commandReserve.w + 8 } : undefined}
         data-debug-label="Middle Row"
         data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
@@ -811,11 +831,15 @@ export function PlayerArea({
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
             >
               {constrainOpponentRows ? (
-                <OpponentRowsScroller gap={areaGap}>
+                <OpponentRowsScroller gap={areaGap} dockReserve={commandDockReserve}>
                   {(partitioned?.other.length ?? 0) > 0 && (
-                    <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
-                    </OpponentPaintRow>
+                    // The dock reaches this row from above. The reserve is outside the row, so the
+                    // row's fit zoom does not shrink it, and it adds to the row's own tap clearance.
+                    <div style={commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}>
+                      <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
+                        <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
+                      </OpponentPaintRow>
+                    </div>
                   )}
                   {middleRow}
                 </OpponentRowsScroller>
@@ -825,6 +849,9 @@ export function PlayerArea({
             <div
               className={`flex min-h-0 flex-1 ${mirroredCreatureAlign} px-2`}
               data-debug-label="Opp Creatures"
+              data-creature-row=""
+              // A dock tall enough to hang over this row would cover its right end, regroup button included.
+              style={commandReserve?.reachesCreatures && commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}
             >
               <BattlefieldZoneOverflow
                 groups={creatures}

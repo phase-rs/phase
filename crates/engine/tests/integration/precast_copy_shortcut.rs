@@ -1,6 +1,7 @@
 //! Production-path regression coverage for the finite, pre-cast Witherbloom
 //! Apprentice + Chain of Smog shortcut.
 
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -897,12 +898,15 @@ fn tap_mountain(runner: &mut GameRunner, seat: PlayerId) -> Result<(), EngineErr
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the grouped board map offers the untapped Mountain's mana ability");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .map(|_| ())
 }
 
@@ -2861,13 +2865,16 @@ fn tap_an_untapped_land(runner: &mut GameRunner) -> ObjectId {
         .iter()
         .find_map(|(id, actions)| {
             actions.iter().find_map(|action| match action {
-                GameAction::TapLandForMana { selection } => Some((*id, selection.clone())),
+                GameAction::TapLandForMana { selection, .. } => Some((*id, selection.clone())),
                 _ => None,
             })
         })
         .expect("the grouped board map offers an untapped land's mana ability");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the land's mana ability is accepted at the shortened boundary");
     land
 }
@@ -3455,10 +3462,22 @@ fn precast_shorten_with_only_a_payable_x_morph_requires_the_completed_flip() {
         );
         pass_until(&mut runner, |state| state.stack.len() == 2);
         let object = &runner.state().objects[&bane];
-        assert_eq!((object.power, object.toughness), (Some(3), Some(2)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(2))
+        );
         let apprentice = battlefield_object_named(&runner, P0, "Witherbloom Apprentice");
         let object = &runner.state().objects[&apprentice];
-        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use serde::ser::{Impossible, SerializeMap, SerializeStruct};
@@ -132,6 +133,7 @@ impl CastUndoAction {
             | GameAction::RespondToSpliceOffer { .. }
             | GameAction::DecideOptionalEffectAndRemember { .. }
             | GameAction::PayUnlessCost { .. }
+            | GameAction::SayPhrase { .. }
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::ChooseActivationCostBranch { .. }
             | GameAction::PayCombatTax { .. }
@@ -2646,7 +2648,8 @@ pub(super) fn handle_harmonize_tap_choice(
             ));
         }
 
-        let power = obj.power.unwrap_or(0).max(0) as u32;
+        // CR 702.180a: the tapped creature's power reduces the generic cost.
+        let power = obj.power(Reader::Keyword).unwrap_or(0).max(0) as u32;
 
         // CR 701.26a + CR 508.1f: route the Harmonize tap through the single
         // authority so a "can't become tapped" creature is refused.

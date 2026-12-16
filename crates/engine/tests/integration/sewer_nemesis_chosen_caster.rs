@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ChoiceType;
 use engine::types::actions::GameAction;
@@ -67,7 +68,13 @@ fn sewer_nemesis_triggers_and_mills_only_for_the_chosen_caster() {
     );
     // CR 604.3a and 607.2d: The CDA uses the linked player's graveyard.
     let object = &runner.state().objects[&nemesis];
-    assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 
     // CR 603.2 and 607.2d: A cast matches only if the caster is the chosen player.
     runner.cast(unchosen_spell).commit();
@@ -104,7 +111,13 @@ fn sewer_nemesis_triggers_and_mills_only_for_the_chosen_caster() {
         Zone::Library
     );
     let object = &runner.state().objects[&nemesis];
-    assert_eq!((object.power, object.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     runner.resolve_top();
     assert!(runner.state().stack.is_empty());
     assert!(matches!(

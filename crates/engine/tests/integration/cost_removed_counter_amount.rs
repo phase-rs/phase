@@ -21,6 +21,7 @@
 //! CR 107.1c: an "any number" cost lets the player choose any number, including
 //! zero.
 
+use engine::game::object_reads::Reader;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -130,25 +131,25 @@ fn add_victim(scenario: &mut GameScenario, name: &str, power: i32, toughness: i3
 
 fn counters_on(runner: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("a creature has power")
 }
 
 fn toughness(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .toughness
+        .toughness(Reader::Outside)
         .expect("a creature has toughness")
 }
 
