@@ -106,77 +106,64 @@ pub fn resolve(
         });
 
         for static_def in static_abilities {
-            // CR 611.2d: A continuous effect's variable (X) is determined once,
-            // on resolution. Snapshot resolution-context quantity refs (e.g.
-            // "where X is the result" of the preceding die roll) to constants
-            // before registration, so the layer system never re-resolves them
-            // against game state that no longer carries the resolution context.
             let mut static_def = static_def.clone();
             for modification in &mut static_def.modifications {
-                match modification {
-                    ContinuousModification::AddDynamicPower { value }
-                    | ContinuousModification::AddDynamicToughness { value }
-                    | ContinuousModification::AddDynamicKeyword { value, .. } => {
-                        *value = snapshot_resolution_context_quantity(value, state, ability);
-                    }
-                    // CR 611.2d: A resolution-created continuous effect that
-                    // grants a `ModifyCost` static keyed to a variable X (Rowan,
-                    // Scion of War / Will, Scion of Peace: "cost {X} less … where
-                    // X is the amount of life you lost/gained this turn") fixes X
-                    // once, here, on resolution. Without this, the granted
-                    // static's `dynamic_count` would be re-resolved at every
-                    // later cast (casting.rs::collect_self_cost_modifiers),
-                    // letting same-turn life changes retroactively move the
-                    // already-locked reduction. Snapshot the dynamic count into a
-                    // concrete `amount` so the grant behaves as a fixed-X
-                    // continuous effect for the rest of the turn (CR 611.2c).
-                    ContinuousModification::GrantStaticAbility { definition } => {
-                        snapshot_granted_cost_modifier(state, ability, definition);
-                        // CR 611.2c + CR 608.2h: a granted graveyard cast
-                        // permission modifies the rules of the game, so its
-                        // card set stays live — but the information its filter
-                        // reads (the players it names, e.g. "from that player's
-                        // graveyard" — Whispersteel Dagger, and any quantity
-                        // bound) is determined once, now, while the resolving
-                        // ability's context (for Whispersteel Dagger, its
-                        // trigger event — CR 608.2c) still exists.
-                        if matches!(
-                            definition.mode,
-                            crate::types::statics::StaticMode::GraveyardCastPermission { .. }
-                        ) {
-                            definition.affected = definition.affected.take().map(|affected| {
-                                crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
-                                    state, ability, affected, None,
-                                )
-                            });
-                        }
-                        // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
-                        // one-shot effect that grants a bare recipient-local
-                        // attack prohibition fixes the installing player as
-                        // the meaning of controller-relative defended scopes.
-                        // A quoted static ability can also arrive as
-                        // GrantStaticAbility, but its own nontrivial scope or
-                        // condition keeps "you" relative to the recipient's
-                        // controller (CR 109.5). Owner-relative and dynamic
-                        // monarch scopes also remain unstamped.
-                        if definition.source_controller.is_none()
-                            && definition.affected == Some(TargetFilter::SelfRef)
-                            && definition.condition.is_none()
-                            && definition.modifications.is_empty()
-                            && definition
-                                .attack_defended
-                                .as_ref()
-                                .is_some_and(defended_scope_uses_source_controller_anchor)
-                            && matches!(
-                                definition.mode,
-                                crate::types::statics::StaticMode::CantAttack
-                                    | crate::types::statics::StaticMode::CantAttackOrBlock
+                // CR 611.2d: A resolution-created continuous effect that
+                // grants a `ModifyCost` static keyed to a variable X (Rowan,
+                // Scion of War / Will, Scion of Peace: "cost {X} less … where
+                // X is the amount of life you lost/gained this turn") fixes X
+                // once, here, on resolution. Without this, the granted
+                // static's `dynamic_count` would be re-resolved at every
+                // later cast (casting.rs::collect_self_cost_modifiers),
+                // letting same-turn life changes retroactively move the
+                // already-locked reduction. Snapshot the dynamic count into a
+                // concrete `amount` so the grant behaves as a fixed-X
+                // continuous effect for the rest of the turn (CR 611.2c).
+                if let ContinuousModification::GrantStaticAbility { definition } = modification {
+                    snapshot_granted_cost_modifier(state, ability, definition);
+                    // CR 611.2c + CR 608.2h: a granted graveyard cast
+                    // permission modifies the rules of the game, so its
+                    // card set stays live — but the information its filter
+                    // reads (the players it names, e.g. "from that player's
+                    // graveyard" — Whispersteel Dagger, and any quantity
+                    // bound) is determined once, now, while the resolving
+                    // ability's context (for Whispersteel Dagger, its
+                    // trigger event — CR 608.2c) still exists.
+                    if matches!(
+                        definition.mode,
+                        crate::types::statics::StaticMode::GraveyardCastPermission { .. }
+                    ) {
+                        definition.affected = definition.affected.take().map(|affected| {
+                            crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
+                                state, ability, affected, None,
                             )
-                        {
-                            definition.source_controller = Some(ability.controller);
-                        }
+                        });
                     }
-                    _ => {}
+                    // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
+                    // one-shot effect that grants a bare recipient-local
+                    // attack prohibition fixes the installing player as
+                    // the meaning of controller-relative defended scopes.
+                    // A quoted static ability can also arrive as
+                    // GrantStaticAbility, but its own nontrivial scope or
+                    // condition keeps "you" relative to the recipient's
+                    // controller (CR 109.5). Owner-relative and dynamic
+                    // monarch scopes also remain unstamped.
+                    if definition.source_controller.is_none()
+                        && definition.affected == Some(TargetFilter::SelfRef)
+                        && definition.condition.is_none()
+                        && definition.modifications.is_empty()
+                        && definition
+                            .attack_defended
+                            .as_ref()
+                            .is_some_and(defended_scope_uses_source_controller_anchor)
+                        && matches!(
+                            definition.mode,
+                            crate::types::statics::StaticMode::CantAttack
+                                | crate::types::statics::StaticMode::CantAttackOrBlock
+                        )
+                    {
+                        definition.source_controller = Some(ability.controller);
+                    }
                 }
             }
             let static_def = &static_def;
@@ -1850,9 +1837,11 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    // No single object recipient: leave the payload dynamic so
-                    // the live per-recipient resolution still applies.
-                    None => modification.clone(),
+                    // CR 611.2d: layers still need the recipient, but the
+                    // event that supplied X is available only at registration.
+                    None => ContinuousModification::AddDynamicPower {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1865,7 +1854,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::AddDynamicToughness {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1878,7 +1869,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetPowerDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1891,7 +1884,15 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetToughnessDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
+                }
+            }
+            ContinuousModification::AddDynamicKeyword { kind, value } => {
+                ContinuousModification::AddDynamicKeyword {
+                    kind: kind.clone(),
+                    value: snapshot_resolution_context_quantity(value, state, ability),
                 }
             }
             // CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -2144,6 +2145,14 @@ fn snapshot_resolution_context_quantity(
                 value: amount.unwrap_or(0),
             }
         }
+        QuantityExpr::Ref {
+            qty:
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+        } => QuantityExpr::Fixed {
+            value: resolve_quantity_with_targets(state, expr, ability),
+        },
         QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => expr.clone(),
         QuantityExpr::DivideRounded {
             inner,
@@ -6009,6 +6018,30 @@ mod tests {
         assert_eq!(
             snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
             QuantityExpr::Fixed { value: 4 },
+        );
+    }
+
+    // CR 611.2d: only the recipient-dependent part stays live for layers.
+    #[test]
+    fn snapshot_freezes_event_in_multi_recipient_power() {
+        let mut state = GameState::new_two_player(42);
+        state.die_result_this_resolution = Some(4);
+        let recipient = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: crate::types::ability::ObjectScope::Recipient,
+            },
+        };
+        let pump = |amount| ContinuousModification::AddDynamicPower {
+            value: QuantityExpr::Sum {
+                exprs: vec![recipient.clone(), amount],
+            },
+        };
+        let input = pump(QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        });
+        assert_eq!(
+            snapshot_transient_modifications(&state, &snapshot_ability(), &[input]),
+            vec![pump(QuantityExpr::Fixed { value: 4 })],
         );
     }
 

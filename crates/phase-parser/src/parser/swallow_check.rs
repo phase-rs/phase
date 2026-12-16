@@ -48,6 +48,7 @@ use super::oracle_target::{
 use super::oracle_trigger::parse_distributed_x_cost_condition;
 use super::oracle_vote::parse_one_threshold_clause;
 use super::swallow_evidence::UnitEvidence;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, ActivationRestriction, CastManaObjectScope,
     CastManaSpentMetric, CastingPermission, ChooseFromZoneConstraint, CoinFlipRun,
@@ -6512,7 +6513,7 @@ fn detect_duration_this_turn(
     //     The deleted substring marker `"ThisTurn"` caught all 60 of these BY ACCIDENT —
     //     it matched any variant name containing the token, in any enum. Hand-picking a
     //     subset (as a first cut of this cutover did) silently reintroduces a
-    //     false-positive wave: `QuantityRef::LifeGainedThisTurn` was missed, and Follow
+    //     false-positive wave: `QuantityRef::LifeGained` was missed, and Follow
     //     the Lumarets ("If you gained life this turn, ... instead") immediately reported
     //     a swallowed duration it does in fact represent. Generating the set closes that.
     //
@@ -6546,7 +6547,9 @@ fn detect_duration_this_turn(
                 | QuantityRef::RingTemptCount
                 | QuantityRef::EnergyPaidOrLostThisTurn
                 | QuantityRef::BendTypesThisTurn
-                | QuantityRef::LifeGainedThisTurn { .. }
+                | QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(_)
+                }
                 | QuantityRef::CardsDrawnThisTurn { .. }
                 | QuantityRef::BattlefieldEntriesThisTurn { .. }
                 | QuantityRef::LandsPlayedThisTurn { .. }

@@ -7,10 +7,12 @@ use engine::game::keywords::has_keyword;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
@@ -235,6 +237,80 @@ fn hurska_decline_then_pay_and_target() {
     pt(&r, two, 2, 2);
 }
 
+// CR 605.3a + CR 605.3b + CR 603.12: the mana ability resolves during payment,
+// but the reflexive trigger's X still refers to the original gain.
+#[test]
+fn hurska_uses_gain_even_when_payment_rolls_a_die() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().unwrap();
+    let plains = [(); 3].map(|_| s.add_basic_land(P0, ManaColor::White));
+    let bear = s.add_real_card(P0, "Hurska Sweet-Tooth", Zone::Battlefield, db);
+    let puzzlebox = s.add_real_card(P0, "Vexing Puzzlebox", Zone::Battlefield, db);
+    let monk = s.add_real_card(P0, "Venerable Monk", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(monk).commit().stop_at_optional().resolve();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    assert_eq!(r.life(P0), 22);
+    assert!(plains.iter().all(|id| r.state().objects[id].tapped));
+    assert!(!r.state().objects[&puzzlebox].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    let payment = r
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(r.state().objects[&puzzlebox].tapped);
+    let roll = payment
+        .events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::DieRolled {
+                player_id: P0,
+                sides: 20,
+                result,
+                ..
+            } => *result,
+            _ => None,
+        })
+        .expect("Puzzlebox rolled a d20 during payment");
+    assert_ne!(roll, 2);
+    if let WaitingFor::OrderTriggers { player, triggers } = &r.state().waiting_for {
+        assert_eq!(*player, P0);
+        assert_eq!(triggers.len(), 2);
+        r.act(GameAction::OrderTriggers { order: vec![1, 0] })
+            .unwrap();
+    }
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(monk)));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(monk)),
+    })
+    .unwrap();
+    priority(&r, 2);
+    assert!(r.state().stack.iter().any(|item| item.source_id == bear));
+    pt(&r, monk, 2, 2);
+    r.pass_both_players();
+    priority(&r, 1);
+    r.pass_both_players();
+    priority(&r, 0);
+    assert_eq!(
+        r.state().objects[&puzzlebox].counters[&CounterType::Generic("charge".into())],
+        u32::from(roll)
+    );
+    pt(&r, monk, 4, 4);
+}
+
 #[test]
 fn draught_includes_its_own_gain_in_the_turn_total() {
     let mut s = scenario();
@@ -280,27 +356,38 @@ fn bogbeast_attack_uses_turn_total() {
 #[test]
 fn well_caps_payment_at_gain_but_draws_the_chosen_amount() {
     let mut s = scenario();
-    let (_, two) = gains(&mut s);
+    let (three, two) = gains(&mut s);
     let db = shared_card_db().unwrap();
     s.add_real_card(P0, "Well of Lost Dreams", Zone::Battlefield, db);
     s.with_library_top(P0, &["Plains", "Island", "Forest"]);
     let mut r = s.build();
+    r.cast(three).commit().stop_at_optional().resolve();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    assert_eq!(r.life(P0), 23);
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    priority(&r, 0);
     r.cast(two).commit().stop_at_optional().resolve();
+    assert_eq!(r.life(P0), 25);
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::OptionalEffectChoice { player: P0, .. }
     ));
     r.act(GameAction::DecideOptionalEffect { accept: true })
         .unwrap();
-    assert!(matches!(
-        r.state().waiting_for,
-        WaitingFor::PayAmountChoice {
-            player: P0,
-            min: 0,
-            max: 2,
-            ..
-        }
-    ));
+    let WaitingFor::PayAmountChoice {
+        player: P0,
+        min: 0,
+        max,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(max, 2);
     let before = &r.state().players[0];
     let (mana, hand) = (before.mana_pool.total(), before.hand.len());
     assert!(mana > 2);

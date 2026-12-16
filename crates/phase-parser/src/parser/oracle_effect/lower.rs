@@ -21454,11 +21454,16 @@ mod where_x_tests {
         assert!(pump(bare, &delayed).is_none());
         // CR 107.1b + CR 608.2c: both signed slots share the same clamped X.
         for (text, qty) in [
-            (bare.to_owned(), QuantityRef::EventContextAmount),
+            (
+                bare.to_owned(),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+            ),
             (
                 format!("{bare} this turn"),
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
             ),
         ] {
@@ -21487,6 +21492,8 @@ mod where_x_tests {
         use crate::parser::oracle_util::{parse_count_expr, parse_count_slot};
         use crate::types::ability::PlayerScope;
 
+        // Well of Lost Dreams is the nearest printed case. It caps a payment
+        // before drawing, so this isolates the count grammar's fallback.
         let text = "X cards, where X is the life you gained";
         assert!(parse_count_expr("X, where X is the life you gained").is_err());
         assert!(parse_count_slot(text, &mut ParseContext::default()).is_none());
@@ -21497,7 +21504,9 @@ mod where_x_tests {
         assert_eq!(
             parse_count_slot(text, &mut gain).unwrap().count,
             QuantityExpr::Ref {
-                qty: QuantityRef::EventContextAmount
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent
+                }
             }
         );
     }

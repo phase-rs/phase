@@ -16636,8 +16636,8 @@ fn astarion_end_step_modal_target_relative_life_modes() {
         Effect::GainLife { amount, .. } => assert_eq!(
             *amount,
             QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
         ),
@@ -43227,8 +43227,10 @@ mod x_in_mana_cost_filter {
                 separator,
                 AbilityCondition::QuantityCheck {
                     lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::LifeGainedThisTurn {
-                            player: PlayerScope::Controller,
+                        qty: QuantityRef::LifeGained {
+                            basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                PlayerScope::Controller,
+                            ),
                         },
                     },
                     comparator: Comparator::GE,

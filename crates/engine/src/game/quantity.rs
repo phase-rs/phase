@@ -23,6 +23,7 @@ use crate::game::speed::effective_speed;
 use crate::game::targeting::StackTriggerContext;
 use crate::game::targeting::TriggeringSpell;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
@@ -2666,7 +2667,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3022,7 +3023,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3359,7 +3360,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -3665,7 +3666,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -7402,9 +7403,17 @@ fn resolve_ref(
         QuantityRef::BendTypesThisTurn => player.map_or(0, |p| {
             usize_to_i32_saturating(p.bending_types_this_turn.len())
         }),
+        // CR 119.9 + CR 603.12 + CR 608.2c: the named gain belongs to the
+        // preserved trigger event, even when paying for a reflexive ability
+        // produced another amount (for example, a mana ability's die roll).
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::TriggeringEvent,
+        } => enclosing_trigger_event_amount(state).unwrap_or(0),
         // CR 119.3 + CR 800.4i: Life gained this turn, including departed players,
         // scoped via PlayerScope (Π-4).
-        QuantityRef::LifeGainedThisTurn { player } => resolve_per_player_history_scalar(
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(player),
+        } => resolve_per_player_history_scalar(
             state,
             player,
             controller,
@@ -10954,7 +10963,9 @@ fn player_filter_reads_life_history(filter: &PlayerFilter) -> bool {
         PlayerFilter::PlayerAttribute { attr, .. } => matches!(
             attr.as_ref(),
             QuantityRef::LifeLost { .. }
-                | QuantityRef::LifeGainedThisTurn { .. }
+                | QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(_)
+                }
                 | QuantityRef::SpellsCast {
                     window: TurnWindow::LastTurn,
                     ..
@@ -20858,7 +20869,7 @@ mod tests {
 
     /// CR 119.3: the gained-direction sibling reads each candidate's
     /// `life_gained_this_turn` through `candidate_player_scalar` — the arm this
-    /// change adds. Before the arm, `PlayerAttribute` with `LifeGainedThisTurn`
+    /// change adds. Before the arm, `PlayerAttribute` with `LifeGained`
     /// failed the candidate predicate closed and resolved to 0 (a false green
     /// for a parsed "for each player who gained life this turn").
     #[test]
@@ -20875,8 +20886,10 @@ mod tests {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::PlayerAttribute {
                     relation: PlayerRelation::All,
-                    attr: Box::new(QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::ScopedPlayer,
+                    attr: Box::new(QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::ScopedPlayer,
+                        ),
                     }),
                     comparator: Comparator::GE,
                     value: Box::new(QuantityExpr::Fixed { value: 1 }),
@@ -21408,10 +21421,10 @@ mod tests {
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 0);
     }
 
-    /// CR 119.4 (Π-4): `LifeGainedThisTurn { Opponent { Sum } }` sums life
+    /// CR 119.3 (Π-4): `LifeGained` with `ThisTurn(Opponent { Sum })` sums life
     /// gained across opponents, excluding the controller. Locks in the
     /// opponent-axis semantic introduced by Π-4 (no pre-Π-4 equivalent —
-    /// `LifeGainedThisTurn` was unit-variant controller-only before).
+    /// `LifeGained` was unit-variant controller-only before).
     #[test]
     fn resolve_quantity_opponent_life_gained_this_turn_sum() {
         use crate::types::format::FormatConfig;
@@ -21422,10 +21435,10 @@ mod tests {
         state.players[2].life_gained_this_turn = 2;
 
         let expr = QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Opponent {
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Opponent {
                     aggregate: AggregateFunction::Sum,
-                },
+                }),
             },
         };
         // Controller = player 0: opponents are 1 and 2 → 7 + 2 = 9.
