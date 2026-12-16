@@ -19212,67 +19212,230 @@ mod tests {
         );
     }
 
+    /// CR 608.2d: the defending creature's controller can divide its return
+    /// damage among any subset of the Wolves tapped by Master's ability.
+    #[test]
+    fn master_chooses_two_lethal_shares_after_eleven_upkeeps() {
+        use engine::game::replacement::measure_replacement_work;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Forest"; 12]);
+        }
+        let master = scenario.add_creature_from_oracle(
+            P0, "Master of the Wild Hunt", 3, 3,
+            "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+        ).id();
+        let zetalpa = scenario
+            .add_creature(P1, "Zetalpa, Primal Dawn", 4, 8)
+            .as_legendary()
+            .from_oracle_text_with_keywords(
+                &[
+                    "Flying",
+                    "Double strike",
+                    "Vigilance",
+                    "Trample",
+                    "Indestructible",
+                ],
+                "Flying, double strike, vigilance, trample, indestructible",
+            )
+            .id();
+        let mut runner = scenario.build();
+        // Play through the turns, including the discard prompts after seven draws.
+        for _ in 0..600 {
+            if runner.battlefield_count(P0) == 12 {
+                break;
+            }
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                    cards: cards[..*count].to_vec(),
+                },
+                other => panic!("unexpected wait while creating Wolves: {other:?}"),
+            };
+            runner
+                .act(action)
+                .expect("advance through Master's upkeeps");
+        }
+        assert_eq!(runner.battlefield_count(P0), 12);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: master,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("activate Master");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(zetalpa)),
+            })
+            .expect("target Zetalpa");
+        runner.resolve_top();
+        let state = runner.state();
+        let WaitingFor::DistributeAmong {
+            player: P1,
+            total: 4,
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::ResolutionCandidates { .. },
+            targets,
+        } = &state.waiting_for
+        else {
+            panic!("expected Zetalpa's controller to divide four damage");
+        };
+        assert_eq!(targets.len(), 11);
+        let two_kills = |action: &GameAction| {
+            matches!(
+                action, GameAction::DistributeAmong { distribution }
+                    if matches!(distribution.as_slice(), [(_, 2), (_, 2)])
+            )
+        };
+        let (contract, generation) = measure_replacement_work(|| test_contract(state));
+        assert_eq!(generation.pipeline_entries, 0);
+        assert!(generation.index_rebuilds <= 1);
+        let actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .map(|candidate| candidate.action.clone())
+            .collect();
+        assert!(actions.iter().any(two_kills));
+        // Isolate the optional forecasts from the chooser's reducer simulations.
+        let (best, scoring) =
+            measure_replacement_work(|| most_lethal_distribution(state, &actions));
+        assert_eq!(scoring.pipeline_entries, 0);
+        assert!(scoring.index_rebuilds <= 1);
+        let choice = choose_action_with_issued_contract(
+            state,
+            &AiConfig::default(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(state),
+            &contract,
+        )
+        .expect("choose a division");
+        assert_eq!(Some(&choice), best.as_ref());
+        assert!(contract.contains_action(state, &choice));
+        assert!(two_kills(&choice), "{choice:?}");
+        runner.act(choice).expect("resolve Zetalpa's return damage");
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        // CR 704.5g + CR 702.12b: two Wolves die, but Zetalpa survives 22 damage.
+        assert_eq!(runner.battlefield_count(P0), 10);
+        assert!(state.battlefield.contains(&master));
+        assert!(state.battlefield.contains(&zetalpa));
+        assert_eq!(state.objects[&zetalpa].damage_marked, 22);
+    }
+
     /// CR 614.9: a shared shield leaves the division unresolved until its
     /// controller allocates the redirect across the simultaneous hits.
     #[test]
     fn announced_division_preview_stops_at_redirect_allocation() {
+        use engine::game::combat::AttackTarget;
         use engine::game::effects::preview_announced_damage_division;
-        use engine::types::ability::{
-            DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, PreventionAmount,
-            RedirectionLifetime, SourceExclusion,
-        };
+        use engine::types::mana::parse_mtgjson_mana_cost;
 
-        let (mut scenario, spell) = arc_lightning_scenario();
-        scenario.with_life(P1, 20);
-        let creature = scenario.add_creature(P1, "Recipient", 2, 2).id();
-        let mut runner = scenario.build();
-        let action = choose_arc_lightning_split(
-            &mut runner,
-            spell,
-            creature,
-            vec![TargetRef::Object(creature), TargetRef::Player(P1)],
-            2,
-        );
-        let GameAction::DistributeAmong { distribution } = &action else {
-            panic!("expected a division");
-        };
-        assert!(preview_announced_damage_division(runner.state(), distribution).is_some());
+        for shielded in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let titan = scenario.add_creature_from_oracle(
+                P0, "Inferno Titan", 6, 6,
+                "{R}: This creature gets +1/+0 until end of turn.\nWhenever this creature enters or attacks, it deals 3 damage divided as you choose among one, two, or three targets.",
+            ).id();
+            let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            scenario.add_basic_land(P1, ManaColor::White);
+            let spell = scenario.add_spell_to_hand_from_oracle(
+                P1, "Harm's Way", true,
+                "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead.",
+            ).with_mana_cost(parse_mtgjson_mana_cost("{W}")).id();
+            let mut runner = scenario.build();
+            if shielded {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass to defender");
+                let cast = runner.cast(spell).target_player(P0).resolve();
+                // CR 609.7a: bind the attacking permanent as the shield is created.
+                assert!(matches!(cast.final_waiting_for(),
+                    WaitingFor::DamageSourceChoice { player: P1, options, .. }
+                        if options.contains(&titan)
+                ));
+                runner
+                    .act(GameAction::ChooseDamageSource { source: titan })
+                    .expect("choose Inferno Titan");
+            }
 
-        let mut shield = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-            .damage_source_filter(TargetFilter::SpecificObject { id: spell })
-            .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
-                player: DamageTargetPlayerScope::Controller,
-                permanent_type: None,
-                source_scope: SourceExclusion::Include,
-            })
-            .redirection_shield(
-                DamageRedirectTarget::ChosenTarget,
-                PreventionAmount::Next(2),
-                RedirectionLifetime::OneOpportunity,
-            )
-            .redirect_target(TargetFilter::SpecificPlayer { id: P0 });
-        shield.source_controller = Some(P1);
-        runner.state_mut().pending_damage_replacements.push(shield);
-        assert!(preview_announced_damage_division(runner.state(), distribution).is_none());
-
-        runner.act(action).expect("submit the division");
-        runner.resolve_top();
-        let WaitingFor::DistributeAmong {
-            player: P1,
-            total: 2,
-            scope: scope @ DistributionScope::DamageReplacement { rows, .. },
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!("expected a shared redirect allocation");
-        };
-        assert_eq!(rows.len(), 2);
-        assert!(
-            !engine::game::effects::deal_damage::division_source_has_deathtouch(
-                runner.state(),
-                scope,
-            )
-        );
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(titan, AttackTarget::Player(P1))])
+                .expect("attack");
+            assert!(matches!(runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { source_id: Some(id), .. } if id == titan
+            ));
+            // CR 603.3d + CR 601.2d: announce the division with the attack trigger.
+            let targets = vec![TargetRef::Player(P1), TargetRef::Object(bears)];
+            runner
+                .act(GameAction::SelectTargets {
+                    targets: targets.clone(),
+                })
+                .expect("target P1 and the Bears");
+            let state = runner.state();
+            assert!(state.pending_cast.is_none() && state.pending_trigger.is_some());
+            assert!(matches!(&state.waiting_for,
+                WaitingFor::DistributeAmong {
+                    player: P0, total: 3, targets: announced,
+                    unit: DistributionUnit::Damage, scope: DistributionScope::AnnouncedTargets,
+                } if *announced == targets
+            ));
+            let distribution = vec![(TargetRef::Player(P1), 1), (TargetRef::Object(bears), 2)];
+            let preview = preview_announced_damage_division(state, &distribution);
+            if !shielded {
+                let after = preview.expect("unshielded attack trigger must finish in preview");
+                assert_eq!(after.players[1].life, 19);
+                assert_eq!(after.objects[&bears].zone, Zone::Graveyard);
+                continue;
+            }
+            assert!(preview.is_none());
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("submit the division");
+            runner.resolve_top();
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 2,
+                scope:
+                    scope @ DistributionScope::DamageReplacement {
+                        destination: TargetRef::Player(P0),
+                        rows,
+                    },
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected a shared redirect allocation");
+            };
+            assert_eq!(rows.len(), 2);
+            assert!(rows.iter().all(|row| row.source == Some(titan)));
+            assert!(
+                !engine::game::effects::deal_damage::division_source_has_deathtouch(
+                    runner.state(),
+                    scope,
+                )
+            );
+            let distribution = rows.iter().map(|row| (row.recipient.clone(), 1)).collect();
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("redirect one point from each recipient");
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!((runner.life(P0), runner.life(P1)), (18, 20));
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+            assert_eq!(runner.state().objects[&bears].damage_marked, 1);
+        }
     }
 
     /// CR 614.9: nine one-point hits give 36 ways to redirect two. Even

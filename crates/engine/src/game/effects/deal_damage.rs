@@ -731,6 +731,7 @@ fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
 /// a substitute event whose results cannot be valued as damage.
 fn forecast_damage_delivery(
     replacements: &mut replacement::PreparedDamageReplacements<'_>,
+    probes_left: &mut usize,
     source: &DamageContext,
     target: &TargetRef,
     amount: u32,
@@ -744,6 +745,8 @@ fn forecast_damage_delivery(
     if !event_has_replacement(state, &proposed) {
         return Some((target.clone(), amount));
     }
+    // try_forecast admits an uncached hit only with a probe in reserve.
+    *probes_left -= 1;
     let mut events = Vec::new();
     match replacements.probe(proposed, &mut events) {
         ReplacementResult::Execute(ProposedEvent::Damage { target, amount, .. }) => {
@@ -7500,7 +7503,8 @@ fn single_damage_source(
 }
 
 /// Candidate generation and resolution-time ranking each own one prompt
-/// scope. Bound distinct probes independently of the pool and recipient count.
+/// scope. Bound replacement pipeline probes independently of the pool and
+/// recipient count. Unmodified hits need no pipeline work.
 pub const MAX_DIVISION_PROBES: usize = 32;
 
 /// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
@@ -7509,6 +7513,7 @@ pub const MAX_DIVISION_PROBES: usize = 32;
 pub struct DivisionDamage<'a> {
     source: Option<DamageContext>,
     replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
     // The board and dealer are fixed for this scope. Cache even unresolved
     // hits so a follow-up certainty check never replays replacements.
     forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
@@ -7541,6 +7546,7 @@ impl<'a> DivisionDamage<'a> {
         Self {
             source,
             replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_DIVISION_PROBES,
             forecasts: HashMap::new(),
         }
     }
@@ -7595,7 +7601,31 @@ impl<'a> DivisionDamage<'a> {
     }
 
     pub(crate) fn probe_budget_spent(&self) -> bool {
-        self.forecasts.len() >= MAX_DIVISION_PROBES
+        use crate::types::replacements::ReplacementEvent;
+
+        if self.probes_left == 0 {
+            return true;
+        }
+        if self.forecasts.len() < MAX_DIVISION_PROBES {
+            return false;
+        }
+        // CR 120.4b + CR 120.4c: even a miss scans the relevant damage,
+        // life-loss and counter buckets, plus floating replacements. After
+        // the first hit, discovery always uses this scope's prepared index.
+        let board = self.replacements.board();
+        !board.pending_damage_replacements.is_empty()
+            || board.replacement_index.by_event.keys().any(|event| {
+                matches!(
+                    event,
+                    ReplacementEvent::DamageDone
+                        | ReplacementEvent::DealtDamage
+                        | ReplacementEvent::LoseLife
+                        | ReplacementEvent::LifeReduced
+                        | ReplacementEvent::PayLife
+                        | ReplacementEvent::AddCounter
+                        | ReplacementEvent::RemoveCounter
+                )
+            })
     }
 
     /// A memo hit is free. A missing result after exhaustion must not be
@@ -7620,35 +7650,42 @@ impl<'a> DivisionDamage<'a> {
         if !self.forecasts.is_empty() {
             self.replacements.prepare();
         }
-        let hit = Self::forecast_uncached(&mut self.replacements, source, target, share);
+        let hit = Self::forecast_uncached(
+            &mut self.replacements,
+            &mut self.probes_left,
+            source,
+            target,
+            share,
+        )?;
         self.forecasts.insert(key, hit);
         Some(hit)
     }
 
     fn forecast_uncached(
         replacements: &mut replacement::PreparedDamageReplacements<'_>,
+        probes_left: &mut usize,
         source: &DamageContext,
         target: &TargetRef,
         share: u32,
-    ) -> DivisionDamageForecast {
+    ) -> Option<DivisionDamageForecast> {
         let mut result = DivisionDamageForecast::default();
         let Some((recipient, delivered)) =
-            forecast_damage_delivery(replacements, source, target, share)
+            forecast_damage_delivery(replacements, probes_left, source, target, share)
         else {
-            return result;
+            return Some(result);
         };
         if recipient != *target {
-            return result;
+            return Some(result);
         }
         let state = replacements.board();
         match target {
             TargetRef::Player(player) => {
                 // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
                 if delivered == 0 || damage_results_in_counters(state, source, target) {
-                    return result;
+                    return Some(result);
                 }
                 let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
-                    return result;
+                    return Some(result);
                 };
                 if super::life::proposed_damage_life_loss(
                     state,
@@ -7667,15 +7704,15 @@ impl<'a> DivisionDamage<'a> {
             }
             TargetRef::Object(id) => {
                 let Some(object) = state.objects.get(id) else {
-                    return result;
+                    return Some(result);
                 };
                 if object.card_types.core_types.contains(&CoreType::Creature) {
-                    let hit = Self::creature_damage(state, source, object, delivered);
+                    let hit = Self::creature_damage(state, source, object, delivered, probes_left)?;
                     result.kills_creature = hit.kills(state, object);
                     result.creature_damage = Some(hit);
                 }
                 if delivered == 0 {
-                    return result;
+                    return Some(result);
                 }
                 // CR 120.3c + CR 704.5i: only actual loyalty removal can
                 // reduce a planeswalker to zero.
@@ -7701,7 +7738,7 @@ impl<'a> DivisionDamage<'a> {
                 }
             }
         }
-        result
+        Some(result)
     }
 
     fn creature_damage(
@@ -7709,16 +7746,17 @@ impl<'a> DivisionDamage<'a> {
         source: &DamageContext,
         object: &crate::game::game_object::GameObject,
         delivered: u32,
-    ) -> CreatureDamageForecast {
+        probes_left: &mut usize,
+    ) -> Option<CreatureDamageForecast> {
         let deathtouch = delivered > 0 && source.has_deathtouch;
         if delivered == 0
             || !damage_results_in_counters(state, source, &TargetRef::Object(object.id))
         {
-            return CreatureDamageForecast {
+            return Some(CreatureDamageForecast {
                 marked: delivered,
                 minus_counters: Some(0),
                 deathtouch,
-            };
+            });
         }
 
         let actor = source.controller;
@@ -7727,6 +7765,9 @@ impl<'a> DivisionDamage<'a> {
             if damage_counter_placement_can_change(state, Some(actor), object.id, delivered, cause)
             {
                 use counters::CounterAdditionPreview;
+                // CR 120.4c: replacing the resulting counters needs its own
+                // probe, even when delivery already used the last one.
+                *probes_left = probes_left.checked_sub(1)?;
                 match counters::preview_counter_addition(
                     state,
                     actor,
@@ -7750,11 +7791,11 @@ impl<'a> DivisionDamage<'a> {
                 Some(delivered)
             };
 
-        CreatureDamageForecast {
+        Some(CreatureDamageForecast {
             marked: 0,
             minus_counters,
             deathtouch,
-        }
+        })
     }
 
     /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
@@ -9565,6 +9606,65 @@ mod tests {
     use crate::types::zones::Zone;
 
     #[test]
+    fn division_forecasts_bound_unrelated_replacement_discovery() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        for with_phytohydra in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+            );
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Flame Slash",
+                    false,
+                    "Flame Slash deals 4 damage to target creature.",
+                )
+                .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                .id();
+            if with_phytohydra {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                );
+            }
+            let bears: Vec<_> = (0..=MAX_DIVISION_PROBES)
+                .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+                .collect();
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let mut damage = DivisionDamage::from_source(runner.state(), spell);
+            let (_, work) = replacement::measure_replacement_work(|| {
+                for &bear in &bears[..MAX_DIVISION_PROBES] {
+                    assert!(damage.kills(&TargetRef::Object(bear), 4));
+                }
+                assert_eq!(
+                    damage
+                        .try_forecast(&TargetRef::Object(bears[MAX_DIVISION_PROBES]), 4)
+                        .is_some(),
+                    !with_phytohydra,
+                );
+                assert!(damage.kills(&TargetRef::Object(bears[0]), 4));
+            });
+            assert_eq!(work.index_rebuilds, 1);
+            assert_eq!(work.pipeline_entries, 0);
+            // CR 704.5g: four marked damage destroys the targeted Bears.
+            let outcome = runner.cast(spell).target_objects(&[bears[0]]).resolve();
+            assert_eq!(outcome.zone_of(bears[0]), Zone::Graveyard);
+            assert!(outcome.state().stack.is_empty());
+            assert!(matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn division_forecasts_reuse_amplified_and_substituted_hits() {
         use crate::game::scenario::{GameScenario, P0, P1};
 
@@ -9593,12 +9693,9 @@ mod tests {
             let entries = damage.forecasts.len();
             assert_eq!(entries, if substitute { 1 } else { 3 });
             for amount in [4, 2, 3, 4] {
-                let expected = DivisionDamage::forecast_uncached(
-                    &mut replacement::PreparedDamageReplacements::new(state),
-                    damage.source.as_ref().unwrap(),
-                    &recipient,
-                    amount,
-                );
+                let expected = DivisionDamage::from_source(state, dealer)
+                    .try_forecast(&recipient, amount)
+                    .expect("fresh probe budget");
                 assert_eq!(
                     expected.creature_damage.map(|hit| hit.marked),
                     (!substitute).then_some(2 * amount)

@@ -2466,13 +2466,12 @@ mod tests {
         })
     }
 
-    fn furnace_cast(
+    fn furnace_scenario(
         name: &str,
         instant: bool,
         oracle: &str,
         cost: &str,
-        add_target: impl FnOnce(&mut engine::game::scenario::GameScenario) -> ObjectId,
-    ) -> (engine::game::scenario::GameRunner, ObjectId) {
+    ) -> (engine::game::scenario::GameScenario, ObjectId) {
         use engine::game::scenario::{GameScenario, P0};
         use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
         use engine::types::phase::Phase;
@@ -2491,6 +2490,17 @@ mod tests {
             P0, "Furnace of Rath",
             "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
         );
+        (scenario, spell)
+    }
+
+    fn furnace_cast(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+        add_target: impl FnOnce(&mut engine::game::scenario::GameScenario) -> ObjectId,
+    ) -> (engine::game::scenario::GameRunner, ObjectId) {
+        let (mut scenario, spell) = furnace_scenario(name, instant, oracle, cost);
         let target = add_target(&mut scenario);
         let mut runner = scenario.build();
         engine::game::layers::evaluate_layers(runner.state_mut());
@@ -2505,13 +2515,97 @@ mod tests {
         (runner, target)
     }
 
+    fn add_watchwolves(scenario: &mut engine::game::scenario::GameScenario) -> ObjectId {
+        use engine::game::scenario::P1;
+
+        for _ in 1..40 {
+            scenario.add_creature(P1, "Watchwolf", 3, 3);
+        }
+        scenario.add_creature(P1, "Watchwolf", 3, 3).id()
+    }
+
+    fn assert_bounded_furnace_decision(runner: &mut engine::game::scenario::GameRunner) {
+        use crate::config::{create_config, AiDifficulty, Platform};
+        use crate::search::choose_action_with_issued_contract;
+        use crate::session::AiSession;
+        use engine::ai_support::AiDecisionContract;
+        use engine::game::effects::deal_damage::MAX_DIVISION_PROBES;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::P0;
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        let state = runner.state();
+        let contract = AiDecisionContract::issue(state, P0);
+        let session = AiSession::arc_from_game(state);
+        let mut rng = SmallRng::seed_from_u64(42);
+        // One real heuristic ranking, without rollouts or opponent-turn projections.
+        let mut config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        config.search.time_budget_ms = Some(0);
+        let (action, work) = measure_replacement_work(|| {
+            choose_action_with_issued_contract(state, &config, &mut rng, &session, &contract)
+        });
+        let action = action.expect("the AI owes a decision");
+        assert!(contract.permits(state, P0, &action), "{action:?}");
+        assert_eq!(
+            work.pipeline_entries, MAX_DIVISION_PROBES as u64,
+            "{work:?}"
+        );
+        assert_eq!(work.index_rebuilds, 1, "{work:?}");
+        runner.act(action).expect("apply the issued AI action");
+    }
+
+    /// CR 120.4b + CR 704.5g: one creature makes Outnumber deal two after
+    /// doubling. No Watchwolf dies, so the cast scan cannot stop at a kill.
+    #[test]
+    fn production_cast_commit_bounds_furnace_forecasts() {
+        use engine::game::scenario::P0;
+
+        // A dynamic amount reaches the scan past the fixed-damage whiff check.
+        let (mut scenario, spell) = furnace_scenario(
+            "Outnumber",
+            true,
+            "Outnumber deals damage to target creature equal to the number of creatures you control.",
+            "{R}",
+        );
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        add_watchwolves(&mut scenario);
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(engine::ai_support::build_decision_context(runner.state()).candidates.iter().any(
+            |candidate| matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
+        ));
+        assert_bounded_furnace_decision(&mut runner);
+    }
+
+    /// CR 601.2d: while selecting targets, the chooser must price shares
+    /// from the same pool across all eligible recipients.
+    #[test]
+    fn production_divided_target_bounds_furnace_forecasts() {
+        let (mut runner, _) = furnace_cast(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            add_watchwolves,
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        assert_bounded_furnace_decision(&mut runner);
+    }
+
     #[test]
     fn target_selection_shares_bounded_furnace_forecasts() {
         use crate::policies::context::{PriorsEnv, SearchDepth};
         use crate::policies::registry::PolicyRegistry;
         use engine::game::effects::deal_damage::MAX_DIVISION_PROBES;
         use engine::game::replacement::measure_replacement_work;
-        use engine::game::scenario::{P0, P1};
+        use engine::game::scenario::P0;
 
         let registry = PolicyRegistry::for_tests(vec![Box::new(EvasionRemovalPriorityPolicy)]);
         let config = AiConfig::default();
@@ -2522,12 +2616,7 @@ mod tests {
             ("Shock", true, "Shock deals 2 damage to any target.", "{R}", 1),
             ("Arc Lightning", false, "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3),
         ] {
-            let (runner, _) = furnace_cast(name, instant, oracle, cost, |scenario| {
-                for _ in 1..40 {
-                    scenario.add_creature(P1, "Watchwolf", 3, 3);
-                }
-                scenario.add_creature(P1, "Watchwolf", 3, 3).id()
-            });
+            let (runner, _) = furnace_cast(name, instant, oracle, cost, add_watchwolves);
             let state = runner.state();
             let decision = engine::ai_support::build_decision_context(state);
             let targets: Vec<_> = decision.candidates.iter().filter(|candidate| matches!(

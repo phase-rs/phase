@@ -7334,16 +7334,11 @@ fn resolution_division_distributions(
         let Some(id) = division_creature_id(state, target) else {
             continue;
         };
-        let threshold = damage.lethal_share(target, total);
         if damage.probe_budget_spent() {
-            // CR 608.2d: any one candidate can receive the entire pool.
-            // Keep those legal options without guessing missing thresholds.
-            return candidates
-                .iter()
-                .map(|target| vec![(target.clone(), total)])
-                .collect();
+            // Keep the completed lethal thresholds for both greedy offers.
+            break;
         }
-        thresholds.insert(id, threshold);
+        thresholds.insert(id, damage.lethal_share(target, total));
     }
     let need = |target: &TargetRef| match target {
         TargetRef::Object(id) => thresholds.get(id).copied().flatten(),
@@ -7372,9 +7367,12 @@ fn resolution_division_distributions(
     }
 
     // (c) CR 704.5g: a division that destroys nothing, for a chooser dividing
-    // among bodies it would rather keep.
-    if let Some(survivable) = survivable_fill_division(state, total, candidates, &need) {
-        offer(survivable);
+    // among bodies it would rather keep. An interrupted search does not
+    // establish that an unpriced recipient can safely absorb the whole pool.
+    if !damage.probe_budget_spent() {
+        if let Some(survivable) = survivable_fill_division(state, total, candidates, &need) {
+            offer(survivable);
+        }
     }
 
     // (d) CR 608.2d: the chooser may divide among ANY number of the candidates,
@@ -7929,7 +7927,8 @@ mod tests {
     /// must still be able to divide all the return damage among the Wolves.
     #[test]
     fn resolution_division_bounds_distinct_replacement_probes() {
-        use crate::game::ability_utils::{validate_distribution, DistributionCoverage};
+        use crate::ai_support::{legal_actions_full, CandidateFilter, SimulationFilter};
+        use crate::game::effects::deal_damage::MAX_DIVISION_PROBES;
         use crate::game::replacement::measure_replacement_work;
         use crate::game::scenario::{GameScenario, P0, P1};
         use crate::types::game_state::{DistributionScope, DistributionUnit};
@@ -7977,24 +7976,47 @@ mod tests {
             panic!("expected the Tusker's controller to divide its damage")
         };
         assert_eq!(targets.len(), 40);
-        let (actions, work) = measure_replacement_work(|| candidate_actions(state));
+        // The server validates each offered allocation on a scratch board.
+        // Measure those reducer calls independently of the optional forecasts.
+        let candidates = candidate_actions(state);
+        let ((), validation) = measure_replacement_work(|| {
+            for candidate in &candidates {
+                assert!(SimulationFilter.accept(state, candidate));
+            }
+        });
+        let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+        assert!(validation.pipeline_entries >= targets.len() as u64);
         assert_eq!(
-            work.pipeline_entries,
-            crate::game::effects::deal_damage::MAX_DIVISION_PROBES as u64,
-            "{work:?}"
+            full.pipeline_entries,
+            validation.pipeline_entries + MAX_DIVISION_PROBES as u64,
+            "{full:?} vs {validation:?}"
         );
-        assert_eq!(work.index_rebuilds, 1);
-        assert!(!actions.is_empty());
-        for candidate in &actions {
-            let GameAction::DistributeAmong { distribution } = &candidate.action else {
-                panic!("expected a division")
-            };
-            validate_distribution(distribution, 3, targets, DistributionCoverage::AnySubset)
-                .expect("the offered division must remain legal");
+        assert_eq!(full.index_rebuilds, validation.index_rebuilds + 1);
+        // At most two greedy allocations and one survivable fill in addition
+        // to the existing one reducer simulation per singleton.
+        assert!(candidates.len() <= targets.len() + 3);
+        assert_eq!(published.len(), candidates.len());
+        for target in targets {
+            assert!(published.contains(&GameAction::DistributeAmong {
+                distribution: vec![(target.clone(), 3)],
+            }));
         }
-        runner
-            .act(actions[0].action.clone())
-            .expect("divide damage");
+        let (action, wolf) = published
+            .iter()
+            .find_map(|action| {
+                let GameAction::DistributeAmong { distribution } = action else {
+                    return None;
+                };
+                let [(TargetRef::Object(wolf), 3)] = distribution.as_slice() else {
+                    return None;
+                };
+                Some((action, *wolf))
+            })
+            .expect("published singleton");
+        runner.act(action.clone()).expect("divide damage");
+        // CR 120.4b + CR 704.5g: six damage kills the chosen Watchwolf.
+        assert_eq!(runner.state().objects[&wolf].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&dealer].zone, Zone::Graveyard);
         assert!(runner.state().stack.is_empty());
         assert!(matches!(
             runner.state().waiting_for,
