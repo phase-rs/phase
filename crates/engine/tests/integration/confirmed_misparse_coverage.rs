@@ -619,6 +619,38 @@ fn nowhere_to_run_stale_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
+/// Equipment, attach it to this creature.") is retired: both clauses now parse
+/// and behave per Oracle (`thieving_skydiver_kicked_steal`).
+#[test]
+fn thieving_skydiver_census_row_is_retired() {
+    const KEY: &str = "thieving skydiver";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the census row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Thieving Skydiver fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongObject);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_object"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {

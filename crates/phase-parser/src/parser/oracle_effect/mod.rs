@@ -32559,8 +32559,13 @@ fn replace_target_with_parent(effect: &mut Effect) {
         {
             *target = TargetFilter::ParentTarget;
         }
+        // CR 201.5 + CR 700.7 + CR 608.2c: in "attach it to this creature" the anaphor
+        // is the ATTACHMENT; a self-referential HOST (`SelfRef`: "this creature", "~")
+        // names the source, never the parent target. Collapsing it made both operands
+        // the referent — a self-attachment CR 301.5c and CR 701.3b reject (Thieving
+        // Skydiver, Ogre Geargrabber, Auriok Survivors).
         Effect::Attach { target, .. }
-            if !matches!(target, TargetFilter::LastCreated)
+            if !matches!(target, TargetFilter::LastCreated | TargetFilter::SelfRef)
                 && !attach_recipient_is_explicitly_typed(target) =>
         {
             *target = TargetFilter::ParentTarget;

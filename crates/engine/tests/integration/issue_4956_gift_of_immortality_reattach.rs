@@ -2993,14 +2993,14 @@ fn sword_of_the_meek_returns_unattached_when_the_entering_creature_leaves() {
     );
 }
 
-/// Auriok Survivors shares Sword of the Meek's collapsed-anaphor shape, so the
-/// rebind changes its AST too. Its *recipient* operand ("attach it to this
-/// creature") is a separate, unfixed misparse, so the card still asks to attach
-/// the returned Equipment to itself — a CR 301.5c no-op. This guard pins that
-/// the newly-stamped self-host is neutralized rather than producing a corrupt
-/// self-attached state.
-#[test]
-fn auriok_survivors_returned_equipment_enters_unattached() {
+/// Auriok Survivors in P0's hand and a Bonesplitter in P0's graveyard; Survivors
+/// has entered and its enters trigger is pending. Returns `(runner, survivors,
+/// equipment)`.
+fn auriok_survivors_entered() -> (
+    GameRunner,
+    engine::types::identifiers::ObjectId,
+    engine::types::identifiers::ObjectId,
+) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
@@ -3010,7 +3010,7 @@ fn auriok_survivors_returned_equipment_enters_unattached() {
         .with_subtypes(vec!["Equipment"])
         .id();
     let survivors = scenario
-        .add_creature_to_hand(P0, "Auriok Survivors", 3, 5)
+        .add_creature_to_hand(P0, "Auriok Survivors", 4, 6)
         .from_oracle_text(AURIOK_SURVIVORS_ORACLE)
         .id();
 
@@ -3023,8 +3023,24 @@ fn auriok_survivors_returned_equipment_enters_unattached() {
         &mut etb_events,
     );
     process_triggers(runner.state_mut(), &etb_events);
-    drain_priority_preferring(&mut runner, &[equipment]);
+    (runner, survivors, equipment)
+}
 
+/// CR 400.7j + CR 201.5 + CR 301.5c: "you may return target Equipment card from
+/// your graveyard to the battlefield. If you do, you may attach it to this
+/// creature." — "it" is the returned Equipment, which CR 400.7j lets the effect
+/// find, and "this creature" is Auriok Survivors itself. Accepting both
+/// optional instructions equips Survivors. Before the fix the host collapsed
+/// onto the returned card, so the attach was a self-attachment no-op and the
+/// Equipment entered unattached.
+#[test]
+fn auriok_survivors_attaches_returned_equipment_to_itself() {
+    let (mut runner, survivors, equipment) = auriok_survivors_entered();
+    let mut observations = DrainObservations::default();
+    drain_priority_preferring_observed(&mut runner, &[equipment], &mut observations);
+
+    // Reach guards: the optional return was offered and the Equipment returned.
+    assert!(observations.saw_optional, "the optional prompt must open");
     assert_eq!(
         runner.state().objects[&equipment].zone,
         Zone::Battlefield,
@@ -3032,11 +3048,98 @@ fn auriok_survivors_returned_equipment_enters_unattached() {
     );
     assert_eq!(
         runner.state().objects[&equipment].attached_to,
-        None,
-        "CR 301.5c + CR 301.5e: an Equipment can't equip itself, so the \
-         unfixed recipient anaphor leaves it entering unattached rather than \
-         producing a self-attached state"
+        Some(AttachTarget::Object(survivors)),
+        "\"attach it to this creature\" equips Auriok Survivors"
     );
+    assert!(runner.state().objects[&survivors]
+        .attachments
+        .contains(&equipment));
+}
+
+/// Ruling: "If Auriok Survivors is no longer on the battlefield when its
+/// "enters" ability resolves, the Equipment will return to the battlefield and
+/// remain unattached." CR 400.7: Survivors in the graveyard is a new object, so
+/// "this creature" names nothing and CR 701.3b leaves the Equipment unmoved.
+#[test]
+fn auriok_survivors_gone_before_resolution_returns_equipment_unattached() {
+    let (mut runner, survivors, equipment) = auriok_survivors_entered();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the enters trigger must wait on the stack before Survivors leaves"
+    );
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), survivors, Zone::Graveyard, &mut events);
+    process_triggers(runner.state_mut(), &events);
+    drain_priority_preferring(&mut runner, &[equipment]);
+
+    // Reach guard: the return still happened.
+    assert_eq!(
+        runner.state().objects[&equipment].zone,
+        Zone::Battlefield,
+        "the Equipment still returns"
+    );
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        None,
+        "with Survivors gone, the returned Equipment stays unattached"
+    );
+}
+
+/// CR 608.2c + CR 608.2d: "If you do, you may attach it" — accepting the return
+/// but declining the second "you may" leaves the returned Equipment unattached.
+#[test]
+fn auriok_survivors_declined_attach_returns_equipment_unattached() {
+    let (mut runner, survivors, equipment) = auriok_survivors_entered();
+    let mut optional_prompts = 0;
+    for _ in 0..64 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                optional_prompts += 1;
+                runner
+                    .act(GameAction::DecideOptionalEffect {
+                        accept: optional_prompts == 1,
+                    })
+                    .expect("answer the optional instruction");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(equipment)),
+                    })
+                    .expect("target the graveyard Equipment");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => {
+                let other = format!("{other:?}");
+                runner
+                    .act(GameAction::PassPriority)
+                    .unwrap_or_else(|err| panic!("stuck at {other}: {err:?}"));
+            }
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "the trigger must finish; waiting_for = {:?}",
+        runner.state().waiting_for
+    );
+
+    // Reach guards: both optional instructions were offered and the return ran.
+    assert_eq!(
+        optional_prompts, 2,
+        "the return and the attach are each optional"
+    );
+    assert_eq!(runner.state().objects[&equipment].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        None,
+        "the declined attach leaves the Equipment unattached"
+    );
+    assert!(runner.state().objects[&survivors].attachments.is_empty());
 }
 
 /// CR 400.7 + CR 400.7f: Gift of Immortality's dies trigger can find the

@@ -564,15 +564,12 @@ fn jackknight_contraption_rider_still_reads_the_entering_artifact() {
 ///
 /// Asserted at the strength Unit 1 owns: that the CONDITION went live. Case A
 /// asserts the rider's `Attach` was REACHED; Case B asserts it was not.
-/// `attached_to == skydiver` is deliberately NOT asserted — Skydiver's rider
-/// body carries a SEPARATE, pre-existing defect (an equal-operand
-/// `Attach { attachment: ParentTarget, target: ParentTarget }` self-attach the
-/// engine rejects before any edit, documented at
-/// `parser/oracle_effect/lower.rs`), which this change neither fixes nor widens.
+/// The rider's full outcome (the Equipment attached to Skydiver) is asserted by
+/// `thieving_skydiver_kicked_steal`.
 ///
 /// Revert probe: restore the `artifact` noun's refusal and the gate becomes a
 /// `ZoneChangeObjectMatchesFilter` evaluating `Subtype(Equipment)` against the
-/// ENTERING Skydiver — a Human Rogue creature — so it is always false and Case
+/// ENTERING Skydiver — a Merfolk Rogue creature — so it is always false and Case
 /// A's `Attach` is never reached.
 ///
 /// This test is also the reach-guard for the open question of whether the
@@ -584,7 +581,7 @@ fn thieving_skydiver_equipment_rider_condition_becomes_live() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let skydiver = scenario
-            .add_creature_to_hand_from_oracle(P0, "Thieving Skydiver", 1, 1, THIEVING_SKYDIVER)
+            .add_creature_to_hand_from_oracle(P0, "Thieving Skydiver", 2, 1, THIEVING_SKYDIVER)
             .id();
         let loot = scenario
             .add_creature(engine::game::scenario::P1, "Opposing Artifact", 1, 1)

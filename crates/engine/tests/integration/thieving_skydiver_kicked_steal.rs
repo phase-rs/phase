@@ -1,5 +1,6 @@
 //! Thieving Skydiver — census row `"thieving skydiver"` (`wrong_object`),
-//! clause "X can't be 0.".
+//! clauses "X can't be 0." and "If that artifact is an Equipment, attach it to
+//! this creature.".
 //!
 //! Thieving Skydiver prints "Kicker {X}. X can't be 0.". CR 702.33a makes the
 //! kicker an optional additional cost; CR 601.2b + CR 107.3a have the caster
@@ -27,12 +28,32 @@
 //!   * `activated_x_ignores_the_objects_spell_floor` — CR 602.2b + CR 107.3k:
 //!     an activated ability's X is independent of the object's spell floor.
 //!
-//! Phase 2 of this change extends this module with the attach rows ("If that
-//! artifact is an Equipment, attach it to this creature.").
+//! The attach rider "If that artifact is an Equipment, attach it to this
+//! creature." attaches the gained artifact to Skydiver itself: CR 201.5 + CR
+//! 700.7 make "this creature" the source, CR 701.3a moves the Equipment from
+//! wherever it is, CR 301.5c forbids only self-equipping, and CR 400.7 + CR
+//! 701.3b leave the Equipment where it is if Skydiver has left the battlefield.
+//! Before the fix the host collapsed onto the gained artifact, so the attach was
+//! a self-attachment no-op. Each kicked row casts with X = 1 and drives the
+//! enters trigger to an empty stack:
+//!
+//!   * `thieving_skydiver_attaches_stolen_equipment_to_itself` — PRIMARY REVERT
+//!     DISCRIMINATOR: an opponent's equipped Bonesplitter ends attached to
+//!     Skydiver (before the fix: still on its prior host).
+//!   * `thieving_skydiver_steals_a_non_equipment_without_attaching` — "If that
+//!     artifact is an Equipment" is false for Sol Ring: stolen, nothing attaches.
+//!   * `thieving_skydiver_moves_its_own_equipment_onto_itself` — ruling: an
+//!     artifact you already control may be targeted and is moved onto Skydiver.
+//!   * `thieving_skydiver_gone_before_resolution_leaves_the_equipment_in_place` —
+//!     ruling: Skydiver gone, the control change still happens but the
+//!     Equipment stays on its current host.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::CastingRestriction;
+use engine::game::effects::attach::attach_to;
+use engine::game::game_object::AttachTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::{CastingRestriction, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -54,9 +75,25 @@ const MIND_GRIND: &str = "Each opponent reveals cards from the top of their libr
 const CHIMERIC_STAFF: &str =
     "{X}: This artifact becomes an X/X Construct artifact creature until end of turn.";
 
+/// Bonesplitter `{1}` Artifact — Equipment — verbatim MTGJSON Oracle text.
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+
+/// Short Sword `{1}` Artifact — Equipment — verbatim MTGJSON Oracle text.
+const SHORT_SWORD: &str = "Equipped creature gets +1/+1.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)";
+
+/// Sol Ring `{1}` Artifact — verbatim MTGJSON Oracle text.
+const SOL_RING: &str = "{T}: Add {C}{C}.";
+
 /// Thieving Skydiver in P0's hand, built through the MTGJSON-keyword parser route
 /// (the production card-data route), with `islands` Islands on the battlefield.
 fn skydiver_with_islands(islands: usize) -> (GameRunner, ObjectId) {
+    let (scenario, skydiver) = skydiver_scenario(islands);
+    (scenario.build(), skydiver)
+}
+
+/// The unbuilt scenario behind [`skydiver_with_islands`], so a row can add its
+/// own artifacts and creatures before `build()`.
+fn skydiver_scenario(islands: usize) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let skydiver = scenario
@@ -70,7 +107,7 @@ fn skydiver_with_islands(islands: usize) -> (GameRunner, ObjectId) {
     for _ in 0..islands {
         scenario.add_basic_land(P0, ManaColor::Blue);
     }
-    (scenario.build(), skydiver)
+    (scenario, skydiver)
 }
 
 /// CR 601.2b: cast `spell` and assert, unconditionally, that the kicker is
@@ -315,4 +352,269 @@ fn activated_x_ignores_the_objects_spell_floor() {
         "the object's spell floor doesn't bind an activation's X"
     );
     assert_eq!(max, 2, "reach guard: two Islands pay up to X = 2");
+}
+
+/// What [`drive_kicked_trigger`] observed while it drove the enters trigger.
+#[derive(Default)]
+struct TriggerDrive {
+    /// The trigger's target prompt opened and was answered with the named id.
+    target_prompt_answered: bool,
+    events: Vec<GameEvent>,
+}
+
+impl TriggerDrive {
+    fn attach_resolved(&self) -> bool {
+        self.events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::Attach,
+                    ..
+                }
+            )
+        })
+    }
+}
+
+/// Cast `skydiver` kicked with X = 1 (CR 702.33a + CR 601.2b), then drive the
+/// enters trigger to an empty stack, choosing `target` by id whenever a target
+/// prompt opens. With `leave_first`, Skydiver is put into the graveyard while
+/// its trigger waits on the stack.
+fn drive_kicked_trigger(
+    runner: &mut GameRunner,
+    skydiver: ObjectId,
+    target: ObjectId,
+    leave_first: bool,
+) -> TriggerDrive {
+    cast_to_kicker_choice(runner, skydiver);
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("P0 pays the kicker");
+    let (min, max) = x_bounds(runner);
+    assert_eq!(min, 1, "\"X can't be 0.\" floors the kicker's X");
+    assert!(max >= 1, "reach guard: X = 1 is payable (max {max})");
+    let mut drive = TriggerDrive::default();
+    let result = runner
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("X = 1 is legal");
+    drive.events.extend(result.events);
+
+    let mut left = false;
+    for _ in 0..64 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return drive,
+            WaitingFor::Priority { .. }
+                if leave_first
+                    && !left
+                    && runner.state().objects[&skydiver].zone == Zone::Battlefield =>
+            {
+                assert_eq!(
+                    runner.state().stack.len(),
+                    1,
+                    "only the enters trigger waits on the stack"
+                );
+                let mut events = Vec::new();
+                engine::game::zones::move_to_zone(
+                    runner.state_mut(),
+                    skydiver,
+                    Zone::Graveyard,
+                    &mut events,
+                );
+                left = true;
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                let result = runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target)),
+                    })
+                    .expect("the named artifact is a legal target");
+                drive.target_prompt_answered = true;
+                drive.events.extend(result.events);
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => {
+                let other = format!("{other:?}");
+                let result = runner
+                    .act(GameAction::PassPriority)
+                    .unwrap_or_else(|err| panic!("stuck at {other}: {err:?}"));
+                drive.events.extend(result.events);
+            }
+        }
+    }
+    panic!(
+        "the enters trigger did not finish; waiting_for = {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// PRIMARY REVERT DISCRIMINATOR. CR 701.3a + CR 201.5 + CR 613.1b: kicked with
+/// X = 1, Skydiver gains control of an opponent's Bonesplitter and attaches it to
+/// itself, taking it from the opponent's creature. Before the fix the host
+/// collapsed onto Bonesplitter itself (a CR 301.5c no-op), so it stayed on the
+/// Bears. A second opponent Equipment (Short Sword) makes the target a real
+/// choice and must be left alone.
+#[test]
+fn thieving_skydiver_attaches_stolen_equipment_to_itself() {
+    let (mut scenario, skydiver) = skydiver_scenario(3);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let lions = scenario.add_creature(P1, "Savannah Lions", 2, 1).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P1, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let short_sword = scenario
+        .add_artifact_from_oracle(P1, "Short Sword", SHORT_SWORD)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), bonesplitter, bears);
+    attach_to(runner.state_mut(), short_sword, lions);
+
+    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, false);
+
+    // Reach guards: the target prompt opened (two legal artifacts) and the
+    // GainControl half resolved.
+    assert!(
+        drive.target_prompt_answered,
+        "the trigger's target prompt must open and be answered"
+    );
+    let state = runner.state();
+    assert_eq!(state.objects[&skydiver].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&bonesplitter].controller, P0);
+    assert_eq!(
+        state.objects[&bonesplitter].attached_to,
+        Some(AttachTarget::Object(skydiver)),
+        "\"attach it to this creature\" puts Bonesplitter on Skydiver, not back on \
+         the Bears ({bears:?})"
+    );
+    assert!(state.objects[&skydiver].attachments.contains(&bonesplitter));
+    assert!(!state.objects[&bears].attachments.contains(&bonesplitter));
+    // CR 613.4c: Bonesplitter's +2/+0 now applies to Skydiver (printed 2/1).
+    assert_eq!(state.objects[&skydiver].power, Some(4));
+
+    // Hostile sibling: the untargeted Short Sword keeps its controller and host.
+    assert_eq!(state.objects[&short_sword].controller, P1);
+    assert_eq!(
+        state.objects[&short_sword].attached_to,
+        Some(AttachTarget::Object(lions))
+    );
+}
+
+/// Negative sibling. "If that artifact is an Equipment" is false for Sol Ring:
+/// CR 701.3a never runs, so the steal happens and nothing is attached.
+#[test]
+fn thieving_skydiver_steals_a_non_equipment_without_attaching() {
+    let (mut scenario, skydiver) = skydiver_scenario(3);
+    let sol_ring = scenario
+        .add_artifact_from_oracle(P1, "Sol Ring", SOL_RING)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let mut runner = scenario.build();
+
+    let drive = drive_kicked_trigger(&mut runner, skydiver, sol_ring, false);
+
+    // Reach guard: the GainControl half resolved.
+    let state = runner.state();
+    assert_eq!(state.objects[&sol_ring].controller, P0);
+    assert!(state.objects[&skydiver].attachments.is_empty());
+    assert_eq!(state.objects[&sol_ring].attached_to, None);
+    assert!(
+        !drive.attach_resolved(),
+        "the Equipment condition gates the attach off for a non-Equipment"
+    );
+}
+
+/// Ruling: "Thieving Skydiver's ability can target an artifact you already
+/// control. You'll attach it to Thieving Skydiver if it's an Equipment." CR
+/// 701.3a: the Equipment is taken from where it currently is (P0's
+/// Ornithopter). Sol Ring makes the target a real choice.
+#[test]
+fn thieving_skydiver_moves_its_own_equipment_onto_itself() {
+    let (mut scenario, skydiver) = skydiver_scenario(3);
+    let ornithopter = scenario.add_creature(P0, "Ornithopter", 0, 2).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let sol_ring = scenario
+        .add_artifact_from_oracle(P0, "Sol Ring", SOL_RING)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), bonesplitter, ornithopter);
+
+    let drive = drive_kicked_trigger(&mut runner, skydiver, bonesplitter, false);
+
+    assert!(
+        drive.target_prompt_answered,
+        "the trigger's target prompt must open and be answered"
+    );
+    let state = runner.state();
+    assert_eq!(state.objects[&bonesplitter].controller, P0);
+    assert_eq!(
+        state.objects[&bonesplitter].attached_to,
+        Some(AttachTarget::Object(skydiver))
+    );
+    assert!(!state.objects[&ornithopter]
+        .attachments
+        .contains(&bonesplitter));
+    assert_eq!(
+        state.objects[&sol_ring].attached_to, None,
+        "the untargeted Sol Ring is untouched"
+    );
+}
+
+/// Ruling: "If the Equipment can't be attached to Thieving Skydiver, most likely
+/// because Thieving Skydiver has left the battlefield before its triggered
+/// ability resolves, the Equipment remains attached to whatever it's currently
+/// attached to" and "The control-change effect … doesn't expire if Thieving
+/// Skydiver leaves the battlefield." CR 400.7: the Skydiver in the graveyard is a
+/// new object, so "this creature" names nothing and CR 701.3b leaves the
+/// Equipment where it is.
+#[test]
+fn thieving_skydiver_gone_before_resolution_leaves_the_equipment_in_place() {
+    let (mut scenario, skydiver) = skydiver_scenario(3);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P1, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        })
+        .id();
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), bonesplitter, bears);
+
+    drive_kicked_trigger(&mut runner, skydiver, bonesplitter, true);
+
+    // Reach guards: Skydiver left first, and the GainControl half still resolved.
+    let state = runner.state();
+    assert_eq!(state.objects[&skydiver].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&bonesplitter].controller, P0);
+    assert_eq!(
+        state.objects[&bonesplitter].attached_to,
+        Some(AttachTarget::Object(bears)),
+        "with Skydiver gone, Bonesplitter stays on the Bears"
+    );
 }
