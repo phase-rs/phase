@@ -174,10 +174,17 @@ fn leng_option_matches(description: &str, answer: &str) -> bool {
     }
 }
 
-/// The game as the engine persists it.
+/// The game as the released server writers persist it: `PersistedGameState::
+/// capture`, the trusted envelope (`session.rs` in v0.145.0 and v0.146.0),
+/// which decodes through a different path than a bare game state.
 fn save(runner: &GameRunner) -> serde_json::Value {
-    serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
-        .expect("the paused game serializes")
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the paused game serializes");
+    assert!(
+        save.get("state").is_some(),
+        "reach: the save is the trusted envelope"
+    );
+    save
 }
 
 /// `save` as the released writer left it: no `noun` on any `DiscardChoice`
@@ -283,7 +290,7 @@ fn legacy_without_instruction(save: &serde_json::Value) -> serde_json::Value {
     let (mut legacy, removed) = legacy(save);
     assert!(removed > 0, "reach: the save carries a noun to strip");
     let entry = legacy
-        .get_mut("resolving_stack_entry")
+        .pointer_mut("/state/resolving_stack_entry")
         .expect("reach: the save held the resolving ability tree");
     assert!(detach(entry) > 0, "reach: the tree held the discard");
     legacy
@@ -501,29 +508,49 @@ fn faun(stop: Stop) -> Faun {
 /// way, so the Faun's "When you do" does not trigger and Sol Ring stays in the
 /// graveyard.
 fn finish_faun_with_no_reflexive(board: &mut Faun) {
-    drive(
-        &mut board.runner,
-        &mut Answers {
-            picks: vec![board.forest],
-            leng: VecDeque::from(["Accept"]),
-            targets: VecDeque::from([vec![TargetRef::Object(board.sol_ring)]]),
-            ..Answers::default()
-        },
-        Stop::Settled,
-    );
+    let mut answers = Answers {
+        picks: vec![board.forest],
+        leng: VecDeque::from(["Accept"]),
+        targets: VecDeque::from([vec![TargetRef::Object(board.sol_ring)]]),
+        ..Answers::default()
+    };
+    // Stop at Library of Leng's offer, answer it, and look at once: settling
+    // first would hide a zero-target reflexive that enters and resolves.
+    drive(&mut board.runner, &mut answers, Stop::Leng);
+    let candidates = match &board.runner.state().waiting_for {
+        WaitingFor::ReplacementChoice { candidates, .. } => candidates.clone(),
+        other => panic!("expected Library of Leng's offer, got {other:?}"),
+    };
+    let index = candidates
+        .iter()
+        .position(|candidate| leng_option_matches(&candidate.description, "Accept"))
+        .expect("an accept option");
+    board
+        .runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("accept Library of Leng");
     let state = board.runner.state();
-    assert_eq!(state.objects[&board.forest].zone, Zone::Library);
-    assert_eq!(
-        state.objects[&board.sol_ring].zone,
-        Zone::Graveyard,
-        "no reflexive returned Sol Ring"
+    assert!(
+        !matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. }),
+        "no reflexive target prompt, got {:?}",
+        state.waiting_for
     );
     assert!(
         !state
             .stack
             .iter()
             .any(|entry| entry.source_id == board.faun),
-        "no Faun reflexive"
+        "no Faun reflexive on the stack at the answer"
+    );
+    assert!(state.deferred_triggers.is_empty(), "no deferred reflexive");
+    assert!(state.pending_trigger.is_none(), "no pending reflexive");
+    drive(&mut board.runner, &mut answers, Stop::Settled);
+    let state = board.runner.state();
+    assert_eq!(state.objects[&board.forest].zone, Zone::Library);
+    assert_eq!(
+        state.objects[&board.sol_ring].zone,
+        Zone::Graveyard,
+        "no reflexive returned Sol Ring"
     );
 }
 

@@ -76,16 +76,18 @@ const SERVER_HELLO = {
 
 const INTERACTION = "i-faun" as InteractionId;
 const FOREST = 2;
+/** The seat the P2P guest authenticates as, and the one the discard belongs to. */
+const GUEST_SEAT = 1;
 const HAND = [1, 2, 3];
 const NAMES: Record<number, string> = { 1: "Island", 2: "Forest", 3: "Mountain" };
 
 /** The engine choice id published for a hand card (deliberately not the object id). */
 const choiceFor = (objectId: number) => `choice-${objectId}` as InteractionChoiceId;
 
-function selectInteraction(): ViewerInteraction {
+function selectInteraction(seat: number): ViewerInteraction {
   return {
     waitingForKind: { code: "select", simultaneous: null, terminal: false },
-    authorizedSubmitters: [0],
+    authorizedSubmitters: [seat],
     canSubmit: true,
     autoPassRecommended: false,
     attachmentFans: {},
@@ -135,19 +137,20 @@ function hand(): Record<string, GameObject> {
   );
 }
 
-/** Mount Faun's discard prompt for seat 0, served by `adapter`, and return the Confirm lookup. */
-function mountFaunDiscard(adapter: EngineAdapter) {
+/** Mount Faun's discard prompt for `seat` (the discarding player, the modal's local player and the
+ * interaction's authorized submitter), served by `adapter`, and return the Confirm lookup. */
+function mountFaunDiscard(adapter: EngineAdapter, seat = 0) {
   const waitingFor: WaitingFor = {
     type: "DiscardChoice",
-    data: { player: 0, count: HAND.length, cards: HAND, source_id: 9, effect_kind: "Discard", up_to: true, min_count: 1 },
+    data: { player: seat, count: HAND.length, cards: HAND, source_id: 9, effect_kind: "Discard", up_to: true, min_count: 1 },
   };
-  useMultiplayerStore.setState({ activePlayerId: 0 });
+  useMultiplayerStore.setState({ activePlayerId: seat });
   useGameStore.setState({
     adapter,
     gameMode: "online",
     gameState: buildGameState({ objects: hand(), waiting_for: waitingFor, has_pending_cast: true, next_object_id: 100 }),
     waitingFor,
-    viewerInteraction: selectInteraction(),
+    viewerInteraction: selectInteraction(seat),
     engineCommitEpoch: 0,
     previewRetryCount: 0,
   });
@@ -160,6 +163,18 @@ async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
+}
+
+/**
+ * The host's answer to a guest's preview request. The host passes the seat the guest authenticated
+ * as to the engine, which answers only the interaction's authorized submitter (`interaction.rs`);
+ * any other seat is refused.
+ */
+function hostAnswer(authenticatedSeat: number, requestId: string, choiceIds: string[]) {
+  const authorized = useGameStore.getState().viewerInteraction?.authorizedSubmitters ?? [];
+  return authorized.includes(authenticatedSeat as never)
+    ? { type: "preview", preview: enginePreview(requestId, choiceIds) }
+    : { type: "failed", message: "not the authorized submitter" };
 }
 
 const selectedChoiceIds = (request: { response: { type: string; data?: { choiceIds?: string[] } } }) =>
@@ -253,7 +268,7 @@ describe("Faun's ranged discard Confirm after a refused preview, through the tra
     await connection.simulateData({
       type: "game_setup",
       wireProtocolVersion: WIRE_PROTOCOL_VERSION,
-      assignedPlayerId: 1,
+      assignedPlayerId: GUEST_SEAT,
       playerToken: "seat-token",
       revision: 1,
       state: { turn_number: 1, active_player: 0, priority_player: 0, phase: "PreCombatMain", players: [], objects: {} } as unknown as GameState,
@@ -268,12 +283,12 @@ describe("Faun's ranged discard Confirm after a refused preview, through the tra
         .map((message) => message.request);
 
     try {
-      const confirm = mountFaunDiscard(guest as unknown as EngineAdapter);
+      const confirm = mountFaunDiscard(guest as unknown as EngineAdapter, GUEST_SEAT);
       await waitFor(async () => expect(await previewRequests()).toHaveLength(1));
       await connection.simulateData({
         type: "interaction_preview",
         requestId: (await previewRequests())[0].requestId,
-        answer: { type: "preview", preview: enginePreview((await previewRequests())[0].requestId, []) },
+        answer: hostAnswer(GUEST_SEAT, (await previewRequests())[0].requestId, []),
       });
       await settle();
       expect(confirm()).toBeDisabled();
@@ -298,7 +313,7 @@ describe("Faun's ranged discard Confirm after a refused preview, through the tra
       await connection.simulateData({
         type: "interaction_preview",
         requestId: third.requestId,
-        answer: { type: "preview", preview: enginePreview(third.requestId, selectedChoiceIds(third)) },
+        answer: hostAnswer(GUEST_SEAT, third.requestId, selectedChoiceIds(third)),
       });
       await waitFor(() => expect(confirm()).toBeEnabled());
     } finally {
