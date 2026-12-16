@@ -79,7 +79,12 @@ export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | n
     // The in-flow edit toolbar moves the plate without resizing the widget.
     const field = hud.closest('[data-flex-zone="battlefield"]');
     if (field) sizes.observe(field);
+    // A tall dock scrolls past the stationary HUD without moving the
+    // widget's transform or resizing the status row.
+    const dock = rail.closest("[data-action-dock]");
+    dock?.addEventListener("scroll", measure, { passive: true });
     return () => {
+      dock?.removeEventListener("scroll", measure);
       moves.disconnect();
       sizes.disconnect();
       children.disconnect();
