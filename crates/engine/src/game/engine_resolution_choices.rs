@@ -7925,9 +7925,11 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 effect_kind,
                 up_to,
+                min_count,
                 unless_filter,
                 discard_frame,
                 occurrence_owner,
+                noun,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -7948,6 +7950,17 @@ pub(super) fn handle_resolution_choice(
                     return Err(EngineError::InvalidAction(format!(
                         "Must discard at most {} card(s), got {}",
                         count,
+                        chosen.len()
+                    )));
+                }
+                // "Discard one or more" (card text) requires at least
+                // `min_count` cards. A floor is only emitted by the quantifier
+                // arm, which never carries an `unless_filter`, so the two never
+                // co-occur.
+                if up_to && chosen.len() < min_count {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Must discard at least {} card(s), got {}",
+                        min_count,
                         chosen.len()
                     )));
                 }
@@ -8077,6 +8090,9 @@ pub(super) fn handle_resolution_choice(
                             // and any later pause, and its completion queues
                             // every selected card as one occurrence.
                             occurrence_owner,
+                            // CR 701.9c: the noun latched when the prompt
+                            // was raised; the batch's completion counts by it.
+                            noun,
                         },
                     ));
                     super::triggers::defer_observer_triggers_for_paused_choice(
@@ -8093,9 +8109,13 @@ pub(super) fn handle_resolution_choice(
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
                 };
-            effects::finalize_discard_choice_completion(
+            // The synchronous answer has no later count install, so the
+            // completion's own count write stands; its return is only for the
+            // parked drain (`drain_pending_discard_batch`).
+            let _ = effects::finalize_discard_choice_completion(
                 state,
                 &completion,
+                noun.as_ref(),
                 source_id,
                 discard_frame,
                 &events[events_before_effect..],

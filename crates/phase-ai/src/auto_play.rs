@@ -1481,6 +1481,8 @@ mod tests {
                     occurrence_owner: Some(
                         engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                     ),
+                    min_count: 0,
+                    noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
                 },
             ),
         ];

@@ -985,6 +985,21 @@ pub fn parse_quantity_expr_number(input: &str) -> OracleResult<'_, QuantityExpr>
     .parse(input)
 }
 
+/// Parse a choice quantifier that opens a chosen-object count ("one or more ",
+/// "any number of ") and return the fewest objects the chooser may select.
+/// Shared by "sacrifice one or more ..." and "discard one or more / any number
+/// of ..." so both consumers read the same floor.
+///
+/// Input must be lowercase; the trailing space is part of each tag.
+pub(crate) fn parse_selection_floor_quantifier(input: &str) -> OracleResult<'_, usize> {
+    alt((
+        value(1usize, tag("one or more ")),
+        // CR 107.1c: "any number" lets the player choose any positive number or zero.
+        value(0usize, tag("any number of ")),
+    ))
+    .parse(input)
+}
+
 /// Parse an exact-value disjunction of literal numbers (or X): "N or M" and
 /// "N, M, ..., or K" (the Oxford comma is optional). Each leg is a
 /// [`parse_quantity_expr_number`] that is not an article and ends at a word
@@ -9643,6 +9658,23 @@ mod tests {
         ] {
             assert!(parse_event_context_mana_produced_by_self(phrase).is_err());
         }
+    }
+
+    #[test]
+    fn selection_floor_quantifier_reads_each_floor() {
+        assert_eq!(
+            parse_selection_floor_quantifier("one or more land cards").unwrap(),
+            ("land cards", 1)
+        );
+        assert_eq!(
+            parse_selection_floor_quantifier("any number of cards").unwrap(),
+            ("cards", 0)
+        );
+        // "up to N" carries its own cap and is not a floor quantifier.
+        assert!(parse_selection_floor_quantifier("up to two cards").is_err());
+        // The trailing space is part of the quantifier.
+        assert!(parse_selection_floor_quantifier("one or more").is_err());
+        assert!(parse_selection_floor_quantifier("any number of").is_err());
     }
 
     fn fixed_legs(values: &[i32]) -> Vec<QuantityExpr> {

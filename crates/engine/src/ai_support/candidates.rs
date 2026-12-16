@@ -2351,13 +2351,17 @@ pub fn candidate_actions_broad_with_probe(
             count,
             cards,
             up_to,
+            min_count,
             unless_filter,
             source_id,
             ..
         } => {
-            // CR 701.9b: When up_to, generate combinations for all valid sizes 0..=count.
+            // CR 701.9b: the discarding player chooses the cards. When up_to,
+            // generate combinations for every size min_count..=count: the
+            // floor is 0 for "up to N" / "any number" (CR 107.1c: "any number"
+            // includes zero) and 1 for the card's own "one or more" wording.
             let sizes = if *up_to {
-                (0..=*count).collect()
+                (*min_count..=*count).collect()
             } else {
                 vec![*count]
             };
