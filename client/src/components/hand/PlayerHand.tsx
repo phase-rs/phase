@@ -312,6 +312,19 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
    * with several of them opens the same chooser a tap does (plan §2); gating on
    * one *direct* action made multi-action cards unreleasable.
    */
+  // A resting mouse can lift a neighbour while a finger owns the preview.
+  // Keep one live target for this fan, including its graveyard and exile wings.
+  const restingPreview = useRef<{ id: number; stillOver: () => boolean } | null>(null);
+  const resumeHover = useCallback((id: number) => {
+    const target = restingPreview.current;
+    const next = useUiStore.getState();
+    // endTouchHold keeps a newer deliberate inspection. A transient
+    // battlefield hover that has already closed no longer owns the view.
+    if (!target || target.id === id || !target.stillOver()) return;
+    if (next.touchHoldObjectId != null || next.deliberateInspection || next.previewSticky) return;
+    inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
+  }, [inspectObject]);
+
   const canReleaseMobileHandCardToCast = isMobileHandCardPlayable;
   const {
     handlers: handScrubHandlers,
@@ -322,6 +335,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     // The submission owns the held pose and auto-pass hold until it settles.
     // A refusal returns visually without extending the hold.
     onReleaseToCast: commitHandPlay,
+    onPreviewRelease: resumeHover,
   });
 
   const previewManaPayment = useCallback((objectId: number) => {
@@ -646,9 +660,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     insertionSlotMV.set(-1);
     draggingIndexMV.set(-1);
   }, [arrowOpacity, arrowRotateRaw, insertionSlotMV, draggingIndexMV]);
-  // A resting mouse can lift a neighbour while a finger owns the preview.
-  // Keep one live target for this fan, including its graveyard and exile wings.
-  const restingPreview = useRef<{ id: number; stillOver: () => boolean } | null>(null);
   const handleMouseEnter = useCallback((id: number, stillOver?: () => boolean) => {
     if (stillOver) restingPreview.current = { id, stillOver };
     if (useUiStore.getState().touchHoldObjectId != null) return;
@@ -662,14 +673,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     const ui = useUiStore.getState();
     if (ui.touchHoldObjectId !== id) return;
     ui.endTouchHold(id);
-    const target = restingPreview.current;
-    const next = useUiStore.getState();
-    // endTouchHold keeps a newer deliberate inspection. A transient
-    // battlefield hover that has already closed no longer owns the view.
-    if (!target || target.id === id || !target.stillOver()) return;
-    if (next.deliberateInspection || next.previewSticky) return;
-    inspectObject(target.id, undefined, "hover", "cursor", "playerHand");
-  }, [inspectObject]);
+    resumeHover(id);
+  }, [resumeHover]);
 
   if (!player || !objects) return null;
 
@@ -1789,11 +1794,11 @@ const ZoneFanCard = memo(function ZoneFanCard({
         e.stopPropagation();
         onDoubleClick(objectId);
       }}
-      onMouseEnter={isMobile || slimBar ? undefined : (event) => {
+      onMouseEnter={slimBar ? undefined : (event) => {
         const card = event.currentTarget;
         if (!hover.touched.current) onMouseEnter(objectId, () => card.isConnected);
       }}
-      onMouseLeave={isMobile || slimBar ? undefined : () => onMouseLeave(objectId)}
+      onMouseLeave={slimBar ? undefined : () => onMouseLeave(objectId)}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{ marginLeft, zIndex: slimBar ? undefined : layer.zIndex, visibility: flightHidden ? "hidden" : undefined }}
       {...longPressHandlers}
@@ -1827,8 +1832,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         onPointerEnter: hover.handlers.onPointerEnter,
         onPointerMove: (event) => {
           longPressHandlers.onPointerMove(event);
-          // As the card's own recovery above; a phone-width hand takes no hover at all.
-          if (!isMobile && hover.touched.current && event.pointerType !== "touch") {
+          // Wings still take a real mouse hover on a narrow tablet.
+          if (hover.touched.current && event.pointerType !== "touch") {
             const card = event.currentTarget;
             onMouseEnter(objectId, () => card.isConnected);
           }

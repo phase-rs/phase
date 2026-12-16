@@ -50,6 +50,7 @@ export function useHandScrubPreview(
   containerRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   options: {
+    onPreviewRelease?: (objectId: number) => void;
     isPlayable?: (objectId: number) => boolean;
     canReleaseToCast?: (objectId: number) => boolean;
     /** Returns the submission's settlement when one is sent: the held pose and
@@ -57,7 +58,7 @@ export function useHandScrubPreview(
     onReleaseToCast?: (objectId: number) => Promise<DispatchOutcome | null | void> | void;
   } = {},
 ) {
-  const { isPlayable, canReleaseToCast, onReleaseToCast } = options;
+  const { isPlayable, canReleaseToCast, onReleaseToCast, onPreviewRelease } = options;
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const scrubMark = useRef(0);
   const setMobileHandGesture = useUiStore((s) => s.setMobileHandGesture);
@@ -250,6 +251,7 @@ export function useHandScrubPreview(
     clearActiveCard();
     if (wasScrubbing) {
       retireScrubPreview();
+      if (mode === "release" && heldGesture?.phase === "preview") onPreviewRelease?.(heldGesture.objectId);
       if (mode !== "interrupt") {
         suppressClickRef.current = true;
         clearTimeout(suppressResetRef.current ?? undefined);
@@ -327,7 +329,7 @@ export function useHandScrubPreview(
     void pending.then(settle, (error: unknown) => settle({ status: "refused", error }));
   }, [
     clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, retireScrubPreview,
-    endGlide, onReleaseToCast, releaseHold, setMobileHandGesture,
+    endGlide, onReleaseToCast, onPreviewRelease, releaseHold, setMobileHandGesture,
   ]);
 
   // An outside dismissal can remove the visual without going through this
