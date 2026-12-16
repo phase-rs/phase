@@ -67,6 +67,7 @@ import {
   AdapterError,
   AdapterErrorCode,
   appliedSubmitResult,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   isStateLostMessage,
   nextSnapshotSeq,
@@ -1184,12 +1185,21 @@ export class WasmAdapter
 
   async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureResult> {
     this.assertInitialized("captureLocalCheckpoint");
-    const backend = this.engine ?? this.fallback!;
+    const engine = this.engine;
+    const backend = engine ?? this.fallback!;
     let captured: LocalCaptureWire;
     try {
       captured = await backend.captureLocalCheckpoint(expectedPosition);
     } catch (error) {
       throw await classifyEngineErrorAsync(error, this.takePanic);
+    }
+    if (engine && captured.kind === "captured") {
+      const { json, context } = captured;
+      let state: TrustedGameStateEnvelope | undefined;
+      return {
+        kind: "captured", context, json,
+        get state() { return state ??= decodeTrustedCheckpoint(json); },
+      };
     }
     return decodeLocalCapture(captured);
   }
@@ -2118,11 +2128,7 @@ function normalizeLocalSnapshot(raw: LocalSnapshotPair): EngineSnapshot {
 
 function decodeLocalCapture(result: LocalCaptureWire): LocalCaptureResult {
   if (result.kind === "stale") return result;
-  const saved = JSON.parse(result.json) as TrustedGameStateEnvelope | null;
-  if (!saved?.state || !saved.state.waiting_for) {
-    throw new Error("Local engine returned an invalid trusted checkpoint");
-  }
-  return { kind: "captured", state: saved, context: result.context };
+  return { kind: "captured", state: decodeTrustedCheckpoint(result.json), context: result.context };
 }
 
 type RestoredFallbackResult = {

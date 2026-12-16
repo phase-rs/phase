@@ -1432,6 +1432,9 @@
       "connectionFailed": "Połączenie nie powiodło się. Spróbuj ponownie lub zmień serwer w Ustawieniach.",
       "eliminatedSpectating": "Zostałeś wyeliminowany. Teraz obserwujesz.",
       "retainedTerminalUnreadable": "Nie udało się odczytać zachowanego dostarczenia wyniku końcowego",
+      "hostCheckpointMismatch": "Utworzona gra i jej punkt zapisu nie pasują do siebie. Spróbuj ponownie otworzyć grę.",
+      "turnHistoryUnavailable": "Nie udało się odczytać zapisanej historii tur. Spróbuj ponownie otworzyć grę.",
+      "concedeDiscardFailed": "Nie udało się usunąć poddanej gry. Spróbuj ponownie wyjść.",
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
@@ -2421,6 +2424,18 @@
     "total": "Suma",
     "pay": "Zapłać",
     "creatureFallback": "Stwór {{id}}"
+  },
+  "damageReplacement": {
+    "chooseNext": "Wybierz efekt, który ma zostać zastosowany jako następny.",
+    "redirect": "Obrażenia do przekierowania: {{total}}",
+    "destination": "Przekieruj na {{target}}",
+    "remaining": "Wybierz, które obrażenia przekierować. Pozostało: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Trafienie nr {{occurrence}} · {{recipient}}",
+    "amount": "Obrażenia: {{incoming}} · Źródło: {{source}} · Maks. {{max}}",
+    "unknownSource": "nieznane źródło",
+    "origin": "Pierwotny odbiorca obrażeń · {{target}}",
+    "via": "Źródło przekierowania · {{path}}"
   },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",

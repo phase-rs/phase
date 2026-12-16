@@ -1473,6 +1473,9 @@
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
       "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "hostCheckpointMismatch": "主催しているゲームと保存データが一致しません。ゲームを開き直してください。",
+      "turnHistoryUnavailable": "保存したターン履歴を読み込めませんでした。ゲームを開き直してください。",
+      "concedeDiscardFailed": "投了したゲームの保存データを削除できませんでした。もう一度退出してください。",
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
@@ -2462,6 +2465,18 @@
     "total": "合計",
     "pay": "支払う",
     "creatureFallback": "クリーチャー{{id}}"
+  },
+  "damageReplacement": {
+    "chooseNext": "次に適用する効果を選んでください。",
+    "redirect": "{{total}}点のダメージを移し替える",
+    "destination": "{{target}}に移し替える",
+    "remaining": "移し替えるダメージを選んでください。残り{{remaining}}点",
+    "object": "{{name}} #{{id}}",
+    "hit": "{{recipient}}へのダメージ #{{occurrence}}",
+    "amount": "{{source}}からのダメージ{{incoming}}点 · 上限{{max}}点",
+    "unknownSource": "不明な発生源",
+    "origin": "移し替え前の受け手 · {{target}}",
+    "via": "{{path}}による移し替え"
   },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",

@@ -8156,14 +8156,13 @@ pub(super) fn difference_expr(cond: &AbilityCondition) -> Option<QuantityExpr> {
     }
 }
 
-/// CR 122.1f: Bridge `StaticCondition::OpponentPoisonAtLeast` to an existential
-/// `QuantityCheck` over opponents whose poison total meets the threshold
-/// ("an opponent has N or more poison counters" unless gates).
-fn opponent_poison_at_least_as_quantity_check(count: u32) -> AbilityCondition {
+/// One opponent must meet the printed poison threshold. Being "poisoned"
+/// under CR 122.1f requires only one counter.
+pub(in crate::parser) fn opponent_poison_at_least_comparison(count: u32) -> StaticCondition {
     use crate::types::ability::{PlayerFilter, PlayerRelation, QuantityRef};
     use crate::types::player::PlayerCounterKind;
 
-    AbilityCondition::QuantityCheck {
+    StaticCondition::QuantityComparison {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::PlayerCount {
                 filter: PlayerFilter::PlayerAttribute {
@@ -8400,7 +8399,7 @@ pub(crate) fn static_condition_to_ability_condition(
         }
         StaticCondition::IsRingBearer => Some(AbilityCondition::IsRingBearer),
         StaticCondition::OpponentPoisonAtLeast { count } => {
-            Some(opponent_poison_at_least_as_quantity_check(*count))
+            static_condition_to_ability_condition(&opponent_poison_at_least_comparison(*count), ctx)
         }
         // CR 122.1f + CR 109.5: "player is poisoned" — bridge to a quantity
         // check on the player's poison counters. Mirrors the trigger-side
