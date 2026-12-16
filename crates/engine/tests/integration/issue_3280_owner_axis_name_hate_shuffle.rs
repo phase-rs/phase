@@ -7,7 +7,6 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -594,25 +593,65 @@ fn deadly_cover_up_shuffles_the_owner_when_no_copies_remain_to_find() {
 
 #[test]
 fn surgical_extraction_cannot_resolve_after_its_only_target_leaves_the_graveyard() {
-    let mut search = ExtractionSearch::cast();
-    let state = search.runner.state_mut();
-    assert_eq!(state.objects[&search.target].zone, Zone::Graveyard);
-    assert!(!move_object_for_test(
-        state,
-        ZoneMoveRequest::pregame(search.target, Zone::Exile),
-        &mut Vec::new()
+    let (mut scenario, spell) = extraction_scenario();
+    let target = scenario
+        .add_spell_to_graveyard(P2, "Lightning Bolt", true)
+        .id();
+    let spare = scenario
+        .add_spell_to_graveyard(P2, "Lightning Bolt", true)
+        .id();
+    let cremate = scenario
+        .add_spell_to_hand_from_oracle(
+            P2,
+            "Cremate",
+            true,
+            "Exile target card from a graveyard.\nDraw a card.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let drawn = scenario
+        .add_spell_to_library_top(P2, "Counterspell", true)
+        .id();
+    scenario.with_mana_pool(P2, floating_mana(1, ManaType::Black));
+    let mut runner = scenario.build();
+    announce_extraction(
+        &mut runner,
+        spell,
+        target,
+        &[target, spare],
+        &[],
+        Some(ShardChoice::PayMana),
+    );
+
+    // CR 117.1a + CR 805.5b: After the first team passes, P2 can respond with an instant.
+    runner.pass_holding_team().unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P2 }
     ));
-    assert_eq!(state.objects[&search.target].zone, Zone::Exile);
-    assert_eq!(state.objects[&search.matches[0].0].zone, Zone::Graveyard);
+    runner.cast(cremate).target_object(target).commit();
+    runner.pass_holding_team().unwrap();
+    runner.pass_holding_team().unwrap();
+
+    // CR 701.13a + CR 121.1: Cremate exiled the announced target and drew a card.
+    let state = runner.state();
+    assert_eq!(state.objects[&target].zone, Zone::Exile);
+    assert_eq!(state.objects[&drawn].zone, Zone::Hand);
+    assert_eq!(state.objects[&spare].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
 
     // CR 400.7 + CR 608.2b: An illegal sole target prevents resolution, even
     // with another copy in the same graveyard. The spell goes to its owner's graveyard.
-    let events = search.pass_teams();
+    let mut events = runner.pass_holding_team().unwrap();
+    events.extend(runner.pass_holding_team().unwrap());
     assert!(events.iter().any(|event| matches!(event,
-        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. } if *object_id == search.spell
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Graveyard, .. } if *object_id == spell
     )), "{events:?}");
     assert!(!events.iter().any(|event| matches!(event,
-        GameEvent::EffectResolved { source_id, kind: EffectKind::SearchLibrary, .. } if *source_id == search.spell
+        GameEvent::EffectResolved { source_id, kind: EffectKind::SearchLibrary, .. } if *source_id == spell
     )));
     assert!(!events.iter().any(|event| matches!(
         event,
@@ -622,6 +661,12 @@ fn surgical_extraction_cannot_resolve_after_its_only_target_leaves_the_graveyard
         }
     )));
     assert!(shuffle_events(&events).is_empty());
-    search.assert_zones(&[(search.target, Zone::Graveyard)]);
-    search.assert_finished();
+    let state = runner.state();
+    assert_eq!(state.objects[&target].zone, Zone::Exile);
+    assert_eq!(state.objects[&spare].zone, Zone::Graveyard);
+    assert!(state.players[0].graveyard.contains(&spell));
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.active_library_searches.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }

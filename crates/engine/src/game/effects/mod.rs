@@ -29979,9 +29979,9 @@ fn rebind_revealed_hand_consumer(
     }))
 }
 
-/// CR 108.3 + CR 608.2c + CR 701.23a + CR 701.24a: The owner whose zones are
-/// searched also performs the following shuffle. Bind that player before the
-/// search result replaces the original object, including when it finds nothing.
+/// CR 108.3 + CR 608.2c + CR 608.2h + CR 701.23a + CR 701.24a: The owner whose
+/// zones are searched also performs the following shuffle. Bind that player before
+/// the search result replaces the original object, including when it finds nothing.
 #[inline(never)]
 fn rebind_named_search_owner_shuffle(
     state: &GameState,
