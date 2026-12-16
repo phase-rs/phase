@@ -226,7 +226,9 @@ interface StackPileScrollerProps {
 function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight"> | null>(null);
-  const following = useRef(true);
+  // null follows the next entry. A number is the last manual position,
+  // including any clamping forced by a smaller scroll range.
+  const manualTop = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -236,8 +238,8 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
     // Read the user's choice from the last scroll event. The browser can
     // clamp scrollTop onto the old target or restore an earlier position
     // while a resize is still moving the edges of the panel.
-    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight || following.current) {
-      following.current = true;
+    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight || manualTop.current === null) {
+      manualTop.current = null;
       scroller.scrollTop = scrollTarget;
     }
   }, [nextToResolveId, pileHeight, scrollTarget, scrollEnd]);
@@ -250,7 +252,10 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEn
       ref={scrollerRef}
       layoutScroll
       onScroll={(event) => {
-        following.current = Math.abs(event.currentTarget.scrollTop - scrollTarget) <= 1;
+        const top = event.currentTarget.scrollTop;
+        // A clamp onto the new target is not a request to resume following.
+        const clamped = manualTop.current !== null && manualTop.current > scrollEnd && Math.abs(top - scrollEnd) <= 1;
+        manualTop.current = !clamped && Math.abs(top - scrollTarget) <= 1 ? null : top;
       }}
       data-testid="stack-pile-scroller"
       data-stack-pile-scroller
