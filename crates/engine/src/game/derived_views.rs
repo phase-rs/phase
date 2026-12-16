@@ -863,7 +863,10 @@ fn choice_presentation(
             }
             visible
                 .iter()
-                .map(|event| trigger_event_display(filtered, event))
+                .zip(events)
+                .map(|(event, recorded)| {
+                    trigger_event_display_with_record(filtered, event, recorded)
+                })
                 .collect::<Option<Vec<_>>>()
                 .unwrap_or_default()
         })
@@ -4163,6 +4166,20 @@ fn stack_trigger_context(state: &GameState, entry: &StackEntry) -> Vec<TriggerCo
 }
 
 fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
+    trigger_event_display_with_record(state, event, event)
+}
+
+fn trigger_event_display_with_record(
+    state: &GameState,
+    event: &GameEvent,
+    recorded: &GameEvent,
+) -> Option<TriggerContextDisplay> {
+    // CR 400.7: a later object at the same storage ID did not cause this event.
+    let current_object = |id| {
+        super::targeting::event_recorded_pin(event, id)
+            .filter(|pin| pin.is_current(state))
+            .map(|pin| pin.object_id)
+    };
     match event {
         GameEvent::HiddenSearchViewed { .. } => None,
         // CR 120.1: identify the source and recipient using only viewer-visible labels.
@@ -4173,10 +4190,7 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             is_combat,
             ..
         } => {
-            // CR 400.7: a later object at the same ID did not deal or receive this damage.
-            let source = super::targeting::event_recorded_pin(event, *source_id)
-                .filter(|pin| pin.is_current(state))
-                .map(|pin| pin.object_id);
+            let source = current_object(*source_id);
             let source_label = source.map_or_else(
                 || "A source".to_owned(),
                 |id| target_label(state, &TargetRef::Object(id)),
@@ -4205,22 +4219,21 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             record,
             from,
             to,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} moved {} -> {}",
-                visible_zone_change_object_name(state, *object_id, &record.name, *from, *to),
-                zone_label(*from),
-                zone_label(Some(*to))
-            ),
-            object_id: Some(*object_id),
-            player: Some(record.arrival.controller),
-        }),
+        } => {
+            let object_id = current_object(*object_id);
+            Some(TriggerContextDisplay {
+                label: format!(
+                    "{} moved {} -> {}",
+                    visible_zone_change_object_name(state, object_id, *from, *to),
+                    zone_label(*from),
+                    zone_label(Some(*to))
+                ),
+                object_id,
+                player: Some(record.arrival.controller),
+            })
+        }
         // CR 701.17a: an action-worded mill trigger's event slot holds only
-        // `Milled`, so this is the arm the stack tooltip reads. `fallback` is
-        // deliberately empty: `visible_zone_change_object_name` returns the live
-        // object's name when present and otherwise "Hidden Card" whenever `from`
-        // or `to` is hidden — and `from` is the library on every `Milled` event
-        // by construction, so the label never degrades to empty.
+        // `Milled`, which always moves a card from the library.
         GameEvent::Milled {
             player_id,
             object_id,
@@ -4229,7 +4242,7 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             label: format!(
                 "{} milled {} to {}",
                 player_label(state, *player_id),
-                visible_zone_change_object_name(state, *object_id, "", Some(Zone::Library), *to),
+                visible_zone_change_object_name(state, Some(*object_id), Some(Zone::Library), *to),
                 zone_label(Some(*to))
             ),
             object_id: Some(*object_id),
@@ -4248,9 +4261,21 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
                 [name] => format!("{who} revealed {name}"),
                 names => format!("{who} revealed {} cards", names.len()),
             };
+            // CR 400.7: the viewer filter strips occurrence stamps. Check only
+            // the first visible ID against the original stamps, by ID because
+            // earlier cards may have been redacted. Legacy events have none.
+            let GameEvent::CardsRevealed { occurrences, .. } = recorded else {
+                return None;
+            };
+            let object_id = card_ids.first().copied().filter(|id| {
+                occurrences.is_empty()
+                    || occurrences
+                        .iter()
+                        .any(|pin| pin.object_id == *id && pin.is_current(state))
+            });
             Some(TriggerContextDisplay {
                 label,
-                object_id: card_ids.first().copied(),
+                object_id,
                 player: Some(*player),
             })
         }
@@ -4258,15 +4283,18 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             object_id,
             controller,
             ..
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} cast {}",
-                player_label(state, *controller),
-                target_label(state, &TargetRef::Object(*object_id))
-            ),
-            object_id: Some(*object_id),
-            player: Some(*controller),
-        }),
+        } => {
+            let object_id = current_object(*object_id);
+            let spell = object_id.map_or_else(
+                || "a spell".to_owned(),
+                |id| target_label(state, &TargetRef::Object(id)),
+            );
+            Some(TriggerContextDisplay {
+                label: format!("{} cast {spell}", player_label(state, *controller)),
+                object_id,
+                player: Some(*controller),
+            })
+        }
         GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -4311,19 +4339,18 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
 
 fn visible_zone_change_object_name(
     state: &GameState,
-    object_id: ObjectId,
-    fallback: &str,
+    object_id: Option<ObjectId>,
     from: Option<Zone>,
     to: Zone,
 ) -> String {
-    if let Some(obj) = state.objects.get(&object_id) {
+    if let Some(obj) = object_id.and_then(|id| state.objects.get(&id)) {
         return obj.name.clone();
     }
     if matches!(from, Some(Zone::Hand | Zone::Library)) || matches!(to, Zone::Hand | Zone::Library)
     {
         return "Hidden Card".to_string();
     }
-    fallback.to_string()
+    "An object".to_string()
 }
 
 fn zone_label(zone: Option<Zone>) -> &'static str {

@@ -23764,6 +23764,22 @@ fn optional_instruction_is_infeasible(
                 && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
+        // CR 121.2b + CR 121.3 + CR 121.3a: the drawer's allowance must cover
+        // the whole offer. For "up to", the resolver offers the count separately,
+        // so only a prohibition on drawing at all prevents that choice.
+        Effect::Draw { count, target } => {
+            let (count, up_to) = count.peel_up_to();
+            let requested =
+                crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+            requested > 0
+                && resolve_player_for_context_ref(state, ability, target).is_some_and(|drawer| {
+                    draw::draw_choice_is_infeasible(
+                        state,
+                        drawer,
+                        if up_to { 1 } else { requested as u32 },
+                    )
+                })
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -32729,7 +32745,8 @@ fn resolve_chain_body(
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
-            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            // CR 121.2b: a declined offer must not fall through to a partial draw.
+            Effect::Draw { .. } | Effect::PutCounter { .. } | Effect::LoseLife { .. }
         ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling

@@ -14,7 +14,7 @@ use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
     ActivePlayerControl, AutoMayChoice, GameState, MayTriggerAutoChoiceScope, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::interaction::InteractionSessionId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -398,12 +398,7 @@ fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
     blink_bident_attacker(&mut r, clone, blink, Some(memnite));
 }
 
-fn blink_bident_attacker(
-    r: &mut GameRunner,
-    attacker: ObjectId,
-    blink: ObjectId,
-    copy_on_return: Option<ObjectId>,
-) {
+fn attack_until_bident_triggers(r: &mut GameRunner, attacker: ObjectId) {
     r.advance_to_combat();
     r.declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .unwrap();
@@ -420,6 +415,56 @@ fn blink_bident_attacker(
     }
     assert_eq!(r.state().phase, Phase::CombatDamage);
     assert_eq!(r.state().stack.len(), 1, "{:?}", r.state().waiting_for);
+}
+
+#[test]
+fn bident_offers_a_draw_only_with_spirit_allowance_remaining() {
+    for (start, drawn) in [(Phase::PreCombatMain, 0), (Phase::Upkeep, 1)] {
+        let mut s = GameScenario::new();
+        s.at_phase(start)
+            .with_library_top(P0, &["Island", "Forest"]);
+        card(&mut s, P0, "Spirit of the Labyrinth", Zone::Battlefield);
+        card(&mut s, P0, "Bident of Thassa", Zone::Battlefield);
+        let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        let mut r = build(s);
+        attack_until_bident_triggers(&mut r, bears);
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, drawn);
+        let hand = r.state().players[0].hand.clone();
+        let library = r.state().library_of(P0).clone();
+        r.advance_until_stack_empty();
+        if drawn == 0 {
+            let view = choice(&r, P0);
+            assert_eq!(
+                view["question"],
+                json!({"type":"DrawCards","player":{"type":"You"},"count":1})
+            );
+            assert_eq!(view["default_answer"], json!({"type":"Accept"}));
+            decide(&mut r, true);
+            assert!(r.state().players[0].hand.contains(&library[0]));
+        } else {
+            // CR 121.3: a prohibited draw cannot be chosen.
+            let derived = &wire(r.state(), Some(P0))["derived"];
+            assert!(
+                derived.get("choice_presentation").is_none(),
+                "{:?}",
+                derived.get("choice_presentation")
+            );
+            assert_eq!(r.state().players[0].hand, hand);
+            assert_eq!(r.state().library_of(P0), &library);
+        }
+        assert_eq!(r.state().players[0].cards_drawn_this_turn, 1);
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    }
+}
+
+fn blink_bident_attacker(
+    r: &mut GameRunner,
+    attacker: ObjectId,
+    blink: ObjectId,
+    copy_on_return: Option<ObjectId>,
+) {
+    attack_until_bident_triggers(r, attacker);
     let original = r.state().objects[&attacker].incarnation;
     r.cast(blink).target_object(attacker).commit();
     if let Some(donor) = copy_on_return {
@@ -776,6 +821,97 @@ fn shuffle_invalidates_only_on_execution_before_the_draw_decision() {
 }
 
 #[test]
+fn dire_undercurrents_does_not_credit_a_blinked_clone_returning_as_memnite() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    card(&mut s, P0, "Dire Undercurrents", Zone::Battlefield);
+    card(&mut s, P0, "Plains", Zone::Battlefield);
+    let merfolk = card(
+        &mut s,
+        P0,
+        "Merfolk of the Pearl Trident",
+        Zone::Battlefield,
+    );
+    let memnite = card(&mut s, P0, "Memnite", Zone::Battlefield);
+    let clone = card(&mut s, P0, "Clone", Zone::Hand);
+    let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    let forest = card(&mut s, P1, "Forest", Zone::Library);
+    mana(&mut s, ManaType::Blue, 4);
+    let mut r = build(s);
+    r.cast(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, merfolk);
+    assert_eq!(
+        r.state().objects[&clone].name,
+        "Merfolk of the Pearl Trident"
+    );
+    let original = r.state().objects[&clone].incarnation;
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P1)),
+    })
+    .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    r.cast(blink).target_object(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, memnite);
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().objects[&clone].name, "Memnite");
+    assert!(r.state().objects[&clone].incarnation > original);
+    let view = choice(&r, P0);
+    assert_eq!(view["source"]["name"], "Dire Undercurrents");
+    assert_eq!(
+        view["question"],
+        json!({"type":"DrawCards","player":{"type":"Player","id":1},"count":1})
+    );
+    let event = &view["trigger_events"][0];
+    assert_eq!(event["label"], "An object moved stack -> battlefield");
+    assert!(event["object_id"].is_null(), "{event}");
+    decide(&mut r, true);
+    assert!(r.state().players[1].hand.contains(&forest));
+    assert!(r.state().stack.is_empty());
+}
+
+#[test]
+fn spiritdancer_draw_links_only_the_aura_still_on_the_stack() {
+    for countered in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let dancer = card(&mut s, P0, "Kor Spiritdancer", Zone::Battlefield);
+        let aura = card(&mut s, P0, "Curiosity", Zone::Hand);
+        let counter = card(&mut s, P0, "Counterspell", Zone::Hand);
+        let island = card(&mut s, P0, "Island", Zone::Library);
+        mana(&mut s, ManaType::Blue, 3);
+        let mut r = build(s);
+        r.cast(aura).target_object(dancer).commit();
+        assert_eq!(r.state().stack.len(), 2);
+        if countered {
+            r.cast(counter).target_object(aura).commit();
+        }
+        r.advance_until_stack_empty();
+        let view = choice(&r, P0);
+        assert_eq!(view["question"]["type"], "DrawCards");
+        let event = &view["trigger_events"][0];
+        if countered {
+            assert_eq!(r.state().objects[&aura].zone, Zone::Graveyard);
+            assert_eq!(event["label"], "Player 0 cast a spell");
+            assert!(event["object_id"].is_null(), "{event}");
+        } else {
+            assert_eq!(r.state().objects[&aura].zone, Zone::Stack);
+            assert_eq!(event["label"], "Player 0 cast Curiosity");
+            assert_eq!(event["object_id"], json!(aura));
+        }
+        decide(&mut r, true);
+        assert!(r.state().players[0].hand.contains(&island));
+        r.advance_until_stack_empty();
+        assert!(r.state().stack.is_empty());
+    }
+}
+
+#[test]
 fn targeted_draw_names_the_recipient_without_offering_to_remember() {
     use engine::types::TargetRef;
     let mut s = GameScenario::new();
@@ -946,4 +1082,19 @@ fn partially_redacted_reveal_preserves_the_public_count() {
         "{events:?}"
     );
     assert_eq!(events[1]["object_id"], json!(visible));
+    let incarnation = r.state().objects[&visible].incarnation;
+    for (stamp, expected) in [
+        (incarnation, json!(visible)),
+        (incarnation + 1, Value::Null),
+    ] {
+        let frame = r.state_mut().active_optional_effect_frame_mut().unwrap();
+        let GameEvent::CardsRevealed { occurrences, .. } = &mut frame.trigger_events[1] else {
+            unreachable!()
+        };
+        *occurrences = vec![ObjectIncarnationRef::of(visible, stamp)];
+        let view = choice(&r, P0);
+        let reveal = &view["trigger_events"][1];
+        assert_eq!(reveal["label"], events[1]["label"]);
+        assert_eq!(reveal["object_id"], expected);
+    }
 }
