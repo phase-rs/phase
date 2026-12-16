@@ -80,14 +80,13 @@ pub struct CardMetadata {
     /// `mana_cost` is the off-stack one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off_stack_mana_costs: Vec<crate::types::mana::ManaCost>,
-    /// CR 709.4c + CR 712.8a: The card's OFF-STACK type line when it differs
-    /// from this face's own `card_type` — a SPLIT card "has each card type
-    /// specified on either of its halves", so Cease // Desist is an instant and a
-    /// sorcery whichever half this face is, and a card named by another face has
-    /// its front face's type line (Bala Ged Sanctuary is a sorcery). Stamped alongside
-    /// `off_stack_mana_value_override` by `DeckEntry::from_resolved_face` for
-    /// deck-level checks (companion conditions) that have only one `CardFace`.
-    /// `None` means "use this face's own `card_type`".
+    /// CR 709.4c: A SPLIT card's combined OFF-STACK type line — a split card
+    /// "has each card type specified on either of its halves", so Cease // Desist
+    /// is an instant and a sorcery whichever half this face is. Stamped by
+    /// `DeckEntry::from_resolved_face` when it differs from this half's own
+    /// `card_type`. A card named by another face of a double-faced, flip or
+    /// adventurer card carries its front face in `off_stack_face` instead.
+    /// `None` means use `DeckEntry::off_stack_face().card_type`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_card_type: Option<crate::types::card_type::CardType>,
     /// CR 712.8a + CR 710.2 + CR 715.4: The card's recorded FRONT face when this

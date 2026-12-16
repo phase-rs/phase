@@ -101,9 +101,10 @@ impl DeckEntry {
     }
 
     /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
-    /// card types, supertypes and subtypes for a split card, the front face's for
-    /// a card named by another face (cached on `card.metadata.off_stack_card_type`
-    /// by `from_resolved_face`), else the face's own. The single accessor
+    /// card types, supertypes and subtypes for a split card (the combined override
+    /// cached on `card.metadata.off_stack_card_type` by `from_resolved_face`),
+    /// else `off_stack_face().card_type`: the front face's for a card named by
+    /// another face, or the face's own. The single accessor
     /// deck-level checks (companion conditions, the draft workspace analysis)
     /// read for a card's types, as `off_stack_mana_value` is for mana value.
     pub fn off_stack_card_type(&self) -> &CardType {
