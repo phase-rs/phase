@@ -1676,11 +1676,13 @@ fn untap_prompt_board(with_shock: bool) -> (GameRunner, ObjectId, ObjectId) {
 }
 
 /// CR 113.6m + CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 (F1-A):
-/// the unedited released v0.145.0 save at P1's `UntapChoice` prompt has no
-/// `damage_dealt_last_turn` key and no saved Command the Stage trigger. Current
-/// card-DB rehydration installs the graveyard trigger on its `printed_ref`, so
-/// restore refuses the save with the explicit missing-history error instead of
-/// fabricating a quiet prior turn.
+/// the unedited released v0.145.0 save at P1's `UntapChoice` prompt was produced
+/// by loading Command the Stage through the released card database and casting
+/// it (its Cadet token was then taken by Vedalken Shackles), so the saved face
+/// retains the released parsed abilities and `unparsed_condition` upkeep trigger
+/// with its `printed_ref`. Current card-DB rehydration installs the new
+/// graveyard trigger on that `printed_ref`, so restore refuses the save with the
+/// explicit missing-history error instead of fabricating a quiet prior turn.
 #[test]
 fn released_v0_145_save_at_untap_prompt_is_refused_for_command_the_stage() {
     let raw = gunzip_fixture(include_bytes!(
@@ -1720,11 +1722,46 @@ fn released_v0_145_save_at_untap_prompt_is_refused_for_command_the_stage() {
         serde_json::json!("Command the Stage")
     );
     assert!(
-        saved_command["trigger_definitions"]
+        saved_command["abilities"]
             .as_array()
-            .is_some_and(Vec::is_empty),
-        "REACH: released save has no Command the Stage trigger definitions"
+            .is_some_and(|abilities| !abilities.is_empty()),
+        "REACH: released v0.145.0 loaded and cast Command the Stage, saving its parsed cast face"
     );
+    let saved_triggers = saved_command["trigger_definitions"]
+        .as_array()
+        .expect("saved Command the Stage trigger definitions array");
+    assert!(
+        !saved_triggers.is_empty(),
+        "REACH: released v0.145.0 saved its parsed upkeep trigger definition"
+    );
+    assert!(
+        serde_json::to_string(saved_triggers)
+            .expect("saved trigger definitions serialize")
+            .contains("unparsed_condition"),
+        "REACH: the released parsed face carries its old unparsed_condition trigger; current rehydration replaces it via printed_ref"
+    );
+    let cadets: Vec<&serde_json::Value> = raw["state"]["objects"]
+        .as_object()
+        .expect("saved objects map")
+        .values()
+        .filter(|object| {
+            object["name"] == serde_json::json!("Cadet")
+                && object["zone"] == serde_json::json!("Battlefield")
+                && object["owner"] == serde_json::json!(0)
+                && object["controller"] == serde_json::json!(1)
+        })
+        .collect();
+    assert_eq!(
+        cadets.len(),
+        1,
+        "REACH: the released cast's Cadet token exists on the battlefield under P1 after Vedalken Shackles took it"
+    );
+    assert_eq!(
+        cadets[0]["power"],
+        serde_json::json!(3),
+        "REACH: the released v0.145.0 face put the +1/+1 counter on the Cadet (3/3), leaving it takeable by three-Island Shackles"
+    );
+    assert_eq!(cadets[0]["toughness"], serde_json::json!(3));
 
     let db = command_the_stage_restore_db();
     let error = restore_through_production(raw, &db)
