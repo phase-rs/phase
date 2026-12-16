@@ -19,6 +19,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameObjectWithCoreTypes,
   buildObjectMap,
+  gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -360,12 +361,12 @@ describe("ZoneViewer", () => {
   });
 
   describe("graveyard organizer", () => {
-    const creature = buildGameObjectWithCoreTypes(["Creature"], {
-      id: 11, zone: "Graveyard", name: "Grizzly Bears",
-    });
-    const land = buildGameObjectWithCoreTypes(["Land"], {
-      id: 12, zone: "Graveyard", name: "Forest",
-    });
+    const basicLand = (id: number, name: string) =>
+      gameObjectFactory.land().named(name).withId(id).inGraveyard()
+        .params({ card_types: { supertypes: ["Basic"], subtypes: [name] } }).build();
+    const creature = gameObjectFactory.creature(2, 2).named("Grizzly Bears").withId(11).inGraveyard()
+      .withCost(["Green"], 1).colored("Green").params({ card_types: { subtypes: ["Bear"] } }).build();
+    const land = basicLand(12, "Forest");
     const sorcery = makeObject({ id: 13, name: "Flame Jab" });
     const ids = [creature.id, land.id, sorcery.id];
 
@@ -521,12 +522,10 @@ describe("ZoneViewer", () => {
       // "Return target creature card from your graveyard to your hand." and
       // "Return target land card from your graveyard to your hand."
       // The engine chooses a lone legal target itself, so each step has two.
-      const secondCreature = buildGameObjectWithCoreTypes(["Creature"], {
-        id: 14, zone: "Graveyard", name: "Llanowar Elves",
-      });
-      const secondLand = buildGameObjectWithCoreTypes(["Land"], {
-        id: 15, zone: "Graveyard", name: "Island",
-      });
+      const secondCreature = gameObjectFactory.creature(1, 1).named("Llanowar Elves").withId(14)
+        .inGraveyard().withCost(["Green"]).colored("Green")
+        .params({ card_types: { subtypes: ["Elf", "Druid"] } }).build();
+      const secondLand = basicLand(15, "Island");
       const creatureTargets = targets(creature.id, secondCreature.id);
       const landTargets = targets(land.id, secondLand.id);
       const everyName = ["Flame Jab", "Forest", "Grizzly Bears", "Island", "Llanowar Elves"];
