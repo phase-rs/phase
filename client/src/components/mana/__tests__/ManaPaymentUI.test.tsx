@@ -329,6 +329,73 @@ describe("ManaPaymentUI", () => {
     });
   });
 
+  it("hides Cancel for a committed PhyrexianPayment while keeping Pay", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const spellObj = stackSpellObject(
+      101,
+      "Gitaxian Probe",
+      { type: "Cost", shards: ["PhyrexianBlue"], generic: 0 },
+    );
+
+    const gameState = createGameState({
+      allows_cancel_cast: false,
+      objects: buildObjectMap(spellObj),
+      stack: [spellStackEntry(101)],
+      waiting_for: {
+        type: "PhyrexianPayment",
+        data: {
+          player: 0,
+          spell_object: 101,
+          shards: [
+            {
+              shard_index: 0,
+              color: "Blue",
+              options: { type: "ManaOrLife" },
+            },
+          ],
+        },
+      },
+    });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [
+          {
+            type: "SubmitPhyrexianChoices",
+            data: { choices: [{ type: "PayMana" }] },
+          },
+        ],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  });
+
+  it("hides Cancel for a committed ManaPayment while keeping Pay", () => {
+    const dispatch = vi.fn().mockResolvedValue([]);
+    const gameState = createGameState({ allows_cancel_cast: false });
+
+    act(() => {
+      useGameStore.setState({
+        gameState,
+        waitingFor: gameState.waiting_for,
+        dispatch,
+        legalActions: [{ type: "PassPriority" }],
+      });
+    });
+
+    render(<ManaPaymentUI />);
+
+    expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  });
+
   // Issue #457 — CR 601.2f: ManaPaymentUI must display the engine-resolved
   // locked-in cost (`pending_cast.cost`), not the printed base `mana_cost`.
   // Call the Coppercoats is a Strive spell; with multiple target opponents the

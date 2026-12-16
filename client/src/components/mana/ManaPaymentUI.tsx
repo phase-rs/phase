@@ -48,6 +48,8 @@ export function ManaPaymentUI() {
   const isManaPayment = waitingFor?.type === "ManaPayment";
   const isPhyrexianPayment = waitingFor?.type === "PhyrexianPayment";
   const isManaAbilityPayment = waitingFor?.type === "ManaAbilityManaPayment";
+  // CR 601.2h + CR 602.2b: hide Cancel when the engine reports a committed activation cost.
+  const canCancel = isManaAbilityPayment || (gameState?.allows_cancel_cast ?? true);
   const isAnyPayment = isManaPayment || isPhyrexianPayment || isManaAbilityPayment;
   const playerId = isManaPayment || isPhyrexianPayment || isManaAbilityPayment
     ? waitingFor.data.player
@@ -652,12 +654,14 @@ export function ManaPaymentUI() {
             >
               {t("mana.pay")}
             </button>
-            <button
-              onClick={handleCancel}
-              className={gameButtonClass({ tone: "slate", size: "md" })}
-            >
-              {t("common:actions.cancel")}
-            </button>
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                className={gameButtonClass({ tone: "slate", size: "md" })}
+              >
+                {t("common:actions.cancel")}
+              </button>
+            )}
           </div>
         </div>
       </motion.div>
