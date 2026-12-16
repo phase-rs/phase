@@ -65,6 +65,7 @@ import {
   slimHandCardY,
   slimHandRestingY,
   useFanCardLayer,
+  useFanAnimationY,
   useHeldTilt,
 } from "./handFanPresentation.ts";
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
@@ -1380,12 +1381,19 @@ const HandCard = memo(function HandCard({
   const zIndex = layer.zIndex;
   // Preserve the captured card node, but retire hover work belonging
   // to the old surface before the new layout can paint.
+  const animationY = useFanAnimationY(cardY, gesture);
   const cancelRest = hover.cancelRest;
   useLayoutEffect(() => () => {
     cancelRest();
     setHoldPatch(null);
-    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+    // A pending hover belongs to the old surface. An inspection already
+    // open can stay visible as the desktop switches to its compact view.
+    const ui = useUiStore.getState();
+    if (ui.inspectedObjectId == null) ui.closePreviewOf(fanHoverOwner(objectId));
   }, [cancelRest, objectId, slimBar, isMobile, disabled]);
+  useLayoutEffect(() => () => {
+    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+  }, [objectId, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
@@ -1429,7 +1437,7 @@ const HandCard = memo(function HandCard({
       initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
         opacity: 1,
-        y: cardY,
+        y: animationY,
         scale: lifted ? 1.08 : 1,
         rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright),
       }}
@@ -1780,12 +1788,19 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
   // Preserve the captured card node, but retire hover work belonging
   // to the old surface before the new layout can paint.
+  const animationY = useFanAnimationY(cardY, gesture);
   const cancelRest = hover.cancelRest;
   useLayoutEffect(() => () => {
     cancelRest();
     setHoldPatch(null);
-    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+    // A pending hover belongs to the old surface. An inspection already
+    // open can stay visible as the desktop switches to its compact view.
+    const ui = useUiStore.getState();
+    if (ui.inspectedObjectId == null) ui.closePreviewOf(fanHoverOwner(objectId));
   }, [cancelRest, objectId, slimBar, isMobile, disabled]);
+  useLayoutEffect(() => () => {
+    useUiStore.getState().closePreviewOf(fanHoverOwner(objectId));
+  }, [objectId, isMobile, disabled]);
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
@@ -1827,7 +1842,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
         opacity: 1,
-        y: cardY,
+        y: animationY,
         scale: lifted ? 1.08 : 1,
         rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright),
       }}

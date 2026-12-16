@@ -109,6 +109,15 @@ export function useHeldTilt(tilt: number, dragging: boolean): number {
   return held.current;
 }
 
+/** Hold Motion's declarative Y target while drag and return own the
+ * transform. Dropping a hover on lift changes the eventual home, but
+ * animating that change immediately would pull against the pointer. */
+export function useFanAnimationY(y: number, gesture: Pick<CardGestureBindings, "phase">): number {
+  const target = useRef(y);
+  if (gesture.phase === "Idle") target.current = y;
+  return target.current;
+}
+
 export function slimHandCardRotation(rotation: number, active: boolean): number {
   return active ? 0 : rotation;
 }

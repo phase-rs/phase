@@ -21,6 +21,7 @@ import {
   handHoldPatchGeometry,
   slimHandCardRotation,
   useFanCardLayer,
+  useFanAnimationY,
   useHeldTilt,
   slimHandCardTransition,
 } from "./handFanPresentation.ts";
@@ -138,6 +139,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
   const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
   // Preserve the captured card node, but retire hover work belonging
   // to the old surface before the new layout can paint.
+  const animationY = useFanAnimationY(fanRaise + (hovered ? liftedY : restingY + arcOffset), gesture);
   const cancelRest = hover.cancelRest;
   useLayoutEffect(() => () => {
     cancelRest();
@@ -161,7 +163,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       data-carry-slot={carry.enabled || undefined}
       layout={carry.enabled}
       initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
-      animate={{ opacity: 1, y: fanRaise + (hovered ? liftedY : restingY + arcOffset), rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
+      animate={{ opacity: 1, y: animationY, rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
       exit={{ opacity: 0, scale: 0.8 }}
       whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
