@@ -159,6 +159,9 @@ pub fn resolve_bracket_sections<'a>(
             unresolved.insert(name.clone());
             continue;
         };
+        // CR 712.8a: a deck card is the whole card, its front face off the
+        // stack, as `DeckEntry::from_resolved_face` builds it.
+        let face = db.off_stack_front_face(face);
         if let Some(card) = cards
             .iter_mut()
             .find(|card| card.face.name.eq_ignore_ascii_case(&face.name))

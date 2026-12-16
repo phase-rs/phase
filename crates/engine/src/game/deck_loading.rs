@@ -49,7 +49,15 @@ impl DeckEntry {
     /// resolver (`server_core::deck_resolve::resolve_entries`) construct entries
     /// through here, so the split-card override can never be silently skipped by
     /// a call site that clones a face directly.
+    ///
+    /// CR 712.8a + CR 710.2 + CR 715.4: a deck holds whole cards, and off the
+    /// battlefield and stack a double-faced, flip or adventurer card has only
+    /// its front face's characteristics, so the entry's card is the front face
+    /// the database records (`CardDatabase::off_stack_front_face`) whichever
+    /// face's name resolved it: a deck listing Bala Ged Sanctuary holds Bala
+    /// Ged Recovery // Bala Ged Sanctuary, a sorcery in the library.
     pub fn from_resolved_face(db: &CardDatabase, face: &CardFace, count: u32) -> Self {
+        let face = db.off_stack_front_face(face);
         let mut card = face.clone();
         let combined = db.off_stack_mana_value_for_face(face);
         if combined != face.mana_cost.mana_value() {
@@ -404,6 +412,8 @@ fn resolve_names(db: &CardDatabase, names: &[String]) -> Vec<DeckEntry> {
         let Some(face) = db.get_face_by_name(name) else {
             continue;
         };
+        // CR 712.8a: either face's name is one copy of the whole card.
+        let face = db.off_stack_front_face(face);
         if let Some(index) = entries
             .iter()
             .position(|entry| entry.card.name.eq_ignore_ascii_case(&face.name))
@@ -477,7 +487,9 @@ impl<'a> LookupNames<'a> {
     fn canonical_row(self, mut row: DeckPrinting) -> Option<DeckPrinting> {
         match self {
             Self::Database(db) => {
-                let face = db.get_face_by_name(&row.name)?;
+                // CR 712.8a: a row naming either face binds to the whole card's
+                // entry, which `DeckEntry::from_resolved_face` keys by its front face.
+                let face = db.off_stack_front_face(db.get_face_by_name(&row.name)?);
                 row.name = round_trip_name(db, face);
                 Some(row)
             }

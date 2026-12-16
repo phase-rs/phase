@@ -30,6 +30,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
 
 import fixture from "../../test/fixtures/draftMatchProof.json";
 import {
+  analyzeWorkspaceDeck,
   DraftAdapter,
   draftViewSessionId,
   draftViewPrompt,
@@ -57,6 +58,19 @@ const wasmDir = resolve(__dirname, "../../wasm");
 const cubeList = fixture.spells.map((name) => `15 ${name}`).join("\n");
 /** The local runtime's explicit time for every call this file makes on it. */
 const PROOF_NOW_MS = 1_700_000_000_000;
+const FIXTURE_DIR = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
+
+/** Printed card records from the committed engine integration card fixture, keyed as the card export keys them. */
+async function fixtureCardRecords(names: readonly string[]): Promise<Array<readonly [string, unknown]>> {
+  return Promise.all(names.map(async (name) => {
+    const key = name.toLowerCase();
+    const rows = await readFile(resolve(FIXTURE_DIR, `${key[0]}.jsonl`), "utf8");
+    const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
+    if (!entry) throw new Error(`No printed card fixture for ${name}`);
+    const { card } = JSON.parse(entry) as { card: unknown };
+    return [key, card] as const;
+  }));
+}
 
 const RUINS = "Academy Ruins";
 const YORION = "Yorion, Sky Nomad";
@@ -182,6 +196,38 @@ describe("custom Cube submission to real Limited game", () => {
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
   }, 300_000);
+
+  // CR 712.8a: "While a double-faced card is outside the game or in a zone
+  // other than the battlefield or stack, it has only the characteristics of its
+  // front face." A Cube records the name it was given, so a copy of Bala Ged
+  // Recovery // Bala Ged Sanctuary (front a {2}{G} Sorcery, back a Land) may
+  // carry either face's name; the builder's Deck analysis, through the adapter
+  // and the real draft engine, counts both as one mana-value-3 sorcery with one
+  // green symbol. The records are the engine's committed fixture rows.
+  it.each(["Bala Ged Recovery", "Bala Ged Sanctuary"])(
+    "counts a Cube copy recorded as %s as its front face in the Deck analysis",
+    async (name) => {
+      const records = await fixtureCardRecords(["Bala Ged Recovery", "Bala Ged Sanctuary"]);
+      const withBalaGed = { ...(JSON.parse(cardData()) as Record<string, unknown>), ...Object.fromEntries(records) };
+      const adapter = new DraftAdapter();
+      await adapter.loadCardDatabase(new TextEncoder().encode(JSON.stringify(withBalaGed)));
+      try {
+        const { view } = await draftTwenty(adapter, 20, `40 ${name}`);
+        const [copy] = view.pool;
+        expect(copy.name).toBe(name);
+        const { statistics } = await analyzeWorkspaceDeck({
+          physical_deck: [copy],
+          virtual_deck: [],
+          authorized_addition_names: [],
+        });
+        expect(statistics).toMatchObject({ lands: 0, spells: 1, curve: [0, 0, 0, 1, 0, 0, 0], color_pips: [0, 0, 0, 0, 1] });
+        expect(statistics?.type_rows.find((row) => row.core_type === "Sorcery")?.count).toBe(1);
+        expect(statistics?.type_rows.find((row) => row.core_type === "Land")?.count ?? 0).toBe(0);
+      } finally {
+        await adapter.loadCardDatabase(new TextEncoder().encode(cardData()));
+      }
+    },
+  );
 
   it("resumes a mixed Cube workspace before clearing and restoring exact copies", async () => {
     const draft = useDraftStore.getState;
@@ -690,17 +736,9 @@ describe("custom Cube submission to real Limited game", () => {
     expect(resolved.view.seats[1].fifo_progress?.completed_steps).toBe(1);
   }, 300_000);
   it.each([true, false])("draft_wasm_gyruda_reveal_purchase_or_decline_then_living_wish (reveal=%s)", async (reveal) => {
-    const fixtureDir = resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards");
     const gyruda = "Gyruda, Doom of Depths";
     const wish = "Living Wish";
-    const cards = await Promise.all(["Forest", gyruda, wish].map(async (name) => {
-      const key = name.toLowerCase();
-      const rows = await readFile(resolve(fixtureDir, `${key[0]}.jsonl`), "utf8");
-      const entry = rows.split("\n").find((row) => row.startsWith(`{"key":"${key}",`));
-      if (!entry) throw new Error(`No printed card fixture for ${name}`);
-      const { card } = JSON.parse(entry) as { card: unknown };
-      return [key, card] as const;
-    }));
+    const cards = await fixtureCardRecords(["Forest", gyruda, wish]);
     expect(loadEngineCards(new TextEncoder().encode(JSON.stringify(Object.fromEntries(cards))))).toBe(3);
     try {
       const stamp = (collector_number: string, finish: NonNullable<CardPrinting["resolved_finish"]>) => ({

@@ -249,16 +249,52 @@ impl CardDatabase {
 }
 
 impl CardDatabase {
-    /// CR 202.3d + CR 709.4b: The faces to combine for an OFF-STACK characteristic
-    /// of the whole card `header` belongs to. In every zone except the stack a SPLIT
-    /// card's mana value and colors are the COMBINED value of both halves, so this
-    /// returns BOTH halves for a split card; every other layout (single-face, DFC,
-    /// MDFC, Adventure, Flip, …) keeps its per-face value, so it returns just
-    /// `header`. Siblings are enumerated via `scryfall_oracle_id` (`oracle_id_index`
-    /// → `face_index`); Split-ness is read from `layout_index`. This is the single
-    /// authority routed through by deck-builder search, `CardSearchResult`, and
-    /// off-stack deck-legality checks. Reads headers only, so it types no face.
+    /// CR 712.8a + CR 710.2 + CR 715.4: the storage key of the front face the
+    /// database records (face order 0) among the faces sharing `oracle_id`.
+    /// `None` for a card with no recorded face order (a single-faced card).
+    fn front_face_key(&self, oracle_id: Option<&str>) -> Option<&str> {
+        self.oracle_id_index
+            .get(oracle_id?)?
+            .iter()
+            .find(|key| self.face_order_index.get(key.as_str()) == Some(&0))
+            .map(String::as_str)
+    }
+
+    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics the
+    /// whole card `face` belongs to has outside the battlefield and the stack,
+    /// whichever face a name lookup selected: the front face the database
+    /// records. A double-faced card there "has only the characteristics of its
+    /// front face"; a flip card and an adventurer card have only their normal
+    /// characteristics, the face the database orders first. A split card's
+    /// front is its first half, which the off-stack authorities then combine
+    /// with the other (CR 709.4). A face with no recorded front sibling -- a
+    /// single-faced card -- is its own front.
+    pub(crate) fn off_stack_front_face<'a>(&'a self, face: &'a CardFace) -> &'a CardFace {
+        self.front_face_key(face.scryfall_oracle_id.as_deref())
+            .and_then(|key| self.face_index.get(key))
+            .unwrap_or(face)
+    }
+
+    /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
+    /// OFF-STACK characteristic of the whole card `header` belongs to,
+    /// whichever face `header` is. Off the battlefield and stack a
+    /// double-faced, flip or adventurer card has only its front face's
+    /// characteristics (CR 712.8a, CR 710.2, CR 715.4), so every layout starts
+    /// from the front face the database records (`front_face_key`); a SPLIT
+    /// card's mana value and colors are the COMBINED value of both halves, so
+    /// this returns BOTH halves for a split card, and just the front face for
+    /// every other layout. Siblings are enumerated via `scryfall_oracle_id`
+    /// (`oracle_id_index` → `face_index`); Split-ness is read from
+    /// `layout_index`. This is the single authority routed through by
+    /// deck-builder search, `CardSearchResult`, deck entries
+    /// (`DeckEntry::from_resolved_face`), off-stack deck-legality checks and
+    /// the draft workspace's deck analysis. Reads headers only, so it types no
+    /// face.
     fn off_stack_headers<'a>(&'a self, header: FaceHeaderView<'a>) -> Vec<FaceHeaderView<'a>> {
+        let header = self
+            .front_face_key(header.scryfall_oracle_id)
+            .and_then(|key| self.face_index.header(key))
+            .unwrap_or(header);
         let is_split = header
             .scryfall_oracle_id
             .and_then(|oid| self.layout_index.get(oid))
@@ -284,8 +320,9 @@ impl CardDatabase {
         }
     }
 
-    /// CR 202.3d + CR 709.4b: off-stack mana value of the whole card — the combined
-    /// mana value of both halves for a split card, else the face's own mana value.
+    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card —
+    /// the combined mana value of both halves for a split card, else its front
+    /// face's mana value.
     fn off_stack_mana_value(&self, header: FaceHeaderView<'_>) -> u32 {
         self.off_stack_headers(header)
             .iter()
@@ -293,9 +330,10 @@ impl CardDatabase {
             .sum()
     }
 
-    /// CR 709.4b: each half's own mana cost for a split card (face order), else
-    /// just the face's. An effect that refers to the symbols in a split card's
-    /// mana cost sees the separate symbols rather than the whole mana cost.
+    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// order), else just the front face's. An effect that refers to the symbols
+    /// in a split card's mana cost sees the separate symbols rather than the
+    /// whole mana cost.
     fn off_stack_mana_costs(&self, header: FaceHeaderView<'_>) -> Vec<ManaCost> {
         self.off_stack_headers(header)
             .iter()
@@ -303,9 +341,10 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 105.2 + CR 202.3d + CR 709.4b: off-stack colors (mana-symbol + color
-    /// indicator colors) — the union across both halves for a split card, else the
-    /// face's colors. Returned in canonical WUBRG order.
+    /// CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack colors
+    /// (mana-symbol + color indicator colors) — the union across both halves for
+    /// a split card, else the front face's colors. Returned in canonical WUBRG
+    /// order.
     fn off_stack_colors(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
         let faces = self.off_stack_headers(header);
         ManaColor::ALL
@@ -315,8 +354,10 @@ impl CardDatabase {
     }
 
     /// CR 903.4 + CR 202.3d + CR 709.4b: off-stack color identity — the union
-    /// across both halves for a split card, else the face's color identity.
-    /// Returned in canonical WUBRG order.
+    /// across both halves for a split card, else the front face's recorded
+    /// color identity, which the card data records for the whole card (CR
+    /// 903.4d: a double-faced card's back face counts). Returned in canonical
+    /// WUBRG order.
     fn off_stack_color_identity(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
         let faces = self.off_stack_headers(header);
         ManaColor::ALL
@@ -325,54 +366,33 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 202.3d + CR 709.4b: off-stack mana value of the whole card — the combined
-    /// mana value of both halves for a split card, else the face's own mana value.
+    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card
+    /// `face` belongs to — the combined mana value of both halves for a split
+    /// card, else its front face's mana value.
     pub(crate) fn off_stack_mana_value_for_face(&self, face: &CardFace) -> u32 {
         self.off_stack_mana_value(FaceHeaderView::of_face(face))
     }
 
-    /// CR 709.4b: each half's own mana cost for a split card (face order), else
-    /// just the face's. An effect that refers to the symbols in a split card's
-    /// mana cost sees the separate symbols rather than the whole mana cost.
+    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// order), else just the front face's. An effect that refers to the symbols
+    /// in a split card's mana cost sees the separate symbols rather than the
+    /// whole mana cost.
     pub(crate) fn off_stack_mana_costs_for_face(&self, face: &CardFace) -> Vec<ManaCost> {
         self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
 
-    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics the
-    /// whole card `face` belongs to has outside the battlefield and the stack,
-    /// whichever face a name lookup selected: the front face the database
-    /// records (face order 0) among the faces sharing `face`'s oracle id. A
-    /// double-faced card there "has only the characteristics of its front
-    /// face"; a flip card and an adventurer card have only their normal
-    /// characteristics, the face the database orders first. A split card's
-    /// front is its first half, which the off-stack authorities then combine
-    /// with the other (CR 709.4). A face with no recorded front sibling -- a
-    /// single-faced card -- is its own front.
-    pub fn off_stack_front_face<'a>(&'a self, face: &'a CardFace) -> &'a CardFace {
-        face.scryfall_oracle_id
-            .as_deref()
-            .and_then(|oracle_id| self.oracle_id_index.get(oracle_id))
-            .and_then(|keys| {
-                keys.iter()
-                    .find(|key| self.face_order_index.get(key.as_str()) == Some(&0))
-            })
-            .and_then(|key| self.face_index.get(key))
-            .unwrap_or(face)
-    }
-
     /// CR 712.8a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
-    /// card `face` belongs to, whichever face names it. Read from the card's
-    /// front face ([`Self::off_stack_front_face`]): a double-faced card's back
-    /// face never supplies it. A split card "has each card type specified on
-    /// either of its halves", so this is the union, in face order and without
-    /// duplicates, of both halves' supertypes, card types and subtypes; every
-    /// other layout has its front face's type line. Routed through the same
+    /// card `face` belongs to, whichever face names it: its front face's type
+    /// line, since a double-faced card's back face never supplies it. A split
+    /// card "has each card type specified on either of its halves", so this is
+    /// the union, in face order and without duplicates, of both halves'
+    /// supertypes, card types and subtypes. Routed through the same
     /// `off_stack_headers` authority as the off-stack mana value and costs, so
-    /// layout is read from the database, never inferred from a `//` in a name.
+    /// layout and face order are read from the database, never inferred from a
+    /// `//` in a name.
     pub fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
         let mut card_type = CardType::default();
-        let front = self.off_stack_front_face(face);
-        for header in self.off_stack_headers(FaceHeaderView::of_face(front)) {
+        for header in self.off_stack_headers(FaceHeaderView::of_face(face)) {
             push_missing(&mut card_type.supertypes, &header.card_type.supertypes);
             push_missing(&mut card_type.core_types, &header.card_type.core_types);
             push_missing(&mut card_type.subtypes, &header.card_type.subtypes);
@@ -1035,7 +1055,17 @@ mod tests {
                 vec![CoreType::Sorcery],
                 "{name} is a sorcery off the stack"
             );
-            assert_eq!(db.off_stack_mana_value_for_face(front), 3, "{name}");
+            // The shared off-stack authority itself reads the front face: mana
+            // value, mana symbols and the deck entry built through it.
+            assert_eq!(db.off_stack_mana_value_for_face(face), 3, "{name}");
+            assert_eq!(
+                db.off_stack_mana_costs_for_face(face),
+                vec![front.mana_cost.clone()],
+                "{name}"
+            );
+            let entry = crate::game::deck_loading::DeckEntry::from_resolved_face(&db, face, 1);
+            assert_eq!(entry.card.name, "Bala Ged Recovery", "{name}");
+            assert_eq!(entry.off_stack_mana_value(), 3, "{name}");
         }
     }
 

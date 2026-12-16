@@ -12,7 +12,7 @@ use crate::game::companion::{
 use crate::game::deck_loading::{deserialize_draft_set_codes, DeckEntry, PlayerDeckList};
 use crate::game::stickers::canonical_sheet_name;
 use crate::parser::oracle::{compute_deck_copy_limit_from_text, oracle_text_allows_commander};
-use crate::types::card::{CardFace, CardRules, PrintedCardRef};
+use crate::types::card::{CardFace, CardRules, LayoutKind, PrintedCardRef};
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::custom_format::{
     passes_legacy_axis_gate, AntePolicy, CommandZoneMode, LegalityRules, SetCode,
@@ -2046,6 +2046,8 @@ fn deck_entries_for_names(db: &CardDatabase, names: &[String]) -> Vec<DeckEntry>
         let Some(face) = db.get_face_by_name(name) else {
             continue;
         };
+        // CR 712.8a: either face's name is one copy of the whole card.
+        let face = db.off_stack_front_face(face);
         if let Some(entry) = entries
             .iter_mut()
             .find(|entry| entry.card.name.eq_ignore_ascii_case(&face.name))
@@ -2793,10 +2795,21 @@ fn tiny_leaders_cost_identity_ok(db: &CardDatabase, name: &str) -> bool {
 fn tiny_leaders_face_cost_identity_ok(db: &CardDatabase, face: &CardFace) -> bool {
     // CR 202.3d + CR 709.4b: off the stack a split card's mana value is the COMBINED
     // value of both halves, so the Tiny Leaders MV <= 3 cap must use the combined
-    // value (a Fire // Ice-style card is MV 4, not 2). `off_stack_mana_value_for_face`
-    // combines for split cards and is the face's own value for every other layout,
-    // preserving the per-face check for DFC/MDFC/Adventure cards.
-    db.off_stack_mana_value_for_face(face) <= 3
+    // value (a Fire // Ice-style card is MV 4, not 2). Every other layout keeps the
+    // format's per-face check (each DFC/MDFC/Adventure face's own cost), so only a
+    // split card reads the whole-card off-stack value, which for any other layout
+    // is the front face's (CR 712.8a).
+    let is_split = face
+        .scryfall_oracle_id
+        .as_deref()
+        .and_then(|oracle_id| db.get_layout_kind(oracle_id))
+        == Some(LayoutKind::Split);
+    let mana_value = if is_split {
+        db.off_stack_mana_value_for_face(face)
+    } else {
+        face.mana_cost.mana_value()
+    };
+    mana_value <= 3
         && face.keywords.iter().all(|keyword| match keyword {
             Keyword::Prototype { cost, .. } => cost.mana_value() <= 3,
             _ => true,

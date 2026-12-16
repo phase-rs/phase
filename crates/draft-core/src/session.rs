@@ -6692,6 +6692,71 @@ mod tests {
         );
     }
 
+    /// CR 712.8a + CR 702.139a: Bala Ged Recovery // Bala Ged Sanctuary (front
+    /// a {2}{G} Sorcery, "Return target card from your graveyard to your
+    /// hand."; back a Land) has only its front face's characteristics in a
+    /// starting deck, whichever face's name a Cube recorded. The builder's
+    /// deck statistics and the submission's companion check read the same
+    /// off-stack authority: with 39 Forests, either spelling is one
+    /// mana-value-3 sorcery, so Gyruda, Doom of Depths ("Your starting deck
+    /// contains only cards with even mana values.") is not an eligible
+    /// companion. Real records from the committed integration card fixture.
+    #[test]
+    fn either_face_name_of_a_double_faced_card_counts_and_admits_as_its_front_face() {
+        use crate::workspace::{
+            analyze_workspace_deck, DraftWorkspaceDeckRequest, DraftWorkspaceVirtualCopy,
+            DraftWorkspaceZone,
+        };
+
+        const GYRUDA: &str = "Gyruda, Doom of Depths";
+        let db = engine::database::CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("the committed integration card fixture loads");
+        let session = deckbuilding_session(DraftKind::Premier);
+        let forests = |count: usize| vec!["Forest".to_string(); count];
+        // Control: lands are exempt, so forty Forests meet Gyruda's condition.
+        check_submission_companion(&session, Some(&db), &forests(40), &[], Some(GYRUDA))
+            .expect("an all-land deck admits Gyruda");
+
+        let mut statistics = Vec::new();
+        for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
+            let mut deck = vec![name.to_string()];
+            deck.extend(forests(39));
+            let refused = check_submission_companion(&session, Some(&db), &deck, &[], Some(GYRUDA));
+            assert!(
+                matches!(
+                    &refused,
+                    Err(DraftError::ValidationFailed { errors })
+                        if errors == &[LimitedDeckError::IneligibleCompanion {
+                            name: GYRUDA.to_string(),
+                        }]
+                ),
+                "{name}: {refused:?}"
+            );
+
+            let mut copy = session.pools[0][0].clone();
+            copy.name = name.to_string();
+            let analysis = analyze_workspace_deck(
+                &db,
+                &DraftWorkspaceDeckRequest {
+                    physical_deck: vec![copy],
+                    virtual_deck: (0..39)
+                        .map(|index| DraftWorkspaceVirtualCopy {
+                            instance_id: format!("forest-{index}"),
+                            name: "Forest".to_string(),
+                            zone: DraftWorkspaceZone::Deck,
+                        })
+                        .collect(),
+                    authorized_addition_names: Vec::new(),
+                },
+            );
+            statistics.push(analysis.statistics.expect("every Deck card resolves"));
+        }
+        assert_eq!(statistics[0], statistics[1]);
+        assert_eq!((statistics[0].lands, statistics[0].spells), (39, 1));
+        assert_eq!(statistics[0].curve, [0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(statistics[0].color_pips, [0, 0, 0, 0, 1]);
+    }
+
     /// A deck of exactly `min_deck_size` cards drawn from that seeded pool,
     /// padded with basic lands (available in unlimited quantity).
     fn pooled_deck(min_deck_size: usize) -> Vec<String> {

@@ -630,13 +630,13 @@ impl ResolvedCard {
 }
 
 /// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
-/// card it names, off the battlefield and stack. Type, mana value and mana
-/// symbols all read the card's front face (`off_stack_front_face`), so a
-/// double-faced card named by its back face is still its front face; a split
-/// card reports its combined mana value, both halves' mana costs and both
-/// halves' card types.
+/// card it names, off the battlefield and stack, the way deck admission does:
+/// the engine's deck entry (mana value and mana symbols) and off-stack type
+/// line share one off-stack authority, so a double-faced card named by its
+/// back face is its front face, and a split card reports its combined mana
+/// value, both halves' mana costs and both halves' card types.
 fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
-    let face = db.off_stack_front_face(db.get_face_by_name(name)?);
+    let face = db.get_face_by_name(name)?;
     let entry = DeckEntry::from_resolved_face(db, face, 1);
     Some(ResolvedCard {
         card_type: db.off_stack_card_type_for_face(face),
