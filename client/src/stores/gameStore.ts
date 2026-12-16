@@ -349,11 +349,12 @@ interface GameStoreState {
    * takeback), so a presentation still waiting on an earlier play can drop it.
    * Transient. */
   rewindCount: number;
-  /** Counts takeback votes that ended, however they ended (approved, declined, cancelled or
-   * withdrawn). The transport refuses an interaction preview while a vote is open and publishes
-   * no board when a vote that changed nothing closes, so this is the signal that a refused
-   * preview may be asked again. Transient. */
-  takebackSettledCount: number;
+  /** Counts the moments a refused interaction preview may be asked again: a takeback vote that
+   * ended (approved, declined, cancelled or withdrawn) and a paused game that resumed. The
+   * transport refuses a preview while a vote is open or while the host holds the game paused for
+   * an absent seat, and publishes no board when either ends without one, so this is the signal
+   * that the same selection can be asked again. Transient. */
+  previewRetryCount: number;
   /** The one-shot priority-mode pick the preference sync still has to send, or
    * has in flight (see `effectivePriorityPassingMode.ts`). Transient: `reset`
    * clears it. */
@@ -1885,7 +1886,7 @@ const initialState: GameStoreState = {
   engineRecoverySession: null,
   engineRecoveryClaim: null,
   rewindCount: 0,
-  takebackSettledCount: 0,
+  previewRetryCount: 0,
   priorityModeRequest: null,
   priorityPick: null,
   turnCheckpoints: [],

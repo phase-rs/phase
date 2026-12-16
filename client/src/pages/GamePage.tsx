@@ -122,6 +122,7 @@ import { CastingVariantModal } from "../components/modal/CastingVariantModal.tsx
 import { MiracleRevealModal } from "../components/modal/MiracleRevealModal.tsx";
 import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
+import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
 import { OptionalEffectModalContent } from "../components/modal/OptionalEffectModal.tsx";
 import { ResolutionOptionalPaymentModalContent } from "../components/modal/ResolutionOptionalPaymentModal.tsx";
@@ -484,10 +485,10 @@ export function GamePage() {
         break;
       case "takebackResolved": {
         setPendingTakeback(null);
-        useGameStore.setState((s) => ({
-          takebackSettledCount: s.takebackSettledCount + 1,
-          ...(event.resolution === "approved" ? { rewindCount: s.rewindCount + 1 } : {}),
-        }));
+        retryRefusedPreviews();
+        if (event.resolution === "approved") {
+          useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 }));
+        }
         const toastKey = TAKEBACK_RESOLUTION_TOAST_KEYS[event.resolution];
         if (toastKey !== null) {
           useMultiplayerStore.getState().showToast(t(toastKey, { ns: "multiplayer" }));
@@ -653,6 +654,7 @@ export function GamePage() {
         );
         break;
       case "gameResumed":
+        retryRefusedPreviews();
         setOpponentDisconnected(false);
         // Clear per-player disconnect toasts only. Generic toasts (errors,
         // connection warnings) are independent of the pause/resume cycle.
@@ -763,6 +765,8 @@ export function GamePage() {
         setPauseReason(event.reason);
         break;
       case "gameResumed":
+        // The authority refused interaction previews while play was paused; ask again.
+        retryRefusedPreviews();
         setPauseReason(null);
         setDisconnectChoice(null);
         setOpponentDisconnected(false);

@@ -52,7 +52,7 @@ function selectedChoiceIds(
  * interaction `interactionId`, read from the engine's interaction preview. `true` only for a
  * current answer the engine marked confirmable; every other state (no interaction id, an
  * unmapped selected object, a request in flight, a transport without preview, a rejection, a
- * failure, an answer for an earlier selection, prompt, board or takeback vote, including during the
+ * failure, an answer for an earlier selection, prompt, board, takeback vote or pause, including during the
  * render before the effect that clears it) is `false`, so a confirm control fed by
  * it is never enabled on the client's own judgement. Pass `null` to switch the hook off.
  */
@@ -62,7 +62,7 @@ export function useSelectionPreview(
 ): boolean {
   const interaction = useGameStore((s) => s.viewerInteraction);
   const epoch = useGameStore((s) => s.engineCommitEpoch);
-  const takebackSettled = useGameStore((s) => s.takebackSettledCount);
+  const previewRetry = useGameStore((s) => s.previewRetryCount);
   // The answer is stored WITH the request key that produced it, so a render whose key has moved
   // on never reads it (the effect that clears it runs only after that render has committed).
   const [stored, setStored] = useState<{ key: string; preview: InteractionPreview } | null>(null);
@@ -72,13 +72,13 @@ export function useSelectionPreview(
   const choiceIds = selectedChoiceIds(interaction, interactionId, selected);
   // Prompt identity + board identity + selection identity, as primitives. The commit epoch is
   // part of it because the seam answers `null` for a request an engine commit overtook; a
-  // later commit must ask again rather than leave that empty answer standing. The settled
-  // takeback count is part of it because the server refuses a preview while a takeback vote is
-  // open and publishes no board when the vote closes without a rewind; the same selection must
-  // be asked again once the vote has ended.
+  // later commit must ask again rather than leave that empty answer standing. The retry
+  // count is part of it because the transport refuses a preview while a takeback vote is open or
+  // the game is paused for an absent seat, and publishes no board when either ends without a
+  // change; the same selection must be asked again once the refusal has cleared.
   const requestKey =
     interactionId !== null && choiceIds !== null
-      ? [interactionId, String(epoch), String(takebackSettled), choiceIds.join(",")].join("|")
+      ? [interactionId, String(epoch), String(previewRetry), choiceIds.join(",")].join("|")
       : null;
 
   useEffect(() => {

@@ -136,7 +136,7 @@ describe("useSelectionPreview", () => {
   beforeEach(() => {
     previewMock.mockReset();
     previewMock.mockResolvedValue(null);
-    useGameStore.setState({ viewerInteraction: selectInteraction([A, B], [1, 2, 3]), engineCommitEpoch: 0, takebackSettledCount: 0 });
+    useGameStore.setState({ viewerInteraction: selectInteraction([A, B], [1, 2, 3]), engineCommitEpoch: 0, previewRetryCount: 0 });
   });
   afterEach(() => {
     cleanup();
@@ -265,7 +265,7 @@ describe("useSelectionPreview", () => {
 
     // The vote is cancelled: no board update and no new card click, only the settled-vote signal.
     act(() => {
-      useGameStore.setState((s) => ({ takebackSettledCount: s.takebackSettledCount + 1 }));
+      useGameStore.setState((s) => ({ previewRetryCount: s.previewRetryCount + 1 }));
     });
     expect(renders[from]).toBe(false);
     await settle();

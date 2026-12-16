@@ -100,6 +100,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     setActionPending: vi.fn(),
     setLatency: vi.fn(),
     clearToast: vi.fn(),
+    clearPlayerToasts: vi.fn(),
     showToast: vi.fn(),
   };
   const mockUseMultiplayerStore = Object.assign(
@@ -784,13 +785,36 @@ describe("GamePage — takeback rewind signal", () => {
 
         const settled = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
           if (typeof update !== "function") return count;
-          return (update({ rewindCount: 0, takebackSettledCount: count }) as { takebackSettledCount?: number })
-            .takebackSettledCount ?? count;
+          return (update({ rewindCount: 0, previewRetryCount: count }) as { previewRetryCount?: number })
+            .previewRetryCount ?? count;
         }, 0);
         expect(settled).toBe(1);
       }
     },
   );
+});
+
+describe("GamePage — paused play resumed", () => {
+  // The authority refuses interaction previews while play is paused and publishes no board when
+  // it resumes, so a refused preview is asked again only when this count moves.
+  it("counts a resume as a preview retry on either transport", () => {
+    for (const mode of ["host", "p2p-host"] as const) {
+      cleanup();
+      renderGamePage(`/game/test-game-123?mode=${mode}`);
+      mockSetGameState.mockClear();
+
+      act(() => {
+        if (mode === "host") capturedOnWsEvent?.({ type: "gameResumed" });
+        else capturedOnP2PEvent?.({ type: "gameResumed" });
+      });
+
+      const retries = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+        if (typeof update !== "function") return count;
+        return (update({ previewRetryCount: count }) as { previewRetryCount?: number }).previewRetryCount ?? count;
+      }, 0);
+      expect(retries).toBe(1);
+    }
+  });
 });
 
 describe("GamePage — P2P pause resume control", () => {
