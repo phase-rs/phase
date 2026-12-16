@@ -2423,7 +2423,12 @@ test("a scaled scrolling rail opens phase stops in the viewport", async ({ page 
 for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape stack keeps its header accessible at ${width}x${height}`, async ({ page }) => {
   // The save loader's submit button sits below a 240px window.
   await page.setViewportSize({ width: 480, height: 320 });
-  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed" });
+  const state = boardState(2, false, "stack");
+  state.objects[172] = boardObject("forest", 172, 0, "Graveyard");
+  state.objects[173] = boardObject("forest", 173, 0, "Exile");
+  state.players[0].graveyard = [172];
+  state.exile = [173];
+  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed", restoredState: state });
   await page.setViewportSize({ width, height });
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
@@ -2433,6 +2438,13 @@ for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape
   await expect(viewport).toBeVisible();
   await expect.poll(() => page.locator("[data-stack-dock]").evaluate((dock) => dock.clientWidth)).toBeGreaterThanOrEqual(200);
   await page.getByRole("button", { name: /Dock stack on the/ }).click({ trial: true });
+  const piles = page.locator('[data-flex-zone="playerPiles"] button');
+  await expect(piles).toHaveCount(3);
+  for (const button of await piles.all()) {
+    await button.click({ trial: true });
+    expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(19);
+  }
+  await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
   await collapse.click();
   await expect(viewport).toHaveCSS("overflow-x", "hidden");
   await expect.poll(() => viewport.evaluate((frame) => frame.scrollLeft)).toBe(0);
@@ -3071,11 +3083,23 @@ test("a docked first-run hint yields to opponent rows and returns across orienta
       await expect.poll(() => cardTakesTapAtCentre(creature)).toBe(true);
     }
   }
+  const rail = page.locator("[data-mobile-action-right]");
+  const opponent = page.locator("[data-opponent-rows]").first();
+  let hintHeight = 0;
   for (const name of ["Close Game Log", "Open Game Log"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
-    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(name === "Open Game Log" ? 1 : 0);
+    const open = name === "Open Game Log";
+    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(open ? 1 : 0);
     await expectRailInDock(page);
+    await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))]).toEqual([open ? 0 : 1]);
+    const rows = (await opponent.boundingBox())!;
+    const box = (await rail.boundingBox())!;
+    if (!open) hintHeight = (await rail.locator("[data-rail-nudge]").boundingBox())!.height;
+    expect(hintHeight).toBeGreaterThan(0);
+    expect(box.x).toBeLessThan(rows.x + rows.width);
+    const top = open ? box.y - hintHeight : box.y;
+    expect(top < rows.y + rows.height && top + hintHeight > rows.y).toBe(open);
   }
 });
 

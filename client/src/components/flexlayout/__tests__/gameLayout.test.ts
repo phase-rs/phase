@@ -90,6 +90,10 @@ describe("game column reservations", () => {
     const p = resolveGameLayout({ ...inputs(width, height), railScale: 0.5, stackWidth: 200 });
     expect(p.stack.width).toBeGreaterThanOrEqual(200);
     expect(p.battlefield.width).toBeGreaterThanOrEqual(320);
+    expect(p.pileScale).toBeGreaterThanOrEqual(0.5);
+    expect(p.fanWidth).toBeGreaterThanOrEqual(128);
+    expect(p.pileWidth + p.fanWidth + 16).toBeLessThanOrEqual(p.hand.width);
+    expect(intersects(p.hand, p.rail)).toBe(false);
     expect(intersects(p.stack, p.rail)).toBe(false);
     expect(intersects(p.stack, p.battlefield)).toBe(false);
   });
