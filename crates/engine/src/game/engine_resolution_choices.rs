@@ -6238,6 +6238,9 @@ pub(super) fn handle_resolution_choice(
                 // information boundary as the shared reorder helper. Advance
                 // product knowledge before any unkept cards leave the library.
                 state.advance_library_knowledge_epoch(library_owner);
+                if kept.len() >= 2 {
+                    state.arranged_libraries_this_resolution.insert(holder);
+                }
                 if !rest_remainder.is_route() {
                     // CR 701.20a + CR 701.20e: the unchosen looked-at cards stay
                     // in the library, so their reveal ends with the instruction

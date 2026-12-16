@@ -9798,22 +9798,12 @@ fn resolve_optional_effect_decision_step(
             depth,
         );
     }
-    // CR 121.3a + CR 608.2d: feasibility is an ANSWER-time fact. The player
-    // announces the choice while applying the effect, and "if an effect says
-    // that [the drawer] can’t draw a card, the choice can’t be taken." The
-    // per-turn allowance the offer was judged against (CR 121.2b) is read from
-    // the live battlefield, so it can be gone by the time the offered seat
-    // answers. The `TargetOnly` discriminant keeps this to the causative-draw
-    // class `optional_instruction_is_infeasible` probes at offer time: the gate
-    // only establishes the "target opponent" of the controller's continuation
-    // draw, so the draw IS the option. An accepted causative draw the drawer can
-    // no longer complete is therefore answered as a decline: CR 118.12 reads
-    // "if they don’t" as the player not choosing the optional action, so the
-    // rider runs.
+    // CR 121.3 + CR 121.3a + CR 608.2d: the drawer's allowance can change
+    // while the choice is open. Recheck before recording acceptance so
+    // CR 118.12 riders see a decline when the draw is now prohibited.
     if choice == AutoMayChoice::Accept
         && ability.optional
-        && matches!(&ability.effect, Effect::TargetOnly { .. })
-        && causative_optional_draw_is_infeasible(state, &ability)
+        && optional_draw_is_infeasible(state, &ability)
     {
         return resolve_optional_effect_decision_step(
             state,
@@ -23781,6 +23771,35 @@ fn optional_instruction_is_infeasible(
                 && counters::awaits_resolution_recipient_choice(ability)
                 && counters::resolution_recipient_candidates(state, ability).is_empty()
         }
+        Effect::Draw { .. } | Effect::TargetOnly { .. } => {
+            optional_draw_is_infeasible(state, ability)
+        }
+        _ => false,
+    }
+}
+
+fn optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    match &ability.effect {
+        // CR 118.12a: an unless payment is a separate choice. Declining the
+        // entire instruction here would also skip the payer's decision.
+        // CR 121.2b + CR 121.3 + CR 121.3a: the drawer's allowance must cover
+        // the whole offer. For "up to", the resolver offers the count separately,
+        // so only a prohibition on drawing at all prevents that choice.
+        Effect::Draw { count, target }
+            if ability.unless_pay.is_none() && ability.optional_for.is_none() =>
+        {
+            let (count, up_to) = count.peel_up_to();
+            let requested =
+                crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+            requested > 0
+                && resolve_player_for_context_ref(state, ability, target).is_some_and(|drawer| {
+                    draw::draw_choice_is_infeasible(
+                        state,
+                        drawer,
+                        if up_to { 1 } else { requested as u32 },
+                    )
+                })
+        }
         // CR 121.2b + CR 121.3a + CR 608.2d: "target opponent may have you
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
@@ -30453,6 +30472,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
     // a prior one's, so a grant whose own resolution noted nothing captures
     // `None` and reads fall back to the live global.
     state.noted_numbers_this_resolution.clear();
+    state.arranged_libraries_this_resolution = Default::default();
     // CR 608.2c + CR 609.3 + issue #4950: Defense in depth —
     // `apply_parent_chain_context` already consumes this at the very next
     // parent->child hand-off after a Dig/ChooseFromZone/RevealHand sets
@@ -32822,7 +32842,8 @@ fn resolve_chain_body(
     ) || (ability.optional_for.is_none()
         && matches!(
             &ability.effect,
-            Effect::PutCounter { .. } | Effect::LoseLife { .. }
+            // CR 121.2b: a declined offer must not fall through to a partial draw.
+            Effect::Draw { .. } | Effect::PutCounter { .. } | Effect::LoseLife { .. }
         ));
     // CR 608.2d + CR 118.3: an optional sacrifice that cannot be paid in full
     // (no legal selection of the printed count) is a declined option. Falling
