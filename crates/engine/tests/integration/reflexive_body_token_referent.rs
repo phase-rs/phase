@@ -41,7 +41,6 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::KeywordKind;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -283,23 +282,9 @@ fn settle_reflexive_body(runner: &mut GameRunner) {
 /// cannot be pre-wired into `build_resolved_from_def_with_targets`'s slot list
 /// and must go through the real `apply()` action pipeline.
 fn select_targets_and_resolve(runner: &mut GameRunner, targets: Vec<TargetRef>) {
-    // A targeted reflexive created by direct resolution waits in the shared
-    // pending-trigger queue; the next priority action settles that queue.
-    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-        && !runner.state().deferred_triggers.is_empty()
-    {
-        runner
-            .act(GameAction::PassPriority)
-            .expect("passing priority settles the deferred trigger queue");
-    }
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
-    ) {
-        runner
-            .act(GameAction::SelectTargets { targets })
-            .expect("the reflexive body's target slot accepts the declared target");
-    }
+    runner
+        .act(GameAction::SelectTargets { targets })
+        .expect("the reflexive body's target slot accepts the declared target");
     runner.advance_until_stack_empty();
 }
 

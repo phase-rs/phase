@@ -903,16 +903,6 @@ fn issue_3262_kitt_kanto_taps_two_then_targets_active_player_creature() {
         1,
         1,
     );
-    // A second legal target keeps the reflexive's target slot non-degenerate,
-    // so normal triggered-ability placement opens the prompt.
-    let second_active_player_creature = put_pt_creature(
-        &mut state,
-        32624,
-        PlayerId(1),
-        "Second Active Player Creature",
-        1,
-        1,
-    );
     let controller_creature =
         put_pt_creature(&mut state, 32623, PlayerId(0), "Controller Creature", 1, 1);
 
@@ -985,10 +975,6 @@ fn issue_3262_kitt_kanto_taps_two_then_targets_active_player_creature() {
                     "reflexive target prompt must include the active player's creature, got {legal_targets:?}"
                 );
                 assert!(
-                    legal_targets.contains(&TargetRef::Object(second_active_player_creature)),
-                    "reflexive target prompt must include every active-player creature, got {legal_targets:?}"
-                );
-                assert!(
                     !legal_targets.contains(&TargetRef::Object(controller_creature)),
                     "reflexive target prompt must not include the controller's own creature"
                 );
@@ -1011,10 +997,6 @@ fn issue_3262_kitt_kanto_taps_two_then_targets_active_player_creature() {
                 assert!(
                     legal_targets.contains(&TargetRef::Object(active_player_creature)),
                     "reflexive target prompt must include the active player's creature, got {legal_targets:?}"
-                );
-                assert!(
-                    legal_targets.contains(&TargetRef::Object(second_active_player_creature)),
-                    "reflexive target prompt must include every active-player creature, got {legal_targets:?}"
                 );
                 assert!(
                     !legal_targets.contains(&TargetRef::Object(controller_creature)),

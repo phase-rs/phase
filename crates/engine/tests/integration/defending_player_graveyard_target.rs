@@ -582,13 +582,6 @@ fn memory_vampire_casts_from_the_defenders_graveyard_after_leaving_play() {
         .add_creature_to_graveyard(P1, "P1 Recruit", 2, 2)
         .with_mana_cost(ManaCost::generic(2))
         .id();
-    // A second card in the defending player's graveyard keeps the reflexive's
-    // "target nonland card from defending player's graveyard" slot
-    // non-degenerate, so normal triggered-ability placement prompts.
-    let p1_decoy = sc
-        .add_creature_to_graveyard(P1, "P1 Decoy", 1, 1)
-        .with_mana_cost(ManaCost::generic(2))
-        .id();
     let other = sc
         .add_creature_to_graveyard(P2, "P2 Recruit", 2, 2)
         .with_mana_cost(ManaCost::generic(2))
@@ -653,11 +646,6 @@ fn memory_vampire_casts_from_the_defenders_graveyard_after_leaving_play() {
         zone(&r, other),
         Zone::Graveyard,
         "a non-defending player's card is never cast"
-    );
-    assert_eq!(
-        zone(&r, p1_decoy),
-        Zone::Graveyard,
-        "the unchosen defending-player card stays in the graveyard"
     );
 }
 

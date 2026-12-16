@@ -6709,14 +6709,44 @@ fn try_materialize_reflexive_trigger_inner(
     }
 
     if creates_reflexive_trigger {
-        // CR 603.12 + CR 603.3b + CR 608.2n: A targeted reflexive trigger joins
-        // the shared pending-trigger queue with every other trigger that fired
-        // during this resolution, so its controller orders it together with
-        // coexisting triggers (e.g. the entering creature's own ETB trigger)
-        // before the normal placement path chooses its targets. The queued
-        // `PendingTrigger` carries the pinned ability intact, including
-        // `DamageSource::Referent` and its `ObjectScope::SpecificObject`
-        // power/toughness bindings (Vivien's Invocation).
+        // CR 603.12 + CR 603.3b + CR 608.2n: when another trigger from this
+        // resolution is already waiting in the shared queue, queue the targeted
+        // reflexive too so its controller orders them together before normal
+        // placement chooses its targets (e.g. Vivien's Invocation's reflexive
+        // and Craterhoof Behemoth's enters trigger). The queued `PendingTrigger`
+        // carries the pinned ability intact, including `DamageSource::Referent`
+        // and its `ObjectScope::SpecificObject` power/toughness bindings.
+        // With no coexisting queued trigger and a parent chain or active
+        // resolution carrier owning placement, keep the synchronous direct
+        // placement and target prompt so the reflexive's mandatory target
+        // choice opens immediately during its parent's resolution. A
+        // parent-less materialization outside any active carrier uses the
+        // standalone deferred-placement path.
+        if state.deferred_triggers.is_empty()
+            && (parent.is_some() || state.resolving_stack_entry.is_some())
+        {
+            let pending = build_reflexive_pending_trigger(state, reflexive, parent);
+            let trigger_events =
+                crate::game::triggers::take_pending_trigger_event_batch(state, &pending);
+            let pending_for_state = pending.clone();
+            let entry_id = crate::game::triggers::push_pending_trigger_to_stack_with_event_batch(
+                state,
+                pending,
+                trigger_events,
+                events,
+            );
+            state.pending_trigger = Some(Box::new(pending_for_state));
+            state.pending_trigger_firing = Some(crate::types::identifiers::TriggerFiring::Ordinary);
+            state.pending_trigger_entry = Some(entry_id);
+            if let Some(waiting_for) =
+                crate::game::engine::begin_pending_trigger_target_selection(state, events)
+                    .map_err(|error| EffectError::InvalidParam(error.to_string()))?
+            {
+                state.set_waiting_for(waiting_for);
+                return Ok(Some(ResolutionProgress::Waiting));
+            }
+            return Ok(Some(ResolutionProgress::Complete));
+        }
         let pending = build_reflexive_pending_trigger(state, reflexive, parent);
         crate::game::triggers::defer_pending_trigger(state, pending);
         return Ok(Some(ResolutionProgress::Complete));

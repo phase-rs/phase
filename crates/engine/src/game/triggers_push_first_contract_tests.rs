@@ -265,12 +265,13 @@ fn push_first_no_legal_targets_reports_removal_without_an_actionable_push() {
     )));
 }
 
-/// Test #10 (reflexive WhenYouDo trigger): a targeted reflexive `WhenYouDo`
-/// sub-ability is queued onto the shared pending-trigger queue and placed
-/// through the shared pending-trigger placement path. When its target slots
-/// are non-degenerate, placement must push the entry to the stack BEFORE
-/// entering `WaitingFor::TriggerTargetSelection`, preserving the push-first
-/// contract for deferred targeted reflexives.
+/// Test #10 (reflexive WhenYouDo trigger): the push-first contract holds
+/// at the OTHER pause-path site, `effects/mod.rs::resolve_chain_body`
+/// (line ~3654). A reflexive `WhenYouDo` sub-ability with empty `targets`
+/// and a non-empty target-slot set must push the entry to the stack
+/// BEFORE entering `WaitingFor::TriggerTargetSelection`. Structurally
+/// identical to the main dispatch path but lives in a different function;
+/// a regression here would not fail the other discriminating tests.
 #[test]
 fn push_first_reflexive_when_you_do_pushes_to_stack_during_prompt() {
     let mut state = setup();
@@ -321,19 +322,9 @@ fn push_first_reflexive_when_you_do_pushes_to_stack_during_prompt() {
     let stack_before = state.stack.len();
     let mut events = Vec::new();
     resolve_ability_chain(&mut state, &parent, &mut events, 0).expect("resolve parent chain");
-    assert_eq!(
-        state.deferred_triggers.len(),
-        1,
-        "targeted reflexive is queued for shared pending-trigger placement",
-    );
-    if let Some(waiting_for) =
-        crate::game::triggers::drain_deferred_trigger_queue(&mut state, &mut events)
-    {
-        state.set_waiting_for(waiting_for);
-    }
 
     // CR 603.3c + CR 603.3d: The reflexive trigger entry MUST be on the
-    // stack now (push-first contract holds at the shared placement site too).
+    // stack now (push-first contract holds at the reflexive site too).
     assert_eq!(
         state.stack.len(),
         stack_before + 1,

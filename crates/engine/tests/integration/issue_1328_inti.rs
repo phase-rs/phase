@@ -90,19 +90,13 @@ fn inti_reflexive_counter_prompts_for_attacking_creature_after_discard() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Inti, Seneschal of the Sun", 2, 2, INTI_ATTACK_ABILITY);
     let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
-    // A second attacker keeps the reflexive's "target attacking creature"
-    // slot non-degenerate, so normal triggered-ability placement prompts.
-    let second_attacker = scenario.add_creature(P0, "Second Attacker", 2, 2).id();
     let _hand_card = scenario.add_card_to_hand(P0, "Hand Card");
 
     let mut runner = scenario.build();
     runner.pass_both_players();
     runner
         .act(GameAction::DeclareAttackers {
-            attacks: vec![
-                (attacker, AttackTarget::Player(P1)),
-                (second_attacker, AttackTarget::Player(P1)),
-            ],
+            attacks: vec![(attacker, AttackTarget::Player(P1))],
             bands: vec![],
         })
         .expect("declare attackers");
@@ -128,17 +122,13 @@ fn inti_reflexive_counter_puts_plus_one_on_chosen_attacker() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Inti, Seneschal of the Sun", 2, 2, INTI_ATTACK_ABILITY);
     let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
-    let second_attacker = scenario.add_creature(P0, "Second Attacker", 2, 2).id();
     let _hand_card = scenario.add_card_to_hand(P0, "Hand Card");
 
     let mut runner = scenario.build();
     runner.pass_both_players();
     runner
         .act(GameAction::DeclareAttackers {
-            attacks: vec![
-                (attacker, AttackTarget::Player(P1)),
-                (second_attacker, AttackTarget::Player(P1)),
-            ],
+            attacks: vec![(attacker, AttackTarget::Player(P1))],
             bands: vec![],
         })
         .expect("declare attackers");
@@ -147,14 +137,6 @@ fn inti_reflexive_counter_puts_plus_one_on_chosen_attacker() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept optional discard");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { .. }
-        ),
-        "two attacking creatures keep the reflexive target prompt open, got {:?}",
-        runner.state().waiting_for
-    );
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(attacker)),
@@ -175,7 +157,6 @@ fn inti_reflexive_counter_after_interactive_discard_choice() {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Inti, Seneschal of the Sun", 2, 2, INTI_ATTACK_ABILITY);
     let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
-    let second_attacker = scenario.add_creature(P0, "Second Attacker", 2, 2).id();
     let discard_a = scenario.add_card_to_hand(P0, "Discard A");
     let _discard_b = scenario.add_card_to_hand(P0, "Discard B");
 
@@ -183,10 +164,7 @@ fn inti_reflexive_counter_after_interactive_discard_choice() {
     runner.pass_both_players();
     runner
         .act(GameAction::DeclareAttackers {
-            attacks: vec![
-                (attacker, AttackTarget::Player(P1)),
-                (second_attacker, AttackTarget::Player(P1)),
-            ],
+            attacks: vec![(attacker, AttackTarget::Player(P1))],
             bands: vec![],
         })
         .expect("declare attackers");

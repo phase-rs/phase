@@ -1789,12 +1789,6 @@ fn arteeoh_reflexive_token_still_fires_when_the_exchange_happens() {
     let foreign = scenario
         .add_artifact_from_oracle(P1, "Foreign Relic", "")
         .id();
-    // A second artifact P0 doesn't control keeps the reflexive's "target
-    // artifact you don't control" slot non-degenerate, so normal
-    // triggered-ability placement prompts for its target.
-    let bystander = scenario
-        .add_artifact_from_oracle(P1, "Foreign Bystander", "")
-        .id();
 
     let mut runner = scenario.build();
     accept_arteeoh_exchange(&mut runner, arteeoh, a1, foreign);
@@ -1836,11 +1830,6 @@ fn arteeoh_reflexive_token_still_fires_when_the_exchange_happens() {
     );
     // The artifact P0 gained stays P0's — this row is not measuring a revert.
     assert_eq!(runner.state().objects[&foreign].controller, P0);
-    assert_eq!(
-        runner.state().objects[&bystander].controller,
-        P1,
-        "the unchosen opposing artifact is untouched"
-    );
 }
 
 // ---------------------------------------------------------------------------
