@@ -165,8 +165,8 @@ describe("CardPreview touch hold", () => {
     expect(Number.parseFloat(container.querySelector<HTMLElement>("[data-card-preview]")!.style.left)).toBe(400);
   });
 
-  it("keeps a held wing off the docked log", () => {
-    setViewport(1024, 1366);
+  it.each([1366, 2160])("keeps a rotated hold inside both edges with the log docked at height %i", (height) => {
+    setViewport(1024, height);
     previewArt.rotated = true;
     const object = cardIn("Exile");
     loadCard(object);
@@ -180,6 +180,7 @@ describe("CardPreview touch hold", () => {
 
     const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
     const right = Number.parseFloat(preview.style.left) + faceBox(container).width + 2;
+    expect(Number.parseFloat(preview.style.left)).toBeGreaterThanOrEqual(16);
     expect(right).toBeLessThanOrEqual(1024 - 320 - 16 + 0.5);
     row.remove();
   });

@@ -225,7 +225,11 @@ describe("slim hand drag band", () => {
   it.each([
     ["hand", "stay"], ["wing", "stay"], ["hand", "leave"], ["wing", "leave"],
     ["hand", "inspect"], ["wing", "inspect"], ["hand", "expired"], ["wing", "expired"],
+    ["hand", "grace"], ["wing", "grace"], ["hand", "compact"], ["wing", "compact"],
   ] as const)("hands a touch hold back to a %s hover on release: %s", (surface, action) => {
+    if (action === "compact") {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 480 });
+    }
     setHand();
     const forest = gameObjectFactory.withId(HAND[1]).inHand().named("Forest").build();
     const island = gameObjectFactory.withId(HAND[0]).inHand().named("Island").build();
@@ -243,7 +247,7 @@ describe("slim hand drag band", () => {
       legalActions: [cast],
       legalActionsByObject: { [wing.id]: [cast] },
     });
-    const { container } = render(<PlayerHand slimBar />);
+    const { container } = render(<PlayerHand slimBar={action !== "compact"} />);
     const card = (id: number) => container.querySelector<HTMLElement>(`[data-object-id="${id}"]`)!;
     const held = card(forest.id);
     const target = card(surface === "hand" ? island.id : wing.id);
@@ -253,19 +257,28 @@ describe("slim hand drag band", () => {
     fireEvent.pointerDown(held, finger);
     act(() => vi.advanceTimersByTime(650));
     expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
-    if (action === "expired") {
+    if (action === "expired" || action === "grace") {
       // PermanentCard issues these requests on mouse enter and leave.
       act(() => useUiStore.getState().inspectObject(land.id));
       expect(useUiStore.getState().inspectedObjectId).toBe(land.id);
       act(() => useUiStore.getState().leaveInspect(land.id));
-      act(() => vi.advanceTimersByTime(100));
-      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      if (action === "expired") {
+        act(() => vi.advanceTimersByTime(100));
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      }
     }
     fireEvent.pointerEnter(target, mouse);
+    if (action === "compact") fireEvent.mouseEnter(target);
+    const query = document.querySelector.bind(document);
+    const probe = vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
+      action === "grace" && selector === "[data-card-hover]:hover" ? target : query(selector),
+    );
     act(() => vi.advanceTimersByTime(700));
-    expect(target.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
+    probe.mockRestore();
+    if (action !== "compact") expect(target.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
     expect(useUiStore.getState().touchHoldObjectId).toBe(forest.id);
-    if (action !== "expired") expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
+    if (action === "grace") expect(useUiStore.getState().inspectedObjectId).toBe(land.id);
+    else if (action !== "expired") expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
     if (action === "leave") fireEvent.pointerLeave(target, mouse);
     if (action === "inspect") act(() => useUiStore.getState().inspectObjectSticky(HAND[2]));
     fireEvent.pointerUp(held, finger);
@@ -451,6 +464,22 @@ describe("slim hand drag band", () => {
       act(() => vi.advanceTimersByTime(200));
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
       expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    });
+
+    it("leaves the newer wing pen hold intact when the original scrub ends", () => {
+      const { container, card, wing } = holdACard();
+      const target = container.querySelector<HTMLElement>(`[data-zone-fan-card][data-object-id="${wing.id}"]`)!;
+      const pen = { ...mouse, pointerType: "pen", pointerId: 8 };
+      fireEvent.pointerDown(target, pen);
+      act(() => vi.advanceTimersByTime(650));
+      expect(useUiStore.getState().touchHoldObjectId).toBe(wing.id);
+      fireEvent.pointerUp(card, finger);
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+      expect(useUiStore.getState().touchHoldObjectId).toBe(wing.id);
+      expect(useUiStore.getState().inspectedObjectId).toBe(wing.id);
+      fireEvent.pointerUp(target, pen);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().touchHoldObjectId).toBeNull();
     });
 
     it("lets a mouse press the companion without ending the hold", () => {
