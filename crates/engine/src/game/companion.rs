@@ -64,7 +64,8 @@ fn is_permanent(entry: &DeckEntry) -> bool {
 /// CR 702.139a + CR 613.1d: Check the starting deck's creature types after
 /// applying the card's own type-changing statics that function before the game.
 fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) -> bool {
-    let face = &entry.card;
+    // CR 712.8a + CR 715.4: keywords and statics are the whole card's.
+    let face = entry.off_stack_face();
     let mut card_types = entry.off_stack_card_type().clone();
     let mut colors = Vec::new();
     // Only the creature subtypes tested by this restriction need to be
@@ -210,13 +211,14 @@ pub fn validate_companion_condition_with_min_deck_size(
             if !is_permanent(entry) {
                 return true;
             }
-            entry
-                .card
-                .abilities
+            // CR 712.8a + CR 715.4: the whole card's abilities, the front face's
+            // for a card named by its Adventure or back face.
+            let face = entry.off_stack_face();
+            face.abilities
                 .iter()
                 .any(|a| a.kind == crate::types::ability::AbilityKind::Activated)
                 || (is_land(entry)
-                    && !super::deck_validation::basic_land_type_colors(&entry.card).is_empty())
+                    && !super::deck_validation::basic_land_type_colors(face).is_empty())
         }),
     }
 }

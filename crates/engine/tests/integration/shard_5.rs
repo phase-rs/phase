@@ -537,6 +537,7 @@ mod where_x_totality_guard;
 mod whisperwood_elemental_face_up_grant;
 mod white_suns_twilight;
 mod who_villainous_choice_scoped_player;
+mod whole_card_companion_conditions;
 mod whtz_bibliophile;
 mod wickerfolk_indomitable_composite_gerund_cost;
 mod wilhelt_decayed_intervening_if_5937;

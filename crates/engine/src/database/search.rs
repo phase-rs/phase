@@ -260,6 +260,21 @@ impl CardDatabase {
             .map(String::as_str)
     }
 
+    /// CR 712.8a + CR 710.2 + CR 715.4: the recorded front face of the card
+    /// `face` belongs to when `face` is ANOTHER face of a double-faced, flip or
+    /// adventurer card: the face whose characteristics the whole card has off
+    /// the battlefield and stack. `None` when `face` is that front face
+    /// already, a single-faced card, or a split card half (CR 709.4: a split
+    /// card's off-stack characteristics combine both halves instead).
+    pub(crate) fn off_stack_front_face_of(&self, face: &CardFace) -> Option<&CardFace> {
+        let oracle_id = face.scryfall_oracle_id.as_deref()?;
+        if self.layout_index.get(oracle_id) == Some(&LayoutKind::Split) {
+            return None;
+        }
+        let front = self.face_index.get(self.front_face_key(Some(oracle_id))?)?;
+        (front.name != face.name).then_some(front)
+    }
+
     /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
     /// OFF-STACK characteristic of the whole card `header` belongs to,
     /// whichever face `header` is. Off the battlefield and stack a
@@ -1055,6 +1070,7 @@ mod tests {
             // whole card's off-stack characteristics.
             let entry = crate::game::deck_loading::DeckEntry::from_resolved_face(&db, face, 1);
             assert_eq!(entry.card.name, name);
+            assert_eq!(entry.off_stack_face().name, "Bala Ged Recovery", "{name}");
             assert_eq!(entry.off_stack_mana_value(), 3, "{name}");
             assert_eq!(
                 entry.off_stack_card_type().core_types,

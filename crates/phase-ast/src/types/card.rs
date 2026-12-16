@@ -90,6 +90,17 @@ pub struct CardMetadata {
     /// `None` means "use this face's own `card_type`".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_card_type: Option<crate::types::card_type::CardType>,
+    /// CR 712.8a + CR 710.2 + CR 715.4: The card's recorded FRONT face when this
+    /// face is another face of a double-faced, flip or adventurer card — the face
+    /// whose characteristics (types, abilities, keywords, statics) the whole card
+    /// has off the battlefield and stack. Stamped by
+    /// `DeckEntry::from_resolved_face` so deck-level checks (companion
+    /// conditions) read the whole card while the entry keeps the face it was
+    /// named by. `None` when this face is already the off-stack face (a front
+    /// face, a single-faced card, or a split card half, whose combined
+    /// characteristics are the other `off_stack_*` fields).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_stack_face: Option<Box<CardFace>>,
     /// Curated support classification only; never projected onto a game object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_misparse: Option<MisparseClass>,
@@ -107,6 +118,7 @@ impl CardMetadata {
             && self.off_stack_mana_value_override.is_none()
             && self.off_stack_mana_costs.is_empty()
             && self.off_stack_card_type.is_none()
+            && self.off_stack_face.is_none()
             && self.confirmed_misparse.is_none()
     }
 }

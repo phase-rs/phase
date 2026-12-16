@@ -70,13 +70,34 @@ impl DeckEntry {
         if costs.as_slice() != std::slice::from_ref(&face.mana_cost) {
             card.metadata.off_stack_mana_costs = costs;
         }
-        // CR 709.4c: a split card has the card types of both halves;
-        // CR 712.8a: a card named by a back face has its front face's types.
-        let card_type = db.off_stack_card_type_for_face(face);
-        if card_type != face.card_type {
-            card.metadata.off_stack_card_type = Some(card_type);
+        // CR 712.8a + CR 710.2 + CR 715.4: a card named by another face has its
+        // front face's characteristics -- types, abilities, keywords, statics.
+        if let Some(front) = db.off_stack_front_face_of(face) {
+            card.metadata.off_stack_face = Some(Box::new(front.clone()));
+        } else {
+            // CR 709.4c: a split card has the card types of both halves.
+            let card_type = db.off_stack_card_type_for_face(face);
+            if card_type != face.card_type {
+                card.metadata.off_stack_card_type = Some(card_type);
+            }
         }
         Self { card, count }
+    }
+
+    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics this
+    /// entry's whole card has off the battlefield and stack — the recorded front
+    /// face of a double-faced, flip or adventurer card named by another face
+    /// (cached on `card.metadata.off_stack_face` by `from_resolved_face`), else
+    /// the named face. Deck-level checks read abilities, keywords and statics
+    /// here; `card` stays the entry's identity and physical face. A split card's
+    /// combined types, mana value and costs are `off_stack_card_type`,
+    /// `off_stack_mana_value` and `off_stack_mana_costs`.
+    pub fn off_stack_face(&self) -> &CardFace {
+        self.card
+            .metadata
+            .off_stack_face
+            .as_deref()
+            .unwrap_or(&self.card)
     }
 
     /// CR 709.4c + CR 712.8a: This entry's OFF-STACK type line — both halves'
@@ -90,7 +111,7 @@ impl DeckEntry {
             .metadata
             .off_stack_card_type
             .as_ref()
-            .unwrap_or(&self.card.card_type)
+            .unwrap_or(&self.off_stack_face().card_type)
     }
 
     /// CR 709.4b + CR 712.8a: the mana costs whose symbols this entry exposes —
