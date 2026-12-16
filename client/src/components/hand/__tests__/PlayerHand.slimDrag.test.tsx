@@ -410,6 +410,34 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
   });
 
+  it("keeps a held inspection across a mouse leave during refusal, then hands it back", async () => {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    const card = (id: number) => container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
+    const held = card(HAND[1]);
+    const target = card(HAND[2]);
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    const mouse = { pointerType: "mouse", pointerId: 1, buttons: 0, clientX: 500, clientY: 570 };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(held, finger);
+    act(() => vi.advanceTimersByTime(650));
+    drag(HAND[0], pan(500, 100, -450));
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+    fireEvent.pointerEnter(held, mouse);
+    fireEvent.mouseEnter(held);
+    fireEvent.pointerLeave(held, mouse);
+    fireEvent.mouseLeave(held);
+    fireEvent.pointerEnter(target, mouse);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[1]);
+    fireEvent.pointerUp(held, finger);
+    act(() => vi.advanceTimersByTime(700));
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[2]);
+  });
+
   it.each(["stay", "leave", "inspect", "unmount"])("rechecks a touch handoff when a refusal ends: %s", async (action) => {
     setHand();
     const { container, unmount } = render(<PlayerHand slimBar />);
