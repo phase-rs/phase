@@ -222,6 +222,49 @@ describe("slim hand drag band", () => {
     await act(async () => {});
   });
 
+  it.each([
+    ["hand", "stay"], ["wing", "stay"], ["hand", "leave"], ["wing", "leave"],
+    ["hand", "inspect"], ["wing", "inspect"],
+  ] as const)("hands a touch hold back to a %s hover on release: %s", (surface, action) => {
+    setHand();
+    const forest = gameObjectFactory.withId(HAND[1]).inHand().named("Forest").build();
+    const island = gameObjectFactory.withId(HAND[0]).inHand().named("Island").build();
+    const wing = gameObjectFactory.withId(501).inGraveyard().named("Think Twice").build();
+    const state = useGameStore.getState().gameState!;
+    const cast = { type: "CastSpell", data: { object_id: wing.id, card_id: wing.id, targets: [] } } as GameAction;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        players: state.players.map((p, i) => i === 0 ? { ...p, graveyard: [wing.id] } : p),
+        objects: { ...state.objects, [wing.id]: wing, [forest.id]: forest, [island.id]: island },
+      },
+      legalActions: [cast],
+      legalActionsByObject: { [wing.id]: [cast] },
+    });
+    const { container } = render(<PlayerHand slimBar />);
+    const card = (id: number) => container.querySelector<HTMLElement>(`[data-object-id="${id}"]`)!;
+    const held = card(forest.id);
+    const target = card(surface === "hand" ? island.id : wing.id);
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    const mouse = { pointerType: "mouse", pointerId: 1, buttons: 0, clientX: 500, clientY: 570 };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(held, finger);
+    act(() => vi.advanceTimersByTime(650));
+    fireEvent.pointerEnter(target, mouse);
+    act(() => vi.advanceTimersByTime(700));
+    expect(target.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
+    expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
+    if (action === "leave") fireEvent.pointerLeave(target, mouse);
+    if (action === "inspect") act(() => useUiStore.getState().inspectObjectSticky(HAND[2]));
+    fireEvent.pointerUp(held, finger);
+    act(() => vi.advanceTimersByTime(700));
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    const hovered = surface === "hand" ? island.id : wing.id;
+    expect(useUiStore.getState().inspectedObjectId).toBe(action === "stay" ? hovered : action === "inspect" ? HAND[2] : null);
+    if (action === "stay") expect(useUiStore.getState().previewSticky).toBe(false);
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
   it("keeps Forest held after resting the mouse on Think Twice and short-dragging it", async () => {
     setHand();
     const forest = gameObjectFactory.withId(HAND[1]).inHand().named("Forest").build();
