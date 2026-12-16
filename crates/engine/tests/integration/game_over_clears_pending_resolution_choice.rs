@@ -687,7 +687,8 @@ fn optional_sacrifice_spell(
         },
     );
     payoff.condition = Some(AbilityCondition::effect_performed());
-    payoff.declares_return_result = return_result;
+    payoff.declares_return_result =
+        return_result.map(engine::types::ability::InstructionResultDeclaration::ZoneChanges);
     let mut continuation = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::LoseLife {

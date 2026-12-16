@@ -1447,8 +1447,10 @@ fn unauthorized_play_face_down_rejection_is_indistinguishable() {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
+            graveyard_replacement: None,
             card_filter: None,
             single_use_group: None,
             single_use: false,
@@ -1456,6 +1458,7 @@ fn unauthorized_play_face_down_rejection_is_indistinguishable() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     apply_with_rejection(
         &mut exile_state,
@@ -2527,8 +2530,10 @@ fn gonti_manual_mana_payment_cancel_and_restore_preserves_face_down_exile() {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
+            graveyard_replacement: None,
             card_filter: None,
             single_use_group: None,
             single_use: false,
@@ -2536,6 +2541,7 @@ fn gonti_manual_mana_payment_cancel_and_restore_preserves_face_down_exile() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     assert!(!ctrl_runner.state().objects[&ctrl_ambusher].face_down);
 

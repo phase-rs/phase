@@ -148,7 +148,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, actor: PlayerId, seat: PlayerId) {
     apply(
         runner.state_mut(),
         actor,
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .expect("the land is tapped for mana");
 }
@@ -577,12 +580,8 @@ fn controller_switches_after_arming(
         Some(P0),
         "reach guard: the controller armed the controlled seat"
     );
-    apply(
-        runner.state_mut(),
-        P0,
-        GameAction::SetPriorityPassingMode { mode: switched_to },
-    )
-    .expect("the controller selects a mode while P2 holds priority");
+    engine::game::engine::select_priority_passing_mode(runner.state_mut(), P0, switched_to)
+        .expect("the controller selects a mode while P2 holds priority");
     assert!(
         record(&runner, P1).is_some(),
         "{switched_to:?}: the preference write does not downgrade the record"
@@ -698,6 +697,7 @@ fn pass_turn_controller_full_control_write_scrubs_the_controlled_request() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P0 returns to Fewer stops");
@@ -1174,12 +1174,8 @@ fn teammate_armed_then_mode_write(
         record(&runner, P1).is_some() && record(&runner, P0).is_none(),
         "reach guard: only the teammate is armed"
     );
-    apply(
-        runner.state_mut(),
-        seat,
-        GameAction::SetPriorityPassingMode { mode },
-    )
-    .expect("the seat selects a mode while the opposing team holds priority");
+    engine::game::engine::select_priority_passing_mode(runner.state_mut(), seat, mode)
+        .expect("the seat selects a mode while the opposing team holds priority");
     assert!(
         record(&runner, P1).is_some(),
         "{seat:?} -> {mode:?}: the preference write does not downgrade the record"
@@ -1252,6 +1248,7 @@ fn pass_turn_two_headed_giant_teammate_full_control_write_scrubs_its_request() {
         P1,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P1 returns to Fewer stops");
@@ -1526,6 +1523,7 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("P0 switches to Standard");
@@ -1558,6 +1556,7 @@ fn pass_turn_delegated_cancel_survives_a_mode_change_of_the_installer() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P0 switches back");

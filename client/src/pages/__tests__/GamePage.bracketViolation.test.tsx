@@ -24,10 +24,11 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { GamePage } from "../GamePage";
-import type { FormatConfig, TakebackEvent, TakebackResolution } from "../../adapter/types";
+import type { FormatConfig, MatchConfig, TakebackEvent, TakebackResolution } from "../../adapter/types";
 import type { WsAdapterEvent } from "../../adapter/ws-adapter";
 import type { P2PAdapterEvent } from "../../adapter/p2p-adapter";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
+import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -43,12 +44,14 @@ import {
 // Capture `onNoDeck` from GameProvider so tests can fire it.
 let capturedOnNoDeck: ((reason?: string, bracketViolation?: boolean) => void) | undefined;
 let capturedFormatConfig: FormatConfig | undefined;
+let capturedMatchConfig: MatchConfig | undefined;
 let capturedOnWsEvent: ((event: WsAdapterEvent) => void) | undefined;
 let capturedOnP2PEvent: ((event: P2PAdapterEvent) => void) | undefined;
 // The join/spectate origin the route carried, handed down as a provider prop.
 let capturedServerUrl: string | undefined;
 let capturedPile: string | undefined;
 let capturedGameId: string | undefined;
+let capturedFreshAiLaunch: boolean | undefined;
 
 const {
   mockCanActForWaitingState,
@@ -118,27 +121,33 @@ vi.mock("../../providers/GameProvider", () => ({
   GameProvider: ({
     children,
     gameId,
+    freshAiLaunch,
     onNoDeck,
     onWsEvent,
     onP2PEvent,
     formatConfig,
+    matchConfig,
     serverUrl,
     pile,
   }: {
     children: React.ReactNode;
     gameId: string;
+    freshAiLaunch?: boolean;
     onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
     formatConfig?: FormatConfig;
+    matchConfig?: MatchConfig;
     serverUrl?: string;
     pile?: string;
   }) => {
     capturedGameId = gameId;
+    capturedFreshAiLaunch = freshAiLaunch;
     capturedOnNoDeck = onNoDeck;
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
     capturedFormatConfig = formatConfig;
+    capturedMatchConfig = matchConfig;
     capturedServerUrl = serverUrl;
     capturedPile = pile;
     return <>{children}</>;
@@ -241,6 +250,8 @@ vi.mock("../../stores/gameStore", async () => {
 // importing the real module.
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: mockUseMultiplayerStore,
+  getPlayerDisplayName: () => "Guest",
+  getOpponentDisplayName: () => "Guest",
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
@@ -484,10 +495,12 @@ async function closeDialogAndExpectFocus(
 beforeEach(() => {
   capturedOnNoDeck = undefined;
   capturedFormatConfig = undefined;
+  capturedMatchConfig = undefined;
   capturedOnWsEvent = undefined;
   capturedOnP2PEvent = undefined;
   capturedServerUrl = undefined;
   capturedGameId = undefined;
+  capturedFreshAiLaunch = undefined;
   capturedGameMenuProps = undefined;
   storeOverrides.adapter = null;
   storeOverrides.gameState = null;
@@ -583,6 +596,19 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     });
 
     expect(screen.queryByText("Connection lost")).toBeNull();
+  });
+
+  it("gates board input, tap-through included, only while reconnecting", () => {
+    renderGamePage();
+    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    expect(grid().className).not.toContain("pointer-events-none");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    // handTaps.spec.ts proves what these two classes block in a real browser.
+    expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(grid().className).not.toContain("tap-through-events");
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
@@ -747,6 +773,35 @@ describe("GamePage — takeback rewind signal", () => {
 });
 
 describe("GamePage — P2P pause resume control", () => {
+  it.each(["attachment", "live drop"])("localizes a reserved draft disconnect on %s", async (delivery) => {
+    const originalLanguage = i18n.language;
+    await i18n.changeLanguage("de");
+    try {
+      const host = new P2PHostAdapter({}, {} as TransportPeer, () => () => {}, 2);
+      Object.assign(host, {
+        gameRunState: "paused-disconnect",
+        disconnectedSeats: new Map([[1, { disconnectedAt: Date.now(), timer: null }]]),
+      });
+      storeOverrides.adapter = host;
+      storeOverrides.gameMode = "draft-match";
+      renderGamePage("/game/test-game-123?mode=draft-match");
+      expect(capturedOnP2PEvent).toBeTypeOf("function");
+      const listener = capturedOnP2PEvent!;
+      act(() => {
+        if (delivery === "attachment") host.publishPendingDisconnect(listener);
+        else {
+          const unsubscribe = host.onEvent(listener);
+          (host as unknown as { announceSeatAway(seat: number): void }).announceSeatAway(1);
+          unsubscribe();
+        }
+      });
+      expect(screen.getByText("Spiel pausiert — Guest getrennt")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(originalLanguage);
+    }
+  });
+
   it("wires Resume to a P2P host adapter", async () => {
     const requestResume = vi.fn();
     const host = Object.create(P2PHostAdapter.prototype) as P2PHostAdapter;
@@ -1535,12 +1590,12 @@ describe("GamePage — priority mode chips", () => {
 
       // The F shortcut is the control's other way in: a spectator pressing it
       // must not replace the mode saved for the next game they join.
-      act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
       const stored = localStorage.getItem("phase-preferences");
       act(() => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
       });
-      expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
       expect(localStorage.getItem("phase-preferences")).toBe(stored);
     } finally {
       act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
@@ -1745,16 +1800,18 @@ describe("GamePage — takeback on P2P seats", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("withholds the request where the page routes no adapter events (draft-match)", () => {
-    const adapter = P2P_SEATS[0].build();
+  it.each(P2P_SEATS)("routes takeback requests and events for a draft-match $kind", ({ build }) => {
+    const { request } = mountSeat(build(), "draft-match");
 
-    mountSeat(adapter, "draft-match");
-    expect(capturedGameMenuProps).toBeDefined();
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    const onRequestTakeback = capturedGameMenuProps?.onRequestTakeback;
+    expect(onRequestTakeback).toBeTypeOf("function");
+    act(() => (onRequestTakeback as () => void)());
+    expect(request).toHaveBeenCalledExactlyOnceWith();
 
-    cleanup();
-    mountSeat(adapter, "p2p-host");
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeTypeOf("function");
+    act(() => capturedOnP2PEvent?.({
+      type: "takebackRequested", requester: 1, requesterName: "opponent", voters: [0],
+    }));
+    expect(screen.getByText("opponent requests a takeback")).toBeInTheDocument();
   });
 
   const STREAMS = [
@@ -1992,7 +2049,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     MotionGlobalConfig.skipAnimations = false;
   });
 
-  it("hands the engine's own format config to the new game", async () => {
+  it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
     const user = userEvent.setup();
     // A Commander game played at 25 life rather than the format's 40.
     storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({
@@ -2000,7 +2057,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     });
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
 
-    renderGamePage("/game/old-game-id?mode=ai&format=Commander");
+    renderGamePage("/game/old-game-id?mode=ai&format=Commander" + source);
 
     await user.click(await screen.findByRole("button", { name: "Rematch" }));
 
@@ -2009,6 +2066,30 @@ describe("GamePage — rematch preserves the format the game was played with", (
     // `FORMAT_DEFAULTS` is a Proxy in this suite, so a lost hand-over surfaces
     // as `undefined` here rather than as the real 40.
     expect(capturedFormatConfig?.starting_life).toBe(25);
+    expect(capturedGameId).not.toBe("old-game-id");
+    expect(capturedFreshAiLaunch).toBe(true);
+  });
+
+  // A resumed game's URL carries neither `match` nor `loop`.
+  it.each<[string, MatchConfig, MatchConfig]>([
+    [
+      "Interactive",
+      { match_type: "Bo1", loop_detection: { type: "Interactive" } },
+      { match_type: "Bo1", loop_detection: { type: "Interactive" } },
+    ],
+    ["Bo3", { match_type: "Bo3" }, { match_type: "Bo3", loop_detection: { type: "Off" } }],
+  ])("starts a resumed %s game's rematch with the engine's match config", async (_, played, expected) => {
+    const user = userEvent.setup();
+    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({ match_config: played });
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+
+    renderGamePage("/game/old-game-id?mode=ai&difficulty=Medium");
+    expect(capturedMatchConfig).toEqual({ match_type: "Bo1", loop_detection: { type: "Off" } });
+
+    await user.click(await screen.findByRole("button", { name: "Rematch" }));
+    await waitFor(() => expect(capturedGameId).not.toBe("old-game-id"));
+
+    expect(capturedMatchConfig).toEqual(expected);
   });
 
   it("surfaces a transport failure of the rematched game after the previous game ended", async () => {

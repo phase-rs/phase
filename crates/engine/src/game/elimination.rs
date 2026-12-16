@@ -7,7 +7,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PendingCast, PendingCostMoveResume,
+    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
 };
@@ -23,6 +23,22 @@ use crate::types::zones::Zone;
 
 use super::ability_utils::{self, DepartureTargetAnswers, RebuiltDepartureTargetSelection};
 use super::players;
+
+/// CR 800.4a + CR 608.2c: whether a retired transaction's continuation runs
+/// after the leave sweep. A staged payment resumes its failure tail only for
+/// a surviving ability controller; a retired block split always runs its void
+/// path so the survivors re-declare from the swept base.
+fn abandoned_payment_continuation_runs(
+    state: &GameState,
+    transaction: &crate::types::game_state::ResolutionPaymentTransaction,
+) -> bool {
+    match &transaction.root {
+        crate::types::game_state::PaymentTransactionRoot::Resolution(root) => {
+            players::is_alive(state, root.controller)
+        }
+        crate::types::game_state::PaymentTransactionRoot::BlockSplit(_) => true,
+    }
+}
 
 #[derive(PartialEq, Eq)]
 enum FanoutPromptOwner {
@@ -125,11 +141,11 @@ fn restore_rebuilt_fanout_mode_labels(state: &mut GameState, old: FanoutModeLabe
     labels.extend(
         (0..slots.len() - labels.len()).map(|offset| old_tail.get(offset).cloned().flatten()),
     );
-    match &mut state.waiting_for {
+    state.edit_waiting_for(|waiting_for| match waiting_for {
         WaitingFor::TargetSelection { mode_labels, .. }
         | WaitingFor::TriggerTargetSelection { mode_labels, .. } => *mode_labels = labels,
         _ => unreachable!("the continued target prompt was matched above"),
-    }
+    });
 }
 
 /// CR 800.4a: A spell that has been announced but not yet cast can be parked in
@@ -280,9 +296,9 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
         super::casting_costs::take_and_settle_parked_resolution_optional_sacrifice(state, events)
             .expect("parked optional sacrifice payment must own its resume cursor")
     };
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, payer),
-    };
+    });
     Some(frame)
 }
 
@@ -1028,7 +1044,7 @@ pub(crate) fn eliminate_players(
                     } else if let Some((next, rest)) = pending.remaining_players.split_first() {
                         pending.current_player = *next;
                         pending.remaining_players = rest.to_vec();
-                        state.waiting_for = WaitingFor::UnlessPayment {
+                        state.set_waiting_for(WaitingFor::UnlessPayment {
                             player: pending.current_player,
                             cost: pending.cost.clone(),
                             pending_effect: pending.pending_effect.clone(),
@@ -1037,7 +1053,7 @@ pub(crate) fn eliminate_players(
                             remaining: Vec::new(),
                             affected_object: None,
                             repeat: None,
-                        };
+                        });
                         state.pending_player_scope_unless_payment = Some(pending);
                         super::engine_resolution_choices::DepartureSettlement::NotSettled
                     } else {
@@ -1154,6 +1170,7 @@ pub(crate) fn eliminate_players(
         super::engine_replacement::retire_replacement_at_game_over(state, interrupted_replacement);
         if staged_optional_sacrifice_decline.is_some()
             || state.active_mutate_merge_frame().is_some()
+            || super::effects::deal_damage::is_damage_decision(&state.waiting_for)
         {
             // CR 104.1: route terminal carrier retirement through the shared
             // finished-game boundary so any duel spell still on the stack is
@@ -1182,7 +1199,7 @@ pub(crate) fn eliminate_players(
         // CR 104.1: nor are draw-step queues owed to a finished game.
         state.pending_team_draw_step.clear();
         state.pending_draw_step_teams.clear();
-        state.waiting_for = WaitingFor::GameOver { winner };
+        state.set_waiting_for(WaitingFor::GameOver { winner });
     } else {
         // CR 800.4a + CR 701.21a: the replacement settlement below can resume a
         // sacrifice batch parked on a CR 616.1 choice, so the batch is pruned to
@@ -1224,6 +1241,8 @@ pub(crate) fn eliminate_players(
             tracing::error!(%refusal, "per-player zone choice was not reconciled after a departure");
         }
 
+        reconcile_table_quality_choice(state);
+
         // CR 800.4a + CR 101.4 + CR 401.4: an open owner library arrangement is
         // reconciled with the players and objects still in the game — a departed
         // owner's cards left with them, and a member exiled with its departed
@@ -1251,6 +1270,22 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+
+        // CR 800.4a + CR 400.7: an open look-at prompt (`DigChoice`) drops the
+        // looked-at cards that left their library with a departed owner, and an
+        // emptied prompt is answered so its resolution continues (CR 609.3 +
+        // CR 608.2c). Runs before the generic dead-actor repoint.
+        if let Err(error) = super::engine_resolution_choices::settle_dig_choice_after_departure(
+            state,
+            events,
+            departure_triggers,
+        ) {
+            tracing::error!(%error, "look-at prompt was not reconciled after a departure");
+            debug_assert!(
+                false,
+                "look-at prompt was not reconciled after a departure: {error}"
+            );
+        }
 
         // CR 800.4a + CR 101.4 + CR 608.2m (+ CR 616.1): an open player-scope
         // sacrifice ("each player sacrifices…") is reconciled with the players and
@@ -1390,11 +1425,13 @@ pub(crate) fn eliminate_players(
             };
 
         // CR 800.4a: The departed holders' libraries no longer take part.
-        if let WaitingFor::LibraryTopArrangement { chooser, sets } = &mut state.waiting_for {
+        if let WaitingFor::LibraryTopArrangement { chooser, mut sets } = state.waiting_for.clone() {
             sets.retain(|set| !leaving_set.contains(&set.holder));
             if sets.is_empty() {
-                state.waiting_for = WaitingFor::Priority { player: *chooser };
+                state.set_waiting_for(WaitingFor::Priority { player: chooser });
                 resume = DepartureResume::ResolutionTail;
+            } else {
+                state.set_waiting_for(WaitingFor::LibraryTopArrangement { chooser, sets });
             }
         }
 
@@ -1672,6 +1709,39 @@ pub(crate) fn eliminate_players(
         }
 
         super::merge::reconcile_mutate_choice(state, events);
+        // CR 800.4a + CR 118.3: the departure may have removed the permanent a turn-up
+        // announcement names, the control effect that let its chooser turn it up, or the
+        // mana it needs. The prompt is derived again from the surviving board; when the
+        // turn-up is no longer possible, nothing was paid and the chooser is back at
+        // priority.
+        let mut retired_turn_up = DepartureResume::Settled;
+        if let WaitingFor::PayAmountChoice {
+            player,
+            resource:
+                PayableResource::Mana {
+                    turn_face_up: Some(source),
+                    ..
+                },
+            ..
+        } = &state.waiting_for
+        {
+            let player = *player;
+            let rederived = source
+                .is_current(state)
+                .then(|| super::morph::begin_turn_face_up(state, player, source.object_id).ok())
+                .flatten();
+            if let Some(prompt) = rederived {
+                state.set_waiting_for(prompt);
+            } else {
+                state.set_waiting_for(WaitingFor::Priority { player });
+                // CR 117.5 + CR 704.3: a player receives priority again, so state-based
+                // actions and waiting triggers are owed first.
+                retired_turn_up = DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                };
+            }
+        }
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -1707,7 +1777,23 @@ pub(crate) fn eliminate_players(
                     }
                     _ => None,
                 };
-                state.waiting_for = owed.unwrap_or(WaitingFor::Priority { player: next });
+                state.set_waiting_for(owed.unwrap_or(WaitingFor::Priority { player: next }));
+            }
+        }
+
+        // CR 800.4a + CR 118.3 + CR 608.2d: losing objects or changing control
+        // can change which costs the surviving payer can pay. An open optional
+        // choice still allows declining even if no payment remains.
+        if let WaitingFor::ResolutionOptionalPaymentChoice {
+            player, source_id, ..
+        } = state.waiting_for
+        {
+            if let Some(costs) = state.live_optional_payment_options(player, source_id) {
+                state.set_waiting_for(WaitingFor::ResolutionOptionalPaymentChoice {
+                    player,
+                    source_id,
+                    costs,
+                });
             }
         }
 
@@ -1724,12 +1810,12 @@ pub(crate) fn eliminate_players(
             && state.resolution_stack.is_empty()
             && state.pending_replacement.is_none()
         {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: super::engine::living_priority_seat(state),
-            };
+            });
             let draw_event_start = events.len();
             if let Some(wf) = super::turns::continue_draw_step_queue(state, events) {
-                state.waiting_for = wf;
+                state.set_waiting_for(wf);
             } else if departure_triggers == DepartureTriggers::CollectedByDeparture {
                 super::triggers::collect_unclaimed_triggers_into_deferred(
                     state,
@@ -1837,8 +1923,10 @@ pub(crate) fn eliminate_players(
         // continuation. The transaction descriptor was retired before the
         // leave sweep; resume only its failure tail after all topology cleanup
         // so unconditional siblings see the final living-player set.
+        // A retired block split always runs its void path instead: the
+        // survivors re-declare from the swept base however the opener left.
         if let Some(transaction) = abandoned_payment.as_ref() {
-            if players::is_alive(state, transaction.root.controller) {
+            if abandoned_payment_continuation_runs(state, transaction) {
                 if let Err(error) = super::payment_transaction::resolve_abandoned_continuation(
                     state,
                     transaction,
@@ -1874,7 +1962,7 @@ pub(crate) fn eliminate_players(
                 || super::engine::resolution_instructions_are_done(state)
                 || (state.resolving_stack_entry.is_none() && state.resolution_stack.is_empty())
                 || abandoned_payment.as_ref().is_some_and(|transaction| {
-                    players::is_alive(state, transaction.root.controller)
+                    abandoned_payment_continuation_runs(state, transaction)
                 }));
         // A canceled member can instead leave its original owner parked with an
         // unpaused tail. A member still paused after its menu cleared stays held.
@@ -1897,6 +1985,9 @@ pub(crate) fn eliminate_players(
         // instead (see `DepartureTriggers`).
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
             resume = resume.merge(announcement_resume);
+            if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                resume = resume.merge(retired_turn_up);
+            }
         }
 
         // CR 603.3b + CR 117.5: dispatch a non-convergence-owned queue once,
@@ -1941,6 +2032,7 @@ pub(crate) fn eliminate_players(
     state
         .resolution_stack
         .retire_orphaned_component_delivery_parent();
+    refresh_combat_prompt_after_departure(state);
     // CR 603.10a: the observers latched before the departure go to the caller
     // that collects (`ScannedByCaller`, `PlacedByPass`); `CollectedByDeparture`
     // consumed them above. A finished game triggers nothing (CR 104.1).
@@ -1955,6 +2047,20 @@ pub(crate) fn eliminate_players(
     DepartureOutcome {
         resume,
         looked_back,
+    }
+}
+
+/// CR 800.4a + CR 613.1: a departure ends effects an open combat declaration was
+/// computed from, so the prompt is rebuilt from the board it left behind.
+pub(super) fn refresh_combat_prompt_after_departure(state: &mut GameState) {
+    if matches!(
+        state.waiting_for,
+        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. }
+    ) {
+        // The final exile sweep or a subsequent state-based action can dirty
+        // layers after control reverted. Rebuild even if the actor survived.
+        super::layers::flush_layers(state);
+        super::combat::refresh_combat_declaration_waiting_for(state);
     }
 }
 
@@ -2003,13 +2109,14 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .into_iter()
                 .filter(|d| players::is_alive(state, d.player))
                 .collect();
-            state.waiting_for = super::mulligan::advance_after_decision(
+            let next = super::mulligan::advance_after_decision(
                 state,
                 alive,
                 declared,
                 free_first_mulligan,
                 events,
             );
+            state.set_waiting_for(next);
         }
         // CR 702.139a + CR 800.4a: a player who leaves answers no companion
         // reveal. Resume the seat-order walk (CR 103.2b) from that chooser's
@@ -2018,14 +2125,16 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
         // `check_all_companion_reveals` would re-offer a companion a living
         // player already declined.
         WaitingFor::CompanionReveal { player, .. } if !players::is_alive(state, player) => {
-            state.waiting_for = super::companion::advance_companion_reveal(state, player, events);
+            let next = super::companion::advance_companion_reveal(state, player, events);
+            state.set_waiting_for(next);
         }
         // CR 800.4a: a player who leaves answers no agenda prompt; the pregame
         // procedure carries on for the players who remain.
         WaitingFor::SecretAgendaChoice { player, .. } if !players::is_alive(state, player) => {
             // CR 103.2b precedes the CR 103.2e agenda step, so a departure here
             // resumes at the agenda step; the companion walk is already done.
-            state.waiting_for = super::conspiracy::agenda_choices_or_mulligan(state, events);
+            let next = super::conspiracy::agenda_choices_or_mulligan(state, events);
+            state.set_waiting_for(next);
         }
         // CR 800.4a + CR 103.1a: a departed seat is no longer a candidate to take
         // the first turn. The candidates are re-derived from the living side
@@ -2038,10 +2147,10 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
             } else {
                 players::next_player_in_turn_order(state, player)
             };
-            state.waiting_for = WaitingFor::ChooseStartingPlayer {
+            state.set_waiting_for(WaitingFor::ChooseStartingPlayer {
                 player,
                 candidates: super::topology::turn_representatives(state),
-            };
+            });
         }
         // CR 121.2d + CR 800.4a + CR 805.2: drop departed seats from a pending
         // team draw-step order prompt; re-derive the deciding representative
@@ -2064,11 +2173,11 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
             if alive_candidates.len() >= 2 {
                 let next_player =
                     super::topology::normalize_shared_turn_recipient(state, alive_candidates[0]);
-                state.waiting_for = WaitingFor::ChooseDrawStepOrder {
+                state.set_waiting_for(WaitingFor::ChooseDrawStepOrder {
                     player: next_player,
                     candidates: alive_candidates,
                     ordered: alive_ordered,
-                };
+                });
             } else {
                 let mut final_order = alive_ordered;
                 final_order.extend(alive_candidates);
@@ -2079,11 +2188,11 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 };
                 state.pending_team_draw_step =
                     super::turns::expand_ordered_draw_group(&final_order, &group);
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: super::engine::living_priority_seat(state),
-                };
+                });
                 if let Some(wf) = super::turns::advance_draw_step_groups(state, events) {
-                    state.waiting_for = wf;
+                    state.set_waiting_for(wf);
                 }
             }
         }
@@ -2093,12 +2202,12 @@ fn prune_mulligan_pending(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .filter(|e| players::is_alive(state, e.player))
                 .collect();
             if alive.is_empty() {
-                state.waiting_for = super::mulligan::enter_normal_mulligan_public(state);
+                state.set_waiting_for(super::mulligan::enter_normal_mulligan_public(state));
             } else {
-                state.waiting_for = WaitingFor::OpeningHandBottomCards {
+                state.set_waiting_for(WaitingFor::OpeningHandBottomCards {
                     pending: alive,
                     reason,
-                };
+                });
             }
         }
         _ => {}
@@ -2160,7 +2269,7 @@ fn prune_pending_trigger_order(state: &mut GameState) {
     if order.groups.iter().all(|g| g.ordered) {
         let order = state.pending_trigger_order.take().expect("present above");
         let triggers: Vec<_> = order.groups.into_iter().flat_map(|g| g.triggers).collect();
-        state.deferred_triggers.extend(triggers);
+        super::triggers::defer_pending(state, triggers);
         // The waiting_for caller below (`acting_player()` is_alive check) will
         // re-point to a living player's Priority since OrderTriggers no longer
         // matches.
@@ -2169,7 +2278,7 @@ fn prune_pending_trigger_order(state: &mut GameState) {
         // it points at the next-most-AP unordered group (possibly the same one
         // if its controller is alive).
         if let Some(wf) = super::triggers::build_next_order_triggers_prompt_public(state) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 
@@ -2183,8 +2292,17 @@ fn prune_pending_trigger_order(state: &mut GameState) {
 
 /// CR 800.4a: Remove deferred triggers controlled by eliminated players.
 fn prune_deferred_triggers_for_eliminated_players(state: &mut GameState) {
-    let deferred = std::mem::take(&mut state.deferred_triggers);
-    state.deferred_triggers = super::triggers::retire_departed_controller_contexts(state, deferred);
+    let departed: Vec<bool> = state
+        .deferred_triggers
+        .iter()
+        .map(|context| !super::players::is_alive(state, context.pending.controller))
+        .collect();
+    let withdrawn = super::triggers::withdraw_deferred(state, |index, _| departed[index]);
+    let live = super::triggers::retire_departed_controller_contexts(state, withdrawn);
+    assert!(
+        live.is_empty(),
+        "every withdrawn context's controller has left"
+    );
 }
 
 /// CR 603.3d + CR 115.6 + CR 800.4a: rebuild the live trigger's target walk
@@ -2265,9 +2383,9 @@ fn drop_unanswerable_pending_trigger_target_prompt_after_departure(
         // (`engine_priority`), not inference here, is the fix for that case.
         None => super::engine::living_priority_seat(state),
     };
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: next_player,
-    };
+    });
     // CR 117.3b + CR 117.3c + CR 117.5: hand the owed seat back. A drop with no
     // carried recipient returns `None`; the ordinary settlement above stands.
     recipient.map(|_| next_player)
@@ -2430,31 +2548,35 @@ fn reconcile_cast_announcing_election_after_departure(
                         if keyed {
                             // Feasibility was checked independently. Unproved
                             // replay is not a reason to discard this proposal.
-                            if let WaitingFor::ChooseAnnouncingOpponent {
-                                candidates: offered,
-                                ..
-                            } = &mut state.waiting_for
-                            {
-                                *offered = candidates;
-                            }
+                            state.edit_waiting_for(|waiting_for| {
+                                if let WaitingFor::ChooseAnnouncingOpponent {
+                                    candidates: offered,
+                                    ..
+                                } = waiting_for
+                                {
+                                    *offered = candidates;
+                                }
+                            });
                             return DepartureResume::Settled;
                         }
                     }
                 }
             }
             _ => {
-                let WaitingFor::ChooseAnnouncingOpponent {
-                    candidates: ballot_candidates,
-                    resume_target_prefix,
-                    ..
-                } = &mut state.waiting_for
-                else {
-                    unreachable!("the announcing election was only inspected");
-                };
-                *ballot_candidates = candidates;
-                resume_target_prefix.get_or_insert_with(
-                    ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
-                );
+                state.edit_waiting_for(|waiting_for| {
+                    let WaitingFor::ChooseAnnouncingOpponent {
+                        candidates: ballot_candidates,
+                        resume_target_prefix,
+                        ..
+                    } = waiting_for
+                    else {
+                        unreachable!("the announcing election was only inspected");
+                    };
+                    *ballot_candidates = candidates;
+                    resume_target_prefix.get_or_insert_with(
+                        ability_utils::KeyedAnnouncingTargetReceipt::empty_recovery,
+                    );
+                });
                 return DepartureResume::Settled;
             }
         }
@@ -2516,9 +2638,11 @@ fn keep_prompt_with_reelected_ability(
             link.context.announcing_opponent = Some(replacement);
         }
     });
-    if let WaitingFor::TargetSelection { pending_cast, .. } = &mut state.waiting_for {
-        *pending_cast.ability = ability;
-    }
+    state.edit_waiting_for(|waiting_for| {
+        if let WaitingFor::TargetSelection { pending_cast, .. } = waiting_for {
+            *pending_cast.ability = ability;
+        }
+    });
     DepartureResume::Settled
 }
 
@@ -2741,7 +2865,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 return DepartureResume::Settled;
             };
             pending_cast.deferred_target_selection = true;
-            state.waiting_for = WaitingFor::ChooseAnnouncingOpponent {
+            state.set_waiting_for(WaitingFor::ChooseAnnouncingOpponent {
                 player: controller,
                 candidates,
                 choice_index: choice.index,
@@ -2749,7 +2873,7 @@ fn rebuild_cast_target_selection_prompt_after_departure(
                 target_type: choice.target_type,
                 pending_cast,
                 resume_target_prefix: Some(receipt),
-            };
+            });
             return DepartureResume::Settled;
         }
 
@@ -2814,13 +2938,13 @@ fn rebuild_cast_target_selection_prompt_after_departure(
     } else {
         Vec::new()
     };
-    state.waiting_for = WaitingFor::TargetSelection {
+    state.set_waiting_for(WaitingFor::TargetSelection {
         player,
         pending_cast,
         target_slots,
         mode_labels,
         selection,
-    };
+    });
     DepartureResume::Settled
 }
 
@@ -2872,7 +2996,7 @@ fn try_departure_announcement_tail(
     let lifecycle = super::lifecycle::enter_action_frame();
     match complete(state, events) {
         Ok(waiting_for) => {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             lifecycle.commit_into_parent();
         }
         Err(error) => {
@@ -2921,7 +3045,7 @@ fn cancel_after_failed_rebuild(
                 WaitingFor::Priority { player }
             }
         };
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
     if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         DepartureResume::AnnouncementTail { events_from }
     } else {
@@ -2972,7 +3096,7 @@ pub(crate) fn drain_or_clear_deferred_triggers_after_elimination(
             )
         };
         if let Some(wf) = settled {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 }
@@ -3200,7 +3324,7 @@ fn end_control_effects_for_leaving_players(
     // over the FULL leaving_set (symmetric with the sweep below), so a
     // co-leaver's steal of a survivor's object reverts rather than being
     // over-exiled.
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // Plain steal: the recipient IS the installer, so a leaver-controlled
         // ChangeController TCE ends with its controller.
         let plain_steal_gives_leaver_control = leaving_set.contains(&e.controller)
@@ -3225,7 +3349,7 @@ fn end_control_effects_for_leaving_players(
             }
             _ => false,
         });
-        !(plain_steal_gives_leaver_control || designation_gives_leaver_control)
+        plain_steal_gives_leaver_control || designation_gives_leaver_control
     });
 
     // CR 611.2c + CR 614.1a: a resolved token-controller redirect ("each token
@@ -3393,9 +3517,9 @@ fn abandon_pending_zone_change_member_for_player_left(
         // `DepartureResume`, and the concession or player-loss safety net that
         // caused it finishes it before priority. No unrelated continuation is
         // cleared here.
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: players::next_player(state, leaving_player),
-        };
+        });
     }
 }
 
@@ -4181,6 +4305,87 @@ fn retire_suppressors_of_controlled_sources_that_left(
     }
 }
 
+/// CR 800.4g: keep the pending seat's choice and let the spell controller
+/// designate another player to answer it, another opponent if possible.
+/// Later seats keep their own prompts.
+pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
+    use crate::types::ability::ChoiceType;
+    use crate::types::game_state::SubstitutedQualityChoice;
+
+    if matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice {
+            choice_type: ChoiceType::Player { .. },
+            source: None,
+            persist_player: None,
+            ..
+        }
+    ) {
+        if let Some(prompt) = state.active_ability_continuation().and_then(|pending| {
+            super::effects::choose::table_quality_team_order_prompt(
+                state,
+                &pending.chain.context.table_quality_choice_team,
+            )
+        }) {
+            super::public_state::sync_waiting_for(state, &prompt);
+            return;
+        }
+    }
+
+    let Some(entry) = state.resolving_stack_entry.as_ref() else {
+        return;
+    };
+    let WaitingFor::NamedChoice {
+        player,
+        choice_type,
+        options,
+        source,
+        persist_player: Some(seat),
+        decision_subject_id,
+        prior_quality_choices,
+        substituted_quality,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let original = match (choice_type, substituted_quality) {
+        (_, Some(original)) => original.clone(),
+        (ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }, None)
+            if !players::is_alive(state, *player) =>
+        {
+            SubstitutedQualityChoice {
+                choice_type: choice_type.clone(),
+                options: options.clone(),
+            }
+        }
+        _ => return,
+    };
+    let election = players::substitute_chooser_election_with_preference(
+        state,
+        entry,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original: *seat },
+    );
+    let options = election
+        .candidates
+        .into_iter()
+        .map(|pid| pid.0.to_string())
+        .collect();
+    let prompt = WaitingFor::NamedChoice {
+        player: election.elector,
+        choice_type: ChoiceType::player(),
+        options,
+        source: source.clone(),
+        persist_player: Some(*seat),
+        free_entry: None,
+        decision_subject_id: *decision_subject_id,
+        purpose: None,
+        prior_quality_choices: prior_quality_choices.clone(),
+        substituted_quality: Some(original),
+    };
+    super::public_state::sync_waiting_for(state, &prompt);
+}
+
 /// CR 800.4a: A response prompt owned by a player who left cannot retain a
 /// resolution context for a later same-ID object. The prompt, its deferred
 /// continuation, and the resolution-scoped re-latch form one atomic family.
@@ -4247,6 +4452,35 @@ fn abandon_source_bound_resolution_prompt(
             {
                 false
             }
+            // CR 800.4f: keep the recipient prompt so the post-sweep payment
+            // handler can restore and decline the departed payer's offer.
+            WaitingFor::NamedChoice { .. }
+                if super::engine_payment_choices::optional_offer_owns_live_mana_prompt(state) =>
+            {
+                false
+            }
+            // CR 608.2m + CR 800.4a: the table choice and its consumer
+            // survive even if the resolving spell leaves the stack. CR 800.4g:
+            // reconcile the outstanding answer after the sweep settles control.
+            WaitingFor::NamedChoice {
+                persist_player: Some(_),
+                choice_type:
+                    crate::types::ability::ChoiceType::Color { .. }
+                    | crate::types::ability::ChoiceType::CreatureType { .. },
+                ..
+            }
+            | WaitingFor::NamedChoice {
+                substituted_quality: Some(_),
+                ..
+            } if state.resolving_stack_entry.is_some() => false,
+            // CR 805.6: preserve the queued team decisions so reconciliation can
+            // reissue the order prompt after the representative leaves.
+            WaitingFor::NamedChoice {
+                choice_type: crate::types::ability::ChoiceType::Player { .. },
+                source: None,
+                persist_player: None,
+                ..
+            } if super::effects::choose::awaits_table_quality_team_order(state) => false,
             WaitingFor::NamedChoice {
                 free_entry: None,
                 player: chooser,
@@ -4296,9 +4530,9 @@ fn abandon_source_bound_resolution_prompt(
         && !parked_resolution_sacrifice
     {
         super::replacement::abandon_departed_substitute_continuation(state, leaving_set);
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: players::next_player(state, player),
-        };
+        });
         return;
     }
 
@@ -4324,9 +4558,9 @@ fn abandon_source_bound_resolution_prompt(
     }
 
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
-    };
+    });
 }
 
 /// CR 608.2n + CR 800.4a: abandon the resolution family a departing player's
@@ -4408,9 +4642,9 @@ fn abandon_change_zone_family_for_controller(
         .take_active_change_zone_frame()
         .expect("elimination cannot consume a buried ChangeZone frame");
     finish_abandoned_source_bound_resolution_carrier(state, leaving_set, object_departure, events);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: players::next_player(state, player),
-    };
+    });
 }
 
 /// CR 104.2a: A player wins if all opponents have left. CR 104.2c: a team wins if all other teams
@@ -4431,7 +4665,7 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         // CR 104.1: nor are draw-step queues owed to a finished game.
         state.pending_team_draw_step.clear();
         state.pending_draw_step_teams.clear();
-        state.waiting_for = WaitingFor::GameOver { winner };
+        state.set_waiting_for(WaitingFor::GameOver { winner });
         return;
     }
 
@@ -4530,7 +4764,7 @@ pub(super) fn end_game(
     // revealed to all players.
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);
     events.push(GameEvent::GameOver { winner });
-    state.waiting_for = WaitingFor::GameOver { winner };
+    state.set_waiting_for(WaitingFor::GameOver { winner });
     state.pending_cleanup_discards = None;
 
     // CR 104.1: this is the game-layer instant at which the game ends, so player
@@ -4649,7 +4883,7 @@ fn retire_finished_game_triggers(state: &mut GameState) {
         .map(|context| context.firing())
         .collect::<Vec<_>>();
     terminal_firings.extend(
-        std::mem::take(&mut state.deferred_triggers)
+        crate::game::triggers::withdraw_deferred(state, |_, _| true)
             .into_iter()
             .map(|context| context.firing()),
     );
@@ -5724,6 +5958,9 @@ mod tests {
         );
         let context = source_context(&state, source);
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -5862,6 +6099,9 @@ mod tests {
     fn leaving_persisted_named_choice_player_abandons_the_whole_family() {
         let mut state = setup_three_player();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -7497,7 +7737,8 @@ mod tests {
             "Found card".into(),
             Zone::Library,
         );
-        state.pending_search_found_batch = Some(pending_search_found_batch(PlayerId(0), found));
+        state.pending_search_found_batch =
+            Some(Box::new(pending_search_found_batch(PlayerId(0), found)));
         state.pending_replacement = Some(PendingReplacement {
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
@@ -7596,8 +7837,10 @@ mod tests {
             remember_identity: None,
         };
         let parked_found = ObjectId(77);
-        state.pending_search_found_batch =
-            Some(pending_search_found_batch(PlayerId(0), parked_found));
+        state.pending_search_found_batch = Some(Box::new(pending_search_found_batch(
+            PlayerId(0),
+            parked_found,
+        )));
         state.push_batch_delivery(pending_search_found_zone_delivery(parked_found));
 
         let mut events = Vec::new();

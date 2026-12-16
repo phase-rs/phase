@@ -81,6 +81,7 @@ fn blocks_lethal_attack() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -119,6 +120,7 @@ fn does_not_block_when_safe() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1192,6 +1194,7 @@ fn ai_vs_ai_completes_combat_sequence() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1259,6 +1262,7 @@ fn run_ai_actions_non_empty_batch_carries_break_reason() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 
@@ -1329,6 +1333,7 @@ fn declare_blockers_never_produces_pass_priority() {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
     }
 

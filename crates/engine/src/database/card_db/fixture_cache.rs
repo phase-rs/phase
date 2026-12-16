@@ -382,6 +382,8 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         bracket_signals_by_name,
         creature_type_vocabulary,
         valid_subtypes: _,
+        card_names: _,
+        damage_readers: _,
     } = db;
     // An export load leaves these three at these values; decode restores them.
     if !cards.is_empty() || !errors.is_empty() || *bracket_lists != BracketLists::bundled_revision()
@@ -402,6 +404,7 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
             record,
             header,
             face: _,
+            may_read_damage: _,
         } = &**raw;
         let FaceHeader {
             name,
@@ -633,6 +636,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
                     scryfall_oracle_id,
                     rarities,
                 },
+                may_read_damage: true,
                 face: OnceLock::new(),
             })),
         );
@@ -714,6 +718,8 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         bracket_signals_by_name,
         creature_type_vocabulary,
         valid_subtypes: OnceLock::new(),
+        card_names: OnceLock::new(),
+        damage_readers: Default::default(),
     })
 }
 
@@ -751,7 +757,10 @@ mod tests {
     }
 
     fn loaded(fixture: &[u8], location: &Location) -> Vec<String> {
-        load(fixture, as_text, Some(location)).unwrap().card_names()
+        load(fixture, as_text, Some(location))
+            .unwrap()
+            .card_names()
+            .to_vec()
     }
 
     fn lazy(fixture: &[u8]) -> CardDatabase {
@@ -773,7 +782,7 @@ mod tests {
         let at = location(dir.path(), &fixture, 7, 11);
         assert_eq!(loaded(&fixture, &at), ["Lightning Bolt"]);
         let served = read(&at.path, at.key).expect("the miss published a cache");
-        assert_eq!(served.card_names(), ["Lightning Bolt"]);
+        assert_eq!(served.card_names().to_vec(), ["Lightning Bolt"]);
         assert_eq!(served.face_index.typed_face_count(), 0);
         assert!(staged_files(dir.path()).is_empty());
     }
@@ -889,7 +898,7 @@ mod tests {
 
         first.publish().unwrap();
         assert_eq!(
-            read(&at.path, at.key).unwrap().card_names(),
+            read(&at.path, at.key).unwrap().card_names().to_vec(),
             ["Lightning Bolt"]
         );
         assert!(staged_files(dir.path()).is_empty(), "staged files left");

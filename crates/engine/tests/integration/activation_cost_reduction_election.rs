@@ -1011,13 +1011,16 @@ fn an_x_lock_reversal_restores_the_mana_undo_window_and_the_loop_period() {
             .into_iter()
             .flatten()
             .find_map(|action| match action {
-                GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                 _ => None,
             })
             .expect("the engine authors the land's mana selection");
         board
             .runner
-            .act(GameAction::TapLandForMana { selection })
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
             .expect("tap the land");
         assert_eq!(
             board.state().lands_tapped_for_mana.get(&P0),

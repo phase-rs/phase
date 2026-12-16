@@ -247,6 +247,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
         object
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: PlayFromExileProvenance::Impulse,
                 duration: Duration::Permanent,
                 granted_to: P0,
@@ -254,6 +255,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(P0),
                 mana_spend_permission: None,
                 card_filter: None,
@@ -263,6 +265,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             });
         activate_and_choose(&mut runner, lotus, 0, ManaType::Green);
         (runner, lotus, foreign)

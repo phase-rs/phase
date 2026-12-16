@@ -590,6 +590,69 @@ fn confirmed_misparse_removal_restores_only_marker_induced_support() {
     }
 }
 
+#[test]
+fn nowhere_to_run_stale_census_row_is_retired() {
+    const KEY: &str = "nowhere to run";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Nowhere to Run fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ExtraEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:extra_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Metalworker's "Reveal any number of artifact cards in your hand" keeps its
+/// artifact qualifier: the parser types the reveal as an any-number artifact
+/// `RevealHand`, and `metalworker_reveal_mana.rs` covers the runtime (only
+/// artifact cards are eligible, each revealed card adds {C}{C}). The historical
+/// `dropped_qualifier` census row no longer describes the card, so it is retired.
+#[test]
+fn metalworker_stale_census_row_is_retired() {
+    const KEY: &str = "metalworker";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the stale row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(KEY).expect("Metalworker fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture is refreshed"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::DroppedQualifier);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:dropped_qualifier"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {

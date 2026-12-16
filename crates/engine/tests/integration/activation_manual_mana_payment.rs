@@ -6,6 +6,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
+use engine::types::game_state::CounterRemovalResponse;
 use std::collections::BTreeMap;
 
 use crate::support::shared_card_db;
@@ -23,7 +24,7 @@ use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::counter::CounterType;
 use engine::types::events::{BoundActivationCost, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, CounterRemoveChoice, PayCostKind, PersistedGameState,
+    CastPaymentMode, CounterCostChoice, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, ShardChoice, ShardOptions, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -116,12 +117,15 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -1949,22 +1953,23 @@ fn resolve_hex_removing_one(
         pass(runner);
     }
     let WaitingFor::RemoveCountersChoice {
-        source_id,
+        available,
         max_total,
         ..
     } = runner.state().waiting_for.clone()
     else {
         unreachable!()
     };
-    assert_eq!(source_id, chosen, "the declared target");
+    assert!(available.iter().all(|row| row.object_id == chosen));
     assert_eq!(max_total, Some(1), "up to X = 1 counter");
     act(
         runner,
         GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: chosen,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
-            }],
+            }]),
         },
     );
     let mut guard = 0;
@@ -4816,7 +4821,7 @@ fn a_manual_signet_refuses_a_pin_on_mana_it_cannot_spend() {
     let restricted_tap = grouped[&temple]
         .iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection } if !selection.restrictions.is_empty())
+            matches!(action, GameAction::TapLandForMana { selection, .. } if !selection.restrictions.is_empty())
         })
         .cloned()
         .expect("the Temple's restricted {C}{C} ability is offered");

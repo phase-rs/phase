@@ -1757,6 +1757,7 @@ impl ResolutionStack {
     /// Restores a v2 payload written before the outer allocator was serialized.
     /// The active frame's allocator is the lower bound, never a reset value.
     fn recover_draw_sequence_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let next_frame_id = self
             .frames
             .iter()
@@ -1773,6 +1774,7 @@ impl ResolutionStack {
     /// Restores the monotonic discard allocator from persisted in-flight
     /// operations when an older wire payload omits its outer allocator.
     fn recover_discard_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let next_frame_id = self
             .frames
             .iter()
@@ -1796,6 +1798,7 @@ impl ResolutionStack {
     /// any recovery — and it does not provide uniqueness against unstamped
     /// frames, which are `None` and unaddressable by type.
     fn recover_post_replacement_frame_id_allocator(&mut self) {
+        #[expect(clippy::disallowed_methods, reason = "allocator high-water mark")]
         let last_frame_id = self
             .frames
             .iter()
@@ -2458,6 +2461,42 @@ impl ResolutionStack {
         Ok(())
     }
 
+    /// Whether `frame` is the ChangeZone marker that awaits exactly the staged
+    /// batch of `group_id`.
+    fn awaits_batch(
+        frame: &ResolutionFrame,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> bool {
+        matches!(
+            frame,
+            ResolutionFrame::ChangeZone(frame)
+                if frame.pending.is_none()
+                    && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
+        )
+    }
+
+    /// The marker of the staged population whose batch is at `batch`, when the
+    /// delivery already spliced its one resolving continuation between them.
+    ///
+    /// Bounded neighbour access only, as in
+    /// [`Self::take_change_zone_batch_marker_at_top_or_parent`]: never a search
+    /// for a buried marker.
+    fn staged_marker_beneath_spliced_continuation(
+        &self,
+        batch: FrameSlot,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> Option<FrameSlot> {
+        let spliced = self.frames.below(batch)?;
+        if !matches!(
+            self.frames.get(spliced)?,
+            ResolutionFrame::AbilityContinuation(_)
+        ) {
+            return None;
+        }
+        let marker = self.frames.below(spliced)?;
+        Self::awaits_batch(self.frames.get(marker)?, group_id).then_some(marker)
+    }
+
     /// CR 608.2c: retire the ChangeZone marker that awaits exactly
     /// `group_id` when it owns the stack top or when it is the immediate parent
     /// of the resolving ability continuation spliced above it by the staged
@@ -2466,14 +2505,7 @@ impl ResolutionStack {
         &mut self,
         group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
     ) -> bool {
-        let is_marker = |frame: &ResolutionFrame| {
-            matches!(
-                frame,
-                ResolutionFrame::ChangeZone(frame)
-                    if frame.pending.is_none()
-                        && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
-            )
-        };
+        let is_marker = |frame: &ResolutionFrame| Self::awaits_batch(frame, group_id);
         match self.last() {
             Some(frame) if is_marker(frame) => {
                 let _ = self
@@ -5500,6 +5532,26 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// CR 104.4b + CR 400.7: preserve pending choice membership when
+    /// canonicalizing the object incarnations of a suspended resolution.
+    pub(crate) fn for_each_choice_result_pin_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut ObjectIncarnationRef),
+    ) {
+        for frame in self.frames.iter_mut() {
+            let ResolutionFrame::PerPlayerZoneChoice(frame) = frame else {
+                continue;
+            };
+            if let Some(result) = &mut frame.choice_result {
+                result
+                    .cohort
+                    .iter_mut()
+                    .chain(&mut result.chosen)
+                    .for_each(&mut visit);
+            }
+        }
+    }
+
     /// CR 104.4b: every trigger event a parked frame retains, in every frame
     /// rather than only the active one — an optional frame's singular and plural
     /// events, a copy-chosen walk's trigger event, and an ability continuation's zone-choice and pending trigger
@@ -5619,6 +5671,11 @@ impl ResolutionStack {
     /// operation, so an outer continuation goes below that owner; the owner's
     /// own instruction completes before the next instruction begins.
     ///
+    /// CR 608.2c: a staged ChangeZone population — its awaiting marker, the one
+    /// continuation the delivery spliced above it, and its batch — is one
+    /// operation; a later continuation is that operation's parent, so it goes
+    /// below the marker and drains after the spliced one, in the order written.
+    ///
     /// There is deliberately no fallback insertion position: callers that do
     /// not have an active child must first trace the real nesting relationship.
     pub fn insert_parent_of_active(
@@ -5629,19 +5686,31 @@ impl ResolutionStack {
             .frames
             .top()
             .ok_or(ResolutionStackError::NoActiveChild)?;
-        let announcing_owner = match self.frames.get(active) {
+        let operation_root = match self.frames.get(active) {
             Some(ResolutionFrame::BatchDelivery(child)) => {
-                child.component_delivery_parent.as_ref().and_then(|link| {
+                let announcing_owner = child.component_delivery_parent.as_ref().and_then(|link| {
                     let below = self.frames.below(active)?;
                     Self::zone_change_owner(self.frames.get(below)?)
                         .is_some_and(|(group, _)| group.logical_group_id == link.parent_group_id)
                         .then_some(below)
+                });
+                // Only a continuation is the population's parent; any other
+                // frame keeps today's placement.
+                announcing_owner.or_else(|| {
+                    matches!(frame, ResolutionFrame::AbilityContinuation(_))
+                        .then(|| {
+                            self.staged_marker_beneath_spliced_continuation(
+                                active,
+                                child.logical_zone_change_group.logical_group_id,
+                            )
+                        })
+                        .flatten()
                 })
             }
             _ => None,
         };
         self.frames
-            .insert_below(announcing_owner.unwrap_or(active), frame);
+            .insert_below(operation_root.unwrap_or(active), frame);
         Ok(())
     }
 
@@ -8318,7 +8387,7 @@ impl ResolutionStateWire {
                     legacy.push_vote_ballot(frame);
                 }
                 if let Some(frame) = legacy_per_player_zone_choice.into_frame() {
-                    legacy.push_per_player_zone_choice(frame);
+                    legacy.resolution_stack.push_per_player_zone_choice(frame);
                 }
                 if let Some(frame) = legacy_per_category_zone_choice.into_frame() {
                     legacy.push_per_category_zone_choice(frame);
@@ -8343,9 +8412,9 @@ impl ResolutionStateWire {
                     } else {
                         // The historical writer retained no spell identity that
                         // could authorize this already-reported operation.
-                        legacy.waiting_for = WaitingFor::Priority {
+                        legacy.set_decoded_journaled_prompt(WaitingFor::Priority {
                             player: legacy.active_player,
-                        };
+                        })?;
                     }
                 }
                 let (tail_frames, next_draw_sequence_frame_id) =
@@ -8435,9 +8504,9 @@ impl ResolutionStateWire {
                         frames
                             .take_active_mutate_merge()
                             .map_err(|error| error.to_string())?;
-                        state.waiting_for = WaitingFor::Priority {
+                        state.set_decoded_journaled_prompt(WaitingFor::Priority {
                             player: state.active_player,
-                        };
+                        })?;
                     }
                 }
                 frames.upgrade_pre_scheduler_staged_owners(
@@ -8841,6 +8910,13 @@ pub(crate) fn debug_assert_runtime_resolution_invariants(state: &GameState) {
     );
 }
 
+/// Reads one v1 sidecar struct from the whole v1 state document, borrowed.
+fn read_legacy_sidecar<'de, T: Deserialize<'de>>(value: &'de Value) -> Result<T, String> {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_legacy_sidecar_read();
+    T::deserialize(value).map_err(|error| error.to_string())
+}
+
 /// v1-only continuation fields. Runtime state never carries these names after
 /// the AbilityContinuation migration; this adapter is the sole reader for
 /// historical saves.
@@ -8856,7 +8932,7 @@ struct LegacyAbilityContinuationWire {
 
 impl LegacyAbilityContinuationWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Result<Option<AbilityContinuationFrame>, String> {
@@ -8914,7 +8990,7 @@ struct LegacyChangeZoneWire {
 
 impl LegacyChangeZoneWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<ChangeZoneFrame> {
@@ -8937,7 +9013,7 @@ struct LegacyBatchDeliveryWire {
 
 impl LegacyBatchDeliveryWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingBatchDeliveries> {
@@ -8955,7 +9031,7 @@ struct LegacyCounterMovesWire {
 
 impl LegacyCounterMovesWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterMoveQueue> {
@@ -8973,7 +9049,7 @@ struct LegacyCounterRemovalsWire {
 
 impl LegacyCounterRemovalsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterRemovalQueue> {
@@ -8991,7 +9067,7 @@ struct LegacyCounterAdditionsWire {
 
 impl LegacyCounterAdditionsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCounterAdditionQueue> {
@@ -9009,7 +9085,7 @@ struct LegacyCopyTokenWire {
 
 impl LegacyCopyTokenWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCopyTokenResolution> {
@@ -9027,7 +9103,7 @@ struct LegacyEachPlayerCopyChosenWire {
 
 impl LegacyEachPlayerCopyChosenWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingEachPlayerCopyChosen> {
@@ -9083,7 +9159,7 @@ struct LegacyCoinFlipWire {
 
 impl LegacyCoinFlipWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingCoinFlip> {
@@ -9101,7 +9177,7 @@ struct LegacyProliferateWire {
 
 impl LegacyProliferateWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingProliferateActions> {
@@ -9126,7 +9202,7 @@ struct LegacyMutateMerge {
 
 impl LegacyMutateMergeWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingMutateMerge> {
@@ -9143,7 +9219,7 @@ impl LegacyMutateMergeWire {
 
 impl LegacyRepeatedOptionalPaymentWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<RepeatedOptionalPaymentFrame> {
@@ -9170,7 +9246,7 @@ struct LegacyOptionalEffectWire {
 
 impl LegacyOptionalEffectWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Result<Option<OptionalEffectFrame>, String> {
@@ -9205,7 +9281,7 @@ impl LegacyOptionalEffectWire {
 
 impl LegacyPerCategoryZoneChoiceWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingPerCategoryZoneChoice> {
@@ -9215,7 +9291,7 @@ impl LegacyPerCategoryZoneChoiceWire {
 
 impl LegacyPerPlayerZoneChoiceWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingPerPlayerZoneChoice> {
@@ -9225,7 +9301,7 @@ impl LegacyPerPlayerZoneChoiceWire {
 
 impl LegacyVoteBallotWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingVoteBallotIteration> {
@@ -9235,7 +9311,7 @@ impl LegacyVoteBallotWire {
 
 impl LegacyChooseOneOfWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingChooseOneOf> {
@@ -9245,7 +9321,7 @@ impl LegacyChooseOneOfWire {
 
 impl LegacyRepeatUntilWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingRepeatUntil> {
@@ -9255,7 +9331,7 @@ impl LegacyRepeatUntilWire {
 
 impl LegacyRepeatForWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frame(self) -> Option<PendingRepeatIteration> {
@@ -9298,7 +9374,7 @@ struct LegacyReplacementTailsWire {
 
 impl LegacyReplacementTailsWire {
     fn from_value(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+        read_legacy_sidecar(value)
     }
 
     fn into_frames(mut self) -> Result<(Vec<ResolutionFrame>, u64), String> {
@@ -9337,6 +9413,7 @@ impl LegacyReplacementTailsWire {
                         // The split-slot wire shape predates the CR 614.1a
                         // substitution amount; no damage substitution existed.
                         event_amount: None,
+                        damage_offered: None,
                         // The pre-fold split-slot wire shape predates the
                         // CR 109.5 controller slot; a migrated drain falls back
                         // to the affected object's controller, exactly as it did
@@ -9510,9 +9587,9 @@ fn project_frames_into_legacy_state(
             }
             ResolutionFrame::ChooseOneOf(pending) => projected.push_choose_one_of(pending.clone()),
             ResolutionFrame::VoteBallot(pending) => projected.push_vote_ballot(pending.clone()),
-            ResolutionFrame::PerPlayerZoneChoice(pending) => {
-                projected.push_per_player_zone_choice(pending.clone())
-            }
+            ResolutionFrame::PerPlayerZoneChoice(pending) => projected
+                .resolution_stack
+                .push_per_player_zone_choice(pending.clone()),
             ResolutionFrame::PerCategoryZoneChoice(frame) => {
                 projected.push_per_category_zone_choice(frame.pending.clone())
             }
@@ -11274,6 +11351,102 @@ mod tests {
         );
     }
 
+    /// Bottom-to-top projection of a stack: each continuation by its chain's
+    /// source, every other frame by its kind.
+    fn frame_labels(stack: &ResolutionStack) -> Vec<String> {
+        stack
+            .iter()
+            .map(|frame| match frame {
+                ResolutionFrame::AbilityContinuation(continuation) => {
+                    format!("continuation {}", continuation.pending.chain.source_id.0)
+                }
+                other => format!("{:?}", other.kind()),
+            })
+            .collect()
+    }
+
+    /// CR 608.2c: once a staged population's spliced slot holds the
+    /// delivery's own continuation, a later parent continuation goes below the
+    /// marker, and the spliced continuation drains first once the batch settles.
+    #[test]
+    fn staged_population_parent_continuation_goes_below_an_occupied_marker() {
+        let (marker, batch, group_id) = marker_and_batch(320);
+        let spliced = group_id.0;
+        let later = group_id.0 + 1;
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(spliced));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(later))
+            .expect("the staged population accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                "ChangeZone".to_string(),
+                format!("continuation {spliced}"),
+                "BatchDelivery".to_string(),
+            ]
+        );
+        assert!(stack.frames.pop().is_some(), "the batch settles");
+        assert!(stack.take_change_zone_batch_marker_at_top_or_parent(group_id));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                format!("continuation {spliced}"),
+            ],
+            "the spliced continuation is on top and drains first"
+        );
+    }
+
+    /// CR 608.2c: with the spliced slot still free, a parent continuation
+    /// keeps today's placement directly below the batch.
+    #[test]
+    fn staged_population_parent_continuation_fills_a_free_spliced_slot() {
+        let (marker, batch, group_id) = marker_and_batch(321);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(group_id.0))
+            .expect("the batch accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                "ChangeZone".to_string(),
+                format!("continuation {}", group_id.0),
+                "BatchDelivery".to_string(),
+            ]
+        );
+    }
+
+    /// CR 608.2c: only a continuation is placed below the marker; any other
+    /// parent frame keeps today's placement, which the marker block rejects.
+    #[test]
+    fn staged_population_parent_rule_is_continuation_only() {
+        let (marker, batch, group_id) = marker_and_batch(322);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(group_id.0));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(ResolutionFrame::PostReplacement(
+                PostReplacementDrainStack::default(),
+            ))
+            .expect("the active batch accepts an immediate parent");
+
+        assert!(
+            stack.validate(&priority()).is_err(),
+            "a non-continuation parent still lands between marker and batch"
+        );
+    }
+
     #[test]
     fn batch_awaiting_marker_accepts_continuations_above_the_batch() {
         let (marker, batch, seed) = marker_and_batch(318);
@@ -11599,10 +11772,46 @@ mod tests {
 
     fn restore_v1_mutate_merge_fixture(state: GameState, pending: PendingMutateMerge) -> GameState {
         assert!(state.resolution_stack.is_empty());
+        let mut typed = state.clone();
+        typed.push_mutate_merge_frame(pending.clone());
+        let typed = serde_json::to_value(ResolutionStateWire::from_game_state(typed)).unwrap();
         let mut v1 = serde_json::to_value(state).expect("legacy fixture serializes");
         v1["pending_mutate_merge"] =
             serde_json::to_value(pending).expect("legacy mutate-merge serializes");
         v1["resolution_state_version"] = Value::from(LEGACY_RESOLUTION_STATE_WIRE_VERSION);
+
+        for save in [&v1, &typed] {
+            for allocator in ["next_command_ordinal", "next_settlement_node_ordinal"] {
+                let mut exhausted = save.clone();
+                exhausted["resolved_rules_journal"][allocator] = u64::MAX.into();
+                let error = serde_json::from_value::<ResolutionStateWire>(exhausted).unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("persisted resolved-rules journal is exhausted"),
+                    "{error}"
+                );
+            }
+        }
+        let mut retired = serde_json::from_value::<ResolutionStateWire>(typed)
+            .unwrap()
+            .into_game_state();
+        assert_eq!(
+            retired.waiting_for,
+            WaitingFor::Priority {
+                player: retired.active_player
+            }
+        );
+        assert!(retired.active_mutate_merge_frame().is_none());
+        let before = retired.clone();
+        apply_as_current(
+            &mut retired,
+            GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Top,
+            },
+        )
+        .expect_err("the pinless typed choice is stale");
+        assert_eq!(retired, before);
 
         let wire: ResolutionStateWire =
             serde_json::from_value(v1).expect("v1 mutate-merge fixture converts through the wire");
@@ -13227,6 +13436,7 @@ mod tests {
                 total: 0,
                 applied_total: 0,
                 in_flight: None,
+                result_producer: None,
             },
         ));
         assert!(counter_removals.active_counter_removals().is_none());
@@ -13478,6 +13688,7 @@ mod tests {
                 current: None,
                 nominee: None,
                 tracked_pool: None,
+                choice_result: None,
             },
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(

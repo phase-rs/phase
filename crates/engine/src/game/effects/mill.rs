@@ -93,8 +93,9 @@ pub fn resolve(
             }
             ReplacementResult::Prevented => {}
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
         }
@@ -332,8 +333,8 @@ mod tests {
     use crate::game::effects::resolve_ability_chain;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, PlayerFilter, QuantityExpr, QuantityRef,
-        ReplacementDefinition, ReplacementPlayerScope, TargetFilter, TargetRef,
+        AbilityDefinition, AbilityKind, PlayerFilter, QuantityExpr, QuantityModification,
+        QuantityRef, ReplacementDefinition, ReplacementPlayerScope, TargetFilter, TargetRef,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
@@ -937,21 +938,8 @@ mod tests {
             "Mill Doubler".to_string(),
             Zone::Battlefield,
         );
-        let mut replacement =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+        let mut replacement = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
         state
             .objects
@@ -986,21 +974,8 @@ mod tests {
             "Mill Doubler".to_string(),
             Zone::Battlefield,
         );
-        let mut replacement =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+        let mut replacement = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
         state
             .objects

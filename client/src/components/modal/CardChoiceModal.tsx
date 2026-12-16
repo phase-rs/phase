@@ -14,10 +14,8 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import type {
-  CounterMatch,
   CounterType,
   ExileCostSourceZone,
-  GameObject,
   ManaType,
   ObjectId,
   OutsideGameChoiceEntry,
@@ -60,6 +58,7 @@ import {
 } from "../combat/DamageAssignmentModal.tsx";
 import { DistributeAmongModal } from "./DistributeAmongModal.tsx";
 import { MoveCountersDistributionModal } from "./MoveCountersDistributionModal.tsx";
+import { RemoveCountersModal } from "./RemoveCountersModal.tsx";
 import { RetargetChoiceModal } from "./RetargetChoiceModal.tsx";
 import { ProliferateModal } from "./ProliferateModal.tsx";
 import { CategoryChoiceModal } from "./CategoryChoiceModal.tsx";
@@ -90,6 +89,8 @@ import {
 } from "./cardChoice/shared.tsx";
 import { manaValueOfObject } from "./cardChoice/manaValue.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
+import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
+import { isReorderOf } from "./reorder/useReorderList";
 import { CardOrganizerToolbar } from "./cardChoice/CardOrganizerToolbar.tsx";
 import { useCardOrganizer } from "./cardChoice/useCardOrganizer.ts";
 type SearchChoice = Extract<WaitingFor, { type: "SearchChoice" }>;
@@ -490,12 +491,10 @@ export function CardChoiceModal() {
       return <DistributeAmongModal data={waitingFor.data} />;
     case "MoveCountersDistribution":
       if (!canActForWaitingState) return null;
-      return <MoveCountersDistributionModal waitingFor={waitingFor} />;
-    // CR 107.1c: "remove any number of counters" (Rhys, Tetravus) reuses the
-    // counter-distribution modal in no-destination removal mode.
+      return <MoveCountersDistributionModal data={waitingFor.data} />;
     case "RemoveCountersChoice":
       if (!canActForWaitingState) return null;
-      return <MoveCountersDistributionModal waitingFor={waitingFor} />;
+      return <RemoveCountersModal key={promptIdentity} data={waitingFor.data} />;
     case "RetargetChoice":
       if (!canActForWaitingState) return null;
       // CR 115.7: Single-target retargets are picked directly on the board via
@@ -777,6 +776,15 @@ function SearchModal({ data }: { data: SearchChoice["data"] }) {
           );
         }}
       />
+      {isOrdered && (
+        <PlacementOrderStrip
+          order={selectedOrder}
+          onReorder={(next) =>
+            setSelectedOrder((current) => isReorderOf(current, next) ? next : current)
+          }
+          end="top"
+        />
+      )}
     </div>
   );
 
@@ -1108,7 +1116,8 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
             selectionRule.categories,
           );
         case "TotalManaValue":
-          // The engine validates the selected set's total mana value on submission.
+        case "SharesQualities":
+          // The engine validates the selected set on submission.
           return true;
         default: {
           const exhaustive: never = selectionRule;
@@ -1456,7 +1465,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
   const isCompactHeight = useIsCompactHeight();
-  const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
+  const [selected, setSelected] = useState<ObjectId[]>([]);
   const isTapUntapChoice =
     data.effect_kind === "Untap" || data.effect_kind === "Tap";
   const isAttachChoice = data.effect_kind === "Attach";
@@ -1475,13 +1484,8 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const toggleSelect = useCallback(
     (id: ObjectId) => {
       setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-        } else if (next.size < data.count) {
-          next.add(id);
-        }
-        return next;
+        if (prev.includes(id)) return prev.filter((selectedId) => selectedId !== id);
+        return prev.length < data.count ? [...prev, id] : prev;
       });
     },
     [data.count],
@@ -1490,7 +1494,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const handleConfirm = useCallback(() => {
     dispatch({
       type: "SelectCards",
-      data: { cards: Array.from(selected) },
+      data: { cards: selected },
     });
   }, [dispatch, selected]);
 
@@ -1521,15 +1525,15 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
               ? "Exile"
               : "Battlefield";
   const visualClasses = EFFECT_ZONE_VISUAL_CLASSES[mode];
-  const selectedOrder = isLibraryOrder ? Array.from(selected) : [];
+  const selectedOrder = isLibraryOrder ? selected : [];
   const selectedOrderLabels = selectedOrder.map((_, index) =>
     isBottomdeck
       ? formatBottomdeckOrderLabel(index, selectedOrder.length, t)
       : formatTopdeckOrderLabel(index, t),
   );
   const isReady = isUpTo
-    ? selected.size >= minCount && selected.size <= data.count
-    : selected.size === data.count;
+    ? selected.length >= minCount && selected.length <= data.count
+    : selected.length === data.count;
   const subtitleKey: ParseKeys<"game"> = isUpTo
     ? minCount > 0
       ? `cardChoice.effectZone.subtitle${mode}Range`
@@ -1539,7 +1543,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   const subtitle = t(subtitleKey, { min: minCount, count: data.count });
   // Skip or Decline when the prompt may end with nothing chosen.
   const declineLabel =
-    selected.size === 0 && isUpTo && minCount === 0
+    selected.length === 0 && isUpTo && minCount === 0
       ? isSacrifice
         ? t("cardChoice.effectZone.labelSkip")
         : t("cardChoice.effectZone.labelDecline")
@@ -1556,18 +1560,18 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
             order: selectedOrderLabels.join(" -> "),
           });
   const countLabel = t(EFFECT_ZONE_ACTION_LABEL_KEYS[mode], {
-    selected: selected.size,
+    selected: selected.length,
     count: data.count,
   });
   const actionLabel = declineLabel ?? orderLabel ?? countLabel;
 
-  const body = (
+  const choices = (
     <ChoiceCards
       cards={data.cards}
       renderCard={(id, entry) => {
         const obj = objects[id];
         if (!obj) return null;
-        const isSelected = selected.has(id);
+        const isSelected = selected.includes(id);
         const selectedIndex = selectedOrder.indexOf(id);
         const badgeLabel =
           isLibraryOrder && selectedIndex >= 0
@@ -1609,6 +1613,20 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
       }}
     />
   );
+  const position = data.library_position?.type;
+  const canReorderPlacement = isLibraryOrder && (position == null || position === "Top" || position === "Bottom");
+  const body = canReorderPlacement ? (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      {choices}
+      <PlacementOrderStrip
+        order={selectedOrder}
+        onReorder={(next) =>
+          setSelected((current) => isReorderOf(current, next) ? next : current)
+        }
+        end={isBottomdeck ? "bottom" : "top"}
+      />
+    </div>
+  ) : choices;
 
   // On a short screen (a landscape phone) every line of chrome takes height
   // from the cards. One header line carries the instruction alone: every
@@ -1698,18 +1716,13 @@ function DrawnThisTurnTopdeckModal({
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
-  const [selected, setSelected] = useState<Set<ObjectId>>(new Set());
+  const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const toggleSelect = useCallback(
     (id: ObjectId) => {
       setSelected((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-        } else if (next.size < data.count) {
-          next.add(id);
-        }
-        return next;
+        if (prev.includes(id)) return prev.filter((selectedId) => selectedId !== id);
+        return prev.length < data.count ? [...prev, id] : prev;
       });
     },
     [data.count],
@@ -1718,23 +1731,23 @@ function DrawnThisTurnTopdeckModal({
   const handleConfirm = useCallback(() => {
     dispatch({
       type: "SelectCards",
-      data: { cards: Array.from(selected) },
+      data: { cards: selected },
     });
   }, [dispatch, selected]);
 
   if (!objects) return null;
 
-  const payments = data.count - selected.size;
+  const payments = data.count - selected.length;
   const actionLabel =
-    selected.size === 0
+    selected.length === 0
       ? t("cardChoice.drawnThisTurn.labelPayLife", {
           life: payments * data.life_payment,
         })
       : t("cardChoice.drawnThisTurn.labelConfirm", {
-          selected: selected.size,
+          selected: selected.length,
           count: data.count,
         });
-  const disabled = selected.size < data.min_count || selected.size > data.count;
+  const disabled = selected.length < data.min_count || selected.length > data.count;
 
   return (
     <ChoiceOverlay
@@ -1755,7 +1768,7 @@ function DrawnThisTurnTopdeckModal({
         {data.cards.map((id, index) => {
           const obj = objects[id];
           if (!obj) return null;
-          const isSelected = selected.has(id);
+          const isSelected = selected.includes(id);
           return (
             <motion.button
               key={id}
@@ -1787,6 +1800,13 @@ function DrawnThisTurnTopdeckModal({
           );
         })}
       </ScrollableCardStrip>
+      <PlacementOrderStrip
+        order={selected}
+        onReorder={(next) =>
+          setSelected((current) => isReorderOf(current, next) ? next : current)
+        }
+        end="top"
+      />
     </ChoiceOverlay>
   );
 }
@@ -2193,20 +2213,6 @@ function RemoveCounterModal({ data }: { data: PayCost["data"] }) {
   );
 }
 
-function removableCounterCostEntries(
-  obj: GameObject,
-  counterType: CounterMatch,
-): [CounterType, number][] {
-  if (counterType.type === "OfType") {
-    const count = obj.counters[counterType.data] ?? 0;
-    return count > 0 ? [[counterType.data, count]] : [];
-  }
-  return Object.entries(obj.counters).filter(
-    (entry): entry is [CounterType, number] =>
-      typeof entry[1] === "number" && entry[1] > 0,
-  );
-}
-
 function RemoveCounterDistributionCostModal({
   data,
 }: {
@@ -2215,6 +2221,7 @@ function RemoveCounterDistributionCostModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const budgets = useGameStore((s) => s.gameState?.derived?.counter_removal_cost_budgets);
   const hoverProps = useInspectHoverProps();
   const [amounts, setAmounts] = useState<Record<string, number>>({});
 
@@ -2232,7 +2239,7 @@ function RemoveCounterDistributionCostModal({
     0,
   );
   const remaining = requiredCount - assigned;
-  const isReady = assigned === requiredCount;
+  const isReady = budgets !== undefined && assigned === requiredCount;
 
   const amountKey = (id: ObjectId, counterType: CounterType) =>
     `${id}:${counterType}`;
@@ -2250,19 +2257,13 @@ function RemoveCounterDistributionCostModal({
   };
 
   const handleConfirm = () => {
-    if (!isReady) return;
-    const distribution = data.choices
-      .flatMap((id) => {
-        const obj = objects[id];
-        if (!obj) return [];
-        return removableCounterCostEntries(obj, counterKind.counter_type).map(
-          ([counterType]) => ({
-            object_id: id,
-            counter_type: counterType,
-            count: amounts[amountKey(id, counterType)] ?? 0,
-          }),
-        );
-      })
+    if (!isReady || !budgets) return;
+    const distribution = budgets
+      .flatMap(({ object_id, counters }) => counters.map(([counter_type]) => ({
+        object_id,
+        counter_type,
+        count: amounts[amountKey(object_id, counter_type)] ?? 0,
+      })))
       .filter((choice) => choice.count > 0);
     dispatch({
       type: "ChooseRemoveCounterCostDistribution",
@@ -2289,13 +2290,9 @@ function RemoveCounterDistributionCostModal({
       }
     >
       <ScrollableCardStrip>
-        {data.choices.map((id, index) => {
+        {budgets?.map(({ object_id: id, counters: entries }, index) => {
           const obj = objects[id];
           if (!obj) return null;
-          const entries = removableCounterCostEntries(
-            obj,
-            counterKind.counter_type,
-          );
           const selectedAmount = entries.reduce(
             (sum, [counterType]) =>
               sum + (amounts[amountKey(id, counterType)] ?? 0),

@@ -649,6 +649,7 @@ fn sacrifice_filter_shape(filter: &TargetFilter) -> SacrificeFilterShape {
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -905,6 +906,7 @@ pub fn resolve(
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -1111,7 +1113,7 @@ pub fn resolve(
                 // CR 608.2c: A replacement pause may stash a Demonstrative /
                 // CostPaidObject rider before this auto-path completes; keep the
                 // same continuation stamp the EffectZoneChoice path uses.
-                publish_fresh_tracked_set: state.active_ability_continuation().is_some(),
+                publish_tracked_set: state.active_ability_continuation().is_some(),
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
@@ -1136,7 +1138,8 @@ pub fn resolve(
         // which `count` permanents out of the eligible pool. Clamped to pool
         // size for safety; the branch above handles the mandatory-all case.
         let choice_count = count.min(eligible.len());
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: chooser,
             cards: eligible,
@@ -1167,7 +1170,7 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
-        };
+        });
 
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -2934,12 +2937,16 @@ mod tests {
             controller,
         );
         ability.cost_paid_object = cost_paid.map(|(id, incarnation)| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: id,
             lki: cost_paid_lki("Cost Paid Creature", controller),
             incarnation,
         });
         ability.effect_context_object =
             effect_context.map(|(id, incarnation)| CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: id,
                 lki: cost_paid_lki("Context Creature", controller),
                 incarnation,

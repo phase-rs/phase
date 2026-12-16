@@ -265,7 +265,8 @@ pub fn resolve(
                 // the existing `EffectZoneChoice` intake
                 // (`engine_resolution_choices.rs`) which honors `destination`
                 // for the battlefield → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: ability.controller,
                     cards: eligible,
@@ -296,7 +297,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -366,7 +367,8 @@ pub fn resolve(
                 // `EffectKind::ChangeZone` routes through the existing
                 // `EffectZoneChoice` intake (`engine_resolution_choices.rs`)
                 // which honors `destination` for the graveyard → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: selecting_player,
                     cards: matching,
@@ -397,7 +399,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -570,7 +572,8 @@ fn set_scoped_bounce_waiting_for(
     // "a permanent": exactly one when anything is eligible; an emptied pool
     // (a departure took everything, CR 800.4a) admits only the empty answer.
     let count = cards.len().min(1);
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         player,
         cards,
         count,
@@ -601,7 +604,7 @@ fn set_scoped_bounce_waiting_for(
         duration: None,
         performed_by: None,
         privacy_zones: None,
-    };
+    });
 }
 
 /// CR 101.4: deliver every announced return as ONE simultaneous batch through
@@ -951,7 +954,10 @@ pub fn resolve_all(
             .max(0) as usize;
         if count == 0 {
             state.last_effect_count = Some(0);
-            if let Some(result_id) = ability.declares_return_result {
+            if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(
+                result_id,
+            )) = ability.declares_return_result
+            {
                 let occurrence = state.active_return_result_occurrence.ok_or_else(|| {
                     EffectError::MissingParam("return result occurrence".to_string())
                 })?;
@@ -966,7 +972,8 @@ pub fn resolve_all(
         }
 
         if matching.len() > count {
-            state.waiting_for = crate::types::game_state::WaitingFor::EffectZoneChoice {
+            state.set_waiting_for(crate::types::game_state::WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: ability.controller,
                 cards: matching,
@@ -997,7 +1004,7 @@ pub fn resolve_all(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
-            };
+            });
             return Ok(());
         }
     }
@@ -1028,19 +1035,22 @@ pub fn resolve_all(
         .iter()
         .map(|&obj_id| ZoneMoveRequest::effect(obj_id, destination, ability.source_id))
         .collect();
-    let completion = if let Some(result_id) = ability.declares_return_result {
-        Some(
-            crate::types::game_state::BatchCompletion::RecordInstructionZoneResult {
-                occurrence_id: state.active_return_result_occurrence.ok_or_else(|| {
-                    EffectError::MissingParam("return result occurrence".to_string())
-                })?,
-                result_id,
-                settled_records: None,
-            },
-        )
-    } else {
-        None
-    };
+    let completion =
+        if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(result_id)) =
+            ability.declares_return_result
+        {
+            Some(
+                crate::types::game_state::BatchCompletion::RecordInstructionZoneResult {
+                    occurrence_id: state.active_return_result_occurrence.ok_or_else(|| {
+                        EffectError::MissingParam("return result occurrence".to_string())
+                    })?,
+                    result_id,
+                    settled_records: None,
+                },
+            )
+        } else {
+            None
+        };
     if let BatchMoveResult::NeedsChoice =
         zone_pipeline::move_objects_simultaneously_then(state, reqs, completion, events)
     {
@@ -1152,7 +1162,13 @@ mod tests {
             ),
             (
                 "declares_return_result",
-                Box::new(|a| a.declares_return_result = Some(ReturnResultId(1))),
+                Box::new(|a| {
+                    a.declares_return_result = Some(
+                        crate::types::ability::InstructionResultDeclaration::ZoneChanges(
+                            ReturnResultId(1),
+                        ),
+                    )
+                }),
             ),
         ];
         for (modifier, apply) in gated {

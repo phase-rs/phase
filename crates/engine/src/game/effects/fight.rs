@@ -22,15 +22,18 @@ fn resolve_fight_subject(
         _ => return Ok(ability.source_id),
     };
     if refers_to_attached(subject) {
+        // CR 303.4b + CR 301.5f + CR 701.14a: "enchanted/equipped creature fights"
+        // names the creature the source is attached to. CR 608.2h: a source that
+        // left the battlefield is answered by its last known information, so the
+        // creature it was last attached to fights; CR 400.7 + CR 701.14b: a host
+        // that has itself left the battlefield since is gone and nothing fights.
+        // Single authority: `targeting::source_attachment_host` (live hosts only).
         // CR 303.4 + CR 701.14a: "Enchanted creature fights" requires an Object
         // host (a creature). If the source is attached to a player (CR 303.4 +
         // CR 702.5d, Curse cycle), there's no creature subject — surface the
         // same MissingParam error as the unattached case.
-        state
-            .objects
-            .get(&ability.source_id)
-            .and_then(|obj| obj.attached_to)
-            .and_then(|t| t.as_object())
+        crate::game::targeting::source_attachment_host(state, ability)
+            .map(|host| host.object_id)
             .ok_or_else(|| {
                 EffectError::MissingParam("Fight subject: source not attached to anything".into())
             })
@@ -209,13 +212,12 @@ fn resolve_fight(
         }
     };
 
-    // CR 701.14b: If either fighter left the battlefield or is no longer a creature, no damage.
+    // CR 701.14b + CR 702.26b: if either fighter left the battlefield, is no
+    // longer a creature, or phased out (treated as though it does not exist),
+    // neither of them fights or deals damage. No fight happened, so no fight
+    // event is published and "whenever a creature fights" observers do not
+    // trigger.
     if !fight_eligible(state, source_id) || !fight_eligible(state, target_id) {
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
         return Ok(DamageTail::Caller);
     }
 
@@ -224,7 +226,15 @@ fn resolve_fight(
     for id in [source_id, target_id] {
         if let Some(obj) = state.objects.get(&id) {
             let fighter = ObjectIncarnationRef::from_object(obj);
-            state.creatures_fought_this_turn.insert(fighter);
+            // A fighter already recorded (a second fight, or CR 701.14c's
+            // self-fight) changes nothing, so it records no edit.
+            if !state.creatures_fought_this_turn.contains(&fighter) {
+                crate::game::ledger::resolve_and_apply_ledger_edit(
+                    state,
+                    crate::types::resolved_commands::ResolvedLedgerEdit::CreatureFought { fighter },
+                )
+                .expect("the fighter is absent from the live ledger");
+            }
         }
     }
 
@@ -334,6 +344,22 @@ mod tests {
         id
     }
 
+    /// Count of published `EffectKind::Fight` completion events.
+    fn fight_events(events: &[GameEvent]) -> usize {
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::Fight,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
     fn make_fight_ability(source: ObjectId, target: ObjectId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::Fight {
@@ -407,6 +433,7 @@ mod tests {
             .filter(|e| matches!(e, GameEvent::DamageDealt { .. }))
             .collect();
         assert_eq!(damage_events.len(), 2);
+        assert_eq!(fight_events(&events), 1, "a real fight publishes one event");
     }
 
     #[test]
@@ -774,6 +801,7 @@ mod tests {
                 source_id: bear,
                 source_name: String::new(),
                 description: "Shield".to_string(),
+                damage: None,
             }],
             kind: Default::default(),
             last_applied_decides: false,
@@ -872,6 +900,7 @@ mod tests {
 
         assert_eq!(state.objects[&wolf].damage_marked, 0);
         assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     #[test]
@@ -901,6 +930,7 @@ mod tests {
 
         assert_eq!(state.objects[&wolf].damage_marked, 0);
         assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     #[test]
@@ -919,6 +949,7 @@ mod tests {
 
         assert_eq!(state.objects[&wolf].damage_marked, 0);
         assert_eq!(state.objects[&bear].damage_marked, 0);
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     /// CR 701.14b + CR 702.26b: a fighter that phased out in response to the
@@ -952,6 +983,7 @@ mod tests {
             state.objects[&bear].damage_marked, 0,
             "phased-out bear deals no damage"
         );
+        assert_eq!(fight_events(&events), 0, "CR 701.14b: no fight, no event");
     }
 
     /// CR 701.14a + CR 608.2c: the b2 dual-fight divert must fire ONLY when the

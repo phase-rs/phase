@@ -4,12 +4,13 @@ use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::ObjectIncarnationRefExt;
 pub use crate::types::ability::is_mana_ability;
 use crate::types::ability::{
-    cost_has_component, could_be_triggered_mana_ability_body, is_chosen_remove_counter_cost_count,
-    produces_mana_on_activation, AbilityCondition, AbilityCost, AbilityDefinition,
-    CardSelectionMode, ChoiceValue, ChosenAttribute, ContinuousModification,
-    CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction, ObjectSelectionCardinality,
-    QuantityExpr, QuantityRef, ResolvedAbility, TapCreaturesSelectionMode, TargetFilter,
-    TriggerDefinition, REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_X,
+    chosen_player_mana_production, cost_has_component, could_be_triggered_mana_ability_body,
+    is_chosen_remove_counter_cost_count, produces_mana_on_activation, AbilityCondition,
+    AbilityCost, AbilityDefinition, CardSelectionMode, ChoiceType, ChoiceValue, ChosenAttribute,
+    ContinuousModification, CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction,
+    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility,
+    TapCreaturesSelectionMode, TargetFilter, TriggerDefinition, REMOVE_COUNTER_COST_ALL,
+    REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, ManaTapState};
@@ -17,9 +18,10 @@ use crate::types::game_state::{
     CastPaymentMode, CostResume, GameState, ManaAbilityActivationStage, ManaAbilityCostCursor,
     ManaAbilityCostParent, ManaAbilityCostParentLifecycle, ManaAbilityCostResolutionMode,
     ManaAbilityResume, ManaAmountComposition, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    ManaColorChoiceResume, ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind,
-    PayableResource, PendingCostMoveResume, PendingCounterRemoval, PendingManaAbility,
-    ProductionOverride, TapsForManaOccurrence, WaitingFor,
+    ManaColorChoiceResume, ManaRecipientChoiceResume, ManaTriggerFixedPointResume,
+    PausedCounterCostRemoval, PayCostKind, PayableResource, PendingCostMoveResume,
+    PendingCounterRemoval, PendingManaAbility, ProductionOverride, TapsForManaOccurrence,
+    WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{
@@ -612,6 +614,13 @@ pub(super) fn prepare_mana_ability_excluding(
     resume: Option<&ManaAbilityResume>,
     parent: Option<&ManaAbilityCostParent>,
 ) -> Result<PreparedManaAbility, EngineError> {
+    // CR 608.2d + CR 605.3b: The synchronous payment planner cannot answer
+    // a recipient choice. Refuse before creating the activation or paying it.
+    if chosen_player_mana_production(ability_def).is_some() {
+        return Err(EngineError::ActionNotAllowed(
+            "Choose the recipient by activating this mana ability directly".into(),
+        ));
+    }
     let waiting_before = state.waiting_for.clone();
     // CR 602.5: Defense-in-depth: enforce activation prohibitions at resolution time.
     if super::casting::is_blocked_by_cant_be_activated(state, player, source_id, ability_def) {
@@ -643,6 +652,11 @@ pub(super) fn prepare_mana_ability_excluding(
         ability_index,
         rules_execution_node,
         ability_snapshot: Some(ability_def.clone()),
+        granted_activation_payment: super::casting::snapshot_granted_activation_payment(
+            state,
+            source_id,
+            ability_def,
+        ),
         announced_source_incarnation,
         // CR 602.2a + CR 602.5c: same announcement capture as the manual
         // path above — the resolved def is live here, before any cost.
@@ -716,9 +730,9 @@ pub(super) fn execute_prepared_mana_ability(
     // payment that activated it; only a cost move paused on a prompt replaces
     // the caller's root.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = waiting_before;
+        state.set_waiting_for(waiting_before);
     } else {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
     }
     Ok(())
 }
@@ -1021,9 +1035,12 @@ fn with_bound_mana_activation<R>(
     // way" amount when it picks the production (CR 608.2c), as the stack route's
     // resolution does.
     let outer_last_effect_amount = cost_removed_counters.map(|n| {
-        state
-            .last_effect_amount
-            .replace(super::arithmetic::u32_to_i32_saturating(n))
+        let outer = state.last_effect_amount;
+        super::effects::set_last_effect_amount(
+            state,
+            Some(super::arithmetic::u32_to_i32_saturating(n)),
+        );
+        outer
     });
     // CR 117.1 + CR 202.3: Build a transient `ResolvedAbility` carrying the
     // cost-paid object snapshot so quantity resolution sees it. Reused for
@@ -1041,7 +1058,7 @@ fn with_bound_mana_activation<R>(
     resolved.context.cost_removed_counter_amount = cost_removed_counters;
     let result = body(state, &resolved);
     if let Some(outer) = outer_last_effect_amount {
-        state.last_effect_amount = outer;
+        super::effects::set_last_effect_amount(state, outer);
     }
     result
 }
@@ -1061,25 +1078,37 @@ fn produce_mana_from_bound_ability(
     // ability's cost includes the `{T}` symbol.
     let tapped = mana_sources::has_tap_component(&ability_def.cost);
 
+    let independently_chosen_recipient = chosen_player_mana_production(ability_def).is_some();
     // CR 101.4 + CR 608.2c + CR 605.3b: A mana ability may instruct each player to add
     // mana (Yurlok). It is still one mana ability resolving immediately, but
     // the production instruction is performed once for every matching player
     // in APNAP order. Preserve the printed controller separately while
     // rebinding the acting/scoped player, exactly like the general
     // `player_scope` resolution driver.
-    let recipients = ability_def.player_scope.as_ref().map_or_else(
-        || vec![player],
-        |scope| {
-            crate::game::players::apnap_order(state)
-                .into_iter()
-                .filter(|recipient| {
-                    super::effects::matches_player_scope(
-                        state, *recipient, scope, player, source_id,
-                    )
-                })
-                .collect()
-        },
-    );
+    let recipients = if independently_chosen_recipient {
+        // CR 608.2d + CR 106.4: The choice belongs to this activation.
+        // An unanswered choice cannot produce mana for the activator.
+        resolved_for_quantity
+            .chosen_players
+            .first()
+            .copied()
+            .into_iter()
+            .collect()
+    } else {
+        ability_def.player_scope.as_ref().map_or_else(
+            || vec![player],
+            |scope| {
+                crate::game::players::apnap_order(state)
+                    .into_iter()
+                    .filter(|recipient| {
+                        super::effects::matches_player_scope(
+                            state, *recipient, scope, player, source_id,
+                        )
+                    })
+                    .collect()
+            },
+        )
+    };
     let mut produced_for_tap_event = Vec::new();
     let mut produced_for_ability_events = Vec::new();
     let mut total = 0_u32;
@@ -1102,11 +1131,11 @@ fn produce_mana_from_bound_ability(
                             restrictions,
                             grants,
                             expiry,
-                            target: None,
+                            target,
                         },
                         mana_resolved,
                     )),
-                ) => {
+                ) if target.is_none() || independently_chosen_recipient => {
                     let mana = match color_override.clone() {
                         // `Combination` is pre-chosen — skip `resolve_mana_types`
                         // so the exact sequence lands in the pool (CR 605.3b).
@@ -1122,9 +1151,7 @@ fn produce_mana_from_bound_ability(
                     };
                     let concrete = resolve_restrictions(restrictions, state, source_id);
                     let source_could_produce_two_or_more_colors =
-                        mana_sources::source_could_produce_two_or_more_colors(
-                            state, source_id, player,
-                        );
+                        mana_sources::source_could_produce_two_or_more_colors(state, source_id);
                     (
                         mana,
                         concrete,
@@ -1465,6 +1492,10 @@ pub fn activate_mana_ability_with_payment_mode(
     )
 }
 
+/// CR 605.3a + CR 602.2b: an engine-authored mana-source option's indexed mana
+/// ability activated in `payment_mode` (the player's mode for a land tap, Auto
+/// for every other caller); Manual stops before its mana sub-cost is paid (see
+/// `advance_mana_ability_activation`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn activate_mana_ability_with_selected_taps(
     state: &mut GameState,
@@ -1476,6 +1507,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
     resume: ManaAbilityResume,
     color_override: Option<ProductionOverride>,
     selected_taps_for_mana: Vec<TapsForManaSelection>,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     begin_mana_ability_activation(
         state,
@@ -1487,7 +1519,7 @@ pub(super) fn activate_mana_ability_with_selected_taps(
         resume,
         color_override,
         selected_taps_for_mana,
-        CastPaymentMode::Auto,
+        payment_mode,
     )
 }
 
@@ -1594,6 +1626,8 @@ fn begin_mana_ability_activation(
     // before the inline sub-chain resolves; the source-subject condition gate
     // must read this epoch's exit last-known information instead.
     let announced_source_incarnation = Some(source.incarnation);
+    let granted_activation_payment =
+        super::casting::snapshot_granted_activation_payment(state, source_id, ability_def);
     let rules_execution_node = Some(state.begin_activated_mana_journal_node(source_id));
     advance_mana_ability_activation(
         state,
@@ -1603,6 +1637,7 @@ fn begin_mana_ability_activation(
             ability_index: Some(ability_index),
             rules_execution_node,
             ability_snapshot: Some(ability_def.clone()),
+            granted_activation_payment,
             announced_source_incarnation,
             // CR 602.2a + CR 602.5c: capture the usage key at this same
             // announcement — the resolved def is live here, before any cost
@@ -1822,16 +1857,23 @@ pub(crate) fn mana_choice_prompt(
                 (None, Some(_)) => None,
             }
         }
-        // CR 106.7 + CR 106.1b: Reflecting Pool class — surface the union of
-        // mana types that filter-matching lands could produce, including
-        // `Colorless`. With 0 or 1 options the resolver handles it without a
+        // CR 106.7 + CR 106.1b / CR 105.1: Reflecting Pool / Plaza of Harmony
+        // class (types, `Colorless` included) and Exotic Orchard / Gond Gate
+        // class (colors, never `Colorless`) — surface the union that
+        // filter-matching lands could produce, projected by the clause's
+        // measure. With 0 or 1 options the resolver handles it without a
         // prompt (CR 106.5: empty union → no mana; single option auto-picks).
         // CR 608.2k: the cost-referent form ("the sacrificed land") offers the
         // referent's own could-produce set from the ability's cost-paid snapshot.
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => {
             let owner = state.objects.get(&source_id).map(|obj| obj.controller)?;
-            let options = super::could_produce::types_for_clause(
+            let options = super::could_produce::options_for_clause(
                 state,
+                *measure,
                 land_filter,
                 owner,
                 source_id,
@@ -1870,32 +1912,6 @@ pub(crate) fn mana_choice_prompt(
                 Some(ManaChoicePrompt::SingleColor {
                     options: identity.iter().map(mana_color_to_type).collect(),
                 })
-            } else {
-                None
-            }
-        }
-        // CR 106.7 (issue #1556): Exotic Orchard class — "add one mana of any
-        // color that a land an opponent controls could produce." Surface the
-        // union of producible colors as a choice; with 0 or 1 option the
-        // resolver handles it without a prompt (CR 106.5: empty union → no mana;
-        // single option auto-picks). Mirrors `AnyTypeProduceableBy`.
-        ManaProduction::OpponentLandColors { .. } => {
-            let owner = state.objects.get(&source_id).map(|obj| obj.controller)?;
-            let options = super::could_produce::census(
-                state,
-                super::could_produce::CouldProducePopulation::OpponentLands { controller: owner },
-                super::could_produce::CouldProduceMeasure::Colors,
-            );
-            // CR 106.5: An ability that would produce mana of an undefined type
-            // produces no mana, so it needs no color choice.
-            let produces_mana = count_ability
-                .map(|ability| {
-                    !super::effects::mana::resolve_mana_types_for_ability(produced, state, ability)
-                        .is_empty()
-                })
-                .unwrap_or(true);
-            if options.len() > 1 && produces_mana {
-                Some(ManaChoicePrompt::SingleColor { options })
             } else {
                 None
             }
@@ -1997,6 +2013,33 @@ pub fn handle_choose_mana_color(
         }
     };
 
+    finish_mana_production_choice(state, pending, Some(override_value), None, events)
+}
+
+/// CR 605.3b + CR 608.2d: The input chooses the recipient of the exact
+/// already-paid activation. The choices are validated by the named prompt.
+pub(super) fn handle_choose_mana_recipient(
+    state: &mut GameState,
+    pending: &PendingManaAbility,
+    recipient: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let ability = mana_ability_definition(state, pending)?;
+    if chosen_player_mana_production(&ability).is_none()
+        || !super::players::player_exists_for_choice(state, recipient)
+    {
+        return Err(EngineError::InvalidAction("Invalid mana recipient".into()));
+    }
+    finish_mana_production_choice(state, pending, None, Some(recipient), events)
+}
+
+fn finish_mana_production_choice(
+    state: &mut GameState,
+    pending: &PendingManaAbility,
+    color_override: Option<ProductionOverride>,
+    recipient: Option<PlayerId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
     // CR 602.2a: the same announcement-bound definition production and the
     // activation event used before the prompt.
     let ability_def = mana_ability_definition(state, pending)?;
@@ -2004,22 +2047,42 @@ pub fn handle_choose_mana_color(
     let node = pending
         .rules_execution_node
         .unwrap_or_else(|| state.begin_activated_mana_journal_node(pending.source_id));
-    // CR 605.4a: the choice action's own live-collection start. The already-paid
-    // cost range was collected by the frame that returned this prompt; this
-    // action owns only what production/completion emits from here.
+    // CR 603.3 + CR 117.5: Cost observers were collected while paying the
+    // costs and are still deferred. Finish producing mana before the resumed
+    // priority boundary can place them together with production observers.
     let choice_action_start = events.len();
     state.with_rules_execution_node(node, |state| {
-        produce_mana_from_ability(
+        with_bound_mana_activation(
             state,
             pending.source_id,
             pending.player,
             &ability_def,
-            events,
-            Some(override_value),
             pending.chosen_x,
             pending.cost_paid_object.clone(),
             pending.announced_source_incarnation,
             pending.cost_removed_counters,
+            |state, resolved| {
+                let chosen;
+                let resolved = if let Some(recipient) = recipient {
+                    chosen = {
+                        let mut resolved = resolved.clone();
+                        resolved.set_chosen_players_recursive(&[recipient]);
+                        resolved
+                    };
+                    &chosen
+                } else {
+                    resolved
+                };
+                produce_mana_from_bound_ability(
+                    state,
+                    pending.source_id,
+                    pending.player,
+                    &ability_def,
+                    events,
+                    color_override,
+                    resolved,
+                );
+            },
         );
         complete_mana_ability_activation(
             state,
@@ -2039,13 +2102,9 @@ pub fn handle_choose_mana_color(
         &pending.selected_taps_for_mana,
     );
 
-    // CR 603.2 + CR 605.3c + CR 605.4a: the second typed half of the colour
-    // seam. The frame this choice completes is a completed mana frame with an
-    // empty durable ledger, so it runs the SAME collection helper before
-    // returning its resume owner — and before `batch_activate_mana_siblings`
-    // begins the next sibling, each of which performs the same helper on its own
-    // finish path. That is the CR 605.4a pre-pass between siblings, in place of
-    // one aggregate scan after the loop.
+    // CR 603.2 + CR 605.3c + CR 605.4a: Collect production observers and
+    // settle triggered mana before resuming the interrupted owner. Each
+    // batch-activated color sibling settles its own production the same way.
     if let Some(pause) = collect_completed_mana_frame_events(
         state,
         Vec::new(),
@@ -2939,6 +2998,7 @@ fn mana_ability_x_announcement(
                 PayableResource::Mana {
                     base_cost: mana_leg.clone(),
                     composition: ManaAmountComposition::ConcretizeX,
+                    turn_face_up: None,
                 },
                 mana_leg_x_cap(state, pending, mana_leg),
             ),
@@ -3320,19 +3380,10 @@ pub(super) fn advance_mana_ability_activation(
                     pending_mana_ability: Box::new(pending),
                 });
             }
-            let activation_context = super::casting::activation_payment_context(
-                state,
-                pending.source_id,
-                pending.ability_index,
-            );
+            let activation_context =
+                super::casting::pending_mana_ability_payment_context(state, &pending);
             let activation_ctx = activation_context.as_payment_context();
-            let pool = &state.players[pending.player.0 as usize].mana_pool;
-            let plans = enumerate_hybrid_payment_plans(
-                pool,
-                sub_cost,
-                &activation_ctx,
-                &pending.pinned_pool_units,
-            );
+            let plans = enumerate_hybrid_payment_plans(state, &pending, sub_cost, &activation_ctx);
             match plans.len() {
                 0 if {
                     // CR 605.3c: auto-tap may not pay with a source suspended beneath this one.
@@ -3340,12 +3391,12 @@ pub(super) fn advance_mana_ability_activation(
                         .suspended_chain()
                         .map(|begun| begun.source_id)
                         .collect();
-                    !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-                        state,
+                    !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
+                        state.clone(),
                         pending.player,
-                        pending.source_id,
-                        pending.ability_index,
+                        Some(pending.source_id),
                         sub_cost,
+                        Some(&activation_ctx),
                         &excluded_sources,
                     )
                 } =>
@@ -3440,13 +3491,12 @@ pub(crate) fn confirm_manual_mana_ability_payment(
     let sub_cost = pending_mana_sub_cost(state, &pending)?.ok_or_else(|| {
         EngineError::InvalidAction("This mana ability has no mana cost to pay".to_string())
     })?;
-    let activation_context =
-        super::casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_context = super::casting::pending_mana_ability_payment_context(state, &pending);
     let plans = enumerate_hybrid_payment_plans(
-        &state.players[pending.player.0 as usize].mana_pool,
+        state,
+        &pending,
         &sub_cost,
         &activation_context.as_payment_context(),
-        &pending.pinned_pool_units,
     );
     if plans.is_empty() {
         return Err(EngineError::ActionNotAllowed(
@@ -4429,6 +4479,70 @@ fn finish_mana_ability_cost_payment(
             .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
         cursor.activation = ManaAbilityActivationStage::Published;
     }
+    if chosen_player_mana_production(&ability_def).is_some() {
+        debug_assert!(!resolves_automatically && parent.is_none());
+        // A new tap for a recipient choice cannot inherit an undo from an
+        // earlier activation of this source.
+        if mana_sources::has_tap_component(&ability_def.cost) {
+            mana_sources::revoke_undoable_mana_tap(state, pending.player, pending.source_id);
+        }
+        // CR 608.2d + CR 605.3b: Keep the choice on the paid activation, even
+        // when that activation interrupted payment for another spell or ability.
+        // CR 400.7 + CR 608.2h: If paying the cost moved the announced source,
+        // use that incarnation's exit snapshot for the prompt.
+        let source_context = state
+            .objects
+            .get(&pending.source_id)
+            .filter(|object| {
+                pending
+                    .announced_source_incarnation
+                    .is_none_or(|incarnation| object.incarnation == incarnation)
+            })
+            .map(|object| super::triggers::trigger_source_context_for_latch(state, object))
+            .or_else(|| {
+                let incarnation = pending.announced_source_incarnation?;
+                state
+                    .zone_changes_this_turn
+                    .iter()
+                    .rev()
+                    .filter_map(|record| record.trigger_source_context())
+                    .find(|context| {
+                        let reference = context.identity.reference;
+                        reference.object_id == pending.source_id
+                            && reference.incarnation == incarnation
+                    })
+                    .cloned()
+            })
+            .ok_or_else(|| EngineError::InvalidAction("Missing mana ability source".into()))?;
+        let options = super::effects::choose::compute_options(
+            state,
+            &ChoiceType::player(),
+            pending.player,
+            pending.source_id,
+            None,
+            pending.announced_source_incarnation,
+            &[],
+        );
+        let choice = ManaRecipientChoiceResume {
+            pending,
+            options,
+            source_context,
+        };
+        if settles_completed_frame {
+            // CR 603.2 + CR 603.3: Capture the paid costs now and leave
+            // their ordinary triggers queued through the recipient choice.
+            if let Some(pause) = collect_completed_mana_frame_events(
+                state,
+                cursor.deferred_cost_events,
+                events,
+                cost_event_start,
+                ManaTriggerFixedPointResume::RecipientChoice(Box::new(choice.clone())),
+            ) {
+                return Ok(pause);
+            }
+        }
+        return Ok(choice.into_prompt());
+    }
     // CR 605.3b + CR 608.2c: a mana ability whose production follows other
     // instructions (Empowered Autogenerator's counter) performs them now, in
     // written order, once its costs are paid — before the colour prompt and
@@ -4503,15 +4617,9 @@ fn finish_mana_ability_cost_payment(
                 context: context.clone(),
             };
             if settles_completed_frame {
-                // CR 603.2 + CR 603.3b + CR 605.3b + CR 605.4a: A mana-color
-                // choice returns before the ordinary post-action pipeline
-                // runs, so the already-paid cost range needs its one normal
-                // trigger collection here — through the SAME typed
-                // completed-frame seam the durable-ledger root uses, whether
-                // or not that ledger is empty. The empty-ledger shape used to
-                // fall through to a bare `process_triggers`, which dispatched
-                // an ordinary cost observer separately from the frame's own
-                // synthetic reflexive.
+                // CR 603.2 + CR 603.3 + CR 605.3b: Observe the paid
+                // costs in this action's event buffer. Their ordinary
+                // triggers stay deferred across the production choice.
                 debug_assert!(cursor.parent.is_none());
                 if let Some(pause) = collect_completed_mana_frame_events(
                     state,
@@ -4525,11 +4633,6 @@ fn finish_mana_ability_cost_payment(
                     })),
                 ) {
                     return Ok(pause);
-                }
-                if let Some(order_wf) =
-                    super::triggers::preserve_order_triggers_resume(state, resume.clone())
-                {
-                    return Ok(order_wf);
                 }
             }
             return Ok(resume);
@@ -4855,10 +4958,10 @@ fn defer_cost_events_into_active_mana_root(
 ///
 /// This is the resumed-occurrence counterpart of the tails
 /// `finish_mana_ability_cost_payment` and `handle_choose_mana_color` run
-/// synchronously, and it mirrors them exactly — including the paused-payment
-/// early exit and the `preserve_order_triggers_resume` wrap. It never re-defers
-/// a cost-event ledger: the frame that installed this continuation already took
-/// its ledger and journaled its live occurrences before pausing.
+/// synchronously. A production choice continues immediate resolution
+/// (CR 605.3b + CR 608.2d), so any collected ordinary triggers remain deferred.
+/// The frame that installed this continuation already took its ledger and
+/// journaled its live occurrences before pausing.
 pub(crate) fn resume_settled_mana_frame(
     state: &mut GameState,
     outer_resume: ManaTriggerFixedPointResume,
@@ -4889,11 +4992,9 @@ pub(crate) fn resume_settled_mana_frame(
                 choice,
                 context,
             };
-            Ok(Some(
-                super::triggers::preserve_order_triggers_resume(state, resume.clone())
-                    .unwrap_or(resume),
-            ))
+            Ok(Some(resume))
         }
+        ManaTriggerFixedPointResume::RecipientChoice(choice) => Ok(Some(choice.into_prompt())),
     }
 }
 
@@ -5152,7 +5253,7 @@ pub(crate) fn restore_optional_effect_offer(
         ManaAbilityResume::OptionalEffectPayment { .. }
     ));
     let wait = resume_waiting_for(mana_source_controller, resume);
-    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame);
+    state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame, &wait);
     wait
 }
 
@@ -5995,8 +6096,10 @@ fn mill_for_mana_cost(
         // library still pays the cost (milling zero cards is legal).
         super::replacement::ReplacementResult::Prevented => {}
         super::replacement::ReplacementResult::NeedsChoice(choosing_player) => {
-            state.waiting_for =
-                super::replacement::replacement_choice_waiting_for(choosing_player, state);
+            state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                choosing_player,
+                state,
+            ));
         }
     }
     Ok(())
@@ -6201,22 +6304,36 @@ fn batch_eligible_siblings(
 /// when the pool cannot cover. Callers short-circuit the single-plan case
 /// into auto-pay.
 fn enumerate_hybrid_payment_plans(
-    pool: &ManaPool,
+    state: &GameState,
+    pending: &PendingManaAbility,
     cost: &ManaCost,
     ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
 ) -> Vec<Vec<ManaType>> {
+    let pool = &state.players[pending.player.0 as usize].mana_pool;
+    // CR 609.4b: Use the same concession for preview and final debit.
+    let permission = super::casting::player_mana_spend_permission_for_payment(
+        state,
+        pending.player,
+        Some(pending.source_id),
+        Some(ctx),
+    );
     let hybrid_pairs = hybrid_shard_pairs(cost);
     let mut plans = Vec::new();
-    enumerate_plans_rec(
-        pool,
-        cost,
-        ctx,
-        pins,
-        &hybrid_pairs,
-        &mut Vec::new(),
-        &mut plans,
-    );
+    enumerate_plans_rec(&hybrid_pairs, &mut Vec::new(), &mut |plan| {
+        if select_cost_with_plan(
+            pool,
+            cost,
+            plan,
+            ctx,
+            permission,
+            None,
+            &pending.pinned_pool_units,
+        )
+        .is_ok()
+        {
+            plans.push(plan.to_vec());
+        }
+    });
     plans
 }
 
@@ -6239,50 +6356,22 @@ fn hybrid_shard_pairs(cost: &ManaCost) -> Vec<(ManaType, ManaType)> {
 }
 
 fn enumerate_plans_rec(
-    pool: &ManaPool,
-    cost: &ManaCost,
-    ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
     hybrid_pairs: &[(ManaType, ManaType)],
     chosen: &mut Vec<ManaType>,
-    out: &mut Vec<Vec<ManaType>>,
+    visit: &mut impl FnMut(&[ManaType]),
 ) {
-    if chosen.len() == hybrid_pairs.len() {
-        if try_pay_with_hybrid_plan(pool, cost, chosen, ctx, pins).is_some() {
-            out.push(chosen.clone());
-        }
+    let Some((&(first, second), remaining)) = hybrid_pairs.split_first() else {
+        visit(chosen);
         return;
-    }
-    let (a, b) = hybrid_pairs[chosen.len()];
-    chosen.push(a);
-    enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
+    };
+    chosen.push(first);
+    enumerate_plans_rec(remaining, chosen, visit);
     chosen.pop();
-    if a != b {
-        chosen.push(b);
-        enumerate_plans_rec(pool, cost, ctx, pins, hybrid_pairs, chosen, out);
+    if first != second {
+        chosen.push(second);
+        enumerate_plans_rec(remaining, chosen, visit);
         chosen.pop();
     }
-}
-
-/// CR 107.4e: Simulate paying `cost` from a clone of `pool` with hybrid
-/// shards pinned to the colors in `plan`. Returns `Some(())` when the pool
-/// covers the cost, `None` otherwise. Deterministic — uses the same
-/// auto-pay rules as `pay_cost` except hybrid shards defer to `plan`.
-fn try_pay_with_hybrid_plan(
-    pool: &ManaPool,
-    cost: &ManaCost,
-    plan: &[ManaType],
-    ctx: &PaymentContext<'_>,
-    pins: &[ManaPipId],
-) -> Option<()> {
-    // CR 106.6: Plan publication and auto-selection must use the same
-    // activation context as the authoritative real debit. Otherwise the
-    // engine can offer a restricted mana unit that execution then rejects.
-    // The simulated spent units are discarded; provenance is recorded only
-    // at the real payment site.
-    select_cost_with_plan(pool, cost, plan, Some(ctx), pins)
-        .ok()
-        .map(|_| ())
 }
 
 /// CR 107.4e + CR 601.2h: Select the exact units that pay `cost` using `plan` for hybrid
@@ -6298,7 +6387,9 @@ fn select_cost_with_plan(
     pool: &ManaPool,
     cost: &ManaCost,
     plan: &[ManaType],
-    ctx: Option<&PaymentContext<'_>>,
+    ctx: &PaymentContext<'_>,
+    permission: Option<crate::types::mana::ManaSpendPolicy>,
+    demand: Option<&mana_payment::ColorDemand>,
     pins: &[ManaPipId],
 ) -> Result<Vec<crate::types::mana::ManaUnit>, mana_payment::PaymentError> {
     use crate::types::mana::ManaCostShard;
@@ -6330,9 +6421,9 @@ fn select_cost_with_plan(
     mana_payment::select_mana_payment(
         pool,
         &scratch_cost,
-        None,
-        ctx,
-        None,
+        demand,
+        Some(ctx),
+        permission,
         None,
         crate::types::mana::LifePaymentColors::EMPTY,
         // CR 118.3a: pool units the player directed in the manual window are spent first.
@@ -6438,15 +6529,26 @@ fn pay_mana_sub_cost(
     // pool's restriction-blind `pay_cost`. Without this, activation-only
     // mana (e.g. Heart of Ramos) would silently pay through for the {R} half
     // of a hypothetical "{R}: Add {G}{G}" mana ability.
-    let activation_context =
-        super::casting::activation_payment_context(state, source_id, ability_index);
+    let activation_context = match parent {
+        Some(parent) => {
+            super::casting::pending_mana_ability_payment_context(state, &parent.pending)
+        }
+        None => super::casting::activation_payment_context(state, source_id, ability_index),
+    };
     let ctx = activation_context.as_payment_context();
     state.restamp_pool_pip_ids(player);
     let spent = select_cost_with_plan(
         &state.players[player.0 as usize].mana_pool,
         cost,
         hybrid_plan,
-        Some(&ctx),
+        &ctx,
+        super::casting::player_mana_spend_permission_for_payment(
+            state,
+            player,
+            Some(source_id),
+            Some(&ctx),
+        ),
+        sub_cost_demand,
         pins,
     )
     .map_err(|_| {
@@ -7224,6 +7326,163 @@ mod tests {
 
     use crate::game::test_fixtures::mana_fixture_roles;
 
+    #[test]
+    fn persisted_recipient_choice_resumes_the_same_paid_activation_and_cast_once() {
+        use crate::game::scenario::GameRunner;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::PersistedGameState;
+        use crate::types::mana::parse_mtgjson_mana_cost;
+        use crate::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let chimes = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Victory Chimes",
+                "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+            )
+            .id();
+        let ring = scenario
+            .add_artifact_to_hand_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+            .id();
+        let flare = scenario
+            .add_enchantment_from_oracle(
+                P0,
+                "Mana Flare",
+                "Whenever a player taps a land for mana, that player adds one mana of any type that land produced.",
+            )
+            .id();
+        let turf = scenario
+            .add_land_from_oracle(
+                P0,
+                "Gruul Turf",
+                "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {R}{G}.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&ring].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: ring,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .unwrap();
+        let payment = runner.state().waiting_for.clone();
+        assert!(matches!(
+            payment,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ));
+        let selection = mana_sources::activatable_mana_source_selections(runner.state(), P0)
+            .into_iter()
+            .find(|selection| selection.source.object_id == chimes)
+            .unwrap();
+        runner
+            .act(GameAction::ActivateManaSource { selection })
+            .unwrap();
+        let recipient_prompt = runner.state().waiting_for.clone();
+        let pending = recipient_prompt
+            .continued_mana_ability()
+            .expect("Chimes is paid and waiting for its recipient")
+            .clone();
+        assert_eq!(pending.source_id, chimes);
+        assert!(runner.state().objects[&chimes].tapped);
+
+        // Seed a deferred tap event at the paid-frame boundary. Chimes has no
+        // mana sub-cost that could populate this ledger.
+        let mut cursor = mana_ability_cost_cursor(
+            &None,
+            &HashSet::new(),
+            None,
+            ManaAbilityCostResolutionMode::Interactive,
+            None,
+        );
+        cursor.activation = ManaAbilityActivationStage::Published;
+        cursor.deferred_cost_events.push(GameEvent::TappedForMana {
+            player_id: P0,
+            source_id: turf,
+            produced: vec![ManaType::Red, ManaType::Green],
+            tap_state: ManaTapState::FromTap,
+        });
+        let state = runner.state_mut();
+        let action = super::super::lifecycle::enter_action_frame();
+        state.waiting_for =
+            finish_mana_ability_cost_payment(state, pending.clone(), cursor, &mut Vec::new(), 0)
+                .unwrap();
+        drop(action);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ChooseManaColor { player: P0, .. }
+        ));
+        let parked = state.pending_triggered_mana_resume.as_ref().unwrap();
+        assert_eq!(parked.current.pending.source_id, flare);
+        let ManaTriggerFixedPointResume::RecipientChoice(choice) = &parked.outer_resume else {
+            panic!("expected the paid recipient choice behind Mana Flare");
+        };
+        assert_eq!(choice.pending, pending);
+
+        let saved = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+        let restored = serde_json::from_str::<PersistedGameState>(&saved)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let mut runner = GameRunner::from_state(restored);
+        runner
+            .act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Red),
+                count: 1,
+            })
+            .unwrap();
+        assert_eq!(runner.state().waiting_for, recipient_prompt);
+        assert!(runner.state().pending_triggered_mana_resume.is_none());
+
+        let production = runner
+            .act(GameAction::ChooseOption {
+                choice: P0.0.to_string(),
+            })
+            .unwrap();
+        assert_eq!(runner.state().waiting_for, payment);
+        let pool = &runner.state().players[0].mana_pool;
+        assert_eq!(pool.count_color(ManaType::Colorless), 1);
+        assert_eq!(pool.count_color(ManaType::Red), 1);
+        assert!(production.events.iter().all(|event| !matches!(
+            event,
+            GameEvent::AbilityActivated { source_id, .. } if *source_id == chimes
+        )));
+        // CR 605.3b: the mana ability never used the stack; only the spell
+        // being paid for sits there provisionally (CR 601.2a).
+        assert!(runner
+            .state()
+            .stack
+            .iter()
+            .all(|entry| entry.source_id != chimes));
+
+        let cast = runner.act(GameAction::PassPriority).unwrap();
+        assert_eq!(
+            cast.events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::SpellCast { object_id, .. } if *object_id == ring
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(runner.state().objects[&ring].zone, Zone::Stack);
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, ring);
+        assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&ring].zone, Zone::Battlefield);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
     /// CR 605.1b: the static triggered-mana-ability classifier is the
     /// conjunction of the mode half (observes a mana event) and the body half
     /// (could add mana, untargeted). Scaffolding rows — the behavior proof is
@@ -7553,7 +7812,8 @@ mod tests {
     use crate::types::game_state::{ExileLink, ExileLinkKind, PendingReplacement};
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{
-        ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit,
+        CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType,
+        ManaUnit,
     };
     use crate::types::proposed_event::{DrawEventStage, ProposedEvent, ReplacementId};
     use crate::types::statics::{CostPaymentProhibition, ProhibitionScope, StaticMode};
@@ -7745,8 +8005,12 @@ mod tests {
                 }),
             );
         }
-        let ability = make_mana_ability(ManaProduction::OpponentLandColors {
+        let ability = make_mana_ability(ManaProduction::AnyProduceableBy {
             count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::land().controller(ControllerRef::Opponent),
+            ),
         })
         .player_scope(PlayerFilter::Opponent);
         let mut events = Vec::new();
@@ -8845,6 +9109,7 @@ mod tests {
                 source,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             }
         }
         fn change_zone(origin: Option<Zone>, destination: Zone, target: TargetFilter) -> Effect {
@@ -10097,6 +10362,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &non_elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         let mut pool_clone2 = pool.clone();
@@ -10112,6 +10378,7 @@ mod tests {
             source_types: &non_elemental_types,
             source_subtypes: &elemental_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
         };
         assert!(
@@ -11738,6 +12005,7 @@ mod tests {
             .push(DeferredSpellSacrifice::Selected {
                 instance: None,
                 payment_start: None,
+                origin: Default::default(),
                 object_id: reserved,
                 filter: TargetFilter::Typed(TypedFilter::permanent()),
             });
@@ -13914,6 +14182,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -14020,6 +14289,7 @@ mod tests {
             player: PlayerId(0),
             source_id: source,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -14239,6 +14509,7 @@ mod tests {
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -14478,6 +14749,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -14590,6 +14862,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -15734,6 +16007,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -16663,6 +16937,7 @@ mod tests {
             player,
             source_id: land,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -17118,6 +17393,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -17689,6 +17965,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -17768,6 +18045,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Black)),
@@ -17905,6 +18183,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),
@@ -17977,6 +18256,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Red)),
@@ -18052,6 +18332,8 @@ mod tests {
         );
         paid.mana_cost = crate::types::mana::ManaCost::generic(5);
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: paid.id,
             lki: paid.snapshot_for_mana_spent(),
             incarnation: 0,
@@ -18141,6 +18423,7 @@ mod tests {
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Green)),

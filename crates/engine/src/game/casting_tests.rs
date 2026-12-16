@@ -391,6 +391,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
         land_object
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -398,6 +399,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -407,6 +409,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     state.restrictions.push(GameRestriction::ProhibitActivity {
@@ -716,6 +719,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: first_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the first Swamp activation must resolve");
@@ -748,6 +752,7 @@ fn castability_follows_two_swamps_through_a_filter_land_payment() {
         &mut state,
         GameAction::TapLandForMana {
             selection: second_swamp_selection,
+            payment_mode: CastPaymentMode::Auto,
         },
     )
     .expect("the untouched second Swamp must be usable during payment");
@@ -2055,6 +2060,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2062,6 +2068,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -2071,6 +2078,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let cost = state.objects[&spell].mana_cost.clone();
@@ -2119,6 +2127,7 @@ fn add_play_from_exile_test_spell(
     ));
     obj.casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
@@ -2126,6 +2135,7 @@ fn add_play_from_exile_test_spell(
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission,
             card_filter: None,
@@ -2135,6 +2145,7 @@ fn add_play_from_exile_test_spell(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     spell
 }
@@ -2412,6 +2423,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2419,6 +2431,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -2428,6 +2441,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -2466,6 +2480,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
         obj.card_types.core_types.push(CoreType::Land);
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2473,6 +2488,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -2482,6 +2498,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let card_id = state.objects[&land].card_id;
@@ -3635,7 +3652,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: Some(icon_id),
         });
@@ -3656,7 +3673,7 @@ fn pending_next_spell_chosen_creature_type_flash_uses_grant_source() {
             player: PlayerId(0),
             modifier: NextSpellModifier::CastAsThoughFlash,
             spell_filter: Some(TargetFilter::Typed(
-                TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+                TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             )),
             source_id: None,
         });
@@ -11909,6 +11926,8 @@ fn cost_paid_object_resolves_as_put_counter_effect_target() {
         PlayerId(0),
     );
     ability.cost_paid_object = Some(CostPaidObjectSnapshot {
+        resolution_read_zone: None,
+        cost_origin: Default::default(),
         object_id: recipient,
         lki: snapshot,
         incarnation: 0,
@@ -12688,6 +12707,7 @@ fn play_from_exile_raise(
     modifier: Option<CastCostModifier>,
 ) -> CastingPermission {
     CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
         mode: crate::types::ability::CardPlayMode::Play,
         duration: Duration::Permanent,
@@ -12695,6 +12715,7 @@ fn play_from_exile_raise(
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
@@ -12704,6 +12725,7 @@ fn play_from_exile_raise(
         alt_ability_cost: None,
         without_paying_mana_cost: false,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+        play_window: None,
     }
 }
 
@@ -13249,7 +13271,7 @@ fn morophon_reduces_colored_mana_for_chosen_creature_type() {
                     ],
                 },
                 spell_filter: Some(TargetFilter::Typed(
-                    TypedFilter::card().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::card().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 )),
                 dynamic_count: None,
                 // CR 118.7b/c/d: the printed card carries "This effect reduces
@@ -20385,6 +20407,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
         };
         obj.casting_permissions
             .push(crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
@@ -20392,6 +20415,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -20401,6 +20425,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20490,6 +20515,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
         };
         obj.casting_permissions
             .push(crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
@@ -20497,6 +20523,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -20506,6 +20533,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20666,6 +20694,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -20673,6 +20702,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -20682,6 +20712,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -21054,17 +21085,20 @@ fn graveyard_timed_alt_cost_grant_omits_an_artifact_land_but_keeps_its_land_play
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
                 single_use_group: None,
                 single_use: false,
+                graveyard_replacement: None,
                 cast_cost_modifier: None,
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
+                play_window: None,
             });
     }
 
@@ -22424,6 +22458,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
         ));
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -22431,6 +22466,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -22440,6 +22476,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -22501,6 +22538,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
         ));
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -22508,6 +22546,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -22517,6 +22556,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -28029,7 +28069,7 @@ fn cost_type_auto_cast_remains_offered_and_reaches_cost_type_choice() {
             filter: TargetFilter::Typed(
                 TypedFilter::default()
                     .controller(ControllerRef::You)
-                    .properties(vec![FilterProp::IsChosenCreatureType]),
+                    .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
             ),
             action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
             type_choice: Some(crate::types::ability::ChoiceType::CreatureType {
@@ -29546,6 +29586,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             alt_ability_cost: None,
         },
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilEndOfTurn,
@@ -29553,6 +29594,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: Some(ManaSpendPermission::AnyColor),
             card_filter: None,
@@ -29562,6 +29604,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         },
     ];
     add_mana(&mut state, PlayerId(0), ManaType::Blue, 2);
@@ -36828,7 +36871,8 @@ fn phyrexian_submit_rejects_stale_paylife_under_insufficient_life() {
     // Here we assert the shape is correct by re-computing shards.
     let spell_meta = build_spell_meta(&state, PlayerId(0), spell);
     let mana_spend_permission =
-        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0));
+        crate::game::static_abilities::player_board_wide_mana_spend_permission(&state, PlayerId(0))
+            .map(Into::into);
     let permissions = crate::game::static_abilities::build_cost_permission_context(
         &state,
         PlayerId(0),
@@ -42948,6 +42992,433 @@ mod loyalty_gate {
         );
     }
 
+    fn add_transient_activate_as_instant(
+        state: &mut GameState,
+        source_id: ObjectId,
+        controller: PlayerId,
+        duration: Duration,
+        tce_affected: TargetFilter,
+        def: StaticDefinition,
+    ) {
+        state
+            .add_transient_continuous_effect(
+                source_id,
+                controller,
+                duration,
+                tce_affected,
+                vec![ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(def.resolution_installed()),
+                }],
+                None,
+            )
+            .expect("transient ActivateAsInstant effect must be installed");
+    }
+
+    /// CR 606.3 + CR 304.5 + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant` permission allows loyalty activation outside sorcery
+    /// timing WITHOUT triggering the battlefield/command-zone static exact scan.
+    #[test]
+    fn transient_activate_as_instant_skips_static_scan_and_grants_loyalty_timing() {
+        let mut state = setup_game_at_main_phase();
+        let pw = add_planeswalker(
+            &mut state,
+            PlayerId(0),
+            "Jace",
+            4,
+            vec![make_loyalty_ability(1)],
+        );
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            obj.card_types.subtypes.push("Jace".to_string());
+            obj.base_card_types = obj.card_types.clone();
+            obj.base_abilities = obj.abilities.clone();
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Jace's Machinations".to_string(),
+            Zone::Graveyard,
+        );
+        set_opponent_combat_priority(&mut state);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        // Positive control: absent both static and transient grants -> denied with 0 exact scans.
+        crate::game::perf_counters::reset();
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "without a transient or static grant, loyalty timing must be denied"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "absent both grants must avoid exact static scan"
+        );
+
+        // Install player-scoped transient grant (no printed static on board).
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker)
+                    .subtype("Jace".to_string())
+                    .controller(ControllerRef::You),
+            )),
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "transient player-scoped ActivateAsInstant must grant loyalty timing on opponent combat"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "transient-only grant must skip the battlefield/command-zone static exact scan"
+        );
+
+        // Multi-authority: adding a non-matching printed static alongside the live
+        // transient grant must still allow activation via the transient fallback.
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            let non_matching = StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLife,
+                keyword: None,
+            })
+            .affected(TargetFilter::SelfRef);
+            Arc::make_mut(&mut obj.base_static_definitions).push(non_matching.clone());
+            obj.static_definitions.push(non_matching);
+        }
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "live transient grant must still succeed when a non-matching printed static is also present"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans > 0,
+            "printed static presence must run the static scan before falling through to transient"
+        );
+    }
+
+    /// CR 611.2b + CR 611.2c + CR 109.5: Hostile transient `ActivateAsInstant`
+    /// TCEs (wrong cost category, false `StaticCondition`, dead
+    /// `UntilHostLeavesPlay` duration, lapsed `ForAsLongAs` duration,
+    /// mismatched `affected` filter, wrong `SpecificPlayer`, and
+    /// object-scoped `SpecificObject`) must all fail closed.
+    #[test]
+    fn transient_activate_as_instant_hostile_tces_denied() {
+        let make_board = || {
+            let mut state = setup_game_at_main_phase();
+            let pw = add_planeswalker(
+                &mut state,
+                PlayerId(0),
+                "Jace",
+                4,
+                vec![make_loyalty_ability(1)],
+            );
+            {
+                let obj = state.objects.get_mut(&pw).unwrap();
+                obj.card_types.subtypes.push("Jace".to_string());
+                obj.base_card_types = obj.card_types.clone();
+                obj.base_abilities = obj.abilities.clone();
+            }
+            let source_card_id = CardId(state.next_object_id);
+            let source = create_object(
+                &mut state,
+                source_card_id,
+                PlayerId(0),
+                "Source Permanent".to_string(),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
+            set_opponent_combat_priority(&mut state);
+            (state, pw, source)
+        };
+
+        let jace_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker)
+                .subtype("Jace".to_string())
+                .controller(ControllerRef::You),
+        );
+        let jace_loyalty_def = || {
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(jace_filter.clone())
+        };
+
+        // Positive reach-guard: valid matching transient grant returns true.
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: positive control TCE must be installed"
+            );
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: matching positive control TCE must allow loyalty activation"
+            );
+        }
+
+        let hostile_cases: Vec<(&str, Duration, TargetFilter, StaticDefinition)> = vec![
+            (
+                "wrong cost category (PaysLife)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLife,
+                    keyword: None,
+                })
+                .affected(jace_filter.clone()),
+            ),
+            (
+                "false StaticCondition (SourceEnteredThisTurn on non-entered source)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def().condition(StaticCondition::SourceEnteredThisTurn),
+            ),
+            (
+                "dead UntilHostLeavesPlay duration (host not on battlefield)",
+                Duration::UntilHostLeavesPlay,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            ),
+            (
+                "mismatched affected filter (creature you control)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLoyalty,
+                    keyword: None,
+                })
+                .affected(TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::You),
+                )),
+            ),
+            (
+                "wrong SpecificPlayer (P1 instead of P0)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(1) },
+                jace_loyalty_def(),
+            ),
+        ];
+
+        for (label, duration, tce_affected, def) in hostile_cases {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                duration,
+                tce_affected,
+                def,
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "{label}: hostile TCE must remain stored so the negative check is non-vacuous"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "{label}: hostile transient ActivateAsInstant must be denied"
+            );
+        }
+
+        // CR 611.2b: Lapsed `Duration::ForAsLongAs { condition }` must be rejected
+        // by `layers::transient_effect_is_live` -> `transient_duration_holds` even
+        // while the TCE is still stored in `state.transient_continuous_effects`.
+        {
+            let (mut state, pw, _) = make_board();
+            let host_card_id = CardId(state.next_object_id);
+            let host = create_object(
+                &mut state,
+                host_card_id,
+                PlayerId(0),
+                "ForAsLongAs Host".to_string(),
+                Zone::Battlefield,
+            );
+            state.objects.get_mut(&host).unwrap().tapped = true;
+            add_transient_activate_as_instant(
+                &mut state,
+                host,
+                PlayerId(0),
+                Duration::ForAsLongAs {
+                    condition: StaticCondition::SourceIsTapped,
+                },
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: ForAsLongAs TCE must be installed while its condition holds"
+            );
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: live ForAsLongAs TCE must allow loyalty activation while condition holds"
+            );
+
+            // Flip condition to false WITHOUT pruning `transient_continuous_effects`.
+            state.objects.get_mut(&host).unwrap().tapped = false;
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "lapsed ForAsLongAs TCE must remain stored prior to pruning"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "lapsed ForAsLongAs duration must be denied by transient_effect_is_live -> transient_duration_holds"
+            );
+        }
+
+        // Object-bound SpecificObject TCE is ignored by the SpecificPlayer transient branch
+        // (and when source is not the planeswalker, layers won't graft onto pw either).
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: source },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "SpecificObject TCE must remain stored so the negative check is non-vacuous"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "SpecificObject TCE on a graveyard source must not be read by SpecificPlayer transient branch"
+            );
+        }
+    }
+
+    /// CR 602.5e + CR 304.5 + CR 702.6a + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant { ManaOnly, Some(Equip) }` allows Equip-tagged
+    /// abilities at instant timing while refusing untagged sorcery-speed
+    /// abilities on the same board. Synthetic transient grant: no printed card
+    /// currently grants transient Equip `ActivateAsInstant` (nearest printed cards:
+    /// Leonin Shikari, Forge Anew, Jace's Machinations); pinned because the shared
+    /// `activate_as_instant_def_matches` authority covers both loyalty and tagged
+    /// abilities on the transient path.
+    #[test]
+    fn transient_activate_as_instant_tagged_equip_allows_equip_and_rejects_untagged() {
+        let mut state = setup_game_at_main_phase();
+        let equipment_card_id = CardId(state.next_object_id);
+        let equipment = create_object(
+            &mut state,
+            equipment_card_id,
+            PlayerId(0),
+            "Test Equipment".to_string(),
+            Zone::Battlefield,
+        );
+        let mut untagged_sorcery = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 2,
+            },
+        });
+        untagged_sorcery
+            .activation_restrictions
+            .push(ActivationRestriction::AsSorcery);
+        {
+            let obj = state.objects.get_mut(&equipment).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.abilities = Arc::new(vec![
+                make_equip_ability(AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![],
+                        generic: 2,
+                    },
+                }),
+                untagged_sorcery,
+            ]);
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Transient Equip Grant".to_string(),
+            Zone::Graveyard,
+        );
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::ManaOnly,
+                keyword: Some(AbilityTag::Equip),
+            })
+            .affected(TargetFilter::Typed(TypedFilter::permanent())),
+        );
+        add_mana(&mut state, PlayerId(0), ManaType::Colorless, 2);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        // Reach-guard: in the ordinary main-phase sorcery window both the tagged
+        // Equip ability and the untagged sorcery-speed ability are legal, so the
+        // denial below (not an unrelated illegality) carries the assertion.
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "reach-guard: tagged Equip ability must be legal in a main-phase sorcery window"
+        );
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "reach-guard: untagged sorcery-speed ability must be legal in a main-phase sorcery window"
+        );
+
+        set_opponent_combat_priority(&mut state);
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "CR 702.6a: transient Equip ActivateAsInstant must allow Equip-tagged ability on opponent combat"
+        );
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "CR 702.6a: transient Equip ActivateAsInstant must reject untagged sorcery-speed ability"
+        );
+    }
+
     /// Build an equip ability tagged `AbilityTag::Equip`, so tag-keyed statics
     /// (Leonin Shikari's class) can match it regardless of its cost shape.
     /// `cost` is parameterized so the mana- and non-mana-cost cases share one
@@ -48597,11 +49068,13 @@ fn play_from_exile_grant(
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
         single_use_group: None,
         single_use: false,
+        graveyard_replacement: None,
         cast_cost_modifier: None,
         alt_ability_cost: None,
         without_paying_mana_cost: false,
@@ -48611,6 +49084,7 @@ fn play_from_exile_grant(
         } else {
             crate::types::ability::PlayFromExileProvenance::Impulse
         },
+        play_window: None,
     }
 }
 
@@ -48626,16 +49100,19 @@ fn free_play_from_exile_grant(player: PlayerId) -> crate::types::ability::Castin
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
         single_use_group: None,
         single_use: false,
+        graveyard_replacement: None,
         cast_cost_modifier: None,
         alt_ability_cost: None,
         without_paying_mana_cost: true,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        play_window: None,
     }
 }
 
@@ -49859,6 +50336,7 @@ fn add_impulse_exiled_card(
     obj.card_types.core_types = vec![core_type];
     obj.casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -49868,6 +50346,7 @@ fn add_impulse_exiled_card(
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source_id),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: Some(TargetFilter::Typed(TypedFilter {
@@ -49884,6 +50363,7 @@ fn add_impulse_exiled_card(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     exiled
 }
@@ -50150,6 +50630,7 @@ fn grant_object_exile_land_play_permission(
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -50159,6 +50640,7 @@ fn grant_object_exile_land_play_permission(
             frequency,
             source_id: Some(source),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -50168,6 +50650,7 @@ fn grant_object_exile_land_play_permission(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 
@@ -50406,6 +50889,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -50415,6 +50899,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
             frequency: CastFrequency::Unlimited,
             source_id: Some(ObjectId(999)),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: Some(player),
             mana_spend_permission: None,
             card_filter: None,
@@ -50424,6 +50909,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 
     assert!(
@@ -51248,6 +51734,7 @@ fn add_vizier_filtered_any_type_source(state: &mut GameState, player: PlayerId) 
     let def = StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
         spell_filter: Some(TargetFilter::Typed(TypedFilter::creature())),
         activation_source_filter: None,
+        input_type: None,
         concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
     })
     .affected(TargetFilter::Controller);
@@ -58294,6 +58781,7 @@ fn warped_space_free_exile_pending(
         .expect("Firebolt is in exile")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -58301,6 +58789,7 @@ fn warped_space_free_exile_pending(
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -58310,6 +58799,7 @@ fn warped_space_free_exile_pending(
             alt_ability_cost: None,
             without_paying_mana_cost,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     let pending = pending_cast_at_target_selection(&mut runner, firebolt);
     assert_eq!(
@@ -59443,6 +59933,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
         obj.mana_cost = ManaCost::zero();
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -59450,6 +59941,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -59459,6 +59951,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
@@ -64286,7 +64779,7 @@ fn echo_upper_bound_defers_to_spend_any_color_permission() {
         Vec::new(),
     ));
     let any_color = crate::types::mana::CostPermissionContext {
-        mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+        mana_spend_permission: Some(ManaSpendPermission::AnyColor.into()),
         ..Default::default()
     };
     assert!(

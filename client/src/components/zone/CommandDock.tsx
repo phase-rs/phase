@@ -21,6 +21,7 @@ import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { BossCardZone, CommanderCardZone, ConspiracyCardZone } from "./CommanderCardZone.tsx";
 import { CommandZone } from "./CommandZone.tsx";
+import { KEEP_TAP_SIZE } from "../board/useFitSeatZoom.ts";
 
 interface CommandDockProps {
   playerId: PlayerId;
@@ -28,6 +29,9 @@ interface CommandDockProps {
    *  screen), so the compact popover must open downward instead of upward. */
   isMirrored: boolean;
   splitOverview?: boolean;
+  /** The page's dock under the focused opponent's piles: its commander damage
+   *  takes the commander card's width. */
+  underPiles?: boolean;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -42,8 +46,9 @@ function dockStyle(scale: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-const INLINE_SCALE = 0.68;
-const POPOVER_SCALE = 0.82;
+const INLINE_SCALE = 0.9;
+const SPLIT_INLINE_SCALE = 0.68;
+const POPOVER_SCALE = 1;
 
 /**
  * Command zone (CR 408) rendered as a self-contained corner dock — commander
@@ -54,7 +59,7 @@ const POPOVER_SCALE = 0.82;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -100,13 +105,13 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false }: Com
   // never both, so the interactive commander card is never duplicated. The
   // popover always renders at full fidelity (it's the expanded, readable view),
   // so only the inline body inherits the split-pane compaction.
-  const fullContent = (split: boolean) => (
+  const fullContent = (split: boolean, fitCard = false) => (
     <div className={split ? "flex flex-col items-end gap-0.5" : "flex flex-col items-end gap-1"}>
-      <CommanderCardZone playerId={playerId} splitOverview={split} />
+      <CommanderCardZone playerId={playerId} splitOverview={split} fitCard={fitCard} />
       <ConspiracyCardZone playerId={playerId} splitOverview={split} />
       <BossCardZone playerId={playerId} splitOverview={split} />
       <CommandZone playerId={playerId} />
-      <CommanderDamage playerId={playerId} compact={split} />
+      <CommanderDamage playerId={playerId} compact={split} fitCard={fitCard} />
     </div>
   );
 
@@ -114,11 +119,11 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false }: Com
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(INLINE_SCALE)}
+        style={dockStyle(splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
-        {fullContent(splitOverview)}
+        {fullContent(splitOverview, underPiles)}
       </div>
     );
   }
@@ -249,6 +254,10 @@ function CompactCommandDock({
   const scheduleCloseDock = () => {
     if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
+      if (popoverRef.current?.querySelector("[data-command-card-carried]")) {
+        scheduleCloseDock();
+        return;
+      }
       setOpen(false);
       closeTimerRef.current = null;
     }, 120);
@@ -257,7 +266,7 @@ function CompactCommandDock({
   return (
     <div
       ref={anchorRef}
-      className="relative overflow-visible"
+      className="game-scaled-chrome relative overflow-visible"
       onMouseEnter={openDock}
       onMouseLeave={scheduleCloseDock}
       data-debug-label="Command"
@@ -267,6 +276,8 @@ function CompactCommandDock({
         type="button"
         onClick={openDock}
         className="relative flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/60 bg-stone-900 shadow-md transition-transform hover:scale-105"
+        // A split seat zoomed to fit its cards (useFitSeatZoom) must not shrink this touch target below its size.
+        style={KEEP_TAP_SIZE}
         title={label}
         aria-expanded={open}
       >
@@ -286,11 +297,15 @@ function CompactCommandDock({
             />
           </span>
         ) : firstCard ? (
-          <CardArtFallback
-            name={displayName}
-            variant="artCrop"
-            className="h-full w-full rounded-lg"
-          />
+          // The dock's zoom already scales this tile; the fallback must not zoom
+          // its name a second time.
+          <span className="contents [--screen-scale:1]">
+            <CardArtFallback
+              name={displayName}
+              variant="artCrop"
+              className="h-full w-full rounded-lg"
+            />
+          </span>
         ) : (
           <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
         )}

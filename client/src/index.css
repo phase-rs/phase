@@ -12,10 +12,268 @@
   }
 }
 
+/* A touch screen too small for `touch-tablet`: a phone, in either orientation
+   (either side at 699px or less). The two variants never both apply, because
+   this one stops at 699px and `touch-tablet` starts at 700px. They are not
+   exact complements: a fractional viewport between 699px and 700px is a touch
+   screen that matches neither. */
+@custom-variant touch-phone {
+  @media (pointer: coarse) and (max-width: 699px) { @slot; }
+  @media (pointer: coarse) and (max-height: 699px) { @slot; }
+}
+
+/* A tap area of 44x44px or more on a phone, centred on the control and drawn
+   by the control's own ::before, so the control keeps its size and look. A tap
+   on the area is a tap on the control. The control must be positioned. The area
+   sits at the bottom of the control's own stacking context (`isolate`), under
+   the control's content: a badge or button inside the control, and a control
+   drawn beside it, keep their own taps. */
+@utility phone-hit {
+  @variant touch-phone {
+    isolation: isolate;
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      /* Reach out by half of what the control lacks of 44px on each axis;
+         none where it is already 44px or more. */
+      inset: min(0px, calc((100% - 44px) / 2));
+    }
+  }
+}
+
 /* A touch screen of tablet size, in either orientation. Phones are excluded:
    their action panel stays compact. */
 @custom-variant touch-tablet {
   @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) { @slot; }
+}
+
+/* On tall desktop boards the rail already has an explicit width: 344px
+   normally, 200px on tight-rail. Query that width instead of duplicating
+   the game's log/rail breakpoints or keying on seat count. */
+@media (min-width: 64rem) and (min-height: 900px) {
+  [data-mobile-action-right] {
+    container: corner-actions / inline-size;
+  }
+}
+
+/* On the narrow rail an enlargement stops below the player's battlefield (GamePage reads this). */
+[data-corner-controls] {
+  @variant tight-rail {
+    --rail-clears-board: 1;
+  }
+}
+
+/* The corner action panel is a column of rows in reading order (DOM order is
+   visual order): engine offers (one full-width row each), the secondary row
+   (Pass turn, Resolve All and the like), then the primary action docked at the
+   corner. Rows have one height per kind, so the panel is as tall as its rows
+   and the same row count is always the same size. Labels wrap only at spaces. */
+.corner-action-panel {
+  --corner-gap: 4px;
+  --corner-pad: 6px;
+  --corner-primary-height: 44px;
+  --corner-secondary-height: 40px;
+  --corner-offer-height: 40px;
+  --corner-offer-rows: 4;
+  --corner-font: 11px;
+  --corner-target-width: 0px;
+  /* The two-row panel: padding, the 1px border, the primary, the gap and one secondary row. */
+  --corner-rest-height: calc(2 * var(--corner-pad) + 2px + var(--corner-primary-height) + var(--corner-gap) + var(--corner-secondary-height));
+
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--corner-gap);
+  align-self: flex-end;
+  width: 270px;
+  max-width: min(100%, calc(100vw - 2 * var(--game-edge-right)));
+  flex: none;
+  min-height: var(--corner-rest-height);
+  padding: var(--corner-pad);
+
+  /* 12px text where the viewport is desktop-sized, as on main. */
+  @media (min-width: 40rem) {
+    --corner-font: 12px;
+  }
+  @media (pointer: coarse) {
+    --corner-primary-height: 44px;
+    --corner-secondary-height: 44px;
+    --corner-offer-height: 44px;
+    --corner-target-width: 44px;
+  }
+  /* The 200px tight rail gives its buttons 48px, as main does. */
+  @variant tight-rail {
+    /* Tighter padding, so the two 48px rows leave the hand badge clear of the battlefield at 1024x768. */
+    --corner-pad: 4px;
+    --corner-primary-height: 48px;
+    --corner-secondary-height: 48px;
+    --corner-offer-height: 48px;
+  }
+  @media (width < 64rem) and (orientation: portrait) {
+    width: 100%;
+    padding-inline: 4px;
+    /* 142px of button holds three 12px lines of a long offer name. */
+    --corner-offer-height: 56px;
+  }
+  @media (width < 40rem) and (orientation: portrait) {
+    /* On 320px phones the left chip cluster's Manual hit area can reach
+       x=189px. Leave its 196px band clear without changing either dock. */
+    max-width: min(100%, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - var(--game-edge-right) - 12.25rem));
+  }
+  /* All six offers show on a tall screen; on shorter ones the list shows four (three on the shortest)
+     and scrolls a row at a time, so the panel never grows over the stack. */
+  @media (min-height: 900px) {
+    --corner-offer-rows: 6;
+  }
+  @media (max-height: 640px) {
+    --corner-offer-rows: 3;
+  }
+  @media (max-height: 500px) {
+    width: min(100%, 270px);
+    border-radius: 8px;
+  }
+}
+
+.corner-action-button {
+  min-width: var(--corner-target-width);
+  font-size: var(--corner-font);
+  line-height: 1.2;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
+
+  &:disabled {
+    isolation: isolate;
+    background-color: transparent;
+    border-color: transparent;
+    color: var(--corner-idle-ink);
+
+    /* Keep the original dimmed fill and edge, without also fading the label. */
+    &::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      z-index: -1;
+      border: 1px solid var(--corner-edge);
+      border-radius: inherit;
+      background-color: var(--corner-idle-fill);
+      opacity: 0.4;
+    }
+
+    &::after {
+      opacity: 0.4;
+    }
+  }
+}
+
+.corner-action-primary {
+  min-height: var(--corner-primary-height);
+  flex: none;
+}
+
+/* A lone primary (Stop passing, Block with None, the auto-pass note) has no second row: it
+   fills the panel, which keeps the size of the two-row panel, so nothing above the rail moves
+   as the turn goes on and no dead space opens up under or over short content. */
+.corner-action-panel:not(:has(> .corner-action-secondary)) > .corner-action-primary {
+  flex: 1 1 auto;
+}
+
+.corner-action-secondary {
+  display: flex;
+  gap: var(--corner-gap);
+  flex: none;
+
+  &:empty {
+    display: none;
+  }
+
+  /* 152px tablet rails fit one button per row at a readable size. Phones keep the two secondaries
+     side by side: a third row would cover more of the hand. */
+  @media (width >= 40rem) and (width < 64rem) and (orientation: portrait) {
+    flex-direction: column;
+  }
+}
+
+.corner-action-secondary-button {
+  flex: 1 1 0px;
+  min-height: var(--corner-secondary-height);
+}
+
+/* Pass turn keeps the width of its own label (the arrow with it) and takes the rest of the row
+   from its neighbours, so a wide system font cannot wrap it; a long translation is capped and wraps. */
+.corner-action-turn {
+  flex: 1 0 auto;
+}
+
+/* Alone on its row it takes the whole width; the cap is only there to leave a neighbour its room. */
+.corner-action-turn:not(:only-child) {
+  max-width: 65%;
+}
+
+/* The button beside it starts from its own label too, so a 200px rail holds both on one line. */
+.corner-action-turn ~ .corner-action-secondary-button {
+  flex-basis: auto;
+}
+
+@media (width < 64rem) and (orientation: portrait) {
+  .corner-action-turn:not(:only-child) {
+    max-width: none;
+  }
+}
+
+.corner-action-offers {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--corner-gap);
+  /* Six offers must stay reachable on a short screen: past the visible rows
+     the list scrolls, a whole row at a time, so no row rests half cut. */
+  max-height: calc(var(--corner-offer-rows) * var(--corner-offer-height) + (var(--corner-offer-rows) - 1) * var(--corner-gap));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+
+  > button {
+    flex: none;
+    min-height: var(--corner-offer-height);
+    scroll-snap-align: start;
+  }
+}
+
+.corner-action-offer-label {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.corner-action-offer-text {
+  min-width: 0;
+}
+
+.corner-action-hint {
+  display: none;
+}
+
+/* Tall desktop rails are wide enough for the hint line and roomier rows. */
+@container corner-actions (min-width: 270px) {
+  .corner-action-panel {
+    --corner-gap: 4.5px;
+    --corner-pad: 6px;
+    --corner-secondary-height: 36px;
+    --corner-offer-height: 36px;
+
+    @media (pointer: coarse) {
+      --corner-secondary-height: 44px;
+      --corner-offer-height: 44px;
+    }
+  }
+  .corner-action-hint {
+    display: block;
+  }
 }
 
 /* ============================================================================
@@ -122,6 +380,23 @@
   --measure-tight: 48ch;
 }
 
+/* Live board cues in the game page's body portal: the portal spans the window,
+   but the board is the column left of a docked game log. GamePage publishes the
+   column's edges as insets from the window's (`usePublishBoardInsets`); both
+   fall back to the whole window where nothing is published. `game-board-x` is
+   for a `fixed` band that spans the board; `game-board-center-x` is for a
+   `fixed` chip that sits on its middle and keeps `-translate-x-1/2`. A chip can
+   shrink to the space available to the right of the anchor; the half-width
+   translation keeps its box centered. Unbreakable content can overflow. */
+@utility game-board-x {
+  left: var(--game-board-left, 0px);
+  right: var(--game-board-right, 0px);
+}
+
+@utility game-board-center-x {
+  left: calc(50% + (var(--game-board-left, 0px) - var(--game-board-right, 0px)) / 2);
+}
+
 /* Raised top-lit glass card surface (the gradient companion to bg-surface-*). */
 @utility surface-card {
   background: var(--surface-card);
@@ -215,6 +490,32 @@
 
 html {
   color-scheme: dark;
+}
+
+/* A layout box that paints nothing must not take taps from what shows through it
+   (the hand under the action rail). Its children take them as usual; a child's
+   own pointer-events utility still wins. */
+@layer components {
+  [data-tap-through] {
+    pointer-events: none;
+  }
+
+  [data-tap-through] > :where(:not([data-tap-through])) {
+    /* An input gate above (GamePage while reconnecting) sets --tap-through-events: none, so nothing is switched back on. */
+    pointer-events: var(--tap-through-events, auto);
+  }
+}
+
+/* While a fan card carries, its face turns inside an unrotated layout slot. Only the face (and a lifted
+   card's hover skirt) may take the pointer: a slot's empty corner would take it from the card showing there. */
+@layer components {
+  [data-carry-slot] {
+    pointer-events: none;
+  }
+
+  [data-carry-slot] > :where([data-card-carry], [data-hover-skirt]) {
+    pointer-events: var(--tap-through-events, auto);
+  }
 }
 
 @utility draft-card-area-drop-active {
@@ -583,10 +884,100 @@ select.select-dark option {
   }
 }
 
+/* The board column owns the one computed corner-control scale. It is also the
+   portal host for the attack-target overlay, and GamePage writes its layout cap
+   (`--corner-grow-cap`) here, so the corner controls, the overlay, its restore
+   tab and the dialog's height cap all read the same number. Declaring it on
+   :root would miss the per-layout cap. */
+[data-corner-column] {
+  --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {
   zoom: var(--screen-scale);
+}
+
+/* Decorations that protrude past a permanent's face (attachment and keyword
+   badges, peeks, exile ghosts). A fitted opponent row sets --deco-scale so they
+   grow with the screen only into room the row has to spare; the faces keep the
+   fit they have on main. */
+.game-deco-chrome {
+  zoom: var(--deco-scale, var(--screen-scale));
+}
+
+/* The corner column grows only into the room the hand's fan leaves beside it
+   (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
+.game-scaled-chrome[data-corner-controls] {
+  zoom: var(--corner-zoom);
+}
+
+/* Split pile faces stop growing in dense lanes; their badges follow the same
+   scale, so a count never grows across its own wordmark or the next pile. */
+.game-scaled-chrome[data-pile-count] {
+  zoom: var(--split-face-scale, var(--screen-scale));
+}
+
+/* Only dense split lanes need to trade surplus summary width for room beside
+   the compact dock. Never take ordinary lanes' intrinsic width (or card height). */
+[data-dense-split] [data-split-summary] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-dense-split] [data-split-summary] > button {
+  min-width: calc(6.5rem / var(--screen-scale));
+}
+
+/* Touch tablets: extend isolated controls without changing their positioning.
+   Crowded card/corner controls keep their existing targets instead of taking
+   taps from neighbouring cards or nested controls. A mouse sees no change. */
+@media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
+  .touch-hit {
+    isolation: isolate;
+  }
+
+  .touch-hit::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, min(2.75rem, var(--pile-hit-width, 2.75rem)));
+    height: 100%;
+    min-height: 2.75rem;
+    translate: -50% -50%;
+    /* Behind the control's own descendants, never over nested controls. */
+    z-index: -1;
+  }
+
+  /* Group counts sit 4px inside the first face. Extend inward only, capped
+     by that face, so the extension cannot reach a neighbouring group/card. */
+  .touch-group-count::after {
+    top: 0;
+    left: 0;
+    translate: none;
+    min-width: 0;
+    min-height: 0;
+    width: max(100%, min(2.75rem, calc(var(--card-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--card-h) - 0.25rem)));
+  }
+
+  .touch-group-count-art::after {
+    width: max(100%, min(2.75rem, calc(var(--art-crop-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--art-crop-h) - 0.25rem)));
+  }
+
+
+  .touch-wide {
+    min-width: 2.75rem;
+  }
+
+  .touch-size,
+  [data-combat-phase-indicator] > button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
 }
 
 .split-seat-band {
@@ -597,7 +988,9 @@ select.select-dark option {
 @media (min-width: 1200px) {
   :root {
     /* Above 1080p, keep the shipped face's share of the tighter viewport axis.
-       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below. */
+       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below.
+       The floor is viewport-derived, so it holds on every route (the replay
+       board does not publish `--screen-scale`). */
     --card-base: max(clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem), min(10.74vh, 6.04vw));
     --card-radius: 8px;
     --art-crop-base: max(clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem), min(14.82vh, 8.33vw));
@@ -643,6 +1036,117 @@ select.select-dark option {
   :root {
     --card-base: clamp(3.5rem, 6vw, 5.25rem);
     --art-crop-base: clamp(5.25rem, 7.75vw, 7.25rem);
+  }
+}
+
+/* DialogShell on a short screen (a phone on its side): the header packs tighter
+   (the eyebrow and title flow on one line where they fit, the subtitle below)
+   and the footer is shallower, so the list between them gets more height. These
+   three short-screen blocks are for touch screens only: taller screens and short
+   mouse windows keep each dialog's own header and footer. */
+@media (pointer: coarse) and (max-height: 500px) {
+  .dialog-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.625rem;
+    padding-block: 0.375rem;
+    /* The title shares its line with the Close button and the peek tab. */
+    padding-right: 7rem;
+  }
+  .dialog-header > h2 {
+    margin-top: 0;
+  }
+  .dialog-header > p {
+    flex-basis: 100%;
+    margin-top: 0;
+  }
+  .dialog-footer {
+    padding-block: 0.375rem;
+  }
+}
+
+/* A footer's action group (`dialog-actions`) stacks its buttons below 40rem, the
+   `sm` breakpoint it turns into a row at. On a short screen that narrow it is a
+   row too, wrapping only when it must, with the buttons sharing the footer's
+   whole width. From 40rem it is already a row, with its own alignment and
+   button sizes. */
+@media (pointer: coarse) and (max-height: 500px) and (width < 40rem) {
+  .dialog-footer > .dialog-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+  .dialog-footer > .dialog-actions > button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Opening-hand and bottom-card prompts on a short screen: the cards give up
+   height so the title, the card row and the buttons all fit (header, footer
+   and the panel's padding take about 11rem). The cards keep main's size
+   (--card-w/--card-h) wherever that fits; only a shorter screen shrinks them. */
+@media (pointer: coarse) and (max-height: 500px) {
+  /* The count and the confirm share a line, as the buttons of the opening-hand prompt do. */
+  .mulligan-bottom-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  /* The play or draw line (turn position with more players) shares the title's
+     line: on a line of its own it pushes the buttons off a 320px screen. */
+  .mulligan-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.5rem;
+  }
+  .mulligan-header > .modal-eyebrow,
+  .mulligan-header > .modal-subtitle {
+    flex-basis: 100%;
+  }
+  .mulligan-header > .modal-subtitle {
+    order: 1;
+  }
+  .mulligan-header > .mulligan-turn-position {
+    margin-top: 0;
+  }
+  .mulligan-card {
+    --mulligan-chrome: 11rem;
+    height: clamp(96px, calc(100dvh - var(--mulligan-chrome)), var(--card-h));
+    width: clamp(69px, calc((100dvh - var(--mulligan-chrome)) * 0.715), var(--card-w));
+  }
+  /* The bottom-cards prompt has a longer subtitle (two lines on a phone) and a count beside its confirm. */
+  .mulligan-card-bottom {
+    --mulligan-chrome: 12rem;
+  }
+  /* From 640px wide the subtitles take one line, so less of the height goes to the header. */
+  @media (min-width: 40rem) {
+    .mulligan-card {
+      --mulligan-chrome: 10.5rem;
+    }
+  }
+}
+
+/* Game-over screen on a screen too short for it (a phone on its side, 320px
+   tall): a smaller title and tighter spacing, so the title, the results and all
+   three buttons stay on screen. The buttons keep their size. Taller screens keep
+   the usual spacing. */
+@media (pointer: coarse) and (max-height: 340px) {
+  .game-over-title {
+    font-size: 1.5rem;
+    line-height: 1;
+    letter-spacing: 0.2em;
+  }
+  .game-over-summary {
+    margin-top: 0.25rem;
+    padding: 0.5rem 1rem;
+  }
+  .game-over-actions {
+    margin-top: 0.375rem;
+    gap: 0.375rem;
   }
 }
 
@@ -1260,21 +1764,21 @@ select.select-dark option {
   );
 }
 
-/* The glow carries on a little way past the box's bottom, under the hand,
-   instead of stopping at it. */
-.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before {
-  content: "";
-  position: absolute;
-  top: 100%;
-  right: 0;
-  left: 0;
-  height: 120px;
-  background: radial-gradient(
-    75% 100% at 50% 0%,
-    color-mix(in srgb, var(--state-who) 30%, transparent),
-    rgb(2 20 14 / 0.3) 45%,
-    transparent 92%
-  );
+/* The wash that lights the local seat starts at the true bottom of the screen,
+   not at the board's edge: `--wash-below` is the room between the board row
+   and the screen's bottom, published by the page. Every bottom-side tone puts
+   its gradient origin on that edge and reaches as far up as it did, plus that
+   room: 50% of the board row for amber and rose, 58% for emerald. Where no
+   page publishes the room (the replay board), amber and rose keep the 8% below
+   the board that they had, and emerald none. */
+.state-light[data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 8%));
+  height: calc(50% + var(--wash-below, 8%));
+}
+
+.state-light[data-state-tone="emerald"][data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 0px));
+  height: calc(58% + var(--wash-below, 0px));
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {
@@ -1784,6 +2288,31 @@ select.select-dark option {
   }
 }
 
+/* useFitSeatZoom lays a seat out at another size behind a still copy of it. */
+[data-seat-held] {
+  opacity: 0;
+}
+
+[data-seat-held],
+[data-seat-held] * {
+  pointer-events: none !important;
+}
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card] {
+  transform: none !important;
+}
+
+/* The combat swing and the struck card's knockback (CardSlamAnimation) move the card itself with the separate translate, scale
+   and rotate properties, which `transform` does not cover: a card mid-swing would read as outside its seat. A rule of their own
+   (the card's other name, data-object-id, is on the same element): in the block above, the build's CSS minifier folds them
+   into `transform` and drops them. */
+[data-seat-fit-probe] [data-object-id] {
+  translate: none !important;
+  scale: none !important;
+  rotate: none !important;
+}
+
 /* Life bar (mock-up overview/life-bar.html). A 5px bar under the name: the
    current fill, a pale slice of what was just lost that drains after a delay,
    and one colour layer per further multiple of the starting total. Display
@@ -1863,5 +2392,68 @@ select.select-dark option {
   to {
     opacity: 0;
     translate: 0 -26px;
+  }
+}
+
+/* Drag feedback never changes the play decision or blocks a click target. */
+[data-play-drag-over]:not([data-play-surface]) {
+  filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
+}
+
+/* Repeating decorations of the command-zone guide. */
+@keyframes commander-cast-rise {
+  0%, 100% { opacity: 0.2; translate: 0 5px; }
+  50% { opacity: 1; translate: 0 -3px; }
+}
+
+.commander-cast-rise {
+  animation: commander-cast-rise 1s ease-in-out infinite;
+}
+
+@keyframes commander-cast-mote {
+  0% { opacity: 0; translate: 0 0; }
+  20% { opacity: 1; }
+  100% { opacity: 0; translate: var(--dx, 0) -120px; }
+}
+
+.commander-cast-mote {
+  opacity: 0;
+  animation: commander-cast-mote 1.1s ease-out infinite;
+}
+
+@media (pointer: coarse) {
+  [data-commander-cast-frame] {
+    min-width: 44px;
+    min-height: 61.6px;
+  }
+
+  .command-emblem-action {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
+   keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
+   The split's ratio still applies wherever both fit. */
+[data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
+  min-width: fit-content;
+}
+
+/* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
+   (BattlefieldRow spaces them for it). */
+@media (pointer: coarse) {
+  [data-rail-targets] [data-permanent-card] {
+    z-index: 20;
+  }
+
+  [data-rail-targets] [data-permanent-card]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+    translate: -50% -50%;
   }
 }

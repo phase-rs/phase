@@ -782,7 +782,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry-1.outputs.page_url || steps.deploy-retry-2.outputs.page_url || steps.deploy-retry-3.outputs.page_url }}
     outputs:
       pages_artifact_id: ${{ steps.upload-pages.outputs.artifact_id }}
     steps:
@@ -925,8 +925,49 @@ jobs:
         with:
           path: client/dist
 
+      # deploy-pages looks up the artifact by listing this run's artifacts once,
+      # with no retry (true through v5.0.1), and that listing can lag a just-
+      # finalized upload by seconds to about a minute. On 2026-12-08 and
+      # 2026-12-09 it ran ~250 ms after the upload, listed every artifact but
+      # github-pages, and failed the staging deploy. Polling the REST API first
+      # does not help: it shows the artifact while the runtime listing that
+      # deploy-pages reads still does not. Retry only the deploy, after a pause
+      # (an immediate retry reads the same stale listing), never the upload: a
+      # second upload fails the lookup with two github-pages artifacts.
+      # Upstream: https://github.com/actions/deploy-pages/issues/451. Remove the
+      # retries once https://github.com/actions/deploy-pages/pull/455 ships.
       - name: Deploy to GitHub Pages
         id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 1
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 5
+
+      - name: Deploy to GitHub Pages (retry 1)
+        id: deploy-retry-1
+        if: steps.deploy.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 2
+        if: steps.deploy-retry-1.outcome == 'failure'
+        run: sleep 20
+
+      - name: Deploy to GitHub Pages (retry 2)
+        id: deploy-retry-2
+        if: steps.deploy-retry-1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 3
+        if: steps.deploy-retry-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (retry 3)
+        id: deploy-retry-3
+        if: steps.deploy-retry-2.outcome == 'failure'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
 
   # ── Preview web image (needs the deployed Pages bundle) ────────────────────

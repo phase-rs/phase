@@ -18,8 +18,8 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_contains, split_once_on};
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target::{
-    parse_cost_self_reference, parse_cost_self_reference_for, split_counted_return_to_hand_object,
-    CostChannel, CountedReturnObject,
+    parse_cost_self_reference, parse_cost_self_reference_for, parse_self_reference,
+    split_counted_return_to_hand_object, CostChannel, CountedReturnObject,
 };
 use super::oracle_static::parse_dynamic_x_clause;
 use super::oracle_target::{
@@ -96,12 +96,13 @@ fn parse_binary_cost_alternatives_nom(
     channel: CostChannel,
 ) -> Option<AbilityCost> {
     let (left, right) = validate_binary_cost_legs(left, right)?;
+    // Each leg keeps its original casing: `split_cost_parts` lowercases the
+    // components it emits and `parse_single_cost_in` matches them
+    // case-insensitively, so a spoken leg's phrase is preserved verbatim
+    // (`Say "Red or Blue"` must not become `red or blue`).
     let costs = [left, right]
         .into_iter()
-        .map(|leg| {
-            let lower = leg.to_lowercase();
-            parse_cost_components(&lower, split_cost_parts(&lower).components, channel)
-        })
+        .map(|leg| parse_cost_components(leg, split_cost_parts(leg).components, channel))
         .collect::<Vec<_>>();
     costs
         .iter()
@@ -375,6 +376,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
     let mut alternative = None;
     let mut start = 0;
     let mut brace_depth = 0u32;
+    let mut in_double_quotes = false;
     let bytes = text.as_bytes();
     let mut i = 0;
 
@@ -389,7 +391,14 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
         match ch {
             '{' => brace_depth += 1,
             '}' => brace_depth = brace_depth.saturating_sub(1),
-            ',' if brace_depth == 0 => {
+            // Un-card (no CR entry): a spoken cost's double-quoted phrase is
+            // VERBATIM speech, so a comma or " and " inside it never separates
+            // cost components (I'm Rubber, You're Glue prints a sentence).
+            // Delimiter recognition tracks double quotes only, aligned with
+            // the shared phrase parser, so an apostrophe in a possessive ("owner's")
+            // does not swallow outer cost separators.
+            '"' => in_double_quotes = !in_double_quotes,
+            ',' if brace_depth == 0 && !in_double_quotes => {
                 // CR 107.1a: The rounding comma is part of the fractional
                 // life-cost clause; a later comma still separates costs.
                 let prefix = text[start..i].trim().to_lowercase();
@@ -408,7 +417,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
                 }
                 start = i + 1;
             }
-            ' ' if brace_depth == 0 && bytes[i..].starts_with(b" and ") => {
+            ' ' if brace_depth == 0 && !in_double_quotes && bytes[i..].starts_with(b" and ") => {
                 let part = text[start..i].trim();
                 if !part.is_empty() {
                     parts.push(part);
@@ -416,7 +425,7 @@ fn split_cost_parts(text: &str) -> CostParts<'_> {
                 start = i + " and ".len();
                 i += " and ".len() - 1;
             }
-            ' ' if brace_depth == 0 && alternative.is_none() => {
+            ' ' if brace_depth == 0 && !in_double_quotes && alternative.is_none() => {
                 if let Ok((right, _)) =
                     tag_no_case::<_, _, OracleError<'_>>(" or ").parse(&text[i..])
                 {
@@ -682,7 +691,7 @@ fn parse_choose_type_and_behold_cost(lower: &str) -> Option<AbilityCost> {
     Some(AbilityCost::Behold {
         count,
         filter: TypedFilter::creature()
-            .properties(vec![FilterProp::IsChosenCreatureType])
+            .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
             .into(),
         action: BeholdCostAction::ChooseOrReveal,
         type_choice: Some(ChoiceType::creature_type()),
@@ -734,7 +743,7 @@ fn parse_behold_cost(lower: &str) -> Option<AbilityCost> {
     })
 }
 
-/// CR 701.4a (behold) + CR 601.2b/f (additional cost) + CR 400.7j: Parse the
+/// CR 701.4a (behold) + CR 601.2b/f (additional cost): Parse the
 /// SPELLED-OUT choose-or-reveal behold cost printed without the "behold" keyword.
 ///
 /// CR 701.4a: "Behold a [quality]" means "Reveal a [quality] card from your hand
@@ -758,29 +767,36 @@ fn parse_behold_cost(lower: &str) -> Option<AbilityCost> {
 /// here.
 fn parse_choose_or_reveal_behold_cost(lower: &str) -> Option<AbilityCost> {
     type E<'a> = super::oracle_nom::error::OracleError<'a>;
-    let (input, _) = tag::<_, _, E<'_>>("choose ").parse(lower).ok()?;
-    let (input, _) = alt((tag::<_, _, E<'_>>("a "), tag("an ")))
+    fn choose(input: &str) -> super::oracle_nom::error::OracleResult<'_, &str> {
+        preceded(
+            (tag("choose "), alt((tag("a "), tag("an ")))),
+            terminated(take_until(" you control"), tag(" you control")),
+        )
         .parse(input)
-        .ok()?;
-    // First leg type phrase, bounded by " you control or reveal ".
-    let (_, choose_type_text) = take_until::<_, _, E<'_>>(" you control or reveal ")
+    }
+
+    fn reveal(input: &str) -> super::oracle_nom::error::OracleResult<'_, &str> {
+        preceded(
+            (tag("reveal "), alt((tag("a "), tag("an ")))),
+            terminated(
+                take_until(" card from your hand"),
+                tag(" card from your hand"),
+            ),
+        )
         .parse(input)
-        .ok()?;
-    let (after_choose, _) = terminated(
-        take_until::<_, _, E<'_>>(" you control or reveal "),
-        tag(" you control or reveal "),
-    )
-    .parse(input)
-    .ok()?;
-    // Second leg: "a/an <type> card from your hand".
-    let (after_article, _) = alt((tag::<_, _, E<'_>>("a "), tag("an ")))
-        .parse(after_choose)
-        .ok()?;
-    let (_, reveal_type_text) = all_consuming(terminated(
-        take_until::<_, _, E<'_>>(" card from your hand"),
-        tag(" card from your hand"),
+    }
+
+    let (_, (choose_type_text, reveal_type_text)) = all_consuming(terminated(
+        alt((
+            separated_pair(choose, tag(" or "), reveal),
+            map(
+                separated_pair(reveal, tag(" or "), choose),
+                |(reveal, choose)| (choose, reveal),
+            ),
+        )),
+        opt(tag::<_, _, E<'_>>(".")),
     ))
-    .parse(after_article)
+    .parse(lower)
     .ok()?;
 
     let (choose_filter, choose_rem) = parse_type_phrase_folding(choose_type_text.trim());
@@ -1030,8 +1046,12 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     // activation cost (Infernal Spawn of Evil). Must precede the effect-parser
     // fallback, whose `EffectCost { PayCost(SayPhrase) }` wrapper is unpayable.
     if let Some((_, rest)) = nom_on_lower(text, &lower, |i| value((), tag("say ")).parse(i)) {
-        if let Ok((_, phrase)) = parse_say_phrase_payment(rest) {
-            return AbilityCost::SayPhrase { phrase };
+        if let Ok((_, (phrase, pace))) = parse_say_phrase_payment(rest) {
+            return AbilityCost::SayPhrase {
+                phrase,
+                pace,
+                repetitions: 1,
+            };
         }
     }
 
@@ -1944,6 +1964,16 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         return cost;
     }
 
+    // CR 113.6m + CR 118.3: an explicit-origin self-to-library cost (Daniels,
+    // Temporal Agent's "Put this card from your graveyard on the bottom of your
+    // library") must not reach the EffectCost fallback, which would drop the
+    // origin and make the cost payable from the battlefield.
+    if nom_on_lower(text, &lower, self_library_cost_with_origin).is_some() {
+        return AbilityCost::Unimplemented {
+            description: text.to_string(),
+        };
+    }
+
     // CR 118.3: Fallback — try parsing the cost text as an effect. Many
     // activation costs are structurally identical to effects ("Put a -1/-1
     // counter on ~", "Return a land you control to its owner's hand") and
@@ -1962,6 +1992,32 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     AbilityCost::Unimplemented {
         description: text.to_string(),
     }
+}
+
+/// CR 113.6m + CR 118.3: a cost that moves the source out of a named zone
+/// functions only from that zone; `PutAtLibraryPosition` carries no origin, so
+/// the explicit-origin form is a strict failure until it does.
+///
+/// Matches (lowercase) "put <self> from your graveyard on (top of|the bottom
+/// of) (your|its owner's) library". "from your graveyard" is the only origin
+/// printed in the class; another origin zone is added as a further `alt` arm
+/// of that leg.
+fn self_library_cost_with_origin(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("put "),
+            verify(parse_self_reference, |filter| {
+                *filter == TargetFilter::SelfRef
+            }),
+            tag(" from your graveyard"),
+            alt((tag(" on top of "), tag(" on the bottom of "))),
+            alt((tag("your library"), tag("its owner's library"))),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 701.20a + CR 107.3a: Strict grammar for a counted reveal-from-hand
@@ -3044,6 +3100,52 @@ mod tests {
     use crate::types::counter::CounterMatch;
     use crate::types::mana::{ManaCost, ManaCostShard};
 
+    /// Toy Boat's printed cumulative upkeep cost is the spoken phrase alone:
+    /// `Say "Toy Boat" quickly.` It parses to one saying with its casing kept.
+    #[test]
+    fn printed_spoken_cost_keeps_phrase_casing() {
+        assert!(
+            matches!(
+                parse_oracle_cost("Say \"Toy Boat\" quickly"),
+                AbilityCost::SayPhrase { ref phrase, .. } if phrase == "Toy Boat"
+            ),
+            "Toy Boat's printed cost is one quick saying"
+        );
+    }
+
+    /// Synthetic, not printed: no card offers a spoken leg as an alternative.
+    /// The quoted phrase itself contains the ` or ` separator, so only quote
+    /// tracking selects the real separator outside the quotation; matching the
+    /// casing alone would split inside the phrase.
+    #[test]
+    fn alternative_splitter_skips_a_delimiter_inside_a_quotation() {
+        let AbilityCost::OneOf { costs } =
+            parse_oracle_cost("Say \"Red or Blue\" quickly or pay {2}")
+        else {
+            panic!("expected two alternative cost legs");
+        };
+        assert!(
+            matches!(&costs[0], AbilityCost::SayPhrase { phrase, .. } if phrase == "Red or Blue"),
+            "the spoken leg keeps its whole phrase and casing: {costs:?}"
+        );
+        assert!(
+            matches!(&costs[1], AbilityCost::Mana { .. }),
+            "the second leg is the mana alternative: {costs:?}"
+        );
+
+        // A delimiter that appears only inside a quotation is no separator:
+        // the top-level splitter tracks double quotes, so the alternative is
+        // found only at the outer ` or ` (and a quote-only text has none).
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly");
+        assert_eq!(parts.alternative, None);
+        assert_eq!(parts.components, vec!["Say \"Red or Blue\" quickly"]);
+        let parts = split_cost_parts("Say \"Red or Blue\" quickly or pay {2}");
+        assert_eq!(
+            parts.alternative,
+            Some(("Say \"Red or Blue\" quickly", "pay {2}"))
+        );
+    }
+
     fn assert_sacrifice_type_list(cost: &AbilityCost, expected: &[TypeFilter]) {
         fn collect(filter: &TargetFilter, leaves: &mut Vec<TypeFilter>) {
             match filter {
@@ -3088,6 +3190,24 @@ mod tests {
             ),
             &[Artifact, Creature, Enchantment, Land, Planeswalker],
         );
+    }
+
+    /// Un-card (no CR entry): a spoken cost's double-quoted phrase is VERBATIM
+    /// speech, so an apostrophe in a possessive ("owner's hand") never masks an
+    /// outer cost separator.
+    #[test]
+    fn cost_separator_is_preserved_around_possessive_apostrophes() {
+        let text = "Return a land you control to its owner's hand and pay {2}";
+        assert_eq!(
+            split_cost_parts(text).components,
+            vec!["Return a land you control to its owner's hand", "pay {2}"]
+        );
+        let AbilityCost::Composite { costs } = parse_oracle_cost(text) else {
+            panic!("expected composite cost with return and mana legs: {text}");
+        };
+        assert_eq!(costs.len(), 2);
+        assert!(matches!(&costs[0], AbilityCost::ReturnToHand { .. }));
+        assert!(matches!(&costs[1], AbilityCost::Mana { .. }));
     }
 
     #[test]
@@ -7064,6 +7184,50 @@ mod tests {
             }
             None => panic!("expected recipient cost, got {expected:?}"),
         }
+    }
+
+    /// CR 113.6m + CR 118.3: Daniels, Temporal Agent's explicit-origin
+    /// self-to-library cost is a strict failure (the effect AST has no origin),
+    /// while Timestream Navigator's battlefield form still parses to the
+    /// effect cost the shared `is_self_library_position_cost` predicate admits.
+    #[test]
+    fn self_library_cost_with_origin_is_strict_failure() {
+        let daniels = parse_oracle_cost(
+            "{2}, Put this card from your graveyard on the bottom of your library",
+        );
+        let AbilityCost::Composite { costs } = &daniels else {
+            panic!("expected composite cost, got {daniels:?}");
+        };
+        assert!(
+            costs
+                .iter()
+                .any(|c| matches!(c, AbilityCost::Unimplemented { .. })),
+            "explicit-origin self library leg must be Unimplemented: {daniels:?}"
+        );
+
+        let navigator = parse_oracle_cost(
+            "{2}{U}{U}, {T}, Put this creature on the bottom of its owner's library",
+        );
+        let AbilityCost::Composite { costs } = &navigator else {
+            panic!("expected composite cost, got {navigator:?}");
+        };
+        let leg = costs
+            .iter()
+            .find(|c| matches!(c, AbilityCost::EffectCost { .. }))
+            .unwrap_or_else(|| panic!("expected an EffectCost leg: {navigator:?}"));
+        let AbilityCost::EffectCost { effect } = leg else {
+            unreachable!()
+        };
+        assert_eq!(
+            effect.as_ref(),
+            &crate::types::ability::Effect::PutAtLibraryPosition {
+                target: TargetFilter::SelfRef,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: crate::types::ability::LibraryPosition::Bottom,
+                arranger: None,
+            }
+        );
+        assert!(leg.is_self_library_position_cost());
     }
 
     /// Only the chosen-opponent gain shape is a recipient cost. The positive

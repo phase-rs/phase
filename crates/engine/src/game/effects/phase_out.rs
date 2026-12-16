@@ -415,6 +415,7 @@ pub(super) fn collect_object_targets(
                         | TargetFilter::AmassedArmy
                         | TargetFilter::ChosenCard
                         | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::ChoiceResult
                         | TargetFilter::ChoiceAssignment { .. }
                         | TargetFilter::TrackedSetFiltered { .. }
                         | TargetFilter::ExiledBySource

@@ -47,7 +47,9 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{
+    CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
@@ -2083,7 +2085,7 @@ fn t3_child_execute(battery: ObjectId) -> AbilityDefinition {
             counter_type: None,
             count: QuantityExpr::Fixed { value: -1 },
             target: TargetFilter::SpecificObject { id: battery },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     )
     .sub_ability(AbilityDefinition::new(
@@ -2107,7 +2109,7 @@ fn t10_child_execute(battery: ObjectId) -> AbilityDefinition {
             counter_type: None,
             count: QuantityExpr::Fixed { value: -1 },
             target: TargetFilter::SpecificObject { id: battery },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     )
     .sub_ability(AbilityDefinition::new(
@@ -2366,7 +2368,7 @@ fn mill_child_at_its_prompt() -> (GameRunner, ObjectId, ObjectId, i32) {
                     counter_type: Some(counter("charge")),
                     count: QuantityExpr::Fixed { value: 1 },
                     target: TargetFilter::SpecificObject { id: battery },
-                    scope: engine::types::ability::EffectScope::Single,
+                    scope: engine::types::ability::CounterRemovalScope::Single,
                 },
             )),
         ),
@@ -2661,7 +2663,7 @@ fn a_same_subject_child_removal_is_still_the_roots_child() {
             counter_type: Some(counter("elixir")),
             count: QuantityExpr::Fixed { value: 3 },
             target: TargetFilter::SpecificObject { id: bottle },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -2732,7 +2734,7 @@ fn loyalty_cost_receipt_ignores_identical_same_subject_replacement_child() {
             counter_type: Some(CounterType::Loyalty),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SpecificObject { id: jace },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -3006,7 +3008,7 @@ fn targeted_loyalty_cost_receipt_survives_generic_pause_and_restore() {
             counter_type: Some(CounterType::Loyalty),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SpecificObject { id: jace },
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
     );
     install_replacement_on_steward(
@@ -3755,7 +3757,7 @@ fn a_queued_child_rider_leaves_the_outer_unless_post_effect_paused() {
                 counter_type: None,
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SpecificObject { id: battery },
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             },
         )
         .sub_ability(AbilityDefinition::new(AbilityKind::Spell, Effect::Clash).sub_ability(lose(1)))
@@ -5174,9 +5176,10 @@ fn prompt_siblings() -> Vec<PromptSibling> {
             answer: ManaChoice::SingleColor(ManaType::Green),
         },
         PromptSibling {
-            name: "AnyTypeProduceableBy",
-            produced: ManaProduction::AnyTypeProduceableBy {
+            name: "AnyProduceableBy (types)",
+            produced: ManaProduction::AnyProduceableBy {
                 count: previous_effect_amount(),
+                measure: CouldProduceMeasure::Types,
                 land_filter: you_control(TypedFilter::land()),
             },
             board: |scenario| {
@@ -5187,9 +5190,13 @@ fn prompt_siblings() -> Vec<PromptSibling> {
             answer: ManaChoice::SingleColor(ManaType::Green),
         },
         PromptSibling {
-            name: "OpponentLandColors",
-            produced: ManaProduction::OpponentLandColors {
+            name: "AnyProduceableBy (colors)",
+            produced: ManaProduction::AnyProduceableBy {
                 count: previous_effect_amount(),
+                measure: CouldProduceMeasure::Colors,
+                land_filter: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent),
+                ),
             },
             board: |scenario| {
                 scenario.add_basic_land(P1, ManaColor::Red);

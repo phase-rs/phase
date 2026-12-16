@@ -1140,7 +1140,7 @@ pub(super) fn target_filter_matches_object(
         TargetFilter::Opponent => false,
         // CR 109.5: OriginalController is a player reference, not an object.
         TargetFilter::OriginalController => false,
-        TargetFilter::ScopedPlayer | TargetFilter::ChoiceAssignment { .. } => false,
+        TargetFilter::ScopedPlayer | TargetFilter::ChoiceResult | TargetFilter::ChoiceAssignment { .. } => false,
         // SpecificPlayer scopes to a player, not an object — never matches an object.
         TargetFilter::SpecificPlayer { .. } => false,
         // CR 607 (by analogy): PlayerWhoChoseLabel scopes to players, not objects.
@@ -15630,7 +15630,7 @@ mod tests {
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature()
-                .properties(vec![FilterProp::Another, FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // Elf matches (is chosen type and is another creature)
@@ -15687,7 +15687,7 @@ mod tests {
         }
 
         let filter = TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // No chosen type → always rejects

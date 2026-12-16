@@ -43,6 +43,7 @@ def _kind_point($kind):
   if ($kind | type) == "string" then
     if   $kind == "MayChoice"   then "MayGate"
     elif $kind == "UnlessBreak" then "UnlessBreak"
+    elif $kind == "CleanupDiscard" then "CleanupDiscard"
     else error("REFUSE: unmapped DecisionPointKind \($kind)") end
   elif ($kind | type) == "object" and (($kind | keys_unsorted | length) == 1) then
     ($kind | keys_unsorted[0]) as $tag
@@ -69,6 +70,7 @@ def _variant_point($doc; $tag; $slot):
   elif $tag == "ConvokeTaps" then "ConvokeTaps"
   elif $tag == "Mode"        then "Mode"
   elif $tag == "UnlessBreak" then "UnlessBreak"
+  elif $tag == "CleanupDiscard" then "CleanupDiscard"
   elif $tag == "Targets" then
     ([ $doc
        | paths(type == "object") as $q

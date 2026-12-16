@@ -10,7 +10,7 @@
 //! The test drives the REAL pipeline — a tapland played from hand through
 //! `GameAction::PlayLand` — so the tap is produced by the production delivery
 //! tail, not by a direct call. It goes RED if the wire is reverted to the raw
-//! write: the journal would contain no `ObjectStatus` command for the entry.
+//! write: the journal would contain no `ObjectEdit` command for the entry.
 
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
@@ -20,7 +20,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
-use engine::types::resolved_commands::{ResolvedObjectStatus, ResolvedRulesCommand};
+use engine::types::resolved_commands::{
+    ResolvedObjectEdit, ResolvedObjectStatus, ResolvedRulesCommand,
+};
 use engine::types::zones::Zone;
 
 /// CR 614.1: "This land enters tapped." A `Moved` -> battlefield self
@@ -81,10 +83,16 @@ fn enter_tapped_delivery_tail_journals_an_exact_resolved_tap() {
         .skip(journal_start)
         .filter_map(|entry| entry.command.clone())
         .filter_map(|command| match command {
-            ResolvedRulesCommand::ObjectStatus(command)
+            ResolvedRulesCommand::ObjectEdit(command)
                 if command.object.object_id == land_id
-                    && command.status == ResolvedObjectStatus::Tapped
-                    && command.new =>
+                    && matches!(
+                        command.edit,
+                        ResolvedObjectEdit::Status {
+                            status: ResolvedObjectStatus::Tapped,
+                            new: true,
+                            ..
+                        }
+                    ) =>
             {
                 Some(command)
             }
@@ -101,8 +109,11 @@ fn enter_tapped_delivery_tail_journals_an_exact_resolved_tap() {
     // precondition must be the pre-entry untapped state — replay installs the
     // transition against that exact predecessor rather than re-deriving it.
     let tap = &taps[0];
+    let ResolvedObjectEdit::Status { expected_old, .. } = tap.edit else {
+        panic!("the entry tap is a status edit");
+    };
     assert!(
-        !tap.expected_old,
+        !expected_old,
         "CR 701.26a: the entering permanent was untapped before the entry tap"
     );
 
@@ -113,7 +124,7 @@ fn enter_tapped_delivery_tail_journals_an_exact_resolved_tap() {
         .objects
         .get_mut(&land_id)
         .expect("the land remains present in the cloned state")
-        .tapped = tap.expected_old;
+        .tapped = expected_old;
     engine::game::object_state::apply_resolved_object_edit(&mut replay, tap)
         .expect("the recorded entry tap must replay against its captured predecessor");
     assert!(

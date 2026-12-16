@@ -674,6 +674,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
     );
 
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P0,
         library_owner: P0,
         cards: vec![aura],
@@ -692,6 +693,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner

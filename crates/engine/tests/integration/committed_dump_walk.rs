@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use engine::types::ability::{ControllerRef, Effect, ManaProduction, TargetFilter, TypedFilter};
 use engine::types::game_state::{GameState, LoopDetectionMode, PersistedGameState, WaitingFor};
+use engine::types::mana::CouldProduceMeasure;
 
 use crate::loop_shortcut_drain_boards::{
     collect_gz, committed_document, committed_document_as_recorded, drive_one_beat,
@@ -89,7 +91,11 @@ fn offer_line(state: &GameState) -> Option<String> {
     };
     Some(format!(
         "bounded={} bound={:?} unbounded={:?} winner={predicted_winner:?}",
-        certificate.per_cycle.is_some(),
+        certificate
+            .per_cycle
+            .as_ref()
+            .and_then(engine::analysis::resource::PeriodSignature::bounding)
+            .is_some(),
         schema.repetition_bound,
         certificate.unbounded
     ))
@@ -131,6 +137,51 @@ fn recorded_legacy_spells_cast_total(document: &serde_json::Value) -> Option<u64
         .unwrap_or(document);
     root.get("spells_cast_last_turn")
         .and_then(serde_json::Value::as_u64)
+}
+
+/// CR 106.7 + CR 105.1 (LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4): a committed dump written before
+/// #11883 carries Exotic Orchard's and Fellwar Stone's clause under the retired
+/// `OpponentLandColors` tag; the production decoder restores each as the colors measure over "a
+/// land an opponent controls".
+#[test]
+fn legacy_could_produce_tags_restore_as_any_produceable_by() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codie_turn14.json.gz");
+    let state = restore_committed(&path).expect("the dump restores");
+    let lands_an_opponent_controls =
+        TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent));
+    let mut found = Vec::new();
+    for object in state.objects.values() {
+        if !matches!(object.name.as_str(), "Exotic Orchard" | "Fellwar Stone") {
+            continue;
+        }
+        let clauses: Vec<&ManaProduction> = object
+            .abilities
+            .iter()
+            .map(|ability| match &*ability.effect {
+                Effect::Mana { produced, .. } => produced,
+                other => panic!("{}: unexpected non-mana ability {other:?}", object.name),
+            })
+            .collect();
+        assert!(
+            !clauses.is_empty()
+                && clauses.iter().all(|produced| matches!(
+                    produced,
+                    ManaProduction::AnyProduceableBy {
+                        measure: CouldProduceMeasure::Colors,
+                        land_filter,
+                        ..
+                    } if *land_filter == lands_an_opponent_controls
+                )),
+            "{}: {clauses:?}",
+            object.name
+        );
+        found.push(object.name.clone());
+    }
+    assert!(
+        found.iter().any(|name| name == "Exotic Orchard")
+            && found.iter().any(|name| name == "Fellwar Stone"),
+        "reach-guard: the dump holds an Exotic Orchard and a Fellwar Stone, found {found:?}"
+    );
 }
 
 /// CR 603.4 + CR 601.2i: a committed dump written before the per-player `spells_cast_last_turn`
@@ -285,8 +336,10 @@ const EXPECTED: &[(&str, &str)] = &[
     ("engine/tests/fixtures/lethal_lifegain_loss_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/magda_treasure_turn21_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
     ("engine/tests/fixtures/mass_library_order_turn15.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/mill_loop_sprout_altar_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/niv_parun_curiosity_turn44_4p.json.gz", "BUDGET CommanderZoneChoice"),
     ("engine/tests/fixtures/smaug_devil_bats_4p.json.gz", "RESTOREERR legacy spells_cast_last_turn snapshot cannot say which playe"),
+    ("engine/tests/fixtures/sprout_swarm_upkeep_turn20_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/sprout_witherbloom_realistic_lands_4p.json.gz", "BUDGET Priority"),
     ("engine/tests/fixtures/tenacity_exquisite_blood_4p.json.gz", "OFFER@restore bounded=true bound=Measured unbounded=[Life(PlayerId(0)), Life(PlayerId(3))] winner=Some(PlayerId(0))"),
     ("engine/tests/fixtures/vanquish_the_horde_manapayment_4p.json.gz", "BUDGET Priority"),

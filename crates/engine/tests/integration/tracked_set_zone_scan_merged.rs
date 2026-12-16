@@ -15,8 +15,11 @@
 use engine::game::combat::AttackTarget;
 use engine::game::merge::{merge_object_onto, MergeSide};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{CastingPermission, Effect, TargetFilter, ThisWayCause};
+use engine::types::ability::{
+    CardPlayMode, CastingPermission, Duration, Effect, TargetFilter, ThisWayCause,
+};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -32,6 +35,7 @@ const LIVING_DEATH: &str = "Each player exiles all creature cards from their gra
 // Vanilla (textless) filler body: there is no Oracle text to quote.
 const GRIZZLY_BEARS: &str = "";
 const RENO_AND_RUDE: &str = "Menace\nWhenever Reno and Rude deals combat damage to a player, exile the top card of that player's library. Then you may sacrifice another creature or artifact. If you do, you may play the exiled card this turn, and mana of any type can be spent to cast it.";
+const BLACK_WIDOW_SUPER_SPY: &str = "Menace\nWhenever Black Widow deals combat damage to a player, that player exiles cards from the top of their library until they exile a nonland card. You may put a +1/+1 counter on Black Widow. If you don't, you may cast the exiled nonland card until end of turn and mana of any type can be spent to cast that spell.";
 const DAY_OF_THE_DRAGONS: &str = "When this enchantment enters, exile all creatures you control. Then create that many 5/5 red Dragon creature tokens with flying.\nWhen this enchantment leaves the battlefield, sacrifice all Dragons you control. Then return the exiled cards to the battlefield under your control.";
 const DISENCHANT: &str = "Destroy target artifact or enchantment.";
 const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
@@ -618,13 +622,13 @@ fn fortune_offers_its_saddler_after_an_unrelated_merged_sacrifice() {
 /// instead (CR 614.1a, CR 730.3). The set holds only the token.
 ///
 /// CR 730.3c + CR 608.2c: "the exiled card" is what the library exile
-/// produced; the line has two publishers (`ExileTop`, `Sacrifice`), so the
-/// grant's chain rung refuses the finding (D7, B1) and Gemrazer, an exiled
-/// card the trigger never exiled from the library, gains no permission.
+/// produced; the grant binds the Exiled-caused members of the chain set, and
+/// Gemrazer's member (the token) is stamped `Sacrificed`, so the component
+/// inherits that stamp (D4) and Gemrazer, an exiled card the trigger never
+/// exiled from the library, gains no permission.
 ///
-/// Before this change: Gemrazer has no `PlayFromExile` (raw grant).
-/// Mutation (a grant reader skips the chain rung and the
-/// publisher count and keeps only the stamp veto): Gemrazer gains `PlayFromExile`.
+/// Mutation (the grant's component lookup drops the D4 stamp check): Gemrazer
+/// gains `PlayFromExile`.
 ///
 /// SYNTHETIC STEPS: the token is a plain creature flagged as a token, the merge
 /// is staged with `merge_object_onto`, and Reno and Rude's summoning sickness is
@@ -720,8 +724,439 @@ fn reno_and_rude_grant_does_not_reach_a_sacrificed_tokens_component() {
         !gem.casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::PlayFromExile { .. })),
-        "CR 730.3c + CR 608.2c: two publishers, so the grant does not find Gemrazer: {:?}",
+        "CR 730.3c + CR 608.2c + CR 614.6: Gemrazer's member was published by the sacrifice, not by the library exile the grant names, so the grant does not find it: {:?}",
         gem.casting_permissions
+    );
+}
+
+/// Reno and Rude: "Menace\nWhenever Reno and Rude deals combat damage to a
+/// player, exile the top card of that player's library. Then you may
+/// sacrifice another creature or artifact. If you do, you may play the
+/// exiled card this turn, and mana of any type can be spent to cast it."
+///
+/// Board: Ornithopter (a {0} artifact creature) is P0's only other creature
+/// or artifact; P1's library top is Memnite (a {0} artifact creature). The
+/// trigger exiles Memnite (`ExileTop`) and sacrifices Ornithopter (CR
+/// 701.21a), so the chain set holds both. CR 608.2c: "the exiled card" names
+/// only Memnite — Ornithopter, sacrificed into the graveyard, is not exiled
+/// and must not become castable from the graveyard (#9123 class).
+///
+/// Revert sensitivity: with the grant bound to the bare chain set, both
+/// members gain `PlayFromExile` and `legal_actions` offers Ornithopter's cast
+/// from the graveyard. This path parses the Oracle text live, so a parser
+/// revert alone flips it.
+///
+/// SYNTHETIC STEPS: Reno and Rude's summoning sickness is cleared directly.
+#[test]
+fn reno_and_rude_grant_reaches_only_the_exiled_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Draw A", "Draw B", "Draw C"]);
+    let reno = scenario
+        .add_creature_from_oracle(P0, "Reno and Rude", 2, 1, RENO_AND_RUDE)
+        .with_subtypes(vec!["Human", "Assassin"])
+        .id();
+    let ornithopter = scenario
+        .add_creature(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let memnite = scenario
+        .add_creature_to_library_top(P1, "Memnite", 1, 1)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let mut runner = scenario.build();
+    ready(&mut runner, reno);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(reno, AttackTarget::Player(P1))])
+        .expect("Reno and Rude attacks");
+    let _ = runner.combat_damage();
+    assert_eq!(
+        runner.state().waiting_for.acting_player(),
+        Some(P0),
+        "the trigger's optional sacrifice is offered to its controller"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("sacrifice Ornithopter");
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the trigger resolved: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        zone_of(&runner, ornithopter),
+        Some(Zone::Graveyard),
+        "reach guard: Ornithopter was sacrificed (CR 701.21a)"
+    );
+    assert_eq!(
+        zone_of(&runner, memnite),
+        Some(Zone::Exile),
+        "reach guard: the top card of P1's library was exiled"
+    );
+    let set = state
+        .chain_tracked_set_id
+        .expect("reach guard: the trigger published its chain set");
+    let members = state
+        .tracked_object_sets
+        .get(&set)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        members.contains(&ornithopter) && members.contains(&memnite),
+        "reach guard: the chain set holds both the exiled and the sacrificed card: {members:?}"
+    );
+
+    let play_permission = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .casting_permissions
+            .iter()
+            .find(|p| matches!(p, CastingPermission::PlayFromExile { .. }))
+            .cloned()
+    };
+    assert!(
+        matches!(
+            play_permission(&runner, memnite),
+            Some(CastingPermission::PlayFromExile {
+                granted_to: P0,
+                mana_spend_permission: Some(_),
+                ..
+            })
+        ),
+        "the exiled card carries P0's play permission with the any-type mana rider: {:?}",
+        runner.state().objects[&memnite].casting_permissions
+    );
+    assert_eq!(
+        play_permission(&runner, ornithopter),
+        None,
+        "CR 608.2c: the sacrificed card is not the exiled card"
+    );
+
+    // Both cards are sorcery-speed, so read the offered casts in the
+    // postcombat main phase with P0 holding priority on an empty stack.
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+            && runner.state().stack.is_empty(),
+        "P0 holds priority on an empty stack: {:?}",
+        runner.state().waiting_for
+    );
+    let actions = engine::ai_support::legal_actions(runner.state());
+    let offers_cast = |id: ObjectId| {
+        actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id),
+        )
+    };
+    assert!(
+        offers_cast(memnite),
+        "the exiled card is castable this turn: {actions:?}"
+    );
+    assert!(
+        !offers_cast(ornithopter),
+        "the sacrificed card is not castable from the graveyard: {actions:?}"
+    );
+}
+
+/// Reno and Rude with two sacrifice candidates (Ornithopter and Grizzly Bears),
+/// so "you may sacrifice another creature or artifact" pauses for P0's choice
+/// (`WaitingFor::EffectZoneChoice`) and completes on the paused route.
+/// CR 608.2c + CR 701.21a: the sacrifice is a producer in the same chain as the
+/// library exile whether or not it paused, so the chain set keeps Memnite
+/// (exiled) and adds Ornithopter (sacrificed); "the exiled card" still names
+/// only Memnite.
+///
+/// Revert sensitivity: when the paused completion publishes a fresh set
+/// instead of extending the chain set, the chain set is `{Ornithopter}` alone,
+/// which has no `Exiled` member, so Memnite gets no play permission.
+///
+/// SYNTHETIC STEPS: Reno and Rude's summoning sickness is cleared directly.
+#[test]
+fn reno_and_rude_grant_survives_a_chosen_sacrifice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Draw A", "Draw B", "Draw C"]);
+    let reno = scenario
+        .add_creature_from_oracle(P0, "Reno and Rude", 2, 1, RENO_AND_RUDE)
+        .with_subtypes(vec!["Human", "Assassin"])
+        .id();
+    let ornithopter = scenario
+        .add_creature(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let bears = scenario
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_mana_cost(cost(1, vec![ManaCostShard::Green]))
+        .id();
+    let memnite = scenario
+        .add_creature_to_library_top(P1, "Memnite", 1, 1)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let mut runner = scenario.build();
+    ready(&mut runner, reno);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(reno, AttackTarget::Player(P1))])
+        .expect("Reno and Rude attacks");
+    let _ = runner.combat_damage();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "the trigger's optional sacrifice is offered to its controller: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the sacrifice");
+
+    match &runner.state().waiting_for {
+        WaitingFor::EffectZoneChoice { cards, .. } => {
+            let mut offered = cards.clone();
+            offered.sort_by_key(|id| id.0);
+            let mut expected = vec![ornithopter, bears];
+            expected.sort_by_key(|id| id.0);
+            assert_eq!(
+                offered, expected,
+                "reach guard: both candidates are offered for the sacrifice"
+            );
+        }
+        other => panic!("expected the sacrifice choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![ornithopter],
+        })
+        .expect("sacrifice Ornithopter");
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the trigger resolved: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        zone_of(&runner, ornithopter),
+        Some(Zone::Graveyard),
+        "reach guard: Ornithopter was sacrificed (CR 701.21a)"
+    );
+    assert_eq!(
+        zone_of(&runner, bears),
+        Some(Zone::Battlefield),
+        "reach guard: the unchosen candidate stays"
+    );
+    assert_eq!(
+        zone_of(&runner, memnite),
+        Some(Zone::Exile),
+        "reach guard: the top card of P1's library was exiled"
+    );
+
+    let play_permission = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .casting_permissions
+            .iter()
+            .find(|p| matches!(p, CastingPermission::PlayFromExile { .. }))
+            .cloned()
+    };
+    assert!(
+        matches!(
+            play_permission(&runner, memnite),
+            Some(CastingPermission::PlayFromExile {
+                granted_to: P0,
+                mana_spend_permission: Some(_),
+                ..
+            })
+        ),
+        "the exiled card carries P0's play permission after a chosen sacrifice: {:?}",
+        runner.state().objects[&memnite].casting_permissions
+    );
+    assert_eq!(
+        play_permission(&runner, ornithopter),
+        None,
+        "CR 608.2c: the sacrificed card is not the exiled card"
+    );
+    assert_eq!(
+        play_permission(&runner, bears),
+        None,
+        "the unchosen candidate gets nothing"
+    );
+    let state = runner.state();
+    let set = state
+        .chain_tracked_set_id
+        .expect("reach guard: the trigger published its chain set");
+    let members = state
+        .tracked_object_sets
+        .get(&set)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        members.contains(&ornithopter) && members.contains(&memnite),
+        "the paused sacrifice extended the chain set: {members:?}"
+    );
+
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+            && runner.state().stack.is_empty(),
+        "P0 holds priority on an empty stack: {:?}",
+        runner.state().waiting_for
+    );
+    let actions = engine::ai_support::legal_actions(runner.state());
+    let offers_cast = |id: ObjectId| {
+        actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == id),
+        )
+    };
+    assert!(
+        offers_cast(memnite),
+        "the exiled card is castable this turn: {actions:?}"
+    );
+    assert!(
+        !offers_cast(ornithopter),
+        "the sacrificed card is not castable from the graveyard: {actions:?}"
+    );
+}
+
+/// Black Widow, Super Spy: "that player exiles cards from the top of their
+/// library until they exile a nonland card. You may put a +1/+1 counter on
+/// Black Widow. If you don't, you may cast the exiled nonland card until end of
+/// turn and mana of any type can be spent to cast that spell."
+///
+/// Board: P1's library is Island on top of Memnite (a {0} artifact creature).
+/// The loop exiles Island, then Memnite (CR 701.13a), so both are Exiled-caused
+/// members of the chain set. P0 declines the counter. CR 608.2c + CR 205.2a:
+/// "the exiled nonland card" names only Memnite; Island is an exiled land card
+/// and gets no permission.
+///
+/// Revert sensitivity: with the qualifier dropped, the grant's inner filter is
+/// `Any`, so Island also gains `PlayFromExile`. This path parses the Oracle
+/// text live, so a parser revert alone flips it.
+///
+/// SYNTHETIC STEPS: Black Widow's summoning sickness is cleared directly.
+#[test]
+fn black_widow_grant_reaches_only_the_exiled_nonland_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Draw A", "Draw B", "Draw C"]);
+    let widow = scenario
+        .add_creature_from_oracle(P0, "Black Widow, Super Spy", 2, 1, BLACK_WIDOW_SUPER_SPY)
+        .with_subtypes(vec!["Human", "Spy", "Hero"])
+        .id();
+    let memnite = scenario
+        .add_creature_to_library_top(P1, "Memnite", 1, 1)
+        .as_artifact_creature()
+        .with_mana_cost(cost(0, vec![]))
+        .id();
+    let island = scenario.add_land_to_library_top(P1, "Island").id();
+    let mut runner = scenario.build();
+    ready(&mut runner, widow);
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(widow, AttackTarget::Player(P1))])
+        .expect("Black Widow attacks");
+    let _ = runner.combat_damage();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "the trigger's optional counter is offered to its controller: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the counter");
+
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the trigger resolved: {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        zone_of(&runner, island),
+        Some(Zone::Exile),
+        "reach guard: the loop exiled the land above the nonland card"
+    );
+    assert_eq!(
+        zone_of(&runner, memnite),
+        Some(Zone::Exile),
+        "reach guard: the loop stopped on the nonland card"
+    );
+    let set = state
+        .chain_tracked_set_id
+        .expect("reach guard: the trigger published its chain set");
+    let members = state
+        .tracked_object_sets
+        .get(&set)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        members.contains(&island) && members.contains(&memnite),
+        "reach guard: the chain set holds both exiled cards: {members:?}"
+    );
+    assert_eq!(
+        state.objects[&widow]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "reach guard: the counter was declined"
+    );
+
+    let play_permission = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .casting_permissions
+            .iter()
+            .find(|p| matches!(p, CastingPermission::PlayFromExile { .. }))
+            .cloned()
+    };
+    assert!(
+        matches!(
+            play_permission(&runner, memnite),
+            Some(CastingPermission::PlayFromExile {
+                mode: CardPlayMode::Cast,
+                granted_to: P0,
+                duration: Duration::UntilEndOfTurn,
+                mana_spend_permission: Some(_),
+                ..
+            })
+        ),
+        "the exiled nonland card carries P0's cast permission: {:?}",
+        runner.state().objects[&memnite].casting_permissions
+    );
+    assert_eq!(
+        play_permission(&runner, island),
+        None,
+        "CR 608.2c + CR 205.2a: the exiled land card is not the exiled nonland card"
+    );
+
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+            && runner.state().stack.is_empty(),
+        "P0 holds priority on an empty stack: {:?}",
+        runner.state().waiting_for
+    );
+    let actions = engine::ai_support::legal_actions(runner.state());
+    assert!(
+        actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == memnite)
+        ),
+        "the exiled nonland card is castable this turn: {actions:?}"
     );
 }
 

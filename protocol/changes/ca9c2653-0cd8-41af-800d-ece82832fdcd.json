@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resume activated mana abilities that choose a player through an inline recipient choice"
+}

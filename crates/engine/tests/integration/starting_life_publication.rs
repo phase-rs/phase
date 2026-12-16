@@ -398,6 +398,7 @@ fn horde_effective_bounds_reject_without_clamping_at_admission_restore_and_repla
             .to_string();
         assert!(error.contains("Horde starting totals"), "{error}");
         let log = ReplayLog::new(ReplayHeader {
+            accepted_registrations: None,
             format_config: config,
             match_config: Default::default(),
             player_count: 4,
@@ -824,6 +825,7 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
             let mut config = FormatConfig::two_headed_giant();
             config.starting_life = 31;
             let header = ReplayHeader {
+                accepted_registrations: None,
                 format_config: config,
                 match_config: Default::default(),
                 player_count: 4,
@@ -889,7 +891,7 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
                 .into_iter()
                 .flatten()
                 .find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 })
                 .expect("the engine authors the Mountain's mana selection");
@@ -897,7 +899,10 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
                 &mut live,
                 &mut log,
                 actor,
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                },
             );
             assert_eq!(
                 live.players[usize::from(actor.0)]
@@ -1005,6 +1010,7 @@ fn old_horde_recordings_are_refused_when_their_starting_total_reading_would_chan
 
     fn log_at(player_count: u8, version: Option<u32>) -> ReplayLog {
         let mut log = ReplayLog::new(ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
             match_config: Default::default(),
             player_count,

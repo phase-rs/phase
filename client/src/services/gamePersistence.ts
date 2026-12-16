@@ -1,4 +1,4 @@
-import { createStore, del, get, keys, set, setMany } from "idb-keyval";
+import { del, delMany, get, keys, promisifyRequest, set, setMany, update } from "idb-keyval";
 
 import type {
   EngineAdapter,
@@ -8,7 +8,7 @@ import type {
   PersistedGameState,
   PlayerId,
 } from "../adapter/types";
-import { isCustomGameFormat } from "../adapter/types";
+import { decodeTrustedCheckpoint, isCustomGameFormat } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { SeatState } from "../multiplayer/seatTypes";
 import {
@@ -20,8 +20,11 @@ import {
 import { sameFullSessionKey } from "./fullSessionKey";
 import { ACTIVE_GAME_CHANGED_EVENT, notifyActiveGameChange } from "./activeGameChange";
 import type { P2PSessionKey } from "./p2pSession";
-import { isValidP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
+import type { DraftRoomHostAdmission } from "../network/draftProtocol";
+import { isValidP2PTerminalResult, loadP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../constants/storage";
+import { getGameStore, isTerminalPersistedState } from "./gamePersistenceStore";
+import type { SaveReply, SaveRequest } from "./gamePersistenceWorker";
 
 /** Snapshot of an AI seat's configuration at game-start time. `deckId` is read
  *  once, at a fresh game start, to pick the seat's deck (`null` = Random;
@@ -80,6 +83,10 @@ export interface ActiveGameMeta {
    *  resume the client reconnects to the server session rather than loading a
    *  local snapshot. Absent for in-browser (WASM) AI games. */
   nativeSession?: NativeSoloSession;
+  /** The launch URL's `pile` param; absent = the default pile. */
+  pile?: string;
+  /** The launch URL's `first` param; absent = random. */
+  first?: "play" | "draw";
 }
 
 /**
@@ -129,6 +136,12 @@ export interface PersistedP2PHostSession {
   /** True once `initializeGame` has run; false while still in lobby. */
   gameStarted: boolean;
   seatState?: SeatState;
+  draftRoom?: {
+    admission: DraftRoomHostAdmission;
+    recoverUntil: number;
+    tokenAuthenticated?: true;
+    closed?: true;
+  };
   /**
    * Native AI driver failure retained so reconnecting guests receive the same
    * terminal fault after the resumed host has restored their state snapshot.
@@ -241,33 +254,43 @@ export interface FullTerminalCleanupObligation {
   deliveries: FullTerminalCleanupDelivery[];
 }
 
-/**
- * Dedicated IndexedDB store for game state persistence.
- * Game state can easily exceed localStorage's ~5MB quota (120+ serialized
- * GameObjects with full ability definitions), so we use IndexedDB which
- * has no practical size limit.
- *
- * ActiveGameMeta remains in localStorage — it's small and benefits from
- * synchronous access for instant menu rendering.
- *
- * The IDB store is lazily created on first use to avoid errors in
- * environments where IndexedDB is unavailable (tests, SSR).
- */
-let _gameStore: ReturnType<typeof createStore> | undefined;
 const gameWriteQueues = new Map<string, Promise<void>>();
 
+// A worker opens its IDB transaction after the page posts the save. Hold an
+// exclusive origin-wide lock through its acknowledgement. Other operations
+// share the lock so a resume can still supersede an unadmitted local write.
+function withCheckpointLock<T>(gameId: string, mode: LockMode, operation: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(GAME_KEY_PREFIX + gameId, { mode }, operation) : operation();
+}
+
 /** Serialize lifecycle writes so a delayed autosave cannot follow terminal cleanup. */
-async function withGameWriteLock<T>(gameId: string, operation: () => Promise<T>): Promise<T> {
+async function withGameWriteLock<T>(
+  gameId: string, operation: () => Promise<T>, { mode = "shared", retryRefusal = false }: {
+    mode?: LockMode; retryRefusal?: boolean;
+  } = {},
+): Promise<T> {
   const previous = gameWriteQueues.get(gameId);
   let release!: () => void;
   const next = new Promise<void>((resolve) => { release = resolve; });
   const queued = previous ? previous.then(() => next) : next;
   gameWriteQueues.set(gameId, queued);
-  // Start the first operation synchronously, matching IndexedDB's usual
-  // async-function behavior while still making later same-game writes wait.
+  // Request the first lock immediately. Later local writes queue behind it.
   if (previous) await previous;
   try {
-    return await operation();
+    if (!retryRefusal) return await withCheckpointLock(gameId, mode, operation);
+    // Keep the same local queue position. Never repeat an admitted operation,
+    // even if its transaction or worker subsequently fails.
+    let admitted = false;
+    try {
+      return await withCheckpointLock(gameId, mode, () => {
+        admitted = true;
+        return operation();
+      });
+    } catch (error) {
+      if (admitted) throw error;
+      return await withCheckpointLock(gameId, mode, operation);
+    }
   } finally {
     release();
     if (gameWriteQueues.get(gameId) === queued) gameWriteQueues.delete(gameId);
@@ -326,19 +349,47 @@ async function hasTerminalCleanup(gameId: string): Promise<boolean> {
   return await get<unknown>(cleanupKey(gameId), getGameStore()) !== undefined;
 }
 
-function isTerminalPersistedState(state: PersistedGameState): boolean {
-  const publicState = "state" in state ? state.state : state;
-  return (
-    publicState.match_phase === "Completed"
-    || (!publicState.match_phase && publicState.waiting_for.type === "GameOver")
-  );
+// Document lifetime: replacing or disposing an engine must not cancel an admitted save.
+const SAVE_ACK_TIMEOUT_MS = 20_000;
+let workerStarted = false;
+let readyWorker: Worker | undefined;
+let nextSaveId = 0;
+const pendingSaves = new Map<number, { resolve(saved: boolean): void; reject(error: Error): void }>();
+
+function disableSaveWorker(worker: Worker, failure: Error): void {
+  readyWorker = undefined;
+  worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  // Stop the writer BEFORE rejecting any request and releasing its Web Lock.
+  // Already-open IDB transactions precede subsequent reads. Never replay them.
+  worker.terminate();
+  for (const pending of pendingSaves.values()) pending.reject(failure);
+  pendingSaves.clear();
 }
 
-function getGameStore(): ReturnType<typeof createStore> {
-  if (!_gameStore) {
-    _gameStore = createStore("phase-game-state", "phase-game-state");
+function startSaveWorker(): void {
+  if (workerStarted) return;
+  workerStarted = true;
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./gamePersistenceWorker.ts", import.meta.url), { type: "module" });
+  } catch {
+    return;
   }
-  return _gameStore;
+  const disable = () => disableSaveWorker(worker, new Error("Game save worker failed"));
+  worker.onerror = disable;
+  worker.onmessageerror = disable;
+  worker.onmessage = ({ data }: MessageEvent<SaveReply>) => {
+    if (data.type === "ready") {
+      readyWorker = worker;
+      return;
+    }
+    if (data.type === "unavailable") return disable();
+    const pending = pendingSaves.get(data.id);
+    if (!pending) return;
+    pendingSaves.delete(data.id);
+    if (data.type === "error") pending.reject(new Error(data.message));
+    else pending.resolve(data.saved);
+  };
 }
 
 // ── Game State (IndexedDB) ──────────────────────────────────────────────
@@ -352,7 +403,7 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
   }
   try {
     await withGameWriteLock(gameId, async () => {
-      if (await hasTerminalCleanup(gameId)) return;
+      if (await blocksLocalSave(gameId)) return;
       await set(GAME_KEY_PREFIX + gameId, state, getGameStore());
     });
   } catch (err) {
@@ -360,16 +411,62 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
   }
 }
 
+// Retirement can interrupt the pre-admission lookup, never the posted save.
+// Otherwise a queued exclusive writer can keep a successor read behind a
+// canceled resume that still holds a shared lock.
+async function canAdmitLocalSave(gameId: string, retired: AbortSignal): Promise<boolean> {
+  if (retired.aborted) return false;
+  let cancel!: () => void;
+  const canceled = new Promise<boolean>((resolve) => { cancel = () => resolve(false); });
+  retired.addEventListener("abort", cancel);
+  try {
+    return await Promise.race([blocksLocalSave(gameId).then((pending) => !pending), canceled]);
+  } finally {
+    retired.removeEventListener("abort", cancel);
+  }
+}
+
 /** Write already-captured trusted bytes only while their local session owns the save. */
 export async function saveOwnedLocalGame(
   gameId: string,
-  state: PersistedGameState,
+  state: PersistedGameState | string,
   ownsWrite: () => boolean,
   prunedCheckpoints?: PersistedGameState[],
+  retired?: AbortSignal,
 ): Promise<boolean> {
-  if (isTerminalPersistedState(state)) return false;
+  if (typeof state !== "string" && isTerminalPersistedState(state)) return false;
+  // Choose before queuing: a worker becoming ready during a shared operation
+  // must not turn that operation into an uncoordinated worker save.
+  let worker: Worker | undefined;
+  if (typeof state === "string" && prunedCheckpoints === undefined && globalThis.navigator?.locks) {
+    startSaveWorker();
+    worker = readyWorker;
+  }
   return withGameWriteLock(gameId, async () => {
-    if (!ownsWrite() || await hasTerminalCleanup(gameId) || !ownsWrite()) return false;
+    if (!ownsWrite()) return false;
+    const allowed = retired && globalThis.navigator?.locks
+      ? await canAdmitLocalSave(gameId, retired)
+      : !await blocksLocalSave(gameId);
+    if (!allowed || retired?.aborted || !ownsWrite()) return false;
+    if (typeof state === "string") {
+      if (worker && worker === readyWorker) {
+        const id = ++nextSaveId;
+        const result = new Promise<boolean>((resolve, reject) => pendingSaves.set(id, { resolve, reject }));
+        try {
+          worker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
+          const postedTo = worker;
+          const timeout = setTimeout(() => {
+            disableSaveWorker(postedTo, new Error("Game save worker timed out"));
+          }, SAVE_ACK_TIMEOUT_MS);
+          return result.finally(() => clearTimeout(timeout));
+        } catch {
+          // A synchronous throw means the message was never queued.
+          pendingSaves.delete(id);
+        }
+      }
+      state = decodeTrustedCheckpoint(state);
+      if (isTerminalPersistedState(state)) return false;
+    }
     const store = getGameStore();
     if (prunedCheckpoints === undefined) {
       await set(GAME_KEY_PREFIX + gameId, state, store);
@@ -380,7 +477,7 @@ export async function saveOwnedLocalGame(
       ], store);
     }
     return true;
-  });
+  }, { mode: worker ? "exclusive" : "shared" });
 }
 
 /**
@@ -396,7 +493,7 @@ export async function saveResumableGameStrict(
     throw new Error("Refusing to retain a terminal game as resumable state");
   }
   await withGameWriteLock(gameId, async () => {
-    if (await hasTerminalCleanup(gameId)) {
+    if (await blocksLocalSave(gameId)) {
       throw new Error("Terminal cleanup is pending; gameplay cannot be resumed");
     }
     await set(GAME_KEY_PREFIX + gameId, state, getGameStore());
@@ -446,47 +543,107 @@ async function authoritativePersistenceState(
   return (await captureTrustedCheckpoint(adapter)) ?? fallbackState;
 }
 
-export async function loadGame(gameId: string): Promise<PersistedGameState | null> {
-  try {
-    const state = await get<PersistedGameState>(GAME_KEY_PREFIX + gameId, getGameStore());
-    return state ? migratePersistedGameState(state) : null;
-  } catch {
-    return null;
+// A pending local concession must survive Back and reload. Keep the intent
+// separate from the active pointer, which another game can replace.
+const pendingDiscards = new Set<string>();
+const discardKey = (gameId: string) => "phase-conceded:" + gameId;
+
+export function markConceded(gameId: string): void {
+  // sessionStorage can survive a reload even if the origin-wide quota is full.
+  pendingDiscards.add(gameId);
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try {
+      window[storage].setItem(discardKey(gameId), "1");
+      break;
+    } catch { /* retain at least the current document's intent */ }
   }
 }
 
+export class GameDiscarded extends Error {}
+
+async function wasConceded(gameId: string): Promise<boolean> {
+  return needsDiscard(gameId) || await get(discardKey(gameId), getGameStore()) === true;
+}
+
+async function blocksLocalSave(gameId: string): Promise<boolean> {
+  const [terminal, conceded] = await Promise.all([hasTerminalCleanup(gameId), wasConceded(gameId)]);
+  return terminal || conceded;
+}
+
+export function needsDiscard(gameId: string): boolean {
+  if (pendingDiscards.has(gameId)) return true;
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try {
+      if (window[storage].getItem(discardKey(gameId)) === "1") return true;
+    } catch { /* try the other store */ }
+  }
+  return false;
+}
+
+// A read may have queued before Concede. Recheck after admission and after
+// the IDB read. Exclusive cleanup must run outside the shared lock.
+const discarded = Symbol("discarded checkpoint");
+async function readCheckpoint<T>(gameId: string, read: () => Promise<T>): Promise<T | typeof discarded> {
+  if (needsDiscard(gameId)) return discarded;
+  return withCheckpointLock<T | typeof discarded>(gameId, "shared", async () => {
+    if (needsDiscard(gameId)) return discarded;
+    const value = await read();
+    return await wasConceded(gameId) ? discarded : value;
+  });
+}
+
+async function readSavedGame(gameId: string, strict: boolean): Promise<PersistedGameState | null> {
+  const saved = await readCheckpoint(gameId, () => {
+    const record = readGameRecord(gameId);
+    return strict ? record : record.catch(() => null);
+  });
+  if (saved !== discarded) return saved;
+  if (needsDiscard(gameId)) await clearGameStrict(gameId);
+  throw new GameDiscarded();
+}
+
+export function loadGame(gameId: string): Promise<PersistedGameState | null> {
+  return readSavedGame(gameId, false);
+}
+
 /** Read a saved game without interpreting an IndexedDB failure as absence. */
-export async function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
+export function loadGameStrict(gameId: string): Promise<PersistedGameState | null> {
+  return readSavedGame(gameId, true);
+}
+
+async function readGameRecord(gameId: string): Promise<PersistedGameState | null> {
   const state = await get<PersistedGameState>(GAME_KEY_PREFIX + gameId, getGameStore());
   return state === undefined ? null : migratePersistedGameState(state);
 }
 
+/** Do not roll back to the turn ring on an unconfirmed primary lookup. */
+export function loadGameForRecovery(gameId: string): Promise<PersistedGameState | null> {
+  return loadGameStrict(gameId).catch(() => loadGameStrict(gameId));
+}
+
+/** Best-effort callers still need the pointer if cleanup did not commit. */
 export async function clearGame(gameId: string): Promise<void> {
-  const pointer = activeGamePointerToken();
   try {
-    await withGameWriteLock(gameId, async () => {
-      await del(GAME_KEY_PREFIX + gameId, getGameStore());
-      await del(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore());
-      // P2P host meta is scoped to the same gameId — a completed/reset game
-      // must drop its resume metadata too, or the menu's Resume button
-      // would surface a game the engine has forgotten.
-      await del(P2P_HOST_KEY_PREFIX + gameId, getGameStore());
-    });
-  } catch { /* best effort */ }
-  if (!ownsActiveGame(gameId, pointer)) return;
-  if (await hasTerminalCleanup(gameId).catch(() => true)) return;
-  if (ownsActiveGame(gameId, pointer)) clearActiveGame();
+    await clearGameStrict(gameId);
+  } catch { /* keep the pointer available for retry */ }
 }
 
 /** Remove every game-scoped record before reusing a game ID for a fresh start. */
 export async function clearGameStrict(gameId: string): Promise<void> {
   const pointer = activeGamePointerToken();
-  await withGameWriteLock(gameId, async () => {
-    const store = getGameStore();
-    await del(GAME_CHECKPOINTS_PREFIX + gameId, store);
-    await del(P2P_HOST_KEY_PREFIX + gameId, store);
-    await del(GAME_KEY_PREFIX + gameId, store);
-  });
+  // Publish retirement before waiting on the lock. Without this durable
+  // fence a queued sibling writer could recreate the game after deletion.
+  // Do not clear any records or the temporary intent if publication fails.
+  if (needsDiscard(gameId)) await set(discardKey(gameId), true, getGameStore());
+  // The active pointer changes only after the snapshot, its history and the
+  // host binding commit together. The terminal cleanup obligation is separate.
+  await withGameWriteLock(gameId, () => delMany([
+    GAME_CHECKPOINTS_PREFIX + gameId, P2P_HOST_KEY_PREFIX + gameId, GAME_KEY_PREFIX + gameId,
+  ], getGameStore()), { mode: "exclusive", retryRefusal: true });
+  pendingDiscards.delete(gameId);
+  for (const storage of ["localStorage", "sessionStorage"] as const) {
+    try { window[storage].removeItem(discardKey(gameId)); } catch { /* storage denied */ }
+  }
   if (!ownsActiveGame(gameId, pointer)) return;
   if (await hasTerminalCleanup(gameId)) return;
   if (ownsActiveGame(gameId, pointer)) clearActiveGame();
@@ -548,6 +705,139 @@ export async function clearFullTerminalCleanupStrict(gameId: string): Promise<vo
 
 // ── P2P Host Session (IndexedDB) ────────────────────────────────────────
 
+function draftRoomClosureKey(gameId: string, lifetime: string): string {
+  return `phase-draft-room-close:${JSON.stringify([gameId, lifetime])}`;
+}
+
+export function retainDraftRoomClosure(gameId: string, lifetime: string, recoverUntil: number): void {
+  const key = draftRoomClosureKey(gameId, lifetime);
+  if (localStorage.getItem(key) === null) localStorage.setItem(key, String(recoverUntil));
+}
+
+function readDraftRoomClosure(gameId: string, lifetime: string): number | null | undefined {
+  try {
+    const stored = localStorage.getItem(draftRoomClosureKey(gameId, lifetime));
+    if (stored === "closed") return null; // Legacy fence without a deadline.
+    if (!stored) return undefined;
+    const recoverUntil = Number(stored);
+    return Number.isSafeInteger(recoverUntil) ? recoverUntil : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasRetainedDraftRoomClosure(gameId: string, lifetime: string): boolean {
+  return readDraftRoomClosure(gameId, lifetime) !== undefined;
+}
+
+export function loadDraftRoomHostSessionStrict(gameId: string): Promise<PersistedP2PHostSession | null> {
+  return withGameWriteLock(gameId, () => loadP2PHostSessionStrict(gameId));
+}
+
+export function assertDraftRoomHostBinding(
+  saved: PersistedP2PHostSession,
+  room: DraftRoomHostAdmission,
+  roomCode: string,
+): void {
+  if (saved.draftRoom?.admission.guestVerifier !== room.guestVerifier
+    || saved.draftRoom?.admission.binding.lifetime !== room.binding.lifetime
+    || saved.draftRoom?.admission.binding.hostEndpoint?.roomId !== room.binding.hostEndpoint?.roomId
+    || saved.draftRoom?.admission.binding.hostEndpoint?.proofKey !== room.binding.hostEndpoint?.proofKey
+    || saved.roomCode !== roomCode) {
+    throw new Error("Retained game host does not match the draft room");
+  }
+}
+
+type DraftRoomHostStart =
+  | { type: "fresh" }
+  | { type: "unavailable" }
+  | { type: "closed"; session: PersistedP2PHostSession | null; recoverUntil: number | null }
+  | { type: "resume"; session: PersistedP2PHostSession; state: PersistedGameState | null };
+
+export function loadDraftRoomHostStartStrict(
+  gameId: string,
+  room: DraftRoomHostAdmission,
+  roomCode: string,
+  ownsLease: () => boolean,
+): Promise<DraftRoomHostStart> {
+  return withGameWriteLock(gameId, async () => {
+    const assertLease = () => {
+      if (!ownsLease()) throw new Error("Draft room authority is no longer current");
+    };
+    assertLease();
+    const session = await loadP2PHostSessionStrict(gameId);
+    if (session) assertDraftRoomHostBinding(session, room, roomCode);
+    const closedDecision = (): DraftRoomHostStart | undefined => {
+      const retained = readDraftRoomClosure(gameId, room.binding.lifetime);
+      if (session?.draftRoom?.closed || retained !== undefined) {
+        return { type: "closed", session, recoverUntil: session?.draftRoom?.recoverUntil ?? retained ?? null };
+      }
+      return undefined;
+    };
+    assertLease();
+    const closed = closedDecision();
+    if (closed) return closed;
+    if (!session) return { type: "fresh" };
+
+    const state = session.gameStarted ? await readGameRecord(gameId) : null;
+    const terminal = await loadP2PTerminalResult(session.sessionKey);
+    assertLease();
+    const closedAfterRead = closedDecision();
+    if (closedAfterRead) return closedAfterRead;
+    if (terminal) return { type: "unavailable" };
+    if (session.gameStarted && !state) throw new Error("Draft room is missing its game checkpoint");
+    return { type: "resume", session, state };
+  });
+}
+
+export async function saveDraftRoomHostStrict(
+  session: PersistedP2PHostSession,
+  ownsWrite: () => boolean,
+  state?: PersistedGameState,
+): Promise<void> {
+  const { gameId } = session;
+  await withGameWriteLock(gameId, () => getGameStore()("readwrite", (store) => {
+    const committed = promisifyRequest(store.transaction);
+    const checked = new Promise<void>((resolve, reject) => {
+      const key = P2P_HOST_KEY_PREFIX + gameId;
+      const cleanup = store.get(cleanupKey(gameId));
+      const previous = store.get(key);
+      previous.onsuccess = () => {
+        const retained = previous.result as PersistedP2PHostSession | undefined;
+        // A new session must never displace a room that appeared before this
+        // transaction, even if its own session lease is still current.
+        if (cleanup.result !== undefined || !ownsWrite()
+          || (retained !== undefined && retained?.sessionKey !== session.sessionKey)) {
+          reject(new Error("Draft room authority is no longer current"));
+          store.transaction.abort();
+          return;
+        }
+        const room = session.draftRoom;
+        const lifetime = room?.admission?.binding?.lifetime;
+        const priorRoom = lifetime && retained?.draftRoom?.admission?.binding?.lifetime === lifetime
+          ? retained.draftRoom : undefined;
+        const next = room ? {
+          ...session,
+          draftRoom: {
+            ...room,
+            ...(priorRoom?.tokenAuthenticated ? { tokenAuthenticated: true } : {}),
+            ...(priorRoom?.closed || (lifetime && hasRetainedDraftRoomClosure(gameId, lifetime)) ? { closed: true } : {}),
+          },
+        } : session;
+        try {
+          store.put(next, key);
+          if (state !== undefined) store.put(state, GAME_KEY_PREFIX + gameId);
+          resolve();
+        } catch (error) {
+          reject(error);
+          store.transaction.abort();
+        }
+      };
+    });
+    return Promise.all([checked, committed]).then(() => undefined);
+  }));
+}
+
 export async function saveP2PHostSession(
   gameId: string,
   session: PersistedP2PHostSession,
@@ -566,15 +856,32 @@ export async function loadP2PHostSession(
   gameId: string,
 ): Promise<PersistedP2PHostSession | null> {
   try {
-    const s = await get<PersistedP2PHostSession>(
-      P2P_HOST_KEY_PREFIX + gameId,
-      getGameStore(),
-    );
-    if (!s || typeof s.sessionKey !== "string" || s.sessionKey.length === 0) return null;
-    return s;
+    return await loadP2PHostSessionStrict(gameId);
   } catch {
     return null;
   }
+}
+
+export async function loadP2PHostSessionStrict(gameId: string): Promise<PersistedP2PHostSession | null> {
+  const session = await get<PersistedP2PHostSession>(P2P_HOST_KEY_PREFIX + gameId, getGameStore());
+  if (session === undefined) return null;
+  if (!session || typeof session.sessionKey !== "string" || session.sessionKey.length === 0) {
+    throw new Error("Stored P2P host authority is invalid");
+  }
+  const lifetime = session.draftRoom?.admission?.binding?.lifetime;
+  if (session.draftRoom && !session.draftRoom.closed && lifetime && hasRetainedDraftRoomClosure(gameId, lifetime)) {
+    // Retry only the close latch. The transaction retains the latest contents
+    // and the obligation can never close a replacement room's lifetime.
+    await update<PersistedP2PHostSession | undefined>(
+      P2P_HOST_KEY_PREFIX + gameId,
+      (current) => current?.draftRoom?.admission?.binding?.lifetime === lifetime
+        ? { ...current, draftRoom: { ...current.draftRoom, closed: true } }
+        : current,
+      getGameStore(),
+    ).catch(() => {});
+    return { ...session, draftRoom: { ...session.draftRoom, closed: true } };
+  }
+  return session;
 }
 
 export async function clearP2PHostSession(gameId: string): Promise<void> {
@@ -590,18 +897,27 @@ export async function clearP2PHostSession(gameId: string): Promise<void> {
 export async function saveCheckpoints(gameId: string, checkpoints: PersistedGameState[]): Promise<void> {
   try {
     await withGameWriteLock(gameId, async () => {
-      if (await hasTerminalCleanup(gameId)) return;
+      if (await blocksLocalSave(gameId)) return;
       await set(GAME_CHECKPOINTS_PREFIX + gameId, checkpoints, getGameStore());
     });
   } catch { /* best effort */ }
 }
 
+export class CheckpointHistoryUnavailable extends Error {}
+
+/** Never install an empty ring just because an existing one could not be read. */
 export async function loadCheckpoints(gameId: string): Promise<PersistedGameState[]> {
+  const read = () => readCheckpoint(gameId, () =>
+    get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
   try {
-    const checkpoints = await get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore());
+    const checkpoints = await read().catch(read);
+    // The caller may already have read the primary save. Do not install it
+    // with empty history if the game was conceded between the two reads.
+    if (checkpoints === discarded) throw new GameDiscarded();
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
-  } catch {
-    return [];
+  } catch (cause) {
+    if (cause instanceof GameDiscarded) throw cause;
+    throw new CheckpointHistoryUnavailable(undefined, { cause });
   }
 }
 

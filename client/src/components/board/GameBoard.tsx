@@ -3,10 +3,12 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
+import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -30,10 +32,16 @@ import { PlayerArea } from "./PlayerArea.tsx";
 import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 
+const NO_RESERVE: MeasuredBox = { w: 0, h: 0 };
+
 interface GameBoardProps {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   oppHud?: React.ReactNode;
   playerHud?: React.ReactNode;
+  /** The seat whose command dock the page draws under that opponent's piles. */
+  commandUnderPilesFor?: PlayerId | null;
+  /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
+  commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",
@@ -51,6 +59,8 @@ export const GameBoard = memo(function GameBoard({
   effectiveMultiplayerBoardLayout,
   oppHud,
   playerHud,
+  commandUnderPilesFor = null,
+  commandReserve = NO_RESERVE,
   onKickPlayer,
   onViewZone = () => {},
   tableWashHost = null,
@@ -63,7 +73,8 @@ export const GameBoard = memo(function GameBoard({
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const myId = usePerspectivePlayerId();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
+  const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
 
   // Track which opponent is focused (expanded) in multiplayer
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
@@ -148,12 +159,15 @@ export const GameBoard = memo(function GameBoard({
     }
 
     // CR 509.1a: combat.rs::get_valid_block_targets_for_player keeps only
-    // attackers this defender's blockers may legally block, so the union of
-    // every value here is already seat-scoped — an attacker aimed at another
-    // opponent never appears in this player's own DeclareBlockers prompt.
-    if (waitingFor?.type === "DeclareBlockers") {
-      for (const attackerIds of Object.values(waitingFor.data.valid_block_targets)) {
-        for (const objectId of attackerIds) {
+    // attackers this defender's blockers may legally block, so the offered
+    // targets are already seat-scoped — an attacker aimed at another opponent
+    // never appears in this player's own DeclareBlockers prompt. Only the edits
+    // the engine's block-draft rooms still allow (or a held edge's removal)
+    // are highlighted, for the pending blocker or for every offered blocker.
+    if (blockOffer) {
+      const sources = pendingBlocker === null ? blockOffer.prompt.data.valid_blocker_ids : [pendingBlocker];
+      for (const blocker of sources) {
+        for (const objectId of blockEditTargets(blockOffer, draftAssignments, blocker)) {
           blockableAttackerIds.add(objectId);
         }
       }
@@ -218,7 +232,16 @@ export const GameBoard = memo(function GameBoard({
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, stateDisplay.priorityPauseLit, waitingFor]);
+  }, [
+    blockOffer,
+    canActForWaitingState,
+    draftAssignments,
+    gameState,
+    legalActionsByObject,
+    pendingBlocker,
+    stateDisplay.priorityPauseLit,
+    waitingFor,
+  ]);
 
   if (!gameState) {
     return (
@@ -238,9 +261,10 @@ export const GameBoard = memo(function GameBoard({
   // over its backdrop it is painted there, behind the hand row and the docked
   // bar; a bare board (tests, replay) keeps it inline.
   const tableWash = (
-    // Clipped to the board at the top and sides only: the wash fades out a little
-    // below the board's bottom edge, under the hand.
-    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 [clip-path:inset(0_0_-120px_0)]">
+    // Clipped to the board at the top and sides only: the wash carries on below
+    // the board's bottom edge, under the hand and the bar, to the screen's
+    // bottom (the page publishes that room as `--wash-below`).
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 [clip-path:inset(0_0_calc(-1*var(--wash-below,120px))_0)]">
       <StateLight
         act={stateDisplay.act}
         side={stateDisplay.light.side}
@@ -251,7 +275,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -263,6 +287,7 @@ export const GameBoard = memo(function GameBoard({
               playerId={opponents[0]}
               mode="focused"
               hud={oppHud}
+              commandReserve={commandUnderPilesFor === opponents[0] ? commandReserve : null}
             />
           ) : (
             // 1v1 game where the sole opponent has been eliminated. The
@@ -272,11 +297,18 @@ export const GameBoard = memo(function GameBoard({
             <div className="flex flex-1 items-center justify-center" />
           )
         ) : splitBoardActive ? (
-          <div className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
+          <div
+            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            // The header and band follow the screen scale as on main. Only the pile
+            // and hand faces stay at main's size in dense lanes, whose tracks are too
+            // narrow for scaled fans.
+            style={{ "--split-face-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
+          >
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
                 data-split-seats
+                data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
                   gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
                   // One explicit full-height row: an implicit auto row relies on
@@ -319,7 +351,10 @@ export const GameBoard = memo(function GameBoard({
             <DraggableWidget
               target={{ kind: "opponentHud", tableSize: "multiplayer" }}
               flexZone="opponentHud"
+              // The command dock under the piles reaches down into this strip's
+              // band at its right end: the tabs yield its width (they share what is left).
               className="relative z-40 shrink-0"
+              style={commandReserve.w > 0 && commandUnderPilesFor != null ? { paddingRight: commandReserve.w + 8 } : undefined}
             >
               {oppHud}
             </DraggableWidget>
@@ -328,6 +363,7 @@ export const GameBoard = memo(function GameBoard({
                 battlefieldView={focusedBattlefieldView ?? undefined}
                 playerId={focusedId}
                 mode="focused"
+                commandReserve={commandUnderPilesFor === focusedId ? commandReserve : null}
               />
             ) : (
               <div className="flex flex-1 items-center justify-center">
@@ -343,6 +379,7 @@ export const GameBoard = memo(function GameBoard({
           battlefieldView={playerBattlefieldView}
           playerId={myId}
           mode="full"
+          fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

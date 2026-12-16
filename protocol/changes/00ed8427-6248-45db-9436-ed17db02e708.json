@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Filter-based delayed trigger conditions (WhenDies, WhenLeavesPlayFiltered, WhenEntersBattlefield, WhenDiesOrExiled) serialize a CR 603.7b lifetime; a stated 'this turn' trigger is pruned at cleanup, which older full-game and P2P peers would not do"
+}

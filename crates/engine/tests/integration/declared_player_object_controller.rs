@@ -327,6 +327,12 @@ fn the_fall_of_kroog_affects_no_one_once_the_chosen_opponent_is_gone() {
 fn keeper_row(invalidate: &[Invalidate]) -> (GameRunner, Board, Offers) {
     let mut sc = three_player();
     let b = board(&mut sc);
+    // CR 601.2c + CR 602.2b: two creature cards in the activator's graveyard and none in
+    // the opponents' make both opponents legal for "who has at least two fewer creature
+    // cards in their graveyard than you do", so these rows hold whether or not the qualifier is checked.
+    for n in 0..2 {
+        sc.add_creature_to_graveyard(P0, &format!("G0{n}"), 1, 1);
+    }
     let keeper = sc
         .add_creature_from_oracle(P0, "Keeper of the Dead", 1, 2, KEEPER)
         .id();

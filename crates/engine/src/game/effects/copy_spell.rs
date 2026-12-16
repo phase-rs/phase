@@ -229,6 +229,9 @@ fn prepare_from_source(
         // copy of a spell cast as a prepare spell is itself a prepare spell;
         // `FilterProp::PrepareSpell` relies on this inheritance.
         let mut copy_obj = source_obj.clone();
+        // CR 707.2 + CR 707.10: the redirect belongs to the spell cast through
+        // the grant. The copy acquires the original's choices and characteristics.
+        crate::game::casting_costs::retire_spell_graveyard_replacement_rider(&mut copy_obj);
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
@@ -414,7 +417,7 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 /// `StackPushed`.
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
-        state.objects.insert(copy.entry.id, *object);
+        crate::game::zones::resolve_and_apply_copy_creation(state, *object);
     }
     if let Some(batch) = copy.trigger_event_batch {
         state
@@ -571,7 +574,7 @@ fn drain_spell_copied_observer_triggers(
             events,
             crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
         ) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 }
@@ -4753,6 +4756,8 @@ mod tests {
             PlayerId(0),
         );
         original.cost_paid_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Sacrifice".to_string(),

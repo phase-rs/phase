@@ -18,7 +18,8 @@ use crate::game::conditions::{
 use crate::game::devotion::count_devotion;
 use crate::game::effects::effect::is_live_object_rule_effect;
 use crate::game::filter::{
-    attachment_relation_rejects, matches_target_filter, target_filter_characteristic_reads,
+    attachment_relation_rejects, matches_target_filter,
+    source_relative_filter_characteristic_reads, target_filter_characteristic_reads,
     target_filter_characteristic_reads_at, CharacteristicKinds, FilterContext,
     CHARACTERISTIC_READ_DEPTH, UNPAIRED_READS,
 };
@@ -163,38 +164,49 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 /// source wherever it sits in a declared zone. The ordinary scan of a `SelfRef`
 /// filter sees only the battlefield, so the source is the candidate itself.
 ///
-/// `Some([source])` iff all of these hold, else `None` and the ordinary scan runs:
+/// `Some(source)` iff all of these hold, else `None` and the ordinary scan runs:
 /// 1. the effect affects `SelfRef`;
 /// 2. it comes from a printed static definition (`def_index`), not a resolved
 ///    transient: CR 400.7 makes a source that changed zones a new object, so a
 ///    resolved effect must not write into it (CR 611.2c);
-/// 3. for a characteristic-defining ability, it sets P/T and the source is a
-///    spell on the stack (CR 208.2a);
+/// 3. a characteristic-defining ability sets P/T in layer 7a (CR 208.2a +
+///    CR 604.3 + CR 613.4a);
 /// 4. its layer is one the remote-recipient bookkeeping restores
 ///    (`layer_restored_on_remote_objects`), so what is written can be undone;
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
-/// 5. the source is off the battlefield and
-/// 6. is a member of the zone it claims (a `Zone::Stack` object needs a real
-///    stack entry).
+/// 5. the source is off the battlefield and is a member of the zone it claims
+///    (a `Zone::Stack` object needs a real spell entry);
+/// 6. for a CDA, the source is a face-up card in the graveyard or a face-up spell on the stack.
 ///
 /// Admission (`static_functions_in_zone`) already happened when the effect was
 /// gathered, and the effect's condition is evaluated by the ordinary apply path.
-fn declared_zone_self_static_candidates(
+fn declared_zone_self_static_candidate(
     state: &GameState,
     effect: &ActiveContinuousEffect,
     zone_cache: &mut LayerZoneObjectCache,
-) -> Option<Vec<ObjectId>> {
-    if effect.affected_filter != TargetFilter::SelfRef
-        || effect.def_index.is_none()
+) -> Option<ObjectId> {
+    if effect.def_index.is_none()
+        || !matches!(effect.affected_filter, TargetFilter::SelfRef)
         || !layer_restored_on_remote_objects(effect.layer)
+        || (effect.characteristic_defining && effect.layer != Layer::CharDef)
     {
         return None;
     }
-    let zone = state.objects.get(&effect.source_id)?.zone;
+    let source = state.objects.get(&effect.source_id)?;
+    let zone = source.zone;
+    if zone == Zone::Battlefield {
+        return None;
+    }
     if effect.characteristic_defining {
-        return (zone == Zone::Stack
-            && effect.layer == Layer::CharDef
-            && state
+        // CR 208.2a + CR 604.3 + CR 613.4a: P/T CDAs function in all zones.
+        // This eager projection is limited to face-up cards in the graveyard
+        // and face-up spells on the stack, both public zones (CR 400.2).
+        // CR 406.3a: Face-down exiled cards have no characteristics.
+        if source.face_down || !matches!(zone, Zone::Graveyard | Zone::Stack) {
+            return None;
+        }
+        if zone == Zone::Stack {
+            return state
                 .stack
                 .iter()
                 .chain(state.resolving_stack_entry.iter())
@@ -204,13 +216,13 @@ fn declared_zone_self_static_candidates(
                             entry.kind,
                             crate::types::game_state::StackEntryKind::Spell { .. }
                         )
-                }))
-        .then(|| vec![effect.source_id]);
+                })
+                .then_some(effect.source_id);
+        }
     }
-    if zone == Zone::Battlefield || !zone_cache.zone_contains(state, zone, effect.source_id) {
-        return None;
-    }
-    Some(vec![effect.source_id])
+    zone_cache
+        .zone_contains(state, zone, effect.source_id)
+        .then_some(effect.source_id)
 }
 
 /// CR 400.1 + CR 611.3a: Gather candidate recipients from every zone implied
@@ -302,7 +314,7 @@ type StartedContinuousEffectSets = HashMap<ContinuousEffectGroupKey, Vec<ObjectI
 /// CR 205.3: The subtype set a card type owns. Kindred (and the legacy Tribal
 /// type) share the creature types (CR 205.3m, CR 308.2, CR 308.3). Card types
 /// with no subtype list of their own correlate with no subtype set.
-fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
+pub(crate) fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
     match core_type {
         // CR 205.3m + CR 308.2 + CR 308.3: creatures and kindreds share creature types.
         CoreType::Creature | CoreType::Kindred | CoreType::Tribal => Some(SubtypeSet::Creature),
@@ -332,7 +344,7 @@ fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
 
 /// CR 205.3: The subtype set a subtype belongs to. The fixed noncreature lists
 /// are authoritative; every other subtype is a creature type (CR 205.3m).
-fn subtype_set_of(subtype: &str) -> SubtypeSet {
+pub(super) fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
@@ -344,24 +356,29 @@ pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
         .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
 }
 
-/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+/// CR 702.73a + CR 604.3: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn defines_all_creature_types(def: &StaticDefinition) -> bool {
+    def.characteristic_defining
+        && matches!(def.affected, Some(TargetFilter::SelfRef))
+        && def
+            .modifications
+            .contains(&ContinuousModification::AddAllCreatureTypes)
+}
+
 pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
     obj.static_definitions.iter_all().any(|def| {
-        def.characteristic_defining
-            && matches!(def.affected, Some(TargetFilter::SelfRef))
-            && def
-                .modifications
-                .contains(&ContinuousModification::AddAllCreatureTypes)
+        defines_all_creature_types(def)
             && super::functioning_abilities::static_functions_in_zone(obj, def)
     })
 }
 
-/// CR 613.3 + CR 205.3d: The CDA applies first in layer 4. A later type
-/// change can animate its recipient or set a different subtype. Keep the
-/// ordered subtype values through those effects, then remove creature types
-/// from recipients that still lack a corresponding card type.
+/// CR 613.3 + CR 205.3d: The CDA applies first in layer 4, and a type grant can
+/// precede the effect that animates its recipient. Keep the ordered subtype
+/// values through those effects, then remove creature types from objects that
+/// still lack a corresponding card type: an object can't have a subtype that
+/// doesn't correspond to one of its card types.
 pub(super) fn finish_creature_subtype_cda(obj: &mut GameObject, all_creature_types: &[String]) {
-    if !can_have_creature_subtypes(&obj.card_types) && has_creature_subtype_cda(obj) {
+    if !can_have_creature_subtypes(&obj.card_types) {
         remove_subtype_set(
             &mut obj.card_types.subtypes,
             SubtypeSet::Creature,
@@ -414,7 +431,12 @@ fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<
 /// token-copy "stamp at creation" path so both the layered and baked
 /// applications of `SetCardTypes` drop the same uncorrelated subtypes.
 pub(crate) fn subtype_matches_core_types(subtype: &str, core_types: &[CoreType]) -> bool {
-    let set = subtype_set_of(subtype);
+    core_types_own_subtype_set(core_types, subtype_set_of(subtype))
+}
+
+/// CR 205.3d: Whether an object with these card types can have subtypes from
+/// `set` - i.e. whether one of its card types correlates with that set.
+fn core_types_own_subtype_set(core_types: &[CoreType], set: SubtypeSet) -> bool {
     core_types
         .iter()
         .any(|core_type| core_type_subtype_set(*core_type) == Some(set))
@@ -468,25 +490,13 @@ pub(crate) fn remove_subtype_set(
 /// Called during cleanup (end of turn) to prune `UntilEndOfTurn` effects.
 /// CR 514.2: End-of-turn continuous effects expire at cleanup.
 pub fn prune_end_of_turn_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfTurn);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfTurn);
 }
 
 /// Remove transient effects that expire at end of combat.
-/// Called during the EndCombat phase transition per CR 514.2.
+/// CR 511.2: effects that last "until end of combat" expire at the end of the combat phase.
 pub fn prune_end_of_combat_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfCombat);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfCombat);
 }
 
 /// CR 508.1d + CR 511.3: Remove transient continuous effects whose
@@ -496,8 +506,7 @@ pub fn prune_end_of_combat_effects(state: &mut GameState) {
 /// This handles "attacks during its controller's next combat phase if able"
 /// (Trench Behemoth cycle) — the MustAttack static expires once that combat ends.
 pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if !matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -505,25 +514,18 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose combat phase is ending).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose combat phase is ending).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their combat yet)
-                !is_active_controlled
-            }
-            _ => true,
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
+            _ => false,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 513.1 + CR 611.2a: Remove transient continuous effects whose
@@ -534,8 +536,7 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
 /// control change, etc.) is pruned by its scheduled step rather than
 /// outliving it.
 pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 513.1: "your next end step" (Rocco/Street Chef) — CONTROLLER-scoped.
         let controller_scoped = matches!(
             e.duration,
@@ -554,11 +555,8 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 503.1: "As a step or phase begins, if there are effects that
@@ -577,8 +575,7 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
 /// instead of outliving it. Both `PlayerScope` arms the grammar can produce are
 /// handled here, so no emitted shape is left unenforced.
 pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 503.1: "your next upkeep" — CONTROLLER-scoped, so it expires only
         // at that controller's own upkeep step.
         let controller_scoped = matches!(
@@ -598,11 +595,8 @@ pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: Pla
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 514.2: the lifecycle seams at which a casting permission can
@@ -935,9 +929,7 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
                 })
             })
             .collect();
-    state
-        .exile_play_single_use_consumed
-        .retain(|group| live_single_use_groups.contains(group));
+    state.release_single_use_plays(|group| !live_single_use_groups.contains(group));
 }
 
 /// CR 500.4 + CR 611.2a: the opening untap prunes casting permissions that
@@ -1040,8 +1032,9 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     // cleanup-step prune (`prune_end_of_turn_effects`) ends them at THIS turn's
     // cleanup, persisting through the whole turn. They survive the creation
     // turn's own cleanup because that turn's untap step already passed before
-    // the effect was created, so this is the controller's *next* turn.
-    for e in state.transient_continuous_effects.iter_mut() {
+    // the effect was created, so this is the controller's *next* turn. CR 613.7b:
+    // the armed effect keeps the timestamp it was created with.
+    state.rewrite_continuous_effects(|e| {
         // CR 514.2 + CR 109.4: the player whose next turn ends this effect. The
         // `Controller` scope reads the effect's own controller ("until the end of
         // YOUR next turn"); `SpecificPlayer` is the resolution-time snapshot a
@@ -1060,20 +1053,16 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
         if armed_for == Some(active_player) {
             e.duration = Duration::UntilEndOfTurn;
         }
-    }
+    });
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
-        !(matches!(
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
             e.duration,
             Duration::UntilNextTurnOf {
                 player: PlayerScope::Controller
             }
-        ) && e.controller == active_player)
+        ) && e.controller == active_player
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
     // for the active player on all battlefield objects.
@@ -1099,8 +1088,7 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// enforced, mirroring the two-scope handling in
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -1108,7 +1096,7 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::AnyTurn
             }
         ) {
-            return false;
+            return true;
         }
         if !matches!(
             e.duration,
@@ -1117,37 +1105,29 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose untap step is happening).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose untap step is happening).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their untap step yet)
-                !is_active_controlled
-            }
-            _ => true,
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
+            // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
+            // "Lands you control don't untap during your next untap step"
+            // expires after the resolving spell controller's next untap.
+            _ => e.controller == active_player,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
-/// Remove transient effects whose source has left the battlefield.
+/// CR 611.2b + CR 400.7: remove transient effects whose source has left the battlefield.
 /// Called when an object leaves the battlefield.
 pub fn prune_host_left_effects(state: &mut GameState, departed_id: ObjectId) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| !(e.duration.ends_when_host_leaves_play() && e.source_id == departed_id));
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| {
+        e.duration.ends_when_host_leaves_play() && e.source_id == departed_id
+    });
 }
 
 /// CR 611.2a + CR 400.7: revoke every casting permission whose lifetime was
@@ -1574,6 +1554,10 @@ pub(crate) struct ConditionContext {
     /// deliberately differs from the live pass, whose `IsPresent` reads the
     /// source's current controller through `FilterContext::from_source`.
     pub ability_holder: Option<PlayerId>,
+    /// CR 400.7: the incarnation of `source_id` an effect latched when it was
+    /// created (a turn-window play grant's granting source). Forwarded to
+    /// `QuantityContext.source_incarnation`. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl ConditionContext {
@@ -1582,6 +1566,7 @@ impl ConditionContext {
         recipient: None,
         declared_attack: None,
         ability_holder: None,
+        source_incarnation: None,
     };
 
     /// CR 611.3a recipient anchor only.
@@ -1590,6 +1575,7 @@ impl ConditionContext {
             recipient: Some(id),
             declared_attack: None,
             ability_holder: None,
+            source_incarnation: None,
         }
     }
 
@@ -1599,12 +1585,19 @@ impl ConditionContext {
             recipient: None,
             declared_attack: None,
             ability_holder: Some(player),
+            source_incarnation: None,
         }
     }
 
     /// Add the declaration-time attack target (CR 508.1a-c).
     pub(crate) const fn with_declared_attack(mut self, target: Option<AttackTarget>) -> Self {
         self.declared_attack = target;
+        self
+    }
+
+    /// CR 400.7: add the source incarnation an effect latched at creation.
+    pub(crate) const fn with_source_incarnation(mut self, incarnation: Option<u64>) -> Self {
+        self.source_incarnation = incarnation;
         self
     }
 
@@ -1640,7 +1633,8 @@ thread_local! {
 /// keeps its own reads.
 fn record_step_reads(pass: impl FnOnce()) -> bool {
     let outer = STEP_READ.replace(false);
-    pass();
+    // CR 613.1: the layers recompute an extremum at every settle, so no recorded amount holds it.
+    super::extremum::without_extremum_reads(pass);
     let read = STEP_READ.get();
     STEP_READ.set(outer || read);
     read
@@ -2903,6 +2897,7 @@ fn evaluate_condition_inner(
                     controller,
                     QuantityContext {
                         recipient: context.recipient,
+                        source_incarnation: context.source_incarnation,
                         ..QuantityContext::new(source_id)
                     },
                 )
@@ -2917,6 +2912,7 @@ fn evaluate_condition_inner(
                 controller,
                 QuantityContext {
                     recipient: context.recipient,
+                    source_incarnation: context.source_incarnation,
                     ..QuantityContext::new(source_id)
                 },
             );
@@ -3398,6 +3394,15 @@ fn evaluate_condition_inner(
             designation_player(state, player, controller, source_id, context)
                 .is_some_and(|player| eval_has_boon(state, player))
         }
+        // CR 122.1f + CR 102.3: "an opponent is poisoned" holds when any opponent is.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                },
+        } => crate::game::players::opponents(state, controller)
+            .into_iter()
+            .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= 1),
         // CR 122.1f + CR 810.10a: "player is poisoned" reads the scoped
         // player's poison total; in Two-Headed Giant a player is poisoned
         // through their team's shared total, matching every other poison read.
@@ -3611,6 +3616,28 @@ pub(crate) fn reset_off_zone_static_source_scan_count() {
 #[cfg(test)]
 pub(crate) fn off_zone_static_source_scan_count() -> usize {
     OFF_ZONE_STATIC_SOURCE_SCANS.with(core::cell::Cell::get)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CREATURE_TYPE_GRANT_PREVIEWS: core::cell::Cell<usize> =
+        const { core::cell::Cell::new(0) };
+}
+
+/// Counts previews taken by the live creature-type-grant dependency check.
+#[cfg(test)]
+fn record_creature_type_grant_preview() {
+    CREATURE_TYPE_GRANT_PREVIEWS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_creature_type_grant_preview_count() {
+    CREATURE_TYPE_GRANT_PREVIEWS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn creature_type_grant_preview_count() -> usize {
+    CREATURE_TYPE_GRANT_PREVIEWS.with(core::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -3839,7 +3866,7 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
 
 /// The layers whose effects reach an off-battlefield object and are undone by
 /// `reset_remote_layer_recipients`. This one predicate decides what is
-/// materialized there (`declared_zone_self_static_candidates`), what is recorded
+/// materialized there (`declared_zone_self_static_candidate`), what is recorded
 /// (`record_remote_layer_recipients`), what the persisted-attribution fallback
 /// admits (`take_remote_layer_recipients`) and what the reset restores, so the
 /// four cannot drift apart. Exhaustive: a new layer forces a decision here.
@@ -4258,6 +4285,17 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                 );
             } else if *layer == Layer::Control {
                 apply_control_effects_in_dependency_order(
+                    state,
+                    &layer_effects,
+                    None,
+                    &mut abilities_suppressed,
+                    &mut zone_cache,
+                    &mut started_effect_sets,
+                );
+            } else if *layer == Layer::Type
+                && needs_creature_type_grant_selection(state, &layer_effects)
+            {
+                apply_type_effects_with_creature_type_grants(
                     state,
                     &layer_effects,
                     None,
@@ -4886,9 +4924,12 @@ fn characteristic_source_reads_zone(source: &CardTypeSetSource, zone: Zone) -> b
 }
 
 /// CR 119 + CR 613.4a: Does a [`CardTypeSetSource`] population route a filter
-/// that reads a life total? Mirrors [`characteristic_source_reads_zone`]'s
+/// that reads `dimension`'s player state? Mirrors [`characteristic_source_reads_zone`]'s
 /// recursion over the same axis.
-fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
+fn characteristic_source_reads_player_state(
+    source: &CardTypeSetSource,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     let mut found = false;
     let complete =
         source.try_for_each_member(crate::types::ability::UNION_DEPTH_BUDGET, &mut |leaf| {
@@ -4896,13 +4937,15 @@ fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
                 return;
             }
             found = match leaf {
-                CardTypeSetSource::Objects { filter } => target_filter_reads_life_total(filter),
-                CardTypeSetSource::TurnJournal { filter, .. } => {
-                    filter.as_ref().is_some_and(target_filter_reads_life_total)
+                CardTypeSetSource::Objects { filter } => {
+                    target_filter_reads_player_state(filter, dimension)
                 }
-                CardTypeSetSource::TrackedSet { filter, .. } => {
-                    filter.as_ref().is_some_and(target_filter_reads_life_total)
-                }
+                CardTypeSetSource::TurnJournal { filter, .. } => filter
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
+                CardTypeSetSource::TrackedSet { filter, .. } => filter
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
                 // CR 608.2c + CR 115.1: a targeted-objects population reads a
                 // life total exactly when its canonical slot filter does — via
                 // the single `targeted_objects_filter` authority, never a
@@ -4910,8 +4953,9 @@ fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
                 CardTypeSetSource::Zone { .. }
                 | CardTypeSetSource::ExiledBySource
                 | CardTypeSetSource::AnyOf { .. } => false,
-                CardTypeSetSource::TargetedObjects { slot } => target_filter_reads_life_total(
+                CardTypeSetSource::TargetedObjects { slot } => target_filter_reads_player_state(
                     &CardTypeSetSource::targeted_objects_filter(slot),
+                    dimension,
                 ),
             };
         });
@@ -4944,7 +4988,7 @@ fn quantity_expr_reads_zone(expr: &QuantityExpr, zone: Zone) -> bool {
 }
 
 /// CR 404 + CR 611.3a: Does a `PlayerFilter` population/predicate depend on the
-/// membership of `zone`? Mirrors `player_filter_reads_life`'s recursion at the
+/// membership of `zone`? Mirrors `player_filter_reads_player_state`'s recursion at the
 /// zone axis — a `PlayerCount`/`EventContextPlayerCount` quantity wraps a
 /// `PlayerFilter`, and that filter's nested `TargetFilter` / `QuantityRef` /
 /// `QuantityExpr` payloads must be walked here or the wrapping quantity
@@ -5010,8 +5054,8 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         // `PlayerFilter` — `PlayerCount{PlayerAttribute{attr: GraveyardSize}}`
         // (Master's Councillors: "for each graveyard with seven or more cards
         // in it") reads `zone` exactly when the wrapped filter does. Mirrors
-        // `quantity_ref_reads_life`'s identical routing of these two variants
-        // through `player_filter_reads_life`.
+        // `quantity_ref_reads_player_state`'s identical routing of these two variants
+        // through `player_filter_reads_player_state`.
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_reads_zone(filter, zone)
         }
@@ -5030,6 +5074,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::ControlledByEachPlayer { .. }
@@ -5060,6 +5105,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -5257,6 +5303,12 @@ pub(crate) enum LayerInvalidationDimension {
     /// CR 725.5: monarch-designation readers (designation-anchored
     /// modifications + `IsMonarch` / `NoMonarch` gates).
     Monarch,
+    /// CR 122.1 + CR 107.14: player-counter readers (poison, experience, rad, ticket, energy).
+    PlayerCounters,
+    /// CR 702.179: speed readers (max speed and speed values).
+    Speed,
+    /// CR 309.7: completed-dungeon readers.
+    DungeonCompletion,
 }
 
 /// CR 611.3a: single authority for guarded layer escalation. Forces a FULL
@@ -5271,7 +5323,12 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 ) {
     let live = match dimension {
         LayerInvalidationDimension::TopOfLibrary => any_active_static_reads_top_of_library(state),
-        LayerInvalidationDimension::LifeTotal => any_active_static_reads_life_total(state),
+        LayerInvalidationDimension::LifeTotal
+        | LayerInvalidationDimension::PlayerCounters
+        | LayerInvalidationDimension::Speed
+        | LayerInvalidationDimension::DungeonCompletion => {
+            any_active_static_reads_player_state(state, dimension)
+        }
         LayerInvalidationDimension::Monarch => any_active_static_reads_monarch(state),
     };
     if live {
@@ -5280,7 +5337,10 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 }
 
 // ===========================================================================
-// CR 119 + CR 611.3a: Life-reading continuous-static classifier family
+// CR 119 + CR 611.3a: Player-state continuous-static classifier family
+//
+// The `LifeTotal`, `PlayerCounters`, `Speed` and `DungeonCompletion`
+// dimensions share this walk, and each leaf answers only its own dimension.
 //
 // The four guarded life-mutation sites in `effects/life.rs` (life gain, life
 // loss, and their two post-replacement appliers) each change more than a
@@ -5309,33 +5369,44 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 // A fourth dimension extends that enum — never a fourth bespoke guard.
 // ===========================================================================
 
-/// CR 119: Does a `QuantityExpr` read the life family? Expression-level walk,
+/// CR 119: Does a `QuantityExpr` read `dimension`'s player state? Expression-level walk,
 /// analog of `quantity_expr_reads_zone`; descends into `Ref(QuantityRef)` and
 /// every composite expression payload. Exhaustive, no wildcard.
-fn quantity_expr_reads_life(expr: &QuantityExpr) -> bool {
+fn quantity_expr_reads_player_state(
+    expr: &QuantityExpr,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match expr {
         QuantityExpr::Fixed { .. } => false,
-        QuantityExpr::Ref { qty } => quantity_ref_reads_life(qty),
+        QuantityExpr::Ref { qty } => quantity_ref_reads_player_state(qty, dimension),
         QuantityExpr::DivideRounded { inner, .. }
         | QuantityExpr::Offset { inner, .. }
         | QuantityExpr::ClampMin { inner, .. }
-        | QuantityExpr::Multiply { inner, .. } => quantity_expr_reads_life(inner),
-        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
-            exprs.iter().any(quantity_expr_reads_life)
+        | QuantityExpr::Multiply { inner, .. } => {
+            quantity_expr_reads_player_state(inner, dimension)
         }
-        QuantityExpr::UpTo { max } => quantity_expr_reads_life(max),
-        QuantityExpr::Power { exponent, .. } => quantity_expr_reads_life(exponent),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => exprs
+            .iter()
+            .any(|expr| quantity_expr_reads_player_state(expr, dimension)),
+        QuantityExpr::UpTo { max } => quantity_expr_reads_player_state(max, dimension),
+        QuantityExpr::Power { exponent, .. } => {
+            quantity_expr_reads_player_state(exponent, dimension)
+        }
         QuantityExpr::Difference { left, right } => {
-            quantity_expr_reads_life(left) || quantity_expr_reads_life(right)
+            quantity_expr_reads_player_state(left, dimension)
+                || quantity_expr_reads_player_state(right, dimension)
         }
     }
 }
 
-/// CR 119: Leaf classification for `quantity_expr_reads_life`. Modeled on
-/// `quantity_ref_reads_zone`, but the direct-leaf true-set is the life family
+/// CR 119: Leaf classification for `quantity_expr_reads_player_state`. Modeled on
+/// `quantity_ref_reads_zone`, but the direct-leaf true-set is `dimension`'s player state
 /// and every filter-bearing variant ROUTES its nested payload (universal
 /// routing rule). EXHAUSTIVE and wildcard-free.
-fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
+fn quantity_ref_reads_player_state(
+    qty: &QuantityRef,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     use crate::types::ability::CastManaSpentMetric;
     match qty {
         // CR 119.3 + CR 119.9: the direct-leaf life-family readers — the exact
@@ -5347,7 +5418,21 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. } => true,
+        | QuantityRef::LifeGainedThisTurn { .. } => {
+            dimension == LayerInvalidationDimension::LifeTotal
+        }
+        // CR 122.1 + CR 107.14: player counters, energy included, are player state.
+        QuantityRef::PlayerCounter { .. }
+        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::EnergyPaidOrLostThisTurn => {
+            dimension == LayerInvalidationDimension::PlayerCounters
+        }
+        // CR 702.179f: a player's speed.
+        QuantityRef::Speed { .. } => dimension == LayerInvalidationDimension::Speed,
+        // CR 309.7: the set of dungeons a player has completed.
+        QuantityRef::DungeonsCompleted => {
+            dimension == LayerInvalidationDimension::DungeonCompletion
+        }
         // `StartingLifeTotal` is a format constant (CR 119.1), NOT a live read —
         // a life change never moves it. Classified with the payload-free leaves
         // below.
@@ -5369,7 +5454,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
         | QuantityRef::TokensCreatedThisTurn { filter, .. } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
@@ -5379,7 +5464,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         }
         | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
 
         // Optional-`TargetFilter` variants route through the `Option`.
@@ -5387,19 +5472,20 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::SpellsCastThisGame { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => {
-            filter.as_ref().is_some_and(target_filter_reads_life_total)
-        }
+        | QuantityRef::AttackedThisTurn { filter, .. } => filter
+            .as_ref()
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
 
         // CR 120.1 + CR 120.9: damage-history read routes BOTH legs — the source
         // filter AND the recipient filter — never just one.
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
-            target_filter_reads_life_total(source) || target_filter_reads_life_total(target)
+            target_filter_reads_player_state(source, dimension)
+                || target_filter_reads_player_state(target, dimension)
         }
 
         // Player-count routes its `PlayerFilter`: `PlayerCount{OpponentLostLife}`
         // reads `life_lost_this_turn` per candidate.
-        QuantityRef::PlayerCount { filter } => player_filter_reads_life(filter),
+        QuantityRef::PlayerCount { filter } => player_filter_reads_player_state(filter, dimension),
 
         // Distinct card-type / subtype / colour counts route the filters their
         // population carries (`Objects { filter }` and the journal's optional
@@ -5408,10 +5494,10 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::SharedCardTypes { source }
         | QuantityRef::DistinctSubtypes { source, .. }
         | QuantityRef::DistinctColorsAmong { source } => {
-            characteristic_source_reads_life_total(source)
+            characteristic_source_reads_player_state(source, dimension)
         }
         QuantityRef::PropertyAggregate(aggregate) => {
-            characteristic_source_reads_life_total(aggregate.source())
+            characteristic_source_reads_player_state(aggregate.source(), dimension)
         }
 
         // CR 601.2h: `ManaSpentToCast` carries no direct `TargetFilter`, but its
@@ -5422,7 +5508,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         // stale board if one ever printed.
         QuantityRef::ManaSpentToCast { metric, .. } => match metric {
             CastManaSpentMetric::FromSource { source_filter } => {
-                target_filter_reads_life_total(source_filter)
+                target_filter_reads_player_state(source_filter, dimension)
             }
             CastManaSpentMetric::Total
             | CastManaSpentMetric::DistinctColors
@@ -5431,7 +5517,9 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
 
         // CR 603.2c: the trigger-event player set filters candidates through a
         // `PlayerFilter` (e.g. "each opponent dealt damage"); route it.
-        QuantityRef::EventContextPlayerCount { filter } => player_filter_reads_life(filter),
+        QuantityRef::EventContextPlayerCount { filter } => {
+            player_filter_reads_player_state(filter, dimension)
+        }
 
         // Payload-free leaves: player-scalar reads other than life, single-object
         // characteristics, battlefield-only populations, per-turn accumulators
@@ -5446,10 +5534,9 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
-        | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -5470,18 +5557,17 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
         | QuantityRef::UnspentMana { .. }
-        | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
-        | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
@@ -5496,7 +5582,6 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
-        | QuantityRef::DungeonsCompleted
         | QuantityRef::CostXPaid
         | QuantityRef::KickerCount
         | QuantityRef::AdditionalCostPaymentCount
@@ -5510,39 +5595,54 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
     }
 }
 
-/// CR 119: Does a `PlayerFilter` read the life family per candidate player?
+/// CR 119: Does a `PlayerFilter` read `dimension`'s player state per candidate player?
 /// EXHAUSTIVE over `PlayerFilter`. True/recursive cases are named explicitly;
 /// every payload-bearing variant routes its nested filter / quantity.
-fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
+fn player_filter_reads_player_state(
+    pf: &PlayerFilter,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match pf {
         // CR 119.3 + CR 119.9: per-candidate life-history predicates ("each
         // opponent who lost / gained life this turn") read
         // `life_lost_this_turn` / `life_gained_this_turn` directly (119.3:
         // loss/gain adjusts the total; 119.9: gain events).
-        PlayerFilter::OpponentLostLife | PlayerFilter::OpponentGainedLife => true,
+        PlayerFilter::OpponentLostLife | PlayerFilter::OpponentGainedLife => {
+            dimension == LayerInvalidationDimension::LifeTotal
+        }
+        // CR 702.179f: compares each player's speed.
+        PlayerFilter::HighestSpeed => dimension == LayerInvalidationDimension::Speed,
         // CR 120.9: the damage-history player set can restrict by a source
         // `TargetFilter`; route it.
         PlayerFilter::OpponentDealtDamage { source, .. } => source
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // CR 608.2c: self-composing exclusion anchor — recurse on the exclude.
-        PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_life(exclude),
+        PlayerFilter::AllExcept { exclude, .. } => {
+            player_filter_reads_player_state(exclude, dimension)
+        }
         // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_reads_life),
+        PlayerFilter::AnyOf { filters } => filters
+            .iter()
+            .any(|pf| player_filter_reads_player_state(pf, dimension)),
         // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
         // comparison `count` expression.
         PlayerFilter::ControlsCount { filter, count, .. } => {
-            target_filter_reads_life_total(filter) || quantity_expr_reads_life(count)
+            target_filter_reads_player_state(filter, dimension)
+                || quantity_expr_reads_player_state(count, dimension)
         }
         // CR 119.1: per-candidate scalar attribute (`attr = LifeTotal` reads
         // life) compared against a controller-relative `value` expression
         // (Wolfcaller's Howl class). Route both.
         PlayerFilter::PlayerAttribute { attr, value, .. } => {
-            quantity_ref_reads_life(attr) || quantity_expr_reads_life(value)
+            quantity_ref_reads_player_state(attr, dimension)
+                || quantity_expr_reads_player_state(value, dimension)
         }
         // CR 608.2c + CR 109.4: the tracked-set possession predicate applies its
         // object `filter` to each member; route it like `ControlsCount`.
-        PlayerFilter::TrackedSetPossessor { filter, .. } => target_filter_reads_life_total(filter),
+        PlayerFilter::TrackedSetPossessor { filter, .. } => {
+            target_filter_reads_player_state(filter, dimension)
+        }
         // Payload-free player sets — none read the life family. Enumerated
         // explicitly (no wildcard).
         PlayerFilter::Controller
@@ -5552,7 +5652,6 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
         | PlayerFilter::All
-        | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -5571,44 +5670,53 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
     }
 }
 
-/// CR 119: Does a single `FilterProp` read the life family? EXHAUSTIVE over
+/// CR 119: Does a single `FilterProp` read `dimension`'s player state? EXHAUSTIVE over
 /// `FilterProp`. Every prop carrying a nested filter, player, or quantity
 /// routes it, and the `AnyOf` and `Not` combinators recurse.
-fn filter_prop_reads_life(prop: &FilterProp) -> bool {
+fn filter_prop_reads_player_state(
+    prop: &FilterProp,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match prop {
         // CR 109.4 + CR 611.2c: the object's CONTROLLER is tested by a
         // `PlayerFilter` — route it (`ControllerMatches{OpponentLostLife}` anthem
         // flips its affected set at a life-loss site).
-        FilterProp::ControllerMatches { player } => player_filter_reads_life(player),
+        FilterProp::ControllerMatches { player } => {
+            player_filter_reads_player_state(player, dimension)
+        }
         // CR 109.4 + CR 120.1: the recipient scope is an `Option<PlayerFilter>`
         // that can nest a life-reading predicate, so it routes here rather than
         // counting as payload-free. `None` = any recipient, which reads nothing.
-        FilterProp::DealtDamageThisTurn { recipient, .. } => {
-            recipient.as_ref().is_some_and(player_filter_reads_life)
-        }
+        FilterProp::DealtDamageThisTurn { recipient, .. } => recipient
+            .as_ref()
+            .is_some_and(|pf| player_filter_reads_player_state(pf, dimension)),
         // The six TargetFilter-bearing props all route their nested filter
         // (deref coercion → &TargetFilter). Field names differ; unified here.
         FilterProp::CanEnchant { target: f }
         | FilterProp::DifferentNameFrom { filter: f }
         | FilterProp::DistinctFrom { reference: f }
         | FilterProp::TargetsOnly { filter: f }
-        | FilterProp::Targets { filter: f } => target_filter_reads_life_total(f),
+        | FilterProp::Targets { filter: f } => target_filter_reads_player_state(f, dimension),
         // CR 701.3a: the filter-matched host axis nests its own `TargetFilter`,
         // so a life-reading host predicate is routed the same way.
         FilterProp::AttachedTo {
             to: AttachmentReferent::Host { filter: f },
-        } => target_filter_reads_life_total(f),
+        } => target_filter_reads_player_state(f, dimension),
         // Multi-target group constraint carries an OPTIONAL reference filter.
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // Quantity-bearing props route their `QuantityExpr` threshold.
         FilterProp::Counters { count: value, .. }
         | FilterProp::Cmc { value, .. }
-        | FilterProp::PtComparison { value, .. } => quantity_expr_reads_life(value),
+        | FilterProp::PtComparison { value, .. } => {
+            quantity_expr_reads_player_state(value, dimension)
+        }
         // Recursive combinators.
-        FilterProp::AnyOf { props } => props.iter().any(filter_prop_reads_life),
-        FilterProp::Not { prop } => filter_prop_reads_life(prop),
+        FilterProp::AnyOf { props } => props
+            .iter()
+            .any(|prop| filter_prop_reads_player_state(prop, dimension)),
+        FilterProp::Not { prop } => filter_prop_reads_player_state(prop, dimension),
         // Payload-free props — none read the life family. Enumerated explicitly
         // (no wildcard) so a future life-reading prop is forced through this
         // classification.
@@ -5671,9 +5779,9 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -5719,21 +5827,24 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
     }
 }
 
-/// CR 119 + CR 611.3a: Does a `TargetFilter` read the life family through any of
+/// CR 119 + CR 611.3a: Does a `TargetFilter` read `dimension`'s player state through any of
 /// its properties or nested sub-filters? Mirrors `target_filter_reads_zone`'s
 /// position but NOT its wildcards — EXHAUSTIVE, routing `Typed` properties
-/// through `filter_prop_reads_life` and every nested filter recursively.
-fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
+/// through `filter_prop_reads_player_state` and every nested filter recursively.
+fn target_filter_reads_player_state(
+    filter: &TargetFilter,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match filter {
-        TargetFilter::Typed(typed) => typed.properties.iter().any(filter_prop_reads_life),
-        TargetFilter::Not { filter } => target_filter_reads_life_total(filter),
+        TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| filter_prop_reads_player_state(prop, dimension)),
+        TargetFilter::Not { filter } => target_filter_reads_player_state(filter, dimension),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(target_filter_reads_life_total)
+            filters.iter().any(|filter| target_filter_reads_player_state(filter, dimension))
         }
-        TargetFilter::TrackedSetFiltered { filter, .. } => target_filter_reads_life_total(filter),
+        TargetFilter::TrackedSetFiltered { filter, .. } => target_filter_reads_player_state(filter, dimension),
         TargetFilter::ChosenDamageSource { filter } => filter
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // CR 102.1 + CR 119 + CR 611.3a: the player-axis crossing. A
         // `PlayerAttribute { attr: LifeTotal, .. }` payload reads the life family
         // directly (Namor, Atlantean King's "a player who has more life than
@@ -5741,7 +5852,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         // `FilterProp::ControllerMatches` uses. Grouping this with the
         // payload-free player references below would under-report the layer
         // dependency at a life-change site.
-        TargetFilter::PlayerMatching { player } => player_filter_reads_life(player),
+        TargetFilter::PlayerMatching { player } => player_filter_reads_player_state(player, dimension),
         // Payload-free / player-reference / stack-reference / anaphoric filters —
         // none carry a nested walked payload and none read the life family.
         // Enumerated explicitly (no wildcard).
@@ -5770,6 +5881,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -5805,45 +5917,62 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 119 + CR 611.3a: Does a static-ability enabling CONDITION depend on the
-/// life family? Recurses `Not`/`And`/`Or`, routes `QuantityComparison` operands
-/// through `quantity_expr_reads_life`, and routes every nested `TargetFilter`
+/// CR 119 + CR 611.3a: Does a static-ability enabling CONDITION depend on
+/// `dimension`'s player state? Recurses `Not`/`And`/`Or`, routes `QuantityComparison` operands
+/// through `quantity_expr_reads_player_state`, and routes every nested `TargetFilter`
 /// condition surface. EXHAUSTIVE, no wildcard.
-fn static_condition_reads_life(condition: &StaticCondition) -> bool {
+fn static_condition_reads_player_state(
+    condition: &StaticCondition,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match condition {
         // Presence gate: the filter is optional.
-        StaticCondition::IsPresent { filter } => {
-            filter.as_ref().is_some_and(target_filter_reads_life_total)
-        }
+        StaticCondition::IsPresent { filter } => filter
+            .as_ref()
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // Count/threshold gate — either operand may read life
         // (Serra Ascendant class: "if you have 30 or more life").
         StaticCondition::QuantityComparison { lhs, rhs, .. } => {
-            quantity_expr_reads_life(lhs) || quantity_expr_reads_life(rhs)
+            quantity_expr_reads_player_state(lhs, dimension)
+                || quantity_expr_reads_player_state(rhs, dimension)
         }
         StaticCondition::QuantityQuality {
             quantity,
             quality: _,
-        } => quantity_expr_reads_life(quantity),
+        } => quantity_expr_reads_player_state(quantity, dimension),
         // Nested-filter condition surfaces (doc-comment conventions are not
         // type-enforced, so all are routed).
         StaticCondition::DefendingPlayerControls { filter }
         | StaticCondition::SourceMatchesFilter { filter }
         | StaticCondition::TopOfLibraryMatches { filter }
         | StaticCondition::RecipientMatchesFilter { filter } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
         // Recursive combinators.
-        StaticCondition::Not { condition } => static_condition_reads_life(condition),
-        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
-            conditions.iter().any(static_condition_reads_life)
+        StaticCondition::Not { condition } => {
+            static_condition_reads_player_state(condition, dimension)
+        }
+        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => conditions
+            .iter()
+            .any(|condition| static_condition_reads_player_state(condition, dimension)),
+        // CR 122.1f: "poisoned" reads a player's poison counters.
+        StaticCondition::PlayerIsPoisoned { .. }
+        | StaticCondition::OpponentPoisonAtLeast { .. } => {
+            dimension == LayerInvalidationDimension::PlayerCounters
+        }
+        // CR 702.179e + CR 702.179f: max speed and speed thresholds read a player's speed.
+        StaticCondition::HasMaxSpeed | StaticCondition::SpeedGE { .. } => {
+            dimension == LayerInvalidationDimension::Speed
+        }
+        // CR 309.7: the set of dungeons a player has completed.
+        StaticCondition::CompletedADungeon => {
+            dimension == LayerInvalidationDimension::DungeonCompletion
         }
         // Payload-free conditions — none read the life family. Enumerated
         // explicitly (no wildcard).
         StaticCondition::DevotionGE { .. }
         | StaticCondition::ChosenColorIs { .. }
         | StaticCondition::ChosenLabelIs { .. }
-        | StaticCondition::HasMaxSpeed
-        | StaticCondition::SpeedGE { .. }
         | StaticCondition::DayNightIs { .. }
         | StaticCondition::HasCounters { .. }
         | StaticCondition::CastVariantPaid { .. }
@@ -5856,19 +5985,14 @@ fn static_condition_reads_life(condition: &StaticCondition) -> bool {
         | StaticCondition::IsMonarch { .. }
         | StaticCondition::IsDefendingPlayer { .. }
         | StaticCondition::HasBoon { .. }
-        // CR 122.1f: poison counters are player state, never a layer-writable
-        // object characteristic or a board population.
-        | StaticCondition::PlayerIsPoisoned { .. }
         | StaticCondition::IsInitiative
         | StaticCondition::NoMonarch
         | StaticCondition::HasCityBlessing
         | StaticCondition::HasEnduringStory
-        | StaticCondition::CompletedADungeon
         | StaticCondition::WasStartingPlayer { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::SpellCastWithVariantThisTurn { .. }
         | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
-        | StaticCondition::OpponentPoisonAtLeast { .. }
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
@@ -5902,34 +6026,40 @@ fn static_condition_reads_life(condition: &StaticCondition) -> bool {
     }
 }
 
-/// CR 611.3a + CR 613.1: Does a CONTINUOUS static definition depend on the life
-/// family through its recipient filter, enabling condition, or a dynamic
+/// CR 611.3a + CR 613.1: Does a CONTINUOUS static definition depend on
+/// `dimension`'s player state through its recipient filter, enabling condition, or a dynamic
 /// modification quantity? All three surfaces participate (mirrors
 /// `static_definition_reads_zone_membership`). CR 604.3a / CR 613.4a (layer 7a
 /// CDA P/T) and CR 613.4c (layer 7c P/T modifiers) are the modification
 /// surfaces a life-keyed dynamic quantity feeds.
-fn static_definition_reads_life_total(def: &StaticDefinition) -> bool {
+fn static_definition_reads_player_state(
+    def: &StaticDefinition,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     def.mode == StaticMode::Continuous
         && (def
             .affected
             .as_ref()
-            .is_some_and(target_filter_reads_life_total)
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension))
             || def
                 .condition
                 .as_ref()
-                .is_some_and(static_condition_reads_life)
+                .is_some_and(|condition| static_condition_reads_player_state(condition, dimension))
             || def.modifications.iter().any(|modification| {
                 continuous_modification_dynamic_quantity(modification)
-                    .is_some_and(quantity_expr_reads_life)
+                    .is_some_and(|expr| quantity_expr_reads_player_state(expr, dimension))
             }))
 }
 
-/// CR 611.3a: Is any functioning continuous static dependent on the life family?
+/// CR 611.3a: Is any functioning continuous static dependent on `dimension`'s player state?
 /// Scans live static sources (including currently-false gates — a life change
 /// may be exactly what flips one). Mirrors `any_active_static_reads_top_of_library`.
 /// NOT indexed into `StaticSourceIndex` bits by design: an off-zone generator arm
 /// is unindexed, so an indexed guard could under-include (unsound).
-fn any_active_static_reads_life_total(state: &GameState) -> bool {
+fn any_active_static_reads_player_state(
+    state: &GameState,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     let mut found = false;
     for_each_static_effect_source(state, |_state, obj| {
         if found {
@@ -5938,7 +6068,7 @@ fn any_active_static_reads_life_total(state: &GameState) -> bool {
         if obj
             .static_definitions
             .iter_all()
-            .any(static_definition_reads_life_total)
+            .any(|definition| static_definition_reads_player_state(definition, dimension))
         {
             found = true;
         }
@@ -5947,7 +6077,7 @@ fn any_active_static_reads_life_total(state: &GameState) -> bool {
 }
 
 /// CR 611.3a + CR 613.1 + CR 725.5: Does a static condition read the monarch
-/// designation? Structural mirror of `static_condition_reads_life` with
+/// designation? Structural mirror of `static_condition_reads_player_state` with
 /// exactly two leaves flipped: `IsMonarch { .. }` (Dawnglade class — a monarch
 /// change flips the gate) and `NoMonarch` (vacancy flips on crowning and on
 /// elimination-succession). Every other leaf is monarch-free, enumerated
@@ -6041,7 +6171,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
 /// CR 611.3a + CR 613.1 + CR 725.5: Does a CONTINUOUS static definition depend
 /// on the monarch designation through its enabling condition or a
 /// designation-anchored modification? Two surfaces (mirrors
-/// `static_definition_reads_life_total` minus the affected-filter surface:
+/// `static_definition_reads_player_state` minus the affected-filter surface:
 /// no monarch-scoped filter variant exists, so there is nothing to route —
 /// see `static_condition_reads_monarch`; adding one later MUST extend this
 /// walk or the guard under-includes).
@@ -6062,7 +6192,7 @@ fn static_definition_reads_monarch(def: &StaticDefinition) -> bool {
 /// CR 611.3a: Is any functioning continuous static dependent on the monarch
 /// designation? Scans live static sources (including currently-false gates —
 /// a crowning may be exactly what flips one). Mirrors
-/// `any_active_static_reads_life_total`. NOT indexed into `StaticSourceIndex`
+/// `any_active_static_reads_player_state`. NOT indexed into `StaticSourceIndex`
 /// bits by design: an off-zone generator arm is unindexed, so an indexed
 /// guard could under-include (unsound).
 fn any_active_static_reads_monarch(state: &GameState) -> bool {
@@ -6173,6 +6303,14 @@ fn flush_layers_with_retirement_owner(
             super::perf_counters::record_layers_full_eval();
             evaluate_layers_with_retirement_owner(state, retirement_owner);
             super::public_state::mark_public_state_all_dirty(state);
+            record_settle_point(state, retirement_owner);
+        }
+        // CR 613.1: the first derivation of loaded or constructed content settles no write, so
+        // it records no settle point.
+        LayersDirty::Underived => {
+            super::perf_counters::record_layers_full_eval();
+            evaluate_layers_with_retirement_owner(state, retirement_owner);
+            super::public_state::mark_public_state_all_dirty(state);
         }
         LayersDirty::EnteredObjects(ids) => {
             if ids.is_empty() {
@@ -6183,7 +6321,20 @@ fn flush_layers_with_retirement_owner(
             // so its reads add to the record.
             let read = record_step_reads(|| flush_entered_objects(state, &ids, retirement_owner));
             state.layers_read_current_step |= read;
+            record_settle_point(state, retirement_owner);
         }
+    }
+}
+
+/// CR 613.1: journals where derived characteristics were settled between commands, after the
+/// settle, so every retirement it journaled precedes the point.
+fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    match retirement_owner {
+        StateDurationRetirementOwner::LayerSettlement => {
+            state.resolved_rules_journal.record_settle();
+        }
+        // Part of its attachment command: replaying the command re-runs this settle.
+        StateDurationRetirementOwner::AttachmentCommand => {}
     }
 }
 
@@ -6931,36 +7082,49 @@ fn modification_characteristic_writes_at(
         return CharacteristicKinds::ALL;
     };
     match m {
-        // ---- CR 613.1d (layer 4): typeline. ----
+        // ---- CR 613.1d (layer 4): typeline, by the parts each one writes. ----
         // CR 305.6: a land has the intrinsic mana ability of each basic land type
         // it has, so a type write that can change whether an object is a land or
         // which basic land types it has also writes its abilities.
-        ContinuousModification::AddType { core_type }
-        | ContinuousModification::RemoveType { core_type } => {
-            land_type_line_writes(*core_type == CoreType::Land)
+        ContinuousModification::AddType { core_type } => {
+            land_type_line_writes(CharacteristicKinds::CORE_TYPES, *core_type == CoreType::Land)
         }
+        // CR 205.1a: removing or replacing card types also removes the subtypes
+        // no remaining card type owns (`remove_core_type`, `SetCardTypes`).
+        ContinuousModification::RemoveType { core_type } => land_type_line_writes(
+            CharacteristicKinds::CORE_TYPES.union(CharacteristicKinds::SUBTYPES),
+            *core_type == CoreType::Land,
+        ),
+        ContinuousModification::SetCardTypes { .. } => land_type_line_writes(
+            CharacteristicKinds::CORE_TYPES.union(CharacteristicKinds::SUBTYPES),
+            true,
+        ),
         ContinuousModification::AddSubtype { subtype }
-        | ContinuousModification::RemoveSubtype { subtype } => {
-            land_type_line_writes(subtype.parse::<BasicLandType>().is_ok())
-        }
+        | ContinuousModification::RemoveSubtype { subtype } => land_type_line_writes(
+            CharacteristicKinds::SUBTYPES,
+            subtype.parse::<BasicLandType>().is_ok(),
+        ),
         ContinuousModification::RemoveAllSubtypes { set } => {
-            land_type_line_writes(*set == SubtypeSet::Land)
+            land_type_line_writes(CharacteristicKinds::SUBTYPES, *set == SubtypeSet::Land)
         }
-        ContinuousModification::AddChosenSubtype { kind } => {
-            land_type_line_writes(*kind == ChosenSubtypeKind::BasicLandType)
+        ContinuousModification::AddChosenSubtype { kind } => land_type_line_writes(
+            CharacteristicKinds::SUBTYPES,
+            *kind == ChosenSubtypeKind::BasicLandType,
+        ),
+        ContinuousModification::AddAllBasicLandTypes
+        | ContinuousModification::AddAllLandTypes => {
+            land_type_line_writes(CharacteristicKinds::SUBTYPES, true)
         }
-        ContinuousModification::SetCardTypes { .. }
-        | ContinuousModification::AddAllBasicLandTypes
-        | ContinuousModification::AddAllLandTypes => land_type_line_writes(true),
-        ContinuousModification::AddAllCreatureTypes
-        | ContinuousModification::AddSupertype { .. }
-        | ContinuousModification::RemoveSupertype { .. } => CharacteristicKinds::CARD_TYPES,
+        ContinuousModification::AddAllCreatureTypes => CharacteristicKinds::SUBTYPES,
+        ContinuousModification::AddSupertype { .. }
+        | ContinuousModification::RemoveSupertype { .. } => CharacteristicKinds::SUPERTYPES,
         // CR 305.7: setting a basic land type replaces the land's subtypes AND
         // removes its abilities (the Song of the Dryads / Blood Moon class), so
-        // it is a genuine two-kind writer.
+        // it is a genuine two-kind writer. It adds or removes no card type or
+        // supertype.
         ContinuousModification::SetBasicLandType { .. }
         | ContinuousModification::SetChosenBasicLandType => {
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+            CharacteristicKinds::SUBTYPES.union(CharacteristicKinds::ABILITIES)
         }
 
         // ---- CR 613.1c (layer 3) + CR 612.8: name. ----
@@ -7068,13 +7232,17 @@ fn modification_characteristic_writes_at(
     }
 }
 
-/// CR 613.1d + CR 305.6: a typeline write; one that can change a land's basic
-/// land types also writes the intrinsic mana abilities they give it.
-fn land_type_line_writes(can_change_basic_land_types: bool) -> CharacteristicKinds {
+/// CR 613.1d + CR 305.6: a write of the type-line `parts`; one that can change
+/// a land's basic land types also writes the intrinsic mana abilities they give
+/// it.
+fn land_type_line_writes(
+    parts: CharacteristicKinds,
+    can_change_basic_land_types: bool,
+) -> CharacteristicKinds {
     if can_change_basic_land_types {
-        CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::ABILITIES)
+        parts.union(CharacteristicKinds::ABILITIES)
     } else {
-        CharacteristicKinds::CARD_TYPES
+        parts
     }
 }
 
@@ -7966,6 +8134,17 @@ fn apply_layers_incremental(
                     &mut zone_cache,
                     &mut started_effect_sets,
                 );
+            } else if *layer == Layer::Type
+                && needs_creature_type_grant_selection(state, &layer_effects)
+            {
+                apply_type_effects_with_creature_type_grants(
+                    state,
+                    &layer_effects,
+                    Some(&recipient_ids),
+                    &mut abilities_suppressed,
+                    &mut zone_cache,
+                    &mut started_effect_sets,
+                );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
                     order_with_dependencies(&layer_effects, state)
@@ -8465,6 +8644,7 @@ fn gather_ring_emblem_continuous_effects(
             granter: None,
             bound_actor: None,
             protection_rider: None,
+            fixed_affected_set: None,
         });
     }
 }
@@ -8921,6 +9101,7 @@ fn active_continuous_effects_from_static_definitions(
                         mod_index,
                         does_not_remove,
                     }),
+                fixed_affected_set: None,
             };
             // CR 113.3d + CR 604.1 + CR 611.2c: A `GrantStaticAbility` modification
             // installs the inner static onto every recipient in the host's live
@@ -9107,6 +9288,7 @@ fn expand_granted_static_effects(
                         does_not_remove: does_not_remove.clone(),
                     }
                 }),
+                fixed_affected_set: None,
             });
         }
     }
@@ -9735,12 +9917,8 @@ fn expand_granted_activated_abilities(
                 // emission of the same static grant (the same provider
                 // incarnation re-expanding the same reference) re-emits a
                 // byte-identical def, which Tier-2 dedup still collapses.
-                // Scope: that collapse covers the same-grant repeat-emission
-                // class only. Separately resolved gains — e.g. two
-                // Quicksilver Elemental resolutions — are independent
-                // acquisitions under CR 113.2c + CR 602.5c and sit outside
-                // this guarantee; how the layer pass treats them is
-                // pre-existing behavior this change does not alter.
+                // Layer 6 binds a transient identity to each resolution-created
+                // activated grant that carries a mana-spend concession.
                 let provider_stamp = ObjectIncarnationRef::from_object(provider);
                 if let Some(prior) = donated.granting_object.replace(provider_stamp) {
                     if !donated.grant_chain.contains(&prior) {
@@ -9798,6 +9976,7 @@ fn expand_granted_activated_abilities(
                     granter: None,
                     bound_actor: None,
                     protection_rider: None,
+                    fixed_affected_set: None,
                 });
                 next_mod_index += 1;
             }
@@ -9914,6 +10093,7 @@ fn expand_granted_triggered_abilities(
                     granter: None,
                     bound_actor: None,
                     protection_rider: None,
+                    fixed_affected_set: None,
                 });
                 next_mod_index += 1;
             }
@@ -10044,7 +10224,33 @@ fn gather_transient_continuous_effects_with(
             // an ability on the recipient; combat reads the live TCE directly.
             // CR 613.11: Direct transient object rules and opponent-relative
             // combat restrictions apply after characteristic and ability changes.
-            if is_live_object_rule_effect(modification)
+            // The skip is keyed on the INSTALLATION SHAPE and the rule kind:
+            // a filter-scoped live rule is read directly off the TCE so later
+            // entrants qualify, and a `SpecificObject`-bound targeting,
+            // countering, or legend-rule prohibition likewise stays on its
+            // transient authority (`transient_cant_be_targeted_prohibits` /
+            // `transient_cant_be_countered_prohibits`), which anchors "you"
+            // to the effect's controller (CR 109.5). Grafting those onto the
+            // recipient as `SelfRef` re-anchors the same words to the
+            // recipient's controller and prohibits the wrong player (Vines of
+            // Vastwood). Only a `SpecificObject`-bound `CantUntap` grafts
+            // (Exert's and Kashi-Tribe Warriors' restrictions, bound to one
+            // incarnation at resolution): the grafted definition stamped with
+            // `Resolution` origin projects the restriction onto the recipient's
+            // statics and survives removal of its printed abilities (e.g.
+            // Dress Down). The untap step and the max-untap prompt also read
+            // the exact-recipient TCE directly (`turns::untap_permanents` /
+            // `turns::untap_excluded_ids`), and the TCE's duration carries the
+            // deadline. `CantUntap` has no player-relative scope, so the
+            // recipient-relative graft is exact.
+            if (is_live_object_rule_effect(modification)
+                && !(matches!(tce.affected, TargetFilter::SpecificObject { .. })
+                    && matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode {
+                            mode: StaticMode::CantUntap,
+                        }
+                    )))
                 || transient_relative_blocker_filter(modification).is_some()
                 || matches!(
                     modification,
@@ -10084,6 +10290,7 @@ fn gather_transient_continuous_effects_with(
                 granter: tce.granting_object,
                 bound_actor: tce.bound_actor,
                 protection_rider: None,
+                fixed_affected_set: tce.fixed_affected_set.clone(),
             };
             // CR 113.3d + CR 604.1 + CR 611.2c: Mirror the printed-static gather
             // path — a transient `GrantStaticAbility` must expand its inner
@@ -10292,6 +10499,7 @@ fn transient_duration_holds(state: &GameState, tce: &TransientContinuousEffect) 
             affected_recipient: tce.affected_recipient,
             duration_subject: tce.duration_subject,
             granting_object: tce.granting_object,
+            fixed_affected_set: None,
         },
         &tce.affected,
     );
@@ -10433,7 +10641,10 @@ fn retire_ended_effects(
         return false;
     }
     match retirement_owner {
-        StateDurationRetirementOwner::LayerSettlement => retire_and_journal(state, ended),
+        StateDurationRetirementOwner::LayerSettlement => {
+            let ids: HashSet<u64> = ended.iter().map(|effect| effect.id).collect();
+            state.retire_and_journal_continuous_effects(|_, effect| ids.contains(&effect.id));
+        }
         StateDurationRetirementOwner::AttachmentCommand => {
             state
                 .retire_exact_continuous_effects(&ended)
@@ -10443,37 +10654,13 @@ fn retire_ended_effects(
     true
 }
 
-/// Remove the exact stored records and journal that removal under the current
-/// execution node, so command replay removes them verbatim.
-fn retire_and_journal(state: &mut GameState, effects: Vec<TransientContinuousEffect>) {
-    let command = crate::types::resolved_commands::ResolvedContinuousEffectRetirementCommand {
-        effects,
-        cause: state.current_or_begin_rules_execution_node(),
-    };
-    state
-        .retire_exact_continuous_effects(&command.effects)
-        .expect("the retired selection must match its stored continuous effects");
-    state
-        .resolved_rules_journal
-        .record_continuous_effect_retirement(command)
-        .expect("continuous-effect retirement must have a live journal cause");
-}
-
 /// End the resolution-created effect `effect_id` whose single cast permission
 /// (CR 601.3) has just been used: its Oracle wording authorizes one cast ("you
 /// may cast a creature spell from your graveyard this turn"). Its stated duration
 /// has not run out — the cast it allowed ends it — so it is removed here, and
 /// journaled as the `prune_*` passes journal the effects whose durations end.
 pub(crate) fn retire_used_single_cast_grant(state: &mut GameState, effect_id: u64) {
-    let used: Vec<_> = state
-        .transient_continuous_effects
-        .iter()
-        .filter(|effect| effect.id == effect_id)
-        .cloned()
-        .collect();
-    if !used.is_empty() {
-        retire_and_journal(state, used);
-    }
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
 }
 
 /// CR 611.2b: end every duration the settled board shows has ended, one family
@@ -10492,6 +10679,7 @@ fn flush_lapsed_durations(state: &mut GameState, retirement_owner: StateDuration
         super::perf_counters::record_layers_full_eval();
         evaluate_layers_with_retirement_owner(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
+        record_settle_point(state, retirement_owner);
     }
 }
 
@@ -10753,41 +10941,13 @@ fn order_with_dependencies(
         return effects.iter().map(|e| (*e).clone()).collect();
     }
 
-    // CR 613.7a: Effects in the same layer apply in timestamp order.
-    // CR 613.3: Within layers 2-6, apply effects from CDAs first (see CR 604.3), then others in timestamp order.
-    let mut sorted: Vec<&ActiveContinuousEffect> = effects.to_vec();
-    // CR 613.7: equal-timestamp same-source effects (a single static ability's
-    // modifications all share one timestamp per CR 613.7a) get a deterministic
-    // written-order tiebreak via `mod_index` — the index of the modification
-    // within the source's `modifications` Vec, i.e. Oracle written order.
-    sorted.sort_by_key(|e| {
-        (
-            !e.characteristic_defining,
-            e.timestamp,
-            e.source_id.0,
-            e.def_index,
-            e.mod_index,
-        )
-    });
+    let sorted = sorted_for_dependency_ordering(effects);
 
     // CR 613.8a: dependency is a relation between effects, so the graph node is the effect,
     // keyed as the CR 613.6 applier keys it; a copy exception therefore stays with its own
     // copy effect (CR 707.9b) instead of being reordered against a later copy.
-    let members = effect_nodes(&sorted, state);
-    let mut node_of = vec![0usize; sorted.len()];
-    for (node, entries) in members.iter().enumerate() {
-        for &entry in entries {
-            node_of[entry] = node;
-        }
-    }
-    let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for (i, dependent) in sorted.iter().enumerate() {
-        for (j, provider) in sorted.iter().enumerate() {
-            if node_of[i] != node_of[j] && depends_on(dependent, provider, state) {
-                edges.insert((node_of[j], node_of[i]));
-            }
-        }
-    }
+    let (members, node_of) = effect_nodes_with_index(&sorted, state);
+    let edges = state_blind_node_dependencies(&sorted, &node_of, state);
     let mut dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
     let mut in_degree = vec![0usize; members.len()];
     for (provider, dependent) in edges {
@@ -10798,11 +10958,615 @@ fn order_with_dependencies(
     // CR 613.8c: This fixed graph serves buckets without a referenced-provider grant;
     // its predicate is state-blind, so computing it once equals re-evaluating after each
     // application. Buckets with a live provider read use the one-at-a-time selector below.
-    // CR 613.7a: an effect's modifications apply contiguously in written order.
+    // Each effect's modifications are emitted together, in written order (an engine
+    // convention; CR 613.7a gives a static ability's effects one shared timestamp).
     dependency_application_order(dependencies, in_degree)
         .into_iter()
         .flat_map(|node| members[node].iter().map(|&entry| sorted[entry].clone()))
         .collect()
+}
+
+/// CR 613.3 + CR 613.7: the order dependency selection starts from. Within
+/// layers 2-6, effects from CDAs apply first (CR 604.3), then the others in
+/// timestamp order. Equal-timestamp same-source effects (a single static
+/// ability's modifications all share one timestamp) get a deterministic
+/// written-order tiebreak via `mod_index`, the index of the modification within
+/// the source's `modifications` Vec, i.e. Oracle written order (an engine convention).
+fn sorted_for_dependency_ordering<'a>(
+    effects: &[&'a ActiveContinuousEffect],
+) -> Vec<&'a ActiveContinuousEffect> {
+    let mut sorted: Vec<&ActiveContinuousEffect> = effects.to_vec();
+    sorted.sort_by_key(|e| {
+        (
+            !e.characteristic_defining,
+            e.timestamp,
+            e.source_id.0,
+            e.def_index,
+            e.mod_index,
+        )
+    });
+    sorted
+}
+
+/// `effect_nodes` plus, for each entry of `sorted`, the node it belongs to.
+fn effect_nodes_with_index(
+    sorted: &[&ActiveContinuousEffect],
+    state: &GameState,
+) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let members = effect_nodes(sorted, state);
+    let mut node_of = vec![0usize; sorted.len()];
+    for (node, entries) in members.iter().enumerate() {
+        for &entry in entries {
+            node_of[entry] = node;
+        }
+    }
+    (members, node_of)
+}
+
+/// CR 613.8a: `(provider, dependent)` node pairs from the state-blind
+/// `depends_on` relation.
+fn state_blind_node_dependencies(
+    sorted: &[&ActiveContinuousEffect],
+    node_of: &[usize],
+    state: &GameState,
+) -> BTreeSet<(usize, usize)> {
+    let mut edges = BTreeSet::new();
+    for (i, dependent) in sorted.iter().enumerate() {
+        for (j, provider) in sorted.iter().enumerate() {
+            if node_of[i] != node_of[j] && depends_on(dependent, provider, state) {
+                edges.insert((node_of[j], node_of[i]));
+            }
+        }
+    }
+    edges
+}
+
+/// CR 205.3d + CR 613.8a: whether a layer-4 bucket needs the live
+/// creature-type-grant selector: it holds a grant of every creature type and
+/// another effect of the same CDA class (CR 613.8a(c)) that the grant can
+/// depend on or that can depend on the grant. The grant can depend on an
+/// effect that can decide whether its recipients own creature types ("what it
+/// does"), on a type change that writes a characteristic the grant's own
+/// affected filter reads (`type_change_can_change_selection`: "what it applies
+/// to"), and on a land-type setting that removes abilities
+/// (CR 305.7: "the existence of" the grant). An effect whose affected filter
+/// reads what the grant writes (subtypes) can depend on the grant. Every one
+/// of those edges is decided only there, in the current state; the
+/// state-blind `depends_on` reports no edge to or from the grant, so a bucket
+/// without one of these pairs orders the grant by timestamp (CR 613.3).
+fn needs_creature_type_grant_selection(
+    state: &GameState,
+    effects: &[&ActiveContinuousEffect],
+) -> bool {
+    effects.iter().any(|grant| {
+        is_every_creature_type_grant(grant)
+            && effects.iter().any(|other| {
+                other.characteristic_defining == grant.characteristic_defining
+                    && continuous_effect_identity(other) != continuous_effect_identity(grant)
+                    && (may_change_creature_type_ownership(&other.modification)
+                        || type_change_can_change_selection(state, &other.modification, grant)
+                        || removes_abilities_in_type_layer(&other.modification)
+                        || type_change_can_change_selection(state, &grant.modification, other))
+            })
+    })
+}
+
+/// CR 613.8a: whether applying a layer-4 `modification` can change "what
+/// `effect` applies to": the modification writes a characteristic the effect's
+/// affected filter reads. Both sides come from the shared exhaustive
+/// classifiers (`modification_characteristic_writes`,
+/// `source_relative_filter_characteristic_reads`), which split the type line
+/// into its card type, subtype and supertype parts (CR 205.1), so a form
+/// neither classifier can bound reads or writes every kind and keeps the edge.
+/// Maskwood Nexus's grant writes only subtypes and another Nexus's "Creatures
+/// you control" reads only card types (and control), so neither can change the
+/// other's selection. The filter is read from the effect's own source, so an
+/// attached Equipment's or Aura's "equipped creature" / "enchanted creature"
+/// is the object it is attached to (CR 301.5f + CR 303.4), which no type
+/// change moves: two attached Equipment grants of every creature type read
+/// only the Creature card type.
+fn type_change_can_change_selection(
+    state: &GameState,
+    modification: &ContinuousModification,
+    effect: &ActiveContinuousEffect,
+) -> bool {
+    modification_characteristic_writes(modification)
+        .intersects(effect_affected_filter_reads(state, effect))
+}
+
+/// The characteristic kinds `effect`'s affected filter reads, evaluated from
+/// the effect's own source in the current state
+/// (`source_relative_filter_characteristic_reads`).
+fn effect_affected_filter_reads(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+) -> CharacteristicKinds {
+    source_relative_filter_characteristic_reads(state, &effect.affected_filter, effect.source_id)
+}
+
+/// CR 305.7: a layer-4 modification that sets a land's subtype also removes
+/// the land's abilities generated from its rules text, so it can end an effect
+/// a static ability of that land generates ("the existence of" the effect,
+/// CR 613.8a).
+fn removes_abilities_in_type_layer(modification: &ContinuousModification) -> bool {
+    matches!(
+        modification,
+        ContinuousModification::SetBasicLandType { .. }
+            | ContinuousModification::SetChosenBasicLandType
+    )
+}
+
+/// CR 205.3m: a grant of every creature type ("with all creature types",
+/// "gains all creature types", printed changeling's CDA).
+fn is_every_creature_type_grant(effect: &ActiveContinuousEffect) -> bool {
+    matches!(
+        effect.modification,
+        ContinuousModification::AddAllCreatureTypes
+    )
+}
+
+/// The generator identity `depends_on` uses to keep one ability's own
+/// modifications out of the dependency relation, which CR 613.8a defines
+/// between distinct effects.
+fn continuous_effect_identity(
+    effect: &ActiveContinuousEffect,
+) -> (ObjectId, Option<usize>, Option<u64>) {
+    (effect.source_id, effect.def_index, effect.transient_id)
+}
+
+/// CR 613.1d + CR 613.8a-c: apply a layer-4 bucket one effect at a time when
+/// it holds a grant of every creature type and an effect the grant can depend
+/// on or be depended on by (`needs_creature_type_grant_selection`).
+///
+/// CR 205.3d: "An object can't gain a subtype that doesn't correspond to one of
+/// that object's types", so the grant adds creature types only to a recipient
+/// that is then a creature or kindred. An effect that would change whether one
+/// of the grant's recipients has such a type changes "what it does to any of
+/// the things it applies to" (CR 613.8a), so the grant waits until just after
+/// it (CR 613.8b). Conversely, an effect whose affected filter reads subtypes
+/// depends on the grant only when applying the grant would change "what it
+/// applies to". Both questions are asked of the state as it stands at that
+/// point in the evaluation and asked again after each effect applies
+/// (CR 613.8c): an effect that animates the recipient only once an earlier
+/// effect has stopped it being a creature becomes a dependency then, and one
+/// that animates a recipient already a creature, or another object, is none.
+/// The state-blind `depends_on` relation supplies every other edge.
+fn apply_type_effects_with_creature_type_grants(
+    state: &mut GameState,
+    effects: &[&ActiveContinuousEffect],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &mut HashSet<ObjectId>,
+    zone_cache: &mut LayerZoneObjectCache,
+    started_effect_sets: &mut StartedContinuousEffectSets,
+) {
+    let sorted = sorted_for_dependency_ordering(effects);
+    let (members, node_of) = effect_nodes_with_index(&sorted, state);
+    // `static_dependencies[node]` lists the nodes `node` depends on.
+    let mut static_dependencies: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    for (provider, dependent) in state_blind_node_dependencies(&sorted, &node_of, state) {
+        static_dependencies[dependent].push(provider);
+    }
+
+    // Pending nodes stay in `effect_nodes` order, which `select_next_effect`
+    // reads as timestamp order.
+    let mut pending: Vec<usize> = (0..members.len()).collect();
+    let mut position_of: Vec<Option<usize>> = vec![None; members.len()];
+    while !pending.is_empty() {
+        let next = {
+            position_of.fill(None);
+            for (position, &node) in pending.iter().enumerate() {
+                position_of[node] = Some(position);
+            }
+            let mut edges: Vec<Vec<usize>> = pending
+                .iter()
+                .map(|&node| {
+                    static_dependencies[node]
+                        .iter()
+                        .filter_map(|&provider| position_of[provider])
+                        .collect()
+                })
+                .collect();
+            for (dependent_position, provider_position) in live_creature_type_grant_dependencies(
+                state,
+                &sorted,
+                &members,
+                &pending,
+                restrict_to,
+                abilities_suppressed,
+                started_effect_sets,
+            ) {
+                if !edges[dependent_position].contains(&provider_position) {
+                    edges[dependent_position].push(provider_position);
+                }
+            }
+            select_next_effect(&edges)
+        };
+        // An effect's modifications apply together, in written order (`effect_nodes`).
+        for &entry in &members[pending.remove(next)] {
+            apply_continuous_effect_filtered(
+                state,
+                sorted[entry],
+                restrict_to,
+                abilities_suppressed,
+                zone_cache,
+                started_effect_sets,
+            );
+        }
+    }
+}
+
+/// CR 613.8a + CR 205.3d: `(dependent, provider)` positions into `pending`
+/// for every live dependency of a pending grant of every creature type, in
+/// the current state. This is the only source of edges to or from the grant;
+/// `depends_on` reports none. The grant depends on a pending effect when
+/// applying that effect would change:
+///
+/// - "what it does to any of the things it applies to": whether one of the
+///   grant's recipients has a card type that owns creature types;
+/// - "what it applies to": the objects the grant's affected filter selects,
+///   read only when the effect writes a characteristic that filter reads
+///   (`type_change_can_change_selection`; a bound recipient never changes);
+/// - "the existence of" the grant: a land-type setting removes the abilities
+///   of the land whose static ability generates the grant (CR 305.7).
+///
+/// A pending effect whose affected filter reads subtypes depends on the grant
+/// when applying the grant would change the objects that effect applies to.
+/// A change to subtypes alone (Conspiracy's "Creatures you control are the
+/// chosen type") is therefore no dependency of a grant whose filter tests only
+/// card types (Maskwood Nexus's "Creatures you control"), and the two apply in
+/// timestamp order (CR 613.3). Neither question is previewed for such a pair:
+/// two Maskwood Nexuses each write only subtypes and read only card types.
+///
+/// None of these questions copies the game state. Affected sets are read as
+/// the apply path selects them (`prospective_affected_ids`), and modifications
+/// are previewed through the per-object layer-4 authority
+/// (`apply_type_or_color_modification`): a provider's on a copy of a grant
+/// recipient it reaches, or in place on its reach for the grant's affected
+/// filter, and the grant's effect in place on its recipients, restored
+/// afterwards. A provider reaching none of the objects a question reads is
+/// rejected unpreviewed.
+fn live_creature_type_grant_dependencies(
+    state: &mut GameState,
+    sorted: &[&ActiveContinuousEffect],
+    members: &[Vec<usize>],
+    pending: &[usize],
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> Vec<(usize, usize)> {
+    let mut zone_cache = LayerZoneObjectCache::default();
+    let node_entries = |node: usize| -> Vec<&ActiveContinuousEffect> {
+        members[node].iter().map(|&entry| sorted[entry]).collect()
+    };
+    let grants: Vec<PendingCreatureTypeGrant> = pending
+        .iter()
+        .enumerate()
+        .flat_map(|(position, &node)| {
+            let entries = node_entries(node);
+            (0..entries.len())
+                .filter(|&index| is_every_creature_type_grant(entries[index]))
+                .map(|grant_index| (position, entries.clone(), grant_index))
+                .collect::<Vec<_>>()
+        })
+        .map(|(position, entries, grant_index)| {
+            let grant = entries[grant_index];
+            let recipients = prospective_affected_ids(
+                state,
+                grant,
+                restrict_to,
+                abilities_suppressed,
+                &mut zone_cache,
+                started_effect_sets,
+            );
+            // CR 613.6: a grant that has started keeps its affected set, and
+            // one that can't start selects nothing, so only an unstarted grant
+            // that can start has a selection a provider can change.
+            // A filter reading no layer-writable characteristic (a bound
+            // recipient) selects the same objects whatever a provider writes.
+            let selection_open = !effect_affected_filter_reads(state, grant).is_empty()
+                && continuous_effect_group_key(state, grant)
+                    .is_none_or(|key| !started_effect_sets.contains_key(&key))
+                && unstarted_effect_can_start(
+                    state,
+                    grant,
+                    restrict_to,
+                    abilities_suppressed,
+                    started_effect_sets,
+                );
+            PendingCreatureTypeGrant {
+                position,
+                entries,
+                grant_index,
+                recipients,
+                selection_open,
+            }
+        })
+        .collect();
+    if grants.is_empty() {
+        return Vec::new();
+    }
+
+    let mut dependencies = Vec::new();
+
+    // The grant depends on a provider that changes what it does, what it
+    // applies to, or its existence.
+    for (provider_position, &provider_node) in pending.iter().enumerate() {
+        let provider_entries = node_entries(provider_node);
+        let changes_ownership = provider_entries
+            .iter()
+            .any(|entry| may_change_creature_type_ownership(&entry.modification));
+        let removes_abilities = provider_entries
+            .iter()
+            .any(|entry| removes_abilities_in_type_layer(&entry.modification));
+        // CR 613.8a: only a provider writing a characteristic the grant's
+        // filter reads can change what the grant applies to, so only that pair
+        // is previewed for it.
+        let candidate_grants: Vec<(&PendingCreatureTypeGrant, bool)> = grants
+            .iter()
+            .map(|grant| {
+                let can_change_selection = grant.selection_open
+                    && provider_entries.iter().any(|entry| {
+                        type_change_can_change_selection(state, &entry.modification, grant.grant())
+                    });
+                (grant, can_change_selection)
+            })
+            .filter(|&(grant, can_change_selection)| {
+                grant.position != provider_position
+                    // CR 613.8a(c): only effects of the same CDA class can depend.
+                    && provider_entries.iter().any(|entry| {
+                        entry.characteristic_defining == grant.grant().characteristic_defining
+                    })
+                    && ((changes_ownership && !grant.recipients.is_empty())
+                        || can_change_selection
+                        || removes_abilities)
+            })
+            .collect();
+        if candidate_grants.is_empty() {
+            continue;
+        }
+        // CR 613.6: one effect's modifications share one affected set (its
+        // group key), so the first entry's set is the provider's reach. A
+        // provider reaching nothing is rejected unpreviewed.
+        let reach = prospective_affected_ids(
+            state,
+            provider_entries[0],
+            restrict_to,
+            abilities_suppressed,
+            &mut zone_cache,
+            started_effect_sets,
+        );
+        if reach.is_empty() {
+            continue;
+        }
+        for (grant, can_change_selection) in candidate_grants {
+            let changes_what_it_does = changes_ownership
+                && grant
+                    .recipients
+                    .iter()
+                    .filter(|id| reach.contains(id))
+                    .filter_map(|id| state.objects.get(id))
+                    .any(|object| {
+                        let preceding = grant.preceding().iter().map(|entry| &entry.modification);
+                        owns_creature_types_after(
+                            object,
+                            preceding.clone(),
+                            &state.all_creature_types,
+                        ) != owns_creature_types_after(
+                            object,
+                            provider_entries
+                                .iter()
+                                .map(|entry| &entry.modification)
+                                .chain(preceding),
+                            &state.all_creature_types,
+                        )
+                    });
+            // CR 305.7 + CR 613.1f: removing the abilities of the land whose
+            // static ability generates the grant keeps the grant from starting
+            // (`unstarted_effect_generator_is_suppressed`).
+            let changes_its_existence = removes_abilities
+                && unstarted_effect_generator_is_suppressed(
+                    grant.grant(),
+                    &reach.iter().copied().collect(),
+                );
+            // CR 611.2c + CR 613.8a: For a grant with a fixed affected set (layer-4
+            // type grant from a resolving spell/ability), the affected set is fixed at
+            // resolution and never changes, so the provider cannot change what it applies
+            // to. Only for grants without a fixed set (static abilities like Maskwood
+            // Nexus) do we preview whether the provider changes the grant's filter
+            // selection by applying the provider to its live reach.
+            let changes_what_it_applies_to =
+                can_change_selection && grant.grant().fixed_affected_set.is_none() && {
+                    let without: BTreeSet<ObjectId> = grant.recipients.iter().copied().collect();
+                    let with = read_with_type_effect_applied(
+                        state,
+                        &reach,
+                        &provider_entries,
+                        |state: &GameState| {
+                            prospective_affected_ids(
+                                state,
+                                grant.grant(),
+                                restrict_to,
+                                abilities_suppressed,
+                                &mut zone_cache,
+                                started_effect_sets,
+                            )
+                        },
+                    );
+                    with.into_iter().collect::<BTreeSet<_>>() != without
+                };
+            if changes_what_it_does || changes_its_existence || changes_what_it_applies_to {
+                dependencies.push((grant.position, provider_position));
+            }
+        }
+    }
+
+    // A subtype reader depends on a grant that changes what it applies to.
+    for grant in &grants {
+        let readers: Vec<(usize, &ActiveContinuousEffect)> = pending
+            .iter()
+            .enumerate()
+            .filter(|&(position, _)| position != grant.position)
+            .filter_map(|(position, &node)| {
+                node_entries(node)
+                    .into_iter()
+                    .find(|entry| {
+                        // CR 613.8a(c): only effects of the same CDA class can depend.
+                        entry.characteristic_defining == grant.grant().characteristic_defining
+                            && continuous_effect_identity(entry)
+                                != continuous_effect_identity(grant.grant())
+                            && type_change_can_change_selection(
+                                state,
+                                &grant.grant().modification,
+                                entry,
+                            )
+                    })
+                    .map(|reader| (position, reader))
+            })
+            .collect();
+        // CR 205.3d: the grant changes only a recipient that owns creature
+        // types once its effect's earlier modifications have applied.
+        let grant_adds_types = || {
+            grant
+                .recipients
+                .iter()
+                .filter_map(|id| state.objects.get(id))
+                .any(|object| {
+                    owns_creature_types_after(
+                        object,
+                        grant.preceding().iter().map(|entry| &entry.modification),
+                        &state.all_creature_types,
+                    )
+                })
+        };
+        if readers.is_empty() || !grant_adds_types() {
+            continue;
+        }
+        let mut reader_sets = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            readers
+                .iter()
+                .map(|(_, reader)| {
+                    prospective_affected_ids(
+                        state,
+                        reader,
+                        restrict_to,
+                        abilities_suppressed,
+                        &mut zone_cache,
+                        started_effect_sets,
+                    )
+                })
+                .collect()
+        };
+        let without_grant = reader_sets(state);
+        let with_grant =
+            read_with_type_effect_applied(state, &grant.recipients, &grant.entries, reader_sets);
+        for (((reader_position, _), without), with) in
+            readers.iter().zip(&without_grant).zip(&with_grant)
+        {
+            if without != with {
+                dependencies.push((*reader_position, grant.position));
+            }
+        }
+    }
+    dependencies
+}
+
+/// A pending grant of every creature type, as the live dependency check
+/// reads it: its effect's layer-4 modifications in written order
+/// (`effect_nodes`), which share the grant's recipients (CR 613.6), the
+/// grant's index among them, and whether a type change can still change the
+/// objects its affected filter selects.
+struct PendingCreatureTypeGrant<'a> {
+    position: usize,
+    entries: Vec<&'a ActiveContinuousEffect>,
+    grant_index: usize,
+    recipients: Vec<ObjectId>,
+    selection_open: bool,
+}
+
+impl<'a> PendingCreatureTypeGrant<'a> {
+    fn grant(&self) -> &'a ActiveContinuousEffect {
+        self.entries[self.grant_index]
+    }
+
+    /// The modifications of the grant's own effect written before it. They
+    /// apply to the grant's recipients first ("becomes a 2/2 creature with all
+    /// creature types"), so they decide whether a recipient is a creature when
+    /// the grant applies.
+    fn preceding(&self) -> &[&'a ActiveContinuousEffect] {
+        &self.entries[..self.grant_index]
+    }
+}
+
+/// CR 205.3d: whether `object` has a card type that owns creature types once
+/// `modifications` (layer-4) apply to it in order, through the per-object
+/// layer-4 authority on a copy. Card types don't read a chosen value.
+fn owns_creature_types_after<'m>(
+    object: &crate::game::game_object::GameObject,
+    modifications: impl IntoIterator<Item = &'m ContinuousModification>,
+    all_creature_types: &[String],
+) -> bool {
+    let mut modifications = modifications.into_iter().peekable();
+    if modifications.peek().is_none() {
+        return core_types_own_subtype_set(&object.card_types.core_types, SubtypeSet::Creature);
+    }
+    #[cfg(test)]
+    record_creature_type_grant_preview();
+    let mut preview = object.clone();
+    for modification in modifications {
+        let _ = apply_type_or_color_modification(
+            &mut preview,
+            modification,
+            None,
+            None,
+            all_creature_types,
+            false, // preview for dependency analysis: not a CDA
+        );
+    }
+    core_types_own_subtype_set(&preview.card_types.core_types, SubtypeSet::Creature)
+}
+
+/// CR 613.1d + CR 613.8a: `read` of the state as it stands with one effect's
+/// layer-4 modifications (`entries`, in written order) applied to
+/// `recipients` through the per-object layer-4 authority, then those
+/// recipients restored. The preview restores each recipient's card types.
+/// Basic land-type setters run in the full apply path. The live grant check
+/// accounts for their ability suppression separately (CR 305.7).
+fn read_with_type_effect_applied<R>(
+    state: &mut GameState,
+    recipients: &[ObjectId],
+    entries: &[&ActiveContinuousEffect],
+    read: impl FnOnce(&GameState) -> R,
+) -> R {
+    #[cfg(test)]
+    record_creature_type_grant_preview();
+    let chosen_subtypes: Vec<Option<String>> = entries
+        .iter()
+        .map(|entry| effect_chosen_subtype(state, entry))
+        .collect();
+    let mut saved = Vec::with_capacity(recipients.len());
+    for &id in recipients {
+        let Some(object) = state.objects.get_mut(&id) else {
+            continue;
+        };
+        saved.push((id, object.card_types.clone()));
+        for (entry, chosen_subtype) in entries.iter().zip(&chosen_subtypes) {
+            let _ = apply_type_or_color_modification(
+                object,
+                &entry.modification,
+                chosen_subtype.as_deref(),
+                None,
+                &state.all_creature_types,
+                entry.characteristic_defining,
+            );
+        }
+    }
+    let result = read(state);
+    for (id, card_types) in saved {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object.card_types = card_types;
+        }
+    }
+    result
 }
 
 /// Groups timestamp-sorted entries into the effects that produced them (CR 613.8a), each
@@ -11598,6 +12362,17 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
         return true;
     }
 
+    // CR 613.8a + CR 205.3m: every edge to or from a grant of every creature
+    // type is a question about the current state, which
+    // `live_creature_type_grant_dependencies` decides for every layer-4 bucket
+    // where one can exist (`needs_creature_type_grant_selection`). This shape
+    // relation reports none in either direction, so it can neither decide the
+    // pair one way (a subtype-only change ahead of a grant whose filter tests
+    // only card types) nor form a false loop with a live edge (CR 613.8b).
+    if is_every_creature_type_grant(a) {
+        return false;
+    }
+
     // If b changes types (AddType/RemoveType) and a's filter references a type
     let b_changes_types = matches!(
         &b.modification,
@@ -11607,7 +12382,6 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
             | ContinuousModification::RemoveSubtype { .. }
             | ContinuousModification::AddSupertype { .. }
             | ContinuousModification::RemoveSupertype { .. }
-            | ContinuousModification::AddAllCreatureTypes
             | ContinuousModification::AddAllBasicLandTypes
             | ContinuousModification::AddAllLandTypes
             | ContinuousModification::AddChosenSubtype { .. }
@@ -11618,6 +12392,9 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     if b_changes_types && filter_references_type(&a.affected_filter) {
         return true;
     }
+
+    // `AddAllCreatureTypes` is absent above: an effect depending on the grant
+    // is decided live too (see the grant guard before this relation).
 
     // If b adds/removes abilities and a's filter checks for abilities
     let b_changes_abilities = matches!(
@@ -11659,6 +12436,20 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, _state: &G
     );
 
     b_changes_pt && filter_references_pt_stat(&a.affected_filter)
+}
+
+/// CR 205.1a + CR 205.3d: whether a type-changing modification can decide
+/// whether an object has a card type that owns creature types (creature or
+/// kindred): adding or removing such a type, or replacing the card-type set.
+fn may_change_creature_type_ownership(modification: &ContinuousModification) -> bool {
+    let owns_creature_types =
+        |core_type: &CoreType| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature);
+    match modification {
+        ContinuousModification::AddType { core_type }
+        | ContinuousModification::RemoveType { core_type } => owns_creature_types(core_type),
+        ContinuousModification::SetCardTypes { .. } => true,
+        _ => false,
+    }
 }
 
 /// Check if a TargetFilter references a card type (used for dependency ordering).
@@ -11793,6 +12584,7 @@ fn static_mode_needs_source_controller_anchor(mode: &crate::types::statics::Stat
         // Exhaustive: each new StaticMode must decide here whether its "you"
         // refers to the installing player (CR 109.5).
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -11995,10 +12787,14 @@ fn target_filter_controller_is_relative(filter: &TargetFilter) -> bool {
 fn target_filter_uses_chosen_color(filter: &TargetFilter) -> bool {
     use crate::types::ability::FilterProp;
     match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
-            .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenColor)),
+        TargetFilter::Typed(tf) => tf.properties.iter().any(|p| {
+            matches!(
+                p,
+                FilterProp::IsChosenColor {
+                    chosen_by: crate::types::ability::ChosenColorBy::Source
+                }
+            )
+        }),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_uses_chosen_color)
         }
@@ -12037,9 +12833,14 @@ fn resolve_chosen_color_in_filter(
     match filter {
         TargetFilter::Typed(tf) => {
             let mut resolved = tf.clone();
-            resolved
-                .properties
-                .retain(|p| !matches!(p, FilterProp::IsChosenColor));
+            resolved.properties.retain(|p| {
+                !matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if let Some(color) = chosen_color {
                 resolved.properties.push(FilterProp::HasColor { color });
             }
@@ -12768,17 +13569,185 @@ fn collect_scan_zones(
 /// already-pushed grant at index `>= base_end`. A printed base ability and a stamped grant of the same body are
 /// distinct instances (CR 113.2c + CR 602.5c "other, identically worded
 /// abilities") and coexist; only a byte-identical repeat emission of the same
-/// static grant (same provider incarnation, same stamp, same body) collapses.
-/// Separately resolved gains are independent acquisitions under CR 113.2c +
-/// CR 602.5c and sit outside this guarantee — the layer pass's treatment of
-/// them predates this change and is not altered here. The `[..base_end]`
-/// range is never consulted, so no cross-tier comparison can occur.
+/// grant collapses. Grants with a mana-spend concession carry the transient
+/// modification's identity to keep each rider bound to its own instance.
+/// The `[..base_end]` range is never consulted.
 fn grant_ability_is_duplicate(
     obj: &crate::game::game_object::GameObject,
     granted: &AbilityDefinition,
 ) -> bool {
     let base_end = obj.granted_abilities_from.unwrap_or(obj.abilities.len());
     obj.abilities[base_end..].iter().any(|a| a == granted)
+}
+
+/// CR 611.3a + CR 611.2c: the objects `effect`'s affected filter and condition
+/// select in the current state. The one recipient scan, shared by the apply path
+/// and by dependency ordering.
+fn scan_affected_ids(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    zone_cache: &mut LayerZoneObjectCache,
+) -> Vec<ObjectId> {
+    let scan_ids = declared_zone_self_static_candidate(state, effect, zone_cache)
+        .map(|id| vec![id])
+        .unwrap_or_else(|| {
+            effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
+        });
+    // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
+    // or ability reads "you"/"your" as that spell or ability's controller,
+    // not as whoever controls the source object at the moment of some later
+    // layer pass. CR 109.5 fixes this for EVERY resolution-created case:
+    // "The words 'you' and 'your' on an object refer to the object's
+    // controller" (so, for a spell, the spell's controller); "For an
+    // activated ability, this is the player who activated the ability";
+    // "For a triggered ability, this is the controller of the object when
+    // the ability triggered". `effect.controller` is that player in all
+    // three cases. CR 611.2c makes only "the set of objects" dynamic for a
+    // rules-modifying continuous effect; the PLAYER reference stays fixed,
+    // so a controller-relative `affected` filter ("creatures your opponents
+    // control") must be evaluated against the snapshot the TCE already
+    // carries. A PRINTED static keeps the live reading (CR 109.5: "For a
+    // static ability, this is the current controller of the object it's
+    // on"), which is exactly what `transient_id` discriminates: `Some(..)`
+    // for resolution-created transients (`gather_transient_continuous_effects`),
+    // `None` for printed static-definition entries.
+    //
+    // Second half of the CR 611.2c migration that keeps the
+    // `MustAttackAwayFromSource` affected filter intact
+    // (`effects/effect.rs`) — see the T13 regression
+    // (`affected_population_does_not_follow_a_stolen_source`).
+    let condition_controller = active_effect_condition_controller(state, effect);
+    let ctx = FilterContext::from_source_with_controller(effect.source_id, condition_controller);
+    let condition_uses_recipient = effect
+        .condition
+        .as_ref()
+        .is_some_and(condition_uses_recipient_context);
+    let non_recipient_condition_passes = effect.condition.as_ref().is_none_or(|condition| {
+        condition_uses_recipient
+            || evaluate_condition(state, condition, condition_controller, effect.source_id)
+    });
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
+    let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
+    let scan_ctx = ctx.scoped_to(&pile);
+    scan_ids
+        .iter()
+        // Incremental fast path: re-apply only to the freshly-entered objects.
+        // The rest of the battlefield was not reset and keeps its prior derived
+        // values, so re-applying to it would double-apply.
+        .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
+        .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
+        .filter(|&&id| {
+            non_recipient_condition_passes
+                && effect.condition.as_ref().is_none_or(|condition| {
+                    !condition_uses_recipient
+                        || evaluate_condition_with_recipient(
+                            state,
+                            condition,
+                            condition_controller,
+                            effect.source_id,
+                            id,
+                        )
+                })
+        })
+        .copied()
+        .collect()
+}
+
+/// Whether an effect that has not started applying (no CR 613.6 retained set)
+/// may start now.
+fn unstarted_effect_can_start(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> bool {
+    // CR 613.1f: A printed static on an object that lost all abilities this
+    // pass must not re-apply in later layers (Death's Shadow CDA after
+    // Abigale — issue #1321).
+    !unstarted_effect_generator_is_suppressed(effect, abilities_suppressed)
+        // CR 613.6: qualify every granted-static carrier through its exact
+        // original grant before any inner part starts its own set.
+        && granted_static_parent_qualifies(
+            state,
+            effect,
+            restrict_to,
+            abilities_suppressed,
+            started_effect_sets,
+        )
+}
+
+/// CR 611.3a + CR 613.6: the objects `effect` would apply to if it applied in
+/// the current state, selected as `apply_continuous_effect_filtered` selects
+/// them: its retained set once it has started, none while it can't start, and
+/// otherwise the recipient scan. Read-only; nothing is retained.
+fn prospective_affected_ids(
+    state: &GameState,
+    effect: &ActiveContinuousEffect,
+    restrict_to: Option<&BTreeSet<ObjectId>>,
+    abilities_suppressed: &HashSet<ObjectId>,
+    zone_cache: &mut LayerZoneObjectCache,
+    started_effect_sets: &StartedContinuousEffectSets,
+) -> Vec<ObjectId> {
+    if let Some(retained) =
+        continuous_effect_group_key(state, effect).and_then(|key| started_effect_sets.get(&key))
+    {
+        return retained.clone();
+    }
+    if !unstarted_effect_can_start(
+        state,
+        effect,
+        restrict_to,
+        abilities_suppressed,
+        started_effect_sets,
+    ) {
+        return Vec::new();
+    }
+    // CR 611.2c: For effects with a fixed affected set (layer-4 type grants),
+    // use the fixed set for dependency preview as well, to avoid fabricating
+    // false dependencies from later entrants (e.g., a Forest played after
+    // Volatile Claws resolving should not create a Claws dependency on Life and Limb).
+    if let Some(ref fixed_set) = effect.fixed_affected_set {
+        let mut ids: Vec<ObjectId> = fixed_set
+            .iter()
+            .filter_map(|incarnation_ref| {
+                state
+                    .objects
+                    .get(&incarnation_ref.object_id)
+                    .and_then(|obj| {
+                        if incarnation_ref.is_current(state) {
+                            Some(obj.id)
+                        } else {
+                            None
+                        }
+                    })
+            })
+            .collect();
+        if let Some(restrict) = restrict_to {
+            ids.retain(|id| restrict.contains(id));
+        }
+        return ids;
+    }
+    scan_affected_ids(state, effect, restrict_to, zone_cache)
+}
+
+/// CR 205.1a + CR 305.7: the subtype a "chosen type" modification writes,
+/// read from the effect's source: `AddChosenSubtype { kind }` (additive,
+/// creature type or basic land type) and `SetChosenBasicLandType` (the land's
+/// subtype is replaced with the source's chosen basic land type). `None` for
+/// every other modification. The apply path uses both choices. The layer-4
+/// recipient preview uses this helper for `AddChosenSubtype`.
+fn effect_chosen_subtype(state: &GameState, effect: &ActiveContinuousEffect) -> Option<String> {
+    let kind = match effect.modification {
+        ContinuousModification::AddChosenSubtype { ref kind } => kind,
+        ContinuousModification::SetChosenBasicLandType => &ChosenSubtypeKind::BasicLandType,
+        _ => return None,
+    };
+    state
+        .objects
+        .get(&effect.source_id)
+        .and_then(|source| source.chosen_subtype_str(kind))
 }
 
 fn apply_continuous_effect_filtered(
@@ -12795,22 +13764,11 @@ fn apply_continuous_effect_filtered(
         .and_then(|key| started_effect_sets.get(key));
     let retained_affected_set_was_present = retained_affected_ids.is_some();
 
-    // CR 613.1f: A printed static on an object that lost all abilities this
-    // pass must not re-apply in later layers (Death's Shadow CDA after
-    // Abigale — issue #1321).
     // CR 613.6: Once a multi-layer effect started applying, its remaining
     // parts continue over the same object set even if its source loses the
     // ability that generated it during an intervening layer.
     if retained_affected_ids.is_none()
-        && unstarted_effect_generator_is_suppressed(effect, abilities_suppressed)
-    {
-        return None;
-    }
-
-    // CR 613.6: qualify every granted-static carrier through its exact
-    // original grant before any inner part starts its own set.
-    if retained_affected_ids.is_none()
-        && !granted_static_parent_qualifies(
+        && !unstarted_effect_can_start(
             state,
             effect,
             restrict_to,
@@ -12821,73 +13779,61 @@ fn apply_continuous_effect_filtered(
         return None;
     }
 
-    let newly_affected_ids;
+    let mut newly_affected_ids: Vec<ObjectId>;
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
-        retained
-    } else {
-        let scan_ids = declared_zone_self_static_candidates(state, effect, zone_cache)
-            .unwrap_or_else(|| {
-                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
-            });
-        // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
-        // or ability reads "you"/"your" as that spell or ability's controller,
-        // not as whoever controls the source object at the moment of some later
-        // layer pass. CR 109.5 fixes this for EVERY resolution-created case:
-        // "The words 'you' and 'your' on an object refer to the object's
-        // controller" (so, for a spell, the spell's controller); "For an
-        // activated ability, this is the player who activated the ability";
-        // "For a triggered ability, this is the controller of the object when
-        // the ability triggered". `effect.controller` is that player in all
-        // three cases. CR 611.2c makes only "the set of objects" dynamic for a
-        // rules-modifying continuous effect; the PLAYER reference stays fixed,
-        // so a controller-relative `affected` filter ("creatures your opponents
-        // control") must be evaluated against the snapshot the TCE already
-        // carries. A PRINTED static keeps the live reading (CR 109.5: "For a
-        // static ability, this is the current controller of the object it's
-        // on"), which is exactly what `transient_id` discriminates: `Some(..)`
-        // for resolution-created transients (`gather_transient_continuous_effects`),
-        // `None` for printed static-definition entries.
+        // CR 611.2c + CR 613.6: In a restricted pass (new entrant), intersect
+        // the retained set with the restricted recipients so additive modifications
+        // (e.g., AddPower) don't re-apply to original recipients.
+        if let Some(restrict) = restrict_to {
+            newly_affected_ids = retained
+                .iter()
+                .copied()
+                .filter(|id| restrict.contains(id))
+                .collect();
+            newly_affected_ids.as_slice()
+        } else {
+            retained
+        }
+    } else if let Some(ref fixed_set) = effect.fixed_affected_set {
+        // CR 611.2c: For broadcast transient effects, use the affected set
+        // captured at resolution time. Resolve incarnation refs to current IDs,
+        // filtering out objects that no longer exist or have changed incarnation
+        // (CR 400.7). This fixed set is used for the entire duration of the
+        // effect and is not re-scanned each layer pass.
         //
-        // Second half of the CR 611.2c migration that keeps the
-        // `MustAttackAwayFromSource` affected filter intact
-        // (`effects/effect.rs`) — see the T13 regression
-        // (`affected_population_does_not_follow_a_stolen_source`).
-        let condition_controller = active_effect_condition_controller(state, effect);
-        let ctx =
-            FilterContext::from_source_with_controller(effect.source_id, condition_controller);
-        let condition_uses_recipient = effect
-            .condition
-            .as_ref()
-            .is_some_and(condition_uses_recipient_context);
-        let non_recipient_condition_passes = effect.condition.as_ref().is_none_or(|condition| {
-            condition_uses_recipient
-                || evaluate_condition(state, condition, condition_controller, effect.source_id)
-        });
-        // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
-        let pile = super::filter::scan_linked_pile(state, &effect.affected_filter, &ctx);
-        let scan_ctx = ctx.scoped_to(&pile);
-        newly_affected_ids = scan_ids
+        // CR 611.2c + CR 613.6: In a restricted pass (new entrant), intersect
+        // the fixed set with the restricted recipients so additive modifications
+        // (e.g., AddPower) don't re-apply to original recipients.
+        newly_affected_ids = fixed_set
             .iter()
-            // Incremental fast path: re-apply only to the freshly-entered objects.
-            // The rest of the battlefield was not reset and keeps its prior derived
-            // values, so re-applying to it would double-apply.
-            .filter(|&&id| restrict_to.is_none_or(|ids| ids.contains(&id)))
-            .filter(|&&id| matches_target_filter(state, id, &effect.affected_filter, &scan_ctx))
-            .filter(|&&id| {
-                non_recipient_condition_passes
-                    && effect.condition.as_ref().is_none_or(|condition| {
-                        !condition_uses_recipient
-                            || evaluate_condition_with_recipient(
-                                state,
-                                condition,
-                                condition_controller,
-                                effect.source_id,
-                                id,
-                            )
+            .filter_map(|incarnation_ref| {
+                state
+                    .objects
+                    .get(&incarnation_ref.object_id)
+                    .and_then(|obj| {
+                        if incarnation_ref.is_current(state) {
+                            Some(obj.id)
+                        } else {
+                            None
+                        }
                     })
             })
-            .copied()
             .collect();
+        // Intersect with restrict_to for incremental passes (CR 611.2c: the set
+        // won't change, but the restricted pass only applies to new entrants).
+        if let Some(restrict) = restrict_to {
+            newly_affected_ids.retain(|id| restrict.contains(id));
+        }
+        if let Some(key) = group_key {
+            started_effect_sets
+                .entry(key)
+                .or_insert(newly_affected_ids)
+                .as_slice()
+        } else {
+            newly_affected_ids.as_slice()
+        }
+    } else {
+        newly_affected_ids = scan_affected_ids(state, effect, restrict_to, zone_cache);
         if let Some(key) = group_key {
             started_effect_sets
                 .entry(key)
@@ -12978,21 +13924,7 @@ fn apply_continuous_effect_filtered(
     }
 
     // Pre-read chosen subtype from source (avoids borrow conflict in the loop).
-    // Populated for `AddChosenSubtype { kind }` (additive — creature type or
-    // basic land type) AND for `SetChosenBasicLandType` (CR 305.7 replacement
-    // of a land's subtype with the source's chosen basic land type). The latter
-    // is implicitly `ChosenSubtypeKind::BasicLandType`.
-    let chosen_subtype_kind = match effect.modification {
-        ContinuousModification::AddChosenSubtype { ref kind } => Some(kind),
-        ContinuousModification::SetChosenBasicLandType => Some(&ChosenSubtypeKind::BasicLandType),
-        _ => None,
-    };
-    let chosen_subtype = chosen_subtype_kind.and_then(|kind| {
-        state
-            .objects
-            .get(&effect.source_id)
-            .and_then(|src| src.chosen_subtype_str(kind))
-    });
+    let chosen_subtype = effect_chosen_subtype(state, effect);
 
     // Pre-read chosen color from source (avoids borrow conflict in the loop).
     // Used by `AddChosenColor` (CR 105.3) AND by `AddKeyword` when the keyword
@@ -13233,6 +14165,7 @@ fn apply_continuous_effect_filtered(
     // `base_trigger_definitions`. Reads here (immutable) before we take the
     // per-object mutable borrow inside the loop. Cloning out the trigger keeps
     // the dispatch arm's mutation site free of nested borrows.
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_trigger = if let ContinuousModification::RetainPrintedTriggerFromSource {
         source_trigger_index,
     } = &effect.modification
@@ -13255,6 +14188,7 @@ fn apply_continuous_effect_filtered(
     // CR 707.9a: Pre-read the printed activated ability to retain from the
     // source object's `base_abilities`. Cloned before the per-object mutable
     // borrow inside the loop (mirrors the trigger retain pre-read above).
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_ability = if let ContinuousModification::RetainPrintedAbilityFromSource {
         source_ability_index,
     } = &effect.modification
@@ -13660,6 +14594,7 @@ fn apply_continuous_effect_filtered(
                     chosen_subtype.as_deref(),
                     chosen_color,
                     &all_creature_types,
+                    effect.characteristic_defining,
                 );
                 debug_assert_eq!(applied, TypeColorModification::Applied);
             }
@@ -13750,15 +14685,33 @@ fn apply_continuous_effect_filtered(
             // start of the pass). Within a single pass, a duplicate
             // GrantAbility — whether from a single static with repeated
             // modifications (e.g., Ragost parses the "have ..." clause twice)
-            // or from multiple sources granting the same ability — must not
-            // stack, unless a granter stamp (CR 201.5a) keeps each granter's copy
-            // apart (CR 113.2c). Tier-2-only dedup
-            // (`grant_ability_is_duplicate`) keeps the grant idempotent:
-            // collapse only on FULL equality (stamp included) with an
-            // already-pushed grant, so copies donated by distinct providers
-            // stay distinct while byte-identical re-expansion still merges.
+            // or from multiple static sources giving the same definition —
+            // is collapsed by `grant_ability_is_duplicate` when the full
+            // definitions match. A granter stamp (CR 201.5a) or a bound
+            // mana-spend concession keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
-                let granted = *definition.clone();
+                let mut granted = *definition.clone();
+                // CR 609.4b: A previously bound concession applies to the
+                // original grant's activation costs.
+                if granted.kind == AbilityKind::Activated {
+                    if granted.activated_ability_grant.take().is_some() {
+                        granted.activation_mana_spend_concession = None;
+                    }
+                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
+                    // installed ability, including across identical grants.
+                    if let (Some(_), Some(transient_id)) = (
+                        granted.activation_mana_spend_concession,
+                        effect.transient_id,
+                    ) {
+                        granted.activated_ability_grant =
+                            Some(crate::types::ability::ActivatedAbilityGrant {
+                                transient_id,
+                                mod_index: effect.mod_index,
+                                recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+                                beneficiary: effect.controller,
+                            });
+                    }
+                }
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.
@@ -13943,6 +14896,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed trigger back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same trigger structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource { .. } => {
                 if let Some((trigger, source_base_set, source_printed_index)) =
                     retained_printed_trigger.clone()
@@ -13963,6 +14917,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed ability back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same ability structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource { .. } => {
                 if let Some(ability) = retained_printed_ability.clone() {
                     if !obj.abilities.iter().any(|a| a == &ability) {
@@ -14045,17 +15000,41 @@ pub(crate) enum TypeColorModification {
 /// these modifications, shared by the layer pass and the CR 614.12 entry
 /// projection (`filter::EntryProjection`). `chosen_subtype` / `chosen_color`
 /// are the modification source's chosen values (CR 607.2d).
+/// `characteristic_defining`: whether this modification comes from a CDA.
+/// For CDAs (e.g., Changeling), the CR 205.3d guard does not apply — the CDA
+/// defines the characteristic regardless of current card types (CR 604.3).
 pub(crate) fn apply_type_or_color_modification(
     obj: &mut crate::game::game_object::GameObject,
     modification: &ContinuousModification,
     chosen_subtype: Option<&str>,
     chosen_color: Option<crate::types::mana::ManaColor>,
     all_creature_types: &[String],
+    characteristic_defining: bool,
+) -> TypeColorModification {
+    apply_type_or_color_values(
+        &mut obj.card_types,
+        &mut obj.color,
+        modification,
+        chosen_subtype,
+        chosen_color,
+        all_creature_types,
+        characteristic_defining,
+    )
+}
+
+pub(super) fn apply_type_or_color_values(
+    card_types: &mut CardType,
+    card_colors: &mut Vec<crate::types::mana::ManaColor>,
+    modification: &ContinuousModification,
+    chosen_subtype: Option<&str>,
+    chosen_color: Option<crate::types::mana::ManaColor>,
+    all_creature_types: &[String],
+    characteristic_defining: bool,
 ) -> TypeColorModification {
     match modification {
         ContinuousModification::AddType { core_type } => {
-            if !obj.card_types.core_types.contains(core_type) {
-                obj.card_types.core_types.push(*core_type);
+            if !card_types.core_types.contains(core_type) {
+                card_types.core_types.push(*core_type);
             }
         }
         // CR 205.1a: removing a card type also removes its correlated subtypes
@@ -14063,28 +15042,28 @@ pub(crate) fn apply_type_or_color_modification(
         // object that stops being a creature has no creature types while it
         // isn't one. A later `AddType` never resurrects them (CR 613.7).
         ContinuousModification::RemoveType { core_type } => {
-            remove_core_type(&mut obj.card_types, *core_type);
+            remove_core_type(card_types, *core_type);
         }
         ContinuousModification::SetColor { colors } => {
-            obj.color = colors.clone();
+            *card_colors = colors.clone();
         }
         ContinuousModification::AddColor { color } => {
-            if !obj.color.contains(color) {
-                obj.color.push(*color);
+            if !card_colors.contains(color) {
+                card_colors.push(*color);
             }
         }
         ContinuousModification::AddSubtype { subtype } => {
-            if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                obj.card_types.subtypes.push(subtype.clone());
+            if !card_types.subtypes.iter().any(|s| s == subtype) {
+                card_types.subtypes.push(subtype.clone());
             }
         }
         ContinuousModification::RemoveSubtype { subtype } => {
-            obj.card_types.subtypes.retain(|s| s != subtype);
+            card_types.subtypes.retain(|s| s != subtype);
         }
         // CR 205.1a + CR 613.1d: Replace the entire core card-type set.
         ContinuousModification::SetCardTypes { core_types } => {
-            obj.card_types.core_types = core_types.clone();
-            obj.card_types
+            card_types.core_types = core_types.clone();
+            card_types
                 .subtypes
                 .retain(|subtype| subtype_matches_core_types(subtype, core_types));
         }
@@ -14093,24 +15072,36 @@ pub(crate) fn apply_type_or_color_modification(
         // against the runtime-populated `state.all_creature_types` — the
         // same source `AddAllCreatureTypes` uses below.
         ContinuousModification::RemoveAllSubtypes { set } => {
-            remove_subtype_set(&mut obj.card_types.subtypes, *set, all_creature_types);
+            remove_subtype_set(&mut card_types.subtypes, *set, all_creature_types);
         }
         // CR 205.4 + CR 707.9d: "in addition to its other types" — append
         // the supertype if absent. Idempotent.
         ContinuousModification::AddSupertype { supertype } => {
-            if !obj.card_types.supertypes.contains(supertype) {
-                obj.card_types.supertypes.push(*supertype);
+            if !card_types.supertypes.contains(supertype) {
+                card_types.supertypes.push(*supertype);
             }
         }
         // CR 205.4 + CR 707.9b: "isn't legendary" / "isn't basic" copy
         // exception. Strip the supertype from the layered view.
         ContinuousModification::RemoveSupertype { supertype } => {
-            obj.card_types.supertypes.retain(|s| s != supertype);
+            card_types.supertypes.retain(|s| s != supertype);
         }
+        // CR 205.3d: An object can't gain a subtype that doesn't correspond to
+        // one of its types. Only add creature types if the object currently has
+        // a card type that owns creature subtypes (Creature, Kindred, Tribal).
+        // This respects dependency ordering (CR 613.8b): in a loop with Life and
+        // Limb, Volatile Claws applies first when the Forest is not yet a
+        // creature, so it must not grant creature types then.
+        // CR 604.3 + CR 702.73a: For characteristic-defining abilities (Changeling
+        // CDA), the type grant applies regardless of current card types — the CDA
+        // defines the characteristic in all zones. The guard only applies to
+        // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
-            for subtype in all_creature_types {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.clone());
+            if characteristic_defining || can_have_creature_subtypes(card_types) {
+                for subtype in all_creature_types {
+                    if !card_types.subtypes.iter().any(|s| s == subtype) {
+                        card_types.subtypes.push(subtype.clone());
+                    }
                 }
             }
         }
@@ -14118,8 +15109,8 @@ pub(crate) fn apply_type_or_color_modification(
         ContinuousModification::AddAllBasicLandTypes => {
             for land_type in BasicLandType::all() {
                 let subtype = land_type.as_subtype_str().to_string();
-                if !obj.card_types.subtypes.iter().any(|s| s == &subtype) {
-                    obj.card_types.subtypes.push(subtype);
+                if !card_types.subtypes.iter().any(|s| s == &subtype) {
+                    card_types.subtypes.push(subtype);
                 }
             }
         }
@@ -14130,15 +15121,15 @@ pub(crate) fn apply_type_or_color_modification(
         // automatically via `apply_intrinsic_basic_land_mana_abilities`.
         ContinuousModification::AddAllLandTypes => {
             for subtype in crate::types::card_type::LAND_SUBTYPES {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push((*subtype).to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push((*subtype).to_string());
                 }
             }
         }
         ContinuousModification::AddChosenSubtype { .. } => {
             if let Some(subtype) = chosen_subtype {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push(subtype.to_string());
                 }
             }
         }
@@ -14146,14 +15137,14 @@ pub(crate) fn apply_type_or_color_modification(
         // replaces prior colors; `Add` retains them (Painter's Servant
         // "in addition to their other colors").
         ContinuousModification::AddChosenColor { mode } => {
-            if let Some(color) = chosen_color {
+            if let Some(chosen) = chosen_color {
                 match mode {
                     crate::types::ability::ColorChangeMode::Set => {
-                        obj.color = vec![color];
+                        *card_colors = vec![chosen];
                     }
                     crate::types::ability::ColorChangeMode::Add => {
-                        if !obj.color.contains(&color) {
-                            obj.color.push(color);
+                        if !card_colors.contains(&chosen) {
+                            card_colors.push(chosen);
                         }
                     }
                 }
@@ -14426,6 +15417,7 @@ fn compute_copiable_values_where(
             // index, mirroring the write-side application in
             // `apply_continuous_effect`. Idempotent under stacking: a
             // structurally-equal trigger already present is not duplicated.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource {
                 source_trigger_index,
             } => {
@@ -14452,6 +15444,7 @@ fn compute_copiable_values_where(
             // that ability part of the copiable values of the copy. Read the
             // printed ability from the effect's source object by index,
             // mirroring the trigger retain path above.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource {
                 source_ability_index,
             } => {
@@ -26468,6 +27461,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Flying,
                 }],
@@ -26505,6 +27499,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Flying,
                 }],
@@ -26554,6 +27549,7 @@ mod tests {
                     duration,
                     affected: TargetFilter::SelfRef,
                     affected_recipient: None,
+                    fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Flying,
                     }],
@@ -28194,6 +29190,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -28201,6 +29198,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -28210,6 +29208,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_end_of_turn_casting_permissions(&mut state);
@@ -28492,7 +29491,7 @@ mod tests {
     /// CR 611.2a + CR 702.26d: the EVENT deadline ("until ~ leaves the
     /// battlefield") is deliberately skipped by the continuous lapse pass —
     /// nothing but the host's actual battlefield exit may end it. The exit
-    /// hook (`zones::apply_zone_exit_cleanup` →
+    /// hook (`zones::zone_exit_bookkeeping` →
     /// `prune_host_left_casting_permissions`) is therefore its ONLY authority,
     /// and this is the test that discriminates that wiring. The two
     /// `host_departure_*` integration tests do NOT: their
@@ -28527,7 +29526,7 @@ mod tests {
              pass may end an event deadline"
         );
 
-        crate::game::zones::apply_zone_exit_cleanup(
+        crate::game::zones::apply_raw_zone_exit_cleanup(
             &mut state,
             host,
             Zone::Battlefield,
@@ -28555,6 +29554,7 @@ mod tests {
         let exiled = make_exiled_card(&mut state, PlayerId(0));
 
         let play_from_exile = |duration, source_id| CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -28562,6 +29562,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28571,6 +29572,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         };
 
         let permissions = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
@@ -28626,6 +29628,7 @@ mod tests {
         let exiled = make_exiled_card(&mut state, PlayerId(0));
         let perms = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
         perms.push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextTurnOf {
@@ -28635,6 +29638,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28644,8 +29648,10 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
@@ -28653,6 +29659,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28662,6 +29669,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::AdventureCreature);
 
@@ -28699,6 +29707,7 @@ mod tests {
                 .unwrap()
                 .casting_permissions
                 .push(CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilEndOfNextTurnOf {
@@ -28710,6 +29719,7 @@ mod tests {
                     source_id: None,
                     invalidation: None,
                     // ... while the ACTIVATOR granted it.
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: None,
                     card_filter: None,
@@ -28719,6 +29729,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         };
         let armed = |state: &GameState, exiled| {
@@ -28759,6 +29770,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfNextTurnOf {
@@ -28768,6 +29780,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -28777,6 +29790,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
@@ -28965,6 +29979,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -28975,6 +29990,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -28984,6 +30000,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Neither the grantee's untap step nor an OPPONENT's upkeep reaches it.
@@ -29108,6 +30125,32 @@ mod tests {
         );
     }
 
+    /// A broadcast ("lands you control" style) `UntilNextStepOf { Untap,
+    /// Controller }` deadline expires at the effect controller's untap
+    /// step, mirroring the SpecificObject arm of
+    /// `prune_controller_untap_step_effects` (CR 502.3).
+    #[test]
+    fn controller_untap_step_broadcast_expires_at_the_controllers_untap_step() {
+        let mut state = setup();
+        state.add_transient_continuous_effect(
+            ObjectId(0),
+            PlayerId(0),
+            Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player: PlayerScope::Controller,
+            },
+            TargetFilter::SelfRef,
+            vec![],
+            None,
+        );
+
+        prune_controller_untap_step_effects(&mut state, PlayerId(0));
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "a broadcast deadline must expire at the controller's untap step"
+        );
+    }
+
     #[test]
     fn until_your_next_turn_prune_expires_for_grantee_only() {
         let mut state = setup();
@@ -29119,6 +30162,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextTurnOf {
@@ -29128,6 +30172,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29137,6 +30182,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
         state
             .objects
@@ -29144,6 +30190,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextTurnOf {
@@ -29153,6 +30200,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29162,6 +30210,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Active player is P0 — only P0's permission should expire.
@@ -29204,6 +30253,7 @@ mod tests {
                     .unwrap()
                     .casting_permissions
                     .push(CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration,
@@ -29211,6 +30261,7 @@ mod tests {
                         frequency: crate::types::statics::CastFrequency::Unlimited,
                         source_id: None,
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission: None,
                         card_filter: None,
@@ -29220,6 +30271,7 @@ mod tests {
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
                         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        play_window: None,
                     });
             }
             (state, exiled)
@@ -29266,6 +30318,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -29273,6 +30326,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29282,6 +30336,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
@@ -30317,6 +31372,7 @@ mod tests {
             mode: StaticMode::Continuous,
             characteristic_defining: false,
             bound_actor: None,
+            fixed_affected_set: None,
         }
     }
 
@@ -30391,6 +31447,631 @@ mod tests {
         );
         assert!(depends_on(&reader, &writer, &state));
         assert!(!depends_on(&writer, &reader, &state));
+    }
+
+    /// CR 613.8a + CR 205.3m: a grant of every creature type changes only
+    /// creature subtypes, so only an effect whose filter tests a subtype can
+    /// depend on it. Whether it does is a question about the current state, so
+    /// the state-blind relation reports no edge from the grant and a subtype
+    /// reader sends the bucket to the live selector. "Enchanted artifact is a
+    /// creature" (Ensoul Artifact) can't depend on the grant; only its card-type
+    /// change does that.
+    #[test]
+    fn every_creature_type_grant_is_read_live_only_by_subtype_filters() {
+        let state = setup();
+        let grant = entry(
+            ObjectId(902),
+            None,
+            Some(9),
+            0,
+            9,
+            ContinuousModification::AddAllCreatureTypes,
+        );
+        let reader = |filter: TargetFilter| {
+            let mut effect = entry(
+                ObjectId(901),
+                Some(0),
+                None,
+                0,
+                8,
+                ContinuousModification::AddSubtype {
+                    subtype: "Forest".to_string(),
+                },
+            );
+            effect.affected_filter = filter;
+            effect
+        };
+        for (filter, depends) in [
+            (
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                false,
+            ),
+            (TargetFilter::Typed(TypedFilter::creature()), false),
+            (
+                TargetFilter::Typed(TypedFilter::creature().subtype("Merfolk".to_string())),
+                true,
+            ),
+            (
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Non(Box::new(
+                    TypeFilter::Subtype("Human".to_string()),
+                )))),
+                true,
+            ),
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
+                ),
+                true,
+            ),
+        ] {
+            let reader = reader(filter.clone());
+            assert!(!depends_on(&reader, &grant, &state), "{filter:?}");
+            assert_eq!(
+                needs_creature_type_grant_selection(&state, &[&grant, &reader]),
+                depends,
+                "{filter:?}"
+            );
+        }
+    }
+
+    /// CR 613.8a + CR 613.8c: two activated Mutavaults resolve into independent
+    /// `SpecificObject` transient effects grouped by transient id. Neither
+    /// reaches the other, so the live dependency check rejects each as the
+    /// other's provider without a preview. Printed Nature's Revolt ("All lands
+    /// are 2/2 creatures that are still lands.") does reach both animated
+    /// Mutavaults and is previewed, while each Mutavault's own earlier
+    /// `AddType(Creature)` keeps its grant's outcome unchanged.
+    #[test]
+    fn independent_land_animations_take_no_creature_type_grant_preview() {
+        const MUTAVAULT_ORACLE: &str = "{T}: Add {C}.\n\
+            {1}: This land becomes a 2/2 creature with all creature types until end of turn. \
+            It's still a land.";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let lands = [
+            scenario
+                .add_land_from_oracle(P0, "Mutavault", MUTAVAULT_ORACLE)
+                .id(),
+            scenario
+                .add_land_from_oracle(P0, "Mutavault", MUTAVAULT_ORACLE)
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // {1} + {1} for the two Mutavault activations, plus {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 7],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Goblin".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        for &vault in &lands {
+            let object = &runner.state().objects[&vault];
+            assert!(
+                object.static_definitions.is_empty(),
+                "printed Mutavault animates through an activated ability, not a static"
+            );
+            assert!(!object.card_types.core_types.contains(&CoreType::Creature));
+        }
+
+        for &vault in &lands {
+            let outcome = runner.activate(vault, 1).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+        }
+        assert!(
+            runner
+                .state()
+                .transient_continuous_effects
+                .iter()
+                .any(|effect| matches!(effect.affected, TargetFilter::SpecificObject { .. })),
+            "reach: Mutavault activations resolved into SpecificObject transient effects"
+        );
+
+        let is_every_type_creature = |state: &GameState, id: ObjectId| {
+            let object = &state.objects[&id];
+            let types = &object.card_types;
+            types.core_types.contains(&CoreType::Land)
+                && types.core_types.contains(&CoreType::Creature)
+                && object.power == Some(2)
+                && object.toughness == Some(2)
+                && ["Goblin", "Merfolk"]
+                    .iter()
+                    .all(|subtype| types.subtypes.iter().any(|s| s == subtype))
+        };
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(lands
+            .iter()
+            .all(|&id| is_every_type_creature(runner.state(), id)));
+        assert_eq!(creature_type_grant_preview_count(), 0);
+
+        let outcome = runner.cast(revolt).resolve();
+        assert!(
+            matches!(
+                outcome.final_waiting_for(),
+                crate::types::game_state::WaitingFor::Priority { .. }
+            ),
+            "{:?}",
+            outcome.final_waiting_for()
+        );
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&revolt].zone, Zone::Battlefield);
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(lands
+            .iter()
+            .all(|&id| is_every_type_creature(runner.state(), id)));
+        assert!(
+            creature_type_grant_preview_count() > 0,
+            "reach: Nature's Revolt reaches both animated Mutavaults and is previewed"
+        );
+    }
+
+    /// CR 613.8a + CR 613.3: Maskwood Nexus's grant writes only creature
+    /// subtypes and its "Creatures you control" reads only card types, so two
+    /// Nexuses can't change what each other applies to: a recompute takes no
+    /// preview and applies them in timestamp order. Nature's Revolt ("All
+    /// lands are 2/2 creatures that are still lands.") adds a card type the
+    /// Nexus filter reads, so that pair is still previewed live and the
+    /// Nexuses' sets grow to the animated Forest.
+    #[test]
+    fn independent_maskwood_nexuses_take_no_creature_type_grant_preview() {
+        const MASKWOOD_NEXUS_ORACLE: &str = "Creatures you control are every creature type. \
+            The same is true for creature spells you control and creature cards you own \
+            that aren't on the battlefield.\n\
+            {3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. \
+            (It is every creature type.)";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let nexuses = [
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 4,
+                })
+                .id(),
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS_ORACLE)
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![],
+                    generic: 4,
+                })
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // {4} + {4} for the two Nexuses, plus {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 13],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Bear".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        let cast_and_resolve = |runner: &mut crate::game::scenario::GameRunner, id: ObjectId| {
+            let outcome = runner.cast(id).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        };
+        for &nexus in &nexuses {
+            cast_and_resolve(&mut runner, nexus);
+        }
+        let grants = nexuses
+            .iter()
+            .flat_map(|id| runner.state().objects[id].static_definitions.iter_all())
+            .flat_map(|definition| definition.modifications.iter())
+            .filter(|modification| {
+                matches!(modification, ContinuousModification::AddAllCreatureTypes)
+            })
+            .count();
+        assert!(
+            grants >= 2,
+            "reach: each Nexus carries its own grant of every creature type"
+        );
+
+        let is_every_creature_type = |state: &GameState, id: ObjectId| {
+            let types = &state.objects[&id].card_types;
+            types.core_types.contains(&CoreType::Creature)
+                && ["Bear", "Merfolk"]
+                    .iter()
+                    .all(|subtype| types.subtypes.iter().any(|s| s == subtype))
+        };
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_every_creature_type(runner.state(), bears));
+        assert_eq!(creature_type_grant_preview_count(), 0);
+
+        cast_and_resolve(&mut runner, revolt);
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_every_creature_type(runner.state(), bears));
+        assert!(
+            is_every_creature_type(runner.state(), forest),
+            "the animated Forest joins the Nexuses' affected sets"
+        );
+        assert_eq!(
+            creature_type_grant_preview_count(),
+            2,
+            "reach: only Nature's Revolt, which adds a card type the Nexus filter reads, \
+             is previewed, once per Nexus grant; the Nexus pair is not"
+        );
+    }
+
+    /// CR 301.5f + CR 613.8a + CR 613.3: an attached Equipment's "equipped
+    /// creature" is the creature it is attached to, which no type change
+    /// moves, so two Equipment grants of every creature type on one creature
+    /// read only its Creature card type and can't change what each other
+    /// applies to. Runed Stalactite ("Equipped creature gets +1/+1 and is every
+    /// creature type.") and Amorphous Axe ("Equipped creature gets +3/+0 and is
+    /// every creature type.") are cast and equipped through their Equip
+    /// abilities: a full recompute takes no preview. Nature's Revolt ("All
+    /// lands are 2/2 creatures that are still lands.") then writes the Creature
+    /// card type both grants read, and opens the live selector: it is previewed
+    /// against each grant still pending, and the two grants are still not
+    /// previewed against each other in either direction.
+    #[test]
+    fn attached_equipment_type_grants_take_no_creature_type_grant_preview() {
+        const RUNED_STALACTITE_ORACLE: &str =
+            "Equipped creature gets +1/+1 and is every creature type.\nEquip {2}";
+        const AMORPHOUS_AXE_ORACLE: &str =
+            "Equipped creature gets +3/+0 and is every creature type.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)";
+        const NATURES_REVOLT_ORACLE: &str = "All lands are 2/2 creatures that are still lands.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature(P0, "Grizzly Bears", 2, 2)
+            .with_subtypes(vec!["Bear"])
+            .id();
+        let forest = scenario.add_basic_land(P0, ManaColor::Green);
+        let equipment = [
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Runed Stalactite", RUNED_STALACTITE_ORACLE)
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(ManaCost::generic(1))
+                .id(),
+            scenario
+                .add_artifact_to_hand_from_oracle(P0, "Amorphous Axe", AMORPHOUS_AXE_ORACLE)
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(ManaCost::generic(2))
+                .id(),
+        ];
+        let revolt = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Nature's Revolt", NATURES_REVOLT_ORACLE)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // {1} + {2} to cast the Equipment, {2} + {3} to equip them, plus
+        // {3}{G}{G} for Nature's Revolt.
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 13],
+        );
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = vec!["Bear".to_string(), "Merfolk".to_string()];
+        evaluate_layers(runner.state_mut());
+
+        let cast_and_resolve = |runner: &mut crate::game::scenario::GameRunner, id: ObjectId| {
+            let outcome = runner.cast(id).resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+        };
+        for &gear in &equipment {
+            cast_and_resolve(&mut runner, gear);
+            let equip_index = runner.state().objects[&gear]
+                .abilities
+                .iter()
+                .position(|ability| ability.ability_tag.is_some())
+                .expect("an Equip ability");
+            let outcome = runner
+                .activate(gear, equip_index)
+                .target_object(bears)
+                .resolve();
+            assert!(
+                matches!(
+                    outcome.final_waiting_for(),
+                    crate::types::game_state::WaitingFor::Priority { .. }
+                ),
+                "{:?}",
+                outcome.final_waiting_for()
+            );
+            runner.advance_until_stack_empty();
+            assert_eq!(
+                runner.state().objects[&gear]
+                    .attached_to
+                    .and_then(|target| target.as_object()),
+                Some(bears),
+                "reach: the Equip ability attached the Equipment to the Bears"
+            );
+        }
+        let grant_filters: Vec<TargetFilter> = equipment
+            .iter()
+            .flat_map(|id| runner.state().objects[id].static_definitions.iter_all())
+            .filter(|definition| {
+                definition
+                    .modifications
+                    .iter()
+                    .any(|m| matches!(m, ContinuousModification::AddAllCreatureTypes))
+            })
+            .map(|definition| definition.affected.clone().expect("an affected filter"))
+            .collect();
+        assert_eq!(
+            grant_filters.len(),
+            2,
+            "reach: each Equipment carries its own grant of every creature type"
+        );
+        assert!(
+            grant_filters
+                .iter()
+                .all(|filter| target_filter_characteristic_reads(filter)
+                    .contains(CharacteristicKinds::SUBTYPES)),
+            "reach: state-blind, each grant's \"equipped creature\" reads a subtype"
+        );
+
+        let is_equipped_every_type = |state: &GameState| {
+            let bears = &state.objects[&bears];
+            bears.power == Some(6)
+                && bears.toughness == Some(3)
+                && bears.card_types.core_types.contains(&CoreType::Creature)
+                && ["Bear", "Merfolk"]
+                    .iter()
+                    .all(|subtype| bears.card_types.subtypes.iter().any(|s| s == subtype))
+        };
+
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_equipped_every_type(runner.state()));
+        assert_eq!(creature_type_grant_preview_count(), 0);
+
+        cast_and_resolve(&mut runner, revolt);
+        reset_creature_type_grant_preview_count();
+        runner.state_mut().layers_dirty.mark_full();
+        evaluate_layers(runner.state_mut());
+        assert!(is_equipped_every_type(runner.state()));
+        assert!(runner.state().objects[&forest]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature));
+        // Nature's Revolt changes neither grant's selection, so the grants
+        // apply in timestamp order. It is previewed against both pending
+        // grants, then against the Axe's again once the Stalactite's has
+        // applied (CR 613.8c). Previewing the Equipment pair against each other
+        // would add four previews at the first step and one at the second.
+        assert_eq!(
+            creature_type_grant_preview_count(),
+            3,
+            "reach: only Nature's Revolt, which writes the Creature card type both \
+             grants read, is previewed, against each grant still pending; the \
+             Equipment pair is not, in either direction"
+        );
+    }
+
+    /// CR 613.8a + CR 205.1a: a layer-4 modification can change what an
+    /// effect applies to only through a type-line part it writes and the
+    /// effect's filter reads, as the shared characteristic classifiers report
+    /// them. Removing or replacing card types also removes uncorrelated
+    /// subtypes; adding one doesn't. A nested reference filter's reads count,
+    /// and a filter form the classifier can't bound keeps every edge.
+    #[test]
+    fn type_change_can_change_selection_matches_written_and_read_parts() {
+        let creatures = TargetFilter::Typed(TypedFilter::creature());
+        let merfolk = TargetFilter::Typed(TypedFilter::default().subtype("Merfolk".to_string()));
+        let legendary = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::HasSupertype {
+                value: Supertype::Legendary,
+            },
+        ]));
+        let chosen_card_type = TargetFilter::Typed(
+            TypedFilter::default().properties(vec![FilterProp::IsChosenCardType]),
+        );
+        // CR 700.6: historic reads the artifact card type, the legendary
+        // supertype and the Saga subtype.
+        let historic =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Historic]));
+        // CR 201.2: "shares a name with a Merfolk" names no type itself; its
+        // reference set reads subtypes.
+        let shares_name_with_merfolk =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::SharesQuality {
+                    quality: crate::types::ability::SharedQuality::Name,
+                    reference: Some(Box::new(merfolk.clone())),
+                    relation: crate::types::ability::SharedQualityRelation::Shares,
+                },
+            ]));
+        // `Goaded` exercises the classifier's conservative fallback: an unbounded read is every kind.
+        let goaded =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Goaded]));
+        let add_creature = ContinuousModification::AddType {
+            core_type: CoreType::Creature,
+        };
+        let remove_creature = ContinuousModification::RemoveType {
+            core_type: CoreType::Creature,
+        };
+        let add_legendary = ContinuousModification::AddSupertype {
+            supertype: Supertype::Legendary,
+        };
+        let all_types = ContinuousModification::AddAllCreatureTypes;
+        let state = setup();
+        let reading = |filter: &TargetFilter| {
+            let mut effect = entry(
+                ObjectId(901),
+                Some(0),
+                None,
+                0,
+                1,
+                ContinuousModification::AddAllCreatureTypes,
+            );
+            effect.affected_filter = filter.clone();
+            effect
+        };
+        for (modification, filter, changes) in [
+            (&all_types, &creatures, false),
+            (&all_types, &merfolk, true),
+            (&all_types, &legendary, false),
+            (&add_creature, &creatures, true),
+            (&add_creature, &merfolk, false),
+            (&add_creature, &chosen_card_type, true),
+            (&all_types, &chosen_card_type, false),
+            (&remove_creature, &merfolk, true),
+            (&add_legendary, &creatures, false),
+            (&add_legendary, &legendary, true),
+            (&add_creature, &historic, true),
+            (&all_types, &historic, true),
+            (&add_legendary, &historic, true),
+            (&all_types, &shares_name_with_merfolk, true),
+            (&add_creature, &shares_name_with_merfolk, false),
+            (&all_types, &goaded, true),
+            (&add_legendary, &goaded, true),
+        ] {
+            assert_eq!(
+                type_change_can_change_selection(&state, modification, &reading(filter)),
+                changes,
+                "{modification:?} vs {filter:?}"
+            );
+        }
+
+        let nexus_grant = |source: u64| {
+            let mut grant = entry(
+                ObjectId(source),
+                Some(0),
+                None,
+                0,
+                source,
+                ContinuousModification::AddAllCreatureTypes,
+            );
+            grant.affected_filter = creatures.clone();
+            grant
+        };
+        let (older, newer) = (nexus_grant(901), nexus_grant(902));
+        assert!(!needs_creature_type_grant_selection(
+            &state,
+            &[&older, &newer]
+        ));
+    }
+
+    /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted
+    /// creature" is read from the effect's own source. From an attached
+    /// source it is the object the source is attached to, an identity no type
+    /// change moves, so a grant of every creature type can change neither
+    /// side's selection through it; the gate opens only through the Creature
+    /// card type the filter also reads. From an unattached source the matcher
+    /// reads the source's Aura / Equipment subtype (CR 205.3h / CR 205.3g). The
+    /// grant writes creature subtypes (CR 205.3m); both are classified under
+    /// the same coarse `SUBTYPES` characteristic, so the gate conservatively
+    /// treats them as overlapping.
+    #[test]
+    fn attachment_referent_reads_follow_the_effect_source() {
+        let mut state = setup();
+        let bears = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
+        let attached_sources = [
+            make_creature(&mut state, "Attached Gear", 0, 0, PlayerId(0)),
+            make_creature(&mut state, "Other Attached Gear", 0, 0, PlayerId(0)),
+        ];
+        let unattached_source = make_creature(&mut state, "Loose Gear", 0, 0, PlayerId(0));
+        for source in attached_sources {
+            state.objects.get_mut(&source).unwrap().attached_to =
+                Some(crate::game::game_object::AttachTarget::Object(bears));
+            state
+                .objects
+                .get_mut(&bears)
+                .unwrap()
+                .attachments
+                .push(source);
+        }
+
+        let all_types = ContinuousModification::AddAllCreatureTypes;
+        let add_creature = ContinuousModification::AddType {
+            core_type: CoreType::Creature,
+        };
+        let grant = |source: ObjectId, timestamp: u64, prop: FilterProp| {
+            let mut effect = entry(source, Some(0), None, 0, timestamp, all_types.clone());
+            effect.affected_filter =
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![prop]));
+            effect
+        };
+        for prop in [FilterProp::EquippedBy, FilterProp::EnchantedBy] {
+            let attached = grant(attached_sources[0], 1, prop.clone());
+            let unattached = grant(unattached_source, 2, prop.clone());
+            assert!(
+                !type_change_can_change_selection(&state, &all_types, &attached),
+                "{prop:?}: an attached source's referent is fixed"
+            );
+            assert!(
+                type_change_can_change_selection(&state, &add_creature, &attached),
+                "{prop:?}: the Creature card type is still read"
+            );
+            assert!(
+                type_change_can_change_selection(&state, &all_types, &unattached),
+                "{prop:?}: an unattached source's referent reads a subtype"
+            );
+
+            let other_attached = grant(attached_sources[1], 3, prop.clone());
+            assert!(
+                !needs_creature_type_grant_selection(&state, &[&attached, &other_attached]),
+                "{prop:?}: two grants from an attached source never need the live selector"
+            );
+            assert!(
+                needs_creature_type_grant_selection(&state, &[&attached, &unattached]),
+                "{prop:?}: the unattached source's filter reads what the grant writes"
+            );
+        }
     }
 
     /// CR 613.8b: the kernel picks the oldest independent effect, a provider before its dependent, and the oldest member of a loop unless an edge leaves the loop.
@@ -31064,6 +32745,131 @@ mod tests {
         );
         let turn_gate = StaticDefinition::continuous().condition(C::DuringYourTurn);
         assert!(!static_definition_reads_monarch(&turn_gate));
+    }
+
+    /// CR 611.3a: each player-state leaf escalates its own dimension and no other.
+    #[test]
+    fn player_state_reader_classifier_matrix() {
+        use crate::types::ability::{Comparator, CountScope, PlayerRelation};
+        use crate::types::player::PlayerCounterKind;
+        use LayerInvalidationDimension as D;
+
+        let printed = |name: &str, oracle: &str| -> Vec<StaticDefinition> {
+            let statics: Vec<StaticDefinition> =
+                parse_oracle_text(oracle, name, &[], &["Creature".to_string()], &[])
+                    .statics
+                    .into_iter()
+                    .filter(|def| def.mode == StaticMode::Continuous)
+                    .collect();
+            assert!(!statics.is_empty(), "{name}: its continuous static parses");
+            statics
+        };
+        let at_least_one = |qty: QuantityRef| {
+            vec![
+                StaticDefinition::continuous().condition(StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref { qty },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                }),
+            ]
+        };
+        let rows: Vec<(&str, Vec<StaticDefinition>, Option<D>)> = vec![
+            (
+                "Viridian Betrayers",
+                printed("Viridian Betrayers", "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)"),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Apostle of Invasion",
+                printed("Apostle of Invasion", "Flying\nCorrupted — As long as an opponent has three or more poison counters, this creature has double strike."),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Mycosynth Fiend",
+                printed("Mycosynth Fiend", "This creature gets +1/+1 for each poison counter your opponents have."),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Gastal Raider",
+                printed("Gastal Raider", "Start your engines!\nWhen this creature enters, target opponent reveals their hand. You choose an instant or sorcery card from it. That player discards that card.\nMax speed — This creature gets +1/+1 and has menace."),
+                Some(D::Speed),
+            ),
+            (
+                "Gomif, Fast Racer",
+                printed("Gomif, Fast Racer", "Start your engines!\nGomif's power is equal to your speed.\nYour speed can increase beyond 4. (You're still at max speed at 4 or greater.)\nAt the beginning of your end step, if an opponent lost life this turn, you may draw cards equal to your speed. If you do, discard two cards."),
+                Some(D::Speed),
+            ),
+            (
+                "Cloister Gargoyle",
+                printed("Cloister Gargoyle", "When this creature enters, venture into the dungeon. (Enter the first room or advance to the next room.)\nAs long as you've completed a dungeon, this creature gets +3/+0 and has flying."),
+                Some(D::DungeonCompletion),
+            ),
+            (
+                "Serra Ascendant",
+                printed("Serra Ascendant", "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nAs long as you have 30 or more life, this creature gets +5/+5 and has flying."),
+                Some(D::LifeTotal),
+            ),
+            // No printed continuous static reads the shapes below; each is the nearest card's
+            // leaf reached through a different route of the walk.
+            (
+                "experience through PlayerAttribute (nearest: Kalemne, Disciple of Iroas)",
+                at_least_one(QuantityRef::PlayerCount {
+                    filter: PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Controller,
+                        attr: Box::new(QuantityRef::PlayerCounter {
+                            kind: PlayerCounterKind::Experience,
+                            scope: CountScope::Controller,
+                        }),
+                        comparator: Comparator::GE,
+                        value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                    },
+                }),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "energy paid or lost (nearest: Blaster Hulk's cost reduction)",
+                at_least_one(QuantityRef::EnergyPaidOrLostThisTurn),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "highest speed (nearest: Gomif, Fast Racer)",
+                at_least_one(QuantityRef::PlayerCount {
+                    filter: PlayerFilter::HighestSpeed,
+                }),
+                Some(D::Speed),
+            ),
+            (
+                "dungeons completed (nearest: Cloister Gargoyle)",
+                at_least_one(QuantityRef::DungeonsCompleted),
+                Some(D::DungeonCompletion),
+            ),
+            (
+                "plain anthem",
+                vec![StaticDefinition::continuous()
+                    .modifications(vec![ContinuousModification::AddPower { value: 1 }])],
+                None,
+            ),
+        ];
+        for (label, statics, reads) in rows {
+            let mut state = setup();
+            let source = make_creature(&mut state, label, 1, 1, P0);
+            state.objects.get_mut(&source).unwrap().static_definitions = statics.into();
+            evaluate_layers(&mut state);
+            for dimension in [
+                D::LifeTotal,
+                D::PlayerCounters,
+                D::Speed,
+                D::DungeonCompletion,
+            ] {
+                state.layers_dirty = LayersDirty::Clean;
+                mark_layers_full_if_dimension_read_live(&mut state, dimension);
+                assert_eq!(
+                    matches!(state.layers_dirty, LayersDirty::Full),
+                    reads == Some(dimension),
+                    "{label} under {dimension:?}"
+                );
+            }
+        }
     }
 
     /// CR 611.3a + CR 725.5 (Matt M3): a live TRANSIENT
@@ -32924,11 +34730,14 @@ mod tests {
             ])
     }
 
-    fn subtype_writer(subtype: &str) -> StaticDefinition {
+    /// A layer-4 writer of a card type, the type-line part a creature or land
+    /// host filter reads (`CharacteristicKinds::CORE_TYPES`). A subtype writer
+    /// can't move an object across those filters.
+    fn card_type_writer() -> StaticDefinition {
         StaticDefinition::continuous()
             .affected(TargetFilter::SelfRef)
-            .modifications(vec![ContinuousModification::AddSubtype {
-                subtype: subtype.to_string(),
+            .modifications(vec![ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
             }])
     }
 
@@ -32993,7 +34802,7 @@ mod tests {
         // 2. Clause 1: a foreign layer-4 writer makes every object a candidate.
         let (mut state, host, recipient, artifact) = late_grant_board();
         push_static_def(&mut state, host, grant_of(creature_host.clone(), &inner));
-        push_static_def(&mut state, artifact, subtype_writer("Gold"));
+        push_static_def(&mut state, artifact, card_type_writer());
         assert_eq!(
             granted_children(&state, None),
             [(host, 2), (recipient, 2), (artifact, 2)].into(),
@@ -33064,7 +34873,7 @@ mod tests {
             host,
             grant_of(
                 TargetFilter::Typed(TypedFilter::land()),
-                &subtype_writer("Gold"),
+                &card_type_writer(),
             ),
         );
         assert_eq!(
@@ -33101,7 +34910,7 @@ mod tests {
                 ),
             );
             let expected: HashMap<ObjectId, usize> = if with_writer {
-                push_static_def(&mut state, artifact, subtype_writer("Gold"));
+                push_static_def(&mut state, artifact, card_type_writer());
                 [(host, 2), (recipient, 2), (artifact, 2)].into()
             } else {
                 HashMap::new()
@@ -34684,29 +36493,50 @@ mod tests {
     #[test]
     fn quantity_ref_life_family_leaves_classified_directly() {
         // CR 119: the four life-family quantities every guarded site changes.
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeTotal {
-            player: PlayerScope::Controller
-        }));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeAboveStarting));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeLost {
-            player: PlayerScope::Controller,
-            window: TurnWindow::ThisTurn,
-        }));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeGainedThisTurn {
-            player: PlayerScope::Controller
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeTotal {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeAboveStarting,
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeLost {
+                player: PlayerScope::Controller,
+                window: TurnWindow::ThisTurn,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeGainedThisTurn {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 119.1: a format constant, not a live read.
-        assert!(!quantity_ref_reads_life(&QuantityRef::StartingLifeTotal {
-            player: PlayerScope::Controller,
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::StartingLifeTotal {
+                player: PlayerScope::Controller,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // Starting deck size is a latched constant like StartingLifeTotal.
-        assert!(!quantity_ref_reads_life(&QuantityRef::StartingDeckSize {
-            player: PlayerScope::Controller,
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::StartingDeckSize {
+                player: PlayerScope::Controller,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A non-life player scalar.
-        assert!(!quantity_ref_reads_life(&QuantityRef::HandSize {
-            player: PlayerScope::Controller
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::HandSize {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// Router-arm regression lock for the walks a wrong `=> false` would break
@@ -34727,72 +36557,99 @@ mod tests {
 
         // CR 120.10: both damage-record legs route — target leg life-reading
         // here while the source leg stays plain.
-        assert!(quantity_ref_reads_life(&QuantityRef::DamageDealtThisTurn {
-            source: Box::new(plain.clone()),
-            target: Box::new(life_filter.clone()),
-            aggregate: AggregateFunction::Sum,
-            group_by: None,
-            damage_kind: DamageKindFilter::Any,
-            channel: DamageChannel::Total,
-        }));
-        // CR 601.2h: the cast-mana metric's source filter routes.
-        assert!(quantity_ref_reads_life(&QuantityRef::ManaSpentToCast {
-            scope: CastManaObjectScope::SelfObject,
-            metric: CastManaSpentMetric::FromSource {
-                source_filter: life_filter.clone(),
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::DamageDealtThisTurn {
+                source: Box::new(plain.clone()),
+                target: Box::new(life_filter.clone()),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind: DamageKindFilter::Any,
+                channel: DamageChannel::Total,
             },
-        }));
+            LayerInvalidationDimension::LifeTotal
+        ));
+        // CR 601.2h: the cast-mana metric's source filter routes.
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::ManaSpentToCast {
+                scope: CastManaObjectScope::SelfObject,
+                metric: CastManaSpentMetric::FromSource {
+                    source_filter: life_filter.clone(),
+                },
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 120.9: the damage-history source filter routes.
-        assert!(player_filter_reads_life(
+        assert!(player_filter_reads_player_state(
             &PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::Any,
                 source: Some(Box::new(life_filter.clone())),
                 min_sources: 1,
                 relation: crate::types::ability::PlayerRelation::Opponent,
-            }
+            },
+            LayerInvalidationDimension::LifeTotal
         ));
         // CR 120.1: the damage-recipient scope routes through the same player
         // classifier, so a life-reading recipient must be reported. Grouping the
         // arm with the payload-free props would under-report the layer
         // dependency at a life-change site.
-        assert!(filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: Some(PlayerFilter::OpponentLostLife),
-        }));
+        assert!(filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: Some(PlayerFilter::OpponentLostLife),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // Negative controls: a recipient that reads no life, and no recipient at
         // all, so the positive above is not passing vacuously.
-        assert!(!filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: Some(PlayerFilter::Opponent),
-        }));
-        assert!(!filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: None,
-        }));
+        assert!(!filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: Some(PlayerFilter::Opponent),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(!filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: None,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 608.2c: exclusion anchor recurses.
-        assert!(player_filter_reads_life(&PlayerFilter::AllExcept {
-            exclude: Box::new(PlayerFilter::OpponentGainedLife),
-            relation: crate::types::ability::PlayerRelation::All,
-        }));
+        assert!(player_filter_reads_player_state(
+            &PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::OpponentGainedLife),
+                relation: crate::types::ability::PlayerRelation::All,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 109.4 + CR 109.5: controls-count routes its object filter.
-        assert!(player_filter_reads_life(&PlayerFilter::ControlsCount {
-            relation: PlayerRelation::Opponent,
-            filter: life_filter.clone(),
-            comparator: Comparator::GE,
-            count: Box::new(QuantityExpr::Fixed { value: 1 }),
-        }));
+        assert!(player_filter_reads_player_state(
+            &PlayerFilter::ControlsCount {
+                relation: PlayerRelation::Opponent,
+                filter: life_filter.clone(),
+                comparator: Comparator::GE,
+                count: Box::new(QuantityExpr::Fixed { value: 1 }),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A TargetFilter-bearing FilterProp routes (one of the six the zone
         // template's wildcard drops).
-        assert!(target_filter_reads_life_total(&TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Targets {
-                filter: Box::new(life_filter.clone()),
-            }]),
-        )));
+        assert!(target_filter_reads_player_state(
+            &TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Targets {
+                    filter: Box::new(life_filter.clone()),
+                }]),
+            ),
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A nested-filter StaticCondition routes.
-        assert!(static_condition_reads_life(
+        assert!(static_condition_reads_player_state(
             &StaticCondition::SourceMatchesFilter {
                 filter: life_filter,
-            }
+            },
+            LayerInvalidationDimension::LifeTotal
         ));
     }
 
@@ -34821,7 +36678,10 @@ mod tests {
                 }),
             }),
         };
-        assert!(target_filter_reads_life_total(&reads));
+        assert!(target_filter_reads_player_state(
+            &reads,
+            LayerInvalidationDimension::LifeTotal
+        ));
 
         // Negative sibling: a life-free payload must stay `false`, so the
         // assertion above is about the ROUTING and not about the variant
@@ -34834,7 +36694,10 @@ mod tests {
                 count: Box::new(QuantityExpr::Fixed { value: 8 }),
             }),
         };
-        assert!(!target_filter_reads_life_total(&life_free));
+        assert!(!target_filter_reads_player_state(
+            &life_free,
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// Filter-routed reads: the classifier descends nested payloads on every
@@ -34848,20 +36711,33 @@ mod tests {
             },
         ]));
         // FilterProp::ControllerMatches routes into PlayerFilter::OpponentLostLife.
-        assert!(target_filter_reads_life_total(&lost_life_controller));
+        assert!(target_filter_reads_player_state(
+            &lost_life_controller,
+            LayerInvalidationDimension::LifeTotal
+        ));
         // PlayerCount routes its PlayerFilter (Gap-A quantity route).
-        assert!(quantity_ref_reads_life(&QuantityRef::PlayerCount {
-            filter: PlayerFilter::OpponentLostLife
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::PlayerCount {
+                filter: PlayerFilter::OpponentLostLife
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // ObjectCount routes its TargetFilter (the other Gap-A route).
-        assert!(quantity_ref_reads_life(&QuantityRef::ObjectCount {
-            filter: lost_life_controller
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::ObjectCount {
+                filter: lost_life_controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A plain creature filter reads no life.
-        assert!(!target_filter_reads_life_total(&TargetFilter::Typed(
-            TypedFilter::creature()
-        )));
-        assert!(!player_filter_reads_life(&PlayerFilter::Controller));
+        assert!(!target_filter_reads_player_state(
+            &TargetFilter::Typed(TypedFilter::creature()),
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(!player_filter_reads_player_state(
+            &PlayerFilter::Controller,
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// CDA quantity surface — a live `AddDynamicPower{ LifeTotal }` CDA. The
@@ -35169,7 +37045,7 @@ mod tests {
     }
 
     /// `PlayerAttribute{ attr = LifeTotal }` filter (Wolfcaller's Howl class),
-    /// reached through `PlayerCount`. Routes attr → `quantity_ref_reads_life`.
+    /// reached through `PlayerCount`. Routes attr → `quantity_ref_reads_player_state`.
     #[test]
     fn player_attribute_life_filter_escalates() {
         let mut state = setup();
@@ -36033,8 +37909,10 @@ mod tests {
                 );
                 continue;
             };
+            // A layer's write kinds include its characteristic; layer 4's is
+            // the type line, of which a modification can write only some parts.
             assert!(
-                writes.contains(implied),
+                writes.intersects(implied),
                 "{m:?} is applied in {layer:?} but its write kinds {writes:?} do not \
                  include the characteristic that layer exists to rewrite ({implied:?})"
             );
@@ -36154,6 +38032,7 @@ mod state_duration_retirement_recording_tests {
                         affected_recipient: Some(affected),
                         duration_subject: Some(subject),
                         granting_object: None,
+                        fixed_affected_set: None,
                     },
                 )
                 .expect("the fixture's duration begins");
@@ -36223,7 +38102,11 @@ mod state_duration_retirement_recording_tests {
                 .filter_map(|entry| match entry.command.as_ref()? {
                     ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
                         ResolvedContinuousEffectEdit::Retire(command) => Some(&command.effects),
-                        ResolvedContinuousEffectEdit::Install(_) => None,
+                        ResolvedContinuousEffectEdit::Install(_)
+                        | ResolvedContinuousEffectEdit::Rewrite(_)
+                        | ResolvedContinuousEffectEdit::Restriction(_)
+                        | ResolvedContinuousEffectEdit::Shield(_)
+                        | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
                     },
                     _ => None,
                 })
@@ -36255,7 +38138,9 @@ mod state_duration_retirement_recording_tests {
                 runner.state().next_end_effect_group_id,
             );
             flush_layers(runner.state_mut());
-            assert_eq!(runner.state().resolved_rules_journal, before);
+            let journal = &runner.state().resolved_rules_journal;
+            assert_eq!(journal.entries(), before.entries());
+            assert_eq!(journal.nodes(), before.nodes());
             assert_eq!(
                 allocators,
                 (
@@ -36555,6 +38440,7 @@ mod controller_change_combat_removal_tests {
                     affected_recipient: Some(affected),
                     duration_subject: Some(subject),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the loan begins while the anchor is tapped");
@@ -38497,6 +40383,7 @@ mod object_sweep_sharing_tests {
         source_id: Option<ObjectId>,
     ) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -38504,6 +40391,7 @@ mod object_sweep_sharing_tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -38513,6 +40401,7 @@ mod object_sweep_sharing_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 

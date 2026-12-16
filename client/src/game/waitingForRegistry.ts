@@ -182,8 +182,6 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     // (Reverse the Sands, The Doctor's Tomb) — rendered by LifeRedistributionModal.
     "RedistributeLifeTotals",
     "MoveCountersDistribution",
-    // CR 107.1c: "remove any number of counters" (Rhys, Tetravus) — rendered by
-    // MoveCountersDistributionModal in no-destination removal mode.
     "RemoveCountersChoice",
     "RetargetChoice",
     "CopyRetarget",
