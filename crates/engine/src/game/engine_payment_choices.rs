@@ -4663,12 +4663,15 @@ fn sacrifice_pool_meets_aggregate_constraint(
 ) -> bool {
     // CR 701.21: The maximum power obtainable from any subset is the sum of all positive powers.
     let total_positive_power: i32 = match stat {
-        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-            .iter()
-            .filter_map(|id| state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0))
-            .filter(|&p| p > 0)
-            .sum(),
+        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+            crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .map(|obj| obj.power.unwrap_or(0))
+                    .filter(|&p| p > 0),
+            )
+        }
     };
     comparator.evaluate(total_positive_power, value)
 }

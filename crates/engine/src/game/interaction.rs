@@ -8726,25 +8726,33 @@ fn selection_power(
                 .copied()
                 .zip(contributions.iter().copied())
                 .collect();
-            selected
-                .iter()
-                .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0))
-                .sum()
+            // CR 702.122a + CR 702.171a: Crew N and Saddle N are paid by tapping
+            // creatures "with total power N or greater"; the selection's total is
+            // the sum of each tapped creature's captured contribution.
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .map(|object_id| contribution_by_id.get(object_id).copied().unwrap_or(0)),
+            )
         }
-        WaitingFor::KeepWithinTotalPowerChoice { .. } => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .sum(),
+        WaitingFor::KeepWithinTotalPowerChoice { .. } => {
+            crate::game::arithmetic::sum_saturating_i32(
+                selected
+                    .iter()
+                    .filter_map(|object_id| filtered_state.objects.get(object_id))
+                    .filter_map(|object| object.power),
+            )
+        }
         WaitingFor::WardSacrificeChoice { .. } => {
             super::sacrifice::selected_total_power(filtered_state, selected)
         }
-        _ => selected
-            .iter()
-            .filter_map(|object_id| filtered_state.objects.get(object_id))
-            .filter_map(|object| object.power)
-            .map(|power| power.max(0))
-            .sum(),
+        _ => crate::game::arithmetic::sum_saturating_i32(
+            selected
+                .iter()
+                .filter_map(|object_id| filtered_state.objects.get(object_id))
+                .filter_map(|object| object.power)
+                .map(|power| power.max(0)),
+        ),
     }
 }
 

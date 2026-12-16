@@ -3067,7 +3067,10 @@ fn trigger_firing_groups(
             let total = received_damage_total(&members);
             threshold
                 .comparator
-                .evaluate(total as i32, threshold.threshold as i32)
+                .evaluate(
+                    crate::game::arithmetic::u32_to_i32_saturating(total),
+                    crate::game::arithmetic::u32_to_i32_saturating(threshold.threshold),
+                )
                 .then(|| FiringGroup::with_damage_total(state, members, total))
         })
         .collect()
