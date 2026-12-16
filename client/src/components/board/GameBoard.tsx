@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
+import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -31,10 +32,16 @@ import { PlayerArea } from "./PlayerArea.tsx";
 import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 
+const NO_RESERVE: MeasuredBox = { w: 0, h: 0 };
+
 interface GameBoardProps {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   oppHud?: React.ReactNode;
   playerHud?: React.ReactNode;
+  /** The seat whose command dock the page draws under that opponent's piles. */
+  commandUnderPilesFor?: PlayerId | null;
+  /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
+  commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",
@@ -52,6 +59,8 @@ export const GameBoard = memo(function GameBoard({
   effectiveMultiplayerBoardLayout,
   oppHud,
   playerHud,
+  commandUnderPilesFor = null,
+  commandReserve = NO_RESERVE,
   onKickPlayer,
   onViewZone = () => {},
   tableWashHost = null,
@@ -278,6 +287,7 @@ export const GameBoard = memo(function GameBoard({
               playerId={opponents[0]}
               mode="focused"
               hud={oppHud}
+              commandReserve={commandUnderPilesFor === opponents[0] ? commandReserve : null}
             />
           ) : (
             // 1v1 game where the sole opponent has been eliminated. The
@@ -341,7 +351,10 @@ export const GameBoard = memo(function GameBoard({
             <DraggableWidget
               target={{ kind: "opponentHud", tableSize: "multiplayer" }}
               flexZone="opponentHud"
+              // The command dock under the piles reaches down into this strip's
+              // band at its right end: the tabs yield its width (they share what is left).
               className="relative z-40 shrink-0"
+              style={commandReserve.w > 0 && commandUnderPilesFor != null ? { paddingRight: commandReserve.w + 8 } : undefined}
             >
               {oppHud}
             </DraggableWidget>
@@ -350,6 +363,7 @@ export const GameBoard = memo(function GameBoard({
                 battlefieldView={focusedBattlefieldView ?? undefined}
                 playerId={focusedId}
                 mode="focused"
+                commandReserve={commandUnderPilesFor === focusedId ? commandReserve : null}
               />
             ) : (
               <div className="flex flex-1 items-center justify-center">
