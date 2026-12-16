@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -166,6 +166,37 @@ pub fn companion_has_drafted_copy_outside_deck(
 ) -> bool {
     let count = |cards: &[String]| cards.iter().filter(|card| *card == companion).count();
     count(pool) > count(main_deck)
+}
+
+/// One drafted copy of a seat's pool, identified by its instance.
+pub trait DraftedPoolCopy {
+    fn pool_instance_id(&self) -> &str;
+}
+
+impl DraftedPoolCopy for crate::types::DraftCardInstance {
+    fn pool_instance_id(&self) -> &str {
+        &self.instance_id
+    }
+}
+
+/// CR 100.4b: "all cards in a player's card pool not included in their deck
+/// are in that player's sideboard." The drafted copies of `pool` the main deck
+/// does not hold, in pool order, given the instances `main_copies` the main
+/// deck is bound to (an id outside the pool claims nothing).
+///
+/// The one authority for sideboard membership by exact copy: a submission's
+/// accepted partition (`prepare_deck_submission`) and the workspace's deck
+/// registration (`resolve_deck_registration`) both partition through it, so
+/// the deck a player exports or saves holds outside it exactly the copies the
+/// accepted deck does.
+pub fn drafted_copies_outside_deck<'pool, 'id, C: DraftedPoolCopy>(
+    pool: &'pool [C],
+    main_copies: impl IntoIterator<Item = &'id str>,
+) -> Vec<&'pool C> {
+    let used: HashSet<&str> = main_copies.into_iter().collect();
+    pool.iter()
+        .filter(|copy| !used.contains(copy.pool_instance_id()))
+        .collect()
 }
 
 /// CR 903.13e: how many more copies of a granted filler a player may still add

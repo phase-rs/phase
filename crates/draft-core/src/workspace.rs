@@ -23,7 +23,9 @@ use engine::types::mana::{ManaColor, ManaCost};
 use serde::{Deserialize, Serialize};
 
 use crate::types::DraftCardInstance;
-use crate::validation::{remaining_grant_copies, STANDARD_BASIC_LANDS};
+use crate::validation::{
+    drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, STANDARD_BASIC_LANDS,
+};
 
 /// The most virtual additions one workspace may materialize. Mirrored by the
 /// client's structural admission of saved and networked workspaces
@@ -343,6 +345,12 @@ pub struct DraftRegistrationCopy {
     pub name: String,
 }
 
+impl DraftedPoolCopy for DraftRegistrationCopy {
+    fn pool_instance_id(&self) -> &str {
+        &self.instance_id
+    }
+}
+
 /// One main-deck slot of a submission, as its submitter knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -393,7 +401,9 @@ pub struct DraftRegistration {
 /// launches with and every export, saved deck and Bo3 sideboarding seed reads.
 ///
 /// A drafted main-deck copy is always its own copy. On the exact-copy route an
-/// added copy (or a bare name) accounts for no drafted copy. On the names
+/// added copy (or a bare name) accounts for no drafted copy, and the copies
+/// outside the deck come from the partition authority an accepted submission
+/// uses (`drafted_copies_outside_deck`). On the names
 /// route the deck is registered by name alone, which cannot say which copy a
 /// name is; this application's convention is that each added copy or bare name
 /// accounts for an unclaimed drafted copy of the same card first, in pool
@@ -470,11 +480,10 @@ pub fn resolve_deck_registration(request: &DraftRegistrationRequest) -> DraftReg
             }
         }
     }
-    let outside: Vec<&DraftRegistrationCopy> = request
-        .pool
-        .iter()
-        .filter(|copy| !claimed.contains(copy.instance_id.as_str()))
-        .collect();
+    // CR 100.4b: membership through the authority a submission's accepted
+    // partition uses, so an exported or saved deck and the accepted deck hold
+    // the same copies outside the main deck.
+    let outside = drafted_copies_outside_deck(&request.pool, claimed.iter().copied());
     let ordered: Vec<&DraftRegistrationCopy> = match request.route {
         DeckRegistrationRoute::ExactCopies => outside,
         DeckRegistrationRoute::Names => {
@@ -616,11 +625,14 @@ impl ResolvedCard {
     }
 }
 
-/// CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` the way a deck entry is
-/// resolved, so a split card reports its combined mana value, both halves'
-/// mana costs and both halves' card types.
+/// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
+/// card it names, off the battlefield and stack. Type, mana value and mana
+/// symbols all read the card's front face (`off_stack_front_face`), so a
+/// double-faced card named by its back face is still its front face; a split
+/// card reports its combined mana value, both halves' mana costs and both
+/// halves' card types.
 fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
-    let face = db.get_face_by_name(name)?;
+    let face = db.off_stack_front_face(db.get_face_by_name(name)?);
     let entry = DeckEntry::from_resolved_face(db, face, 1);
     Some(ResolvedCard {
         card_type: db.off_stack_card_type_for_face(face),
@@ -1577,6 +1589,75 @@ mod tests {
         assert_eq!(row(&statistics, CoreType::Instant), 1);
         assert_eq!(row(&statistics, CoreType::Sorcery), 1);
         assert_eq!(statistics.color_pips, [0, 2, 0, 0, 0]);
+    }
+
+    /// One face of a modal double-faced card at its recorded face order.
+    fn modal_face(mut face: Value, face_order: usize) -> Value {
+        face["layout"] = json!("modal_dfc");
+        face["face_index"] = json!(face_order);
+        face
+    }
+
+    /// CR 712.8a: "While a double-faced card is outside the game or in a zone
+    /// other than the battlefield or stack, it has only the characteristics of
+    /// its front face." Bala Ged Recovery // Bala Ged Sanctuary (front a {2}{G}
+    /// Sorcery, back a Land) imported into a Cube under either face's name
+    /// counts in the Deck as one mana-value-3 sorcery with one green symbol.
+    #[test]
+    fn a_double_faced_card_counts_as_its_front_face_whichever_face_a_cube_named() {
+        let db = fixture_db(&[
+            (
+                "bala ged recovery",
+                modal_face(
+                    face(
+                        "Bala Ged Recovery",
+                        "o-bala-ged",
+                        cost(&["Green"], 2),
+                        &[],
+                        &["Sorcery"],
+                        &[],
+                    ),
+                    0,
+                ),
+            ),
+            (
+                "bala ged sanctuary",
+                modal_face(
+                    face(
+                        "Bala Ged Sanctuary",
+                        "o-bala-ged",
+                        json!({ "type": "NoCost" }),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    1,
+                ),
+            ),
+        ]);
+        for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
+            let entries = crate::cube::parse_cube_list(&format!("1 {name}\n")).unwrap();
+            let imported = crate::cube::cube_cards_from_entries(&entries, &db).unwrap();
+            let analysis = analyze_workspace_deck(
+                &db,
+                &DraftWorkspaceDeckRequest {
+                    physical_deck: imported.clone(),
+                    ..Default::default()
+                },
+            );
+            let statistics = analysis.statistics.expect("resolved");
+            assert_eq!((statistics.lands, statistics.spells), (0, 1), "{name}");
+            assert_eq!(statistics.curve, [0, 0, 0, 1, 0, 0, 0], "{name}");
+            assert_eq!(statistics.mean_mana_value, 3.0, "{name}");
+            assert_eq!(statistics.color_pips, [0, 0, 0, 0, 1], "{name}");
+            assert_eq!(row(&statistics, CoreType::Sorcery), 1, "{name}");
+            assert_eq!(row(&statistics, CoreType::Land), 0, "{name}");
+            assert_eq!(
+                analysis.nonbasic_physical_deck_ids,
+                vec![imported[0].instance_id.clone()],
+                "{name}"
+            );
+        }
     }
 
     #[test]

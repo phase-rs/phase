@@ -338,16 +338,41 @@ impl CardDatabase {
         self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
 
-    /// CR 709.4c + CR 205.2b: the off-stack type line of the whole card `face`
-    /// belongs to. A split card "has each card type specified on either of its
-    /// halves", so this is the union, in face order and without duplicates, of
-    /// both halves' supertypes, card types and subtypes; every other layout
-    /// keeps the selected face's own type line. Routed through the same
+    /// CR 712.8a + CR 710.2 + CR 715.4: the face whose characteristics the
+    /// whole card `face` belongs to has outside the battlefield and the stack,
+    /// whichever face a name lookup selected: the front face the database
+    /// records (face order 0) among the faces sharing `face`'s oracle id. A
+    /// double-faced card there "has only the characteristics of its front
+    /// face"; a flip card and an adventurer card have only their normal
+    /// characteristics, the face the database orders first. A split card's
+    /// front is its first half, which the off-stack authorities then combine
+    /// with the other (CR 709.4). A face with no recorded front sibling -- a
+    /// single-faced card -- is its own front.
+    pub fn off_stack_front_face<'a>(&'a self, face: &'a CardFace) -> &'a CardFace {
+        face.scryfall_oracle_id
+            .as_deref()
+            .and_then(|oracle_id| self.oracle_id_index.get(oracle_id))
+            .and_then(|keys| {
+                keys.iter()
+                    .find(|key| self.face_order_index.get(key.as_str()) == Some(&0))
+            })
+            .and_then(|key| self.face_index.get(key))
+            .unwrap_or(face)
+    }
+
+    /// CR 712.8a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
+    /// card `face` belongs to, whichever face names it. Read from the card's
+    /// front face ([`Self::off_stack_front_face`]): a double-faced card's back
+    /// face never supplies it. A split card "has each card type specified on
+    /// either of its halves", so this is the union, in face order and without
+    /// duplicates, of both halves' supertypes, card types and subtypes; every
+    /// other layout has its front face's type line. Routed through the same
     /// `off_stack_headers` authority as the off-stack mana value and costs, so
     /// layout is read from the database, never inferred from a `//` in a name.
     pub fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
         let mut card_type = CardType::default();
-        for header in self.off_stack_headers(FaceHeaderView::of_face(face)) {
+        let front = self.off_stack_front_face(face);
+        for header in self.off_stack_headers(FaceHeaderView::of_face(front)) {
             push_missing(&mut card_type.supertypes, &header.card_type.supertypes);
             push_missing(&mut card_type.core_types, &header.card_type.core_types);
             push_missing(&mut card_type.subtypes, &header.card_type.subtypes);
@@ -958,27 +983,68 @@ mod tests {
         }
     }
 
-    /// Only a Split layout unions its faces: a transforming card keeps the
-    /// selected face's own type line even though both faces share an oracle id.
+    /// One face of a multiface card at its recorded face order.
+    fn ordered_face(mut face: Value, face_order: usize) -> Value {
+        face["face_index"] = json!(face_order);
+        face
+    }
+
+    /// CR 712.8a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
+    /// "modal_dfc"; front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged
+    /// Sanctuary, a Land) has only its front face's characteristics off the
+    /// battlefield and stack, whichever face's name selected it: one
+    /// mana-value-3 sorcery, never a land.
     #[test]
-    fn off_stack_card_type_keeps_the_face_for_non_split_multiface_cards() {
+    fn a_double_faced_card_is_its_front_face_off_the_stack_whichever_face_names_it() {
         let db = db_from(&[
             (
-                "front",
-                layout_face("Front", "o-front-back", &[], 2, "Creature", "transform"),
+                "bala ged recovery",
+                ordered_face(
+                    layout_face(
+                        "Bala Ged Recovery",
+                        "o-bala-ged",
+                        &["Green"],
+                        2,
+                        "Sorcery",
+                        "modal_dfc",
+                    ),
+                    0,
+                ),
             ),
             (
-                "back",
-                layout_face("Back", "o-front-back", &[], 0, "Land", "transform"),
+                "bala ged sanctuary",
+                ordered_face(
+                    layout_face(
+                        "Bala Ged Sanctuary",
+                        "o-bala-ged",
+                        &[],
+                        0,
+                        "Land",
+                        "modal_dfc",
+                    ),
+                    1,
+                ),
             ),
         ]);
-        let front = db
-            .get_face_by_name("Front")
-            .expect("the front face resolves");
-        assert_eq!(
-            db.off_stack_card_type_for_face(front).core_types,
-            vec![CoreType::Creature]
-        );
+        for name in ["Bala Ged Recovery", "Bala Ged Sanctuary"] {
+            let face = db.get_face_by_name(name).expect("either face resolves");
+            let front = db.off_stack_front_face(face);
+            assert_eq!(front.name, "Bala Ged Recovery", "{name}");
+            assert_eq!(
+                db.off_stack_card_type_for_face(face).core_types,
+                vec![CoreType::Sorcery],
+                "{name} is a sorcery off the stack"
+            );
+            assert_eq!(db.off_stack_mana_value_for_face(front), 3, "{name}");
+        }
+    }
+
+    /// A face with no recorded front sibling is its own front face.
+    #[test]
+    fn a_face_without_a_recorded_front_is_its_own_front() {
+        let db = sample_db();
+        let bears = db.get_face_by_name("Grizzly Bears").expect("resolves");
+        assert_eq!(db.off_stack_front_face(bears).name, "Grizzly Bears");
     }
 
     #[test]

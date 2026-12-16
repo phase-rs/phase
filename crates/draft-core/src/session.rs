@@ -13,8 +13,9 @@ use crate::pick_pass;
 use crate::shared_stack;
 use crate::types::*;
 use crate::validation::{
-    companion_has_drafted_copy_outside_deck, validate_companion_eligibility,
-    validate_limited_deck_with_companion_ownership, LimitedDeckError,
+    companion_has_drafted_copy_outside_deck, drafted_copies_outside_deck,
+    validate_companion_eligibility, validate_limited_deck_with_companion_ownership,
+    LimitedDeckError,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
@@ -2930,16 +2931,13 @@ pub fn prepare_deck_submission(
         .transpose()?;
 
     // CR 100.4b + CR 702.139a: copies outside the bound main deck form the
-    // sideboard and supply the physical companion designation.
+    // sideboard and supply the physical companion designation. The same
+    // partition authority the workspace's deck registration reads.
     let sideboard = copies.as_ref().map(|slots| {
-        let used: HashSet<_> = slots
-            .iter()
-            .flatten()
-            .map(|card| &card.instance_id)
-            .collect();
-        pool.iter()
-            .filter(|card| !used.contains(&card.instance_id))
-            .collect::<Vec<_>>()
+        drafted_copies_outside_deck(
+            pool,
+            slots.iter().flatten().map(|card| card.instance_id.as_str()),
+        )
     });
     let companion_index = companion
         .as_deref()
@@ -6600,6 +6598,98 @@ mod tests {
             })
             .collect();
         session
+    }
+
+    /// CR 100.4b: the copies outside an accepted exact-copy deck are the copies
+    /// the workspace's registration (export, autosave) reports outside it,
+    /// even when a drafted copy and an added copy share a name: the added
+    /// Forest leaves the drafted twin in the sideboard on both paths.
+    #[test]
+    fn an_accepted_exact_copy_deck_and_its_registration_hold_the_same_sideboard() {
+        use crate::workspace::{
+            resolve_deck_registration, DeckRegistrationRoute, DraftRegistrationCopy,
+            DraftRegistrationRequest, DraftRegistrationSlot,
+        };
+
+        let mut session = deckbuilding_session(DraftKind::Premier);
+        for card in &mut session.pools[0][..2] {
+            card.name = "Forest".to_string();
+        }
+        let ids: Vec<String> = session.pools[0]
+            .iter()
+            .map(|card| card.instance_id.clone())
+            .collect();
+        let drafted = |index: usize| ids[index].clone();
+        // A drafted Forest, an added Forest, then 38 more drafted cards.
+        let mut main_deck = vec!["Forest".to_string(), "Forest".to_string()];
+        main_deck.extend((2..40).map(|index| session.pools[0][index].name.clone()));
+        let mut selection = vec![Some(drafted(0)), None];
+        selection.extend((2..40).map(|index| Some(drafted(index))));
+        let mut slots = vec![
+            DraftRegistrationSlot::Drafted {
+                instance_id: drafted(0),
+            },
+            DraftRegistrationSlot::Added {
+                instance_id: "added-forest".to_string(),
+                name: "Forest".to_string(),
+            },
+        ];
+        slots.extend((2..40).map(|index| DraftRegistrationSlot::Drafted {
+            instance_id: drafted(index),
+        }));
+        let registration = |route| {
+            resolve_deck_registration(&DraftRegistrationRequest {
+                route,
+                pool: session.pools[0]
+                    .iter()
+                    .map(|card| DraftRegistrationCopy {
+                        instance_id: card.instance_id.clone(),
+                        name: card.name.clone(),
+                    })
+                    .collect(),
+                main_deck: slots.clone(),
+            })
+        };
+        let exact = registration(DeckRegistrationRoute::ExactCopies);
+        let by_name = registration(DeckRegistrationRoute::Names);
+
+        apply(
+            &mut session,
+            DraftAction::SubmitDeck {
+                seat: 0,
+                main_deck: main_deck.clone(),
+                commanders: Vec::new(),
+                companion: None,
+                copy_selection: Some(selection),
+                printings: Vec::new(),
+            },
+            None,
+        )
+        .expect("the exact-copy deck submits");
+        let accepted = session.submitted_decks[&PlayerId(0)]
+            .accepted_copy_partition
+            .as_ref()
+            .expect("an exact-copy submission keeps its partition");
+        let accepted_ids: Vec<String> = accepted
+            .sideboard
+            .iter()
+            .map(|copy| copy.instance_id.clone())
+            .collect();
+        let accepted_names: Vec<String> = accepted
+            .sideboard
+            .iter()
+            .map(|copy| copy.name.clone())
+            .collect();
+
+        assert_eq!(accepted_ids, vec![drafted(1), drafted(40), drafted(41)]);
+        assert_eq!(exact.sideboard_instance_ids, accepted_ids);
+        assert_eq!(exact.sideboard, accepted_names);
+        assert_eq!(exact.main_deck, main_deck);
+        // The names route, by contrast, counts the added Forest as the twin.
+        assert_eq!(
+            by_name.sideboard_instance_ids,
+            vec![drafted(40), drafted(41)]
+        );
     }
 
     /// A deck of exactly `min_deck_size` cards drawn from that seeded pool,
