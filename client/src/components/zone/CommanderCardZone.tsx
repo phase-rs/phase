@@ -37,6 +37,7 @@ import { commandZoneBosses, commandZoneConspiracies, commandZoneLeaders } from "
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
+import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 
 interface CommanderCardZoneProps {
   playerId: PlayerId;
@@ -45,6 +46,9 @@ interface CommanderCardZoneProps {
    *  the wordmark (the amber frame + dock position + tooltip still mark the
    *  commander) and shrink the pips so the cost reads instead. */
   splitOverview?: boolean;
+  /** The page's dock beside the seat strip: a long cost wraps on the card,
+   *  below the ribbon, instead of running out over the strip's controls. */
+  fitCard?: boolean;
 }
 
 /**
@@ -52,7 +56,7 @@ interface CommanderCardZoneProps {
  * right-side zone rail. Shows castability glow when legal to cast and
  * displays effective cost (including commander tax).
  */
-export function CommanderCardZone({ playerId, splitOverview = false }: CommanderCardZoneProps) {
+export function CommanderCardZone({ playerId, splitOverview = false, fitCard = false }: CommanderCardZoneProps) {
   const gameState = useGameStore((s) => s.gameState);
 
   const commanders = useMemo(
@@ -70,7 +74,7 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
   return (
     <div className="flex flex-row items-end gap-1">
       {commanders.map((cmd) => (
-        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} />
+        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} paired={commanders.length > 1} />
       ))}
     </div>
   );
@@ -79,14 +83,19 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
 function CommanderCard({
   commander,
   splitOverview,
+  fitCard,
+  paired,
 }: {
   commander: GameObject;
   splitOverview: boolean;
+  fitCard: boolean;
+  paired: boolean;
 }) {
   const { t } = useTranslation("game");
   const isSignatureSpell = commander.signature_spell != null;
   const displayName = useLocalizedCardName(commander.name) ?? commander.name;
   const isCompactHeight = useIsCompactHeight();
+  const cardSize = usePreferencesStore((s) => s.cardSize);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const effectiveCost = useGameStore(
     (s) => s.spellCosts[String(commander.id)],
@@ -172,6 +181,19 @@ function CommanderCard({
     }
   };
   const displayCost = effectiveCost ?? commander.mana_cost;
+  // Up to four symbols fit in one row; a longer cost in the raised dock wraps.
+  const wrapCost = fitCard && displayCost != null && manaCostToShards(displayCost).length > 4;
+  // A Small card fits only three 12px symbols a row, which leaves the name no room below them.
+  const tightCost = wrapCost && cardSize === "small";
+  // Keep long localized labels inside the raised dock's gutter. Give up
+  // padding first on narrow faces. Keep the tax amount outside the ellipsis.
+  // Partners share the gap. A single label can extend into the widget's
+  // 0.25rem padding on each side, which does not grow with chrome zoom.
+  const ribbon = fitCard
+    ? `w-max truncate px-[clamp(1px,50%_-_23px,6px)] ${paired ? "max-w-full" : "max-w-[calc(100%_+_min(8px,0.5rem)/var(--screen-scale,1))]"}`
+    : "px-1.5";
+  const taxLabel = t("zone.tax", { tax });
+  const amount = `+${tax}`;
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -284,6 +306,8 @@ function CommanderCard({
       style={{ width: "var(--card-w)", height: "var(--card-h)" }}
       data-commander-cast-frame={commander.id}
       data-command-card-carried={gesture.phase !== "Idle" || undefined}
+      // A refusal without motion has already snapped home while its rose edge still shows.
+      data-command-card-home={(gesture.refusing && !carry.enabled) || undefined}
     >
     <CommanderCastAffordance
       active={castActive}
@@ -326,7 +350,9 @@ function CommanderCard({
       whileDrag={{ cursor: "grabbing" }}
       data-object-id={commander.id}
       data-command-card={commander.id}
-      className={`group relative ${
+      // Tall portrait layouts cap --card-base in index.css. Keep the raised
+      // card’s cost, badges and fallback name on that same scale inside the card.
+      className={`group relative ${fitCard ? "[@media(max-aspect-ratio:10/11)]:[--screen-scale:1]" : ""} ${
         canCast ? "cursor-grab" : canNinjutsu ? "cursor-pointer" : "cursor-default"
       }`}
       title={
@@ -380,7 +406,12 @@ function CommanderCard({
         ) : (
           /* `artCrop` centres and wraps the name; `fullCard` top-aligns and
              truncates it, which this tile is too narrow to read. */
-          <CardArtFallback name={displayName} variant="artCrop" className="h-full w-full" />
+          <CardArtFallback
+            name={displayName}
+            variant="artCrop"
+            // A wrapped cost takes the card's upper part, so the name sits at the bottom, on one line.
+            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end [&_[role=img]]:truncate ${tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
+          />
         )}
 
         {/* Translucent overlay — amber tint, lighter when actionable (castable
@@ -397,7 +428,7 @@ function CommanderCard({
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm px-1.5 py-px text-[8px] font-bold shadow ${theme.badge}`}>
+        <div className={`game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm ${ribbon} py-px text-[8px] font-bold shadow ${theme.badge}`}>
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
@@ -413,10 +444,15 @@ function CommanderCard({
       {tax > 0 && (
         <div
           className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm py-px font-bold shadow ${theme.tax} ${
-            splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
+            splitOverview ? "px-1 text-[7px]" : `${ribbon} text-[8px]`
           }`}
         >
-          {t("zone.tax", { tax })}
+          {fitCard && taxLabel.endsWith(amount) ? (
+            <span className="flex">
+              <span className="truncate whitespace-pre">{taxLabel.slice(0, -amount.length)}</span>
+              <span className="shrink-0">{amount}</span>
+            </span>
+          ) : taxLabel}
         </div>
       )}
 
@@ -425,8 +461,8 @@ function CommanderCard({
         <ManaCostPips
           cost={displayCost}
           isReduced={false}
-          size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className="game-scaled-chrome absolute right-[4%] top-[2%]"
+          size={splitOverview || isCompactHeight || tightCost ? "2xs" : "xs"}
+          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? `top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg ${tightCost ? "[&_[data-mana-cost-backdrop]]:bottom-0" : ""}` : "top-[2%]"}`}
         />
       )}
       </CardCarrySurface>
