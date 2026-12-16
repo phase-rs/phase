@@ -8306,7 +8306,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();
@@ -9087,11 +9087,11 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.base_card_types = obj.card_types.clone();
-        obj.base_power = obj.power;
-        obj.base_toughness = obj.toughness;
+        obj.set_copiable_base_power(obj.power(Reader::Outside));
+        obj.set_copiable_base_toughness(obj.toughness(Reader::Outside));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10089,7 +10089,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(2);
+        obj.set_loyalty(Some(2));
         obj.entered_battlefield_turn = Some(1);
         state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
         let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(17);
@@ -10116,7 +10116,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -10446,8 +10446,8 @@ mod tests {
         hidden_object.name = "Hidden Identity B".to_string();
         hidden_object.card_id = CardId(card_id.0 + 1);
         hidden_object.card_types.core_types.push(CoreType::Creature);
-        hidden_object.power = Some(7);
-        hidden_object.toughness = Some(7);
+        hidden_object.set_power(Some(7));
+        hidden_object.set_toughness(Some(7));
         assert_eq!(
             state.players[1].hand.len(),
             public_hand_count,
@@ -14224,8 +14224,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14261,8 +14261,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14316,8 +14316,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -14368,8 +14368,8 @@ mod tests {
         {
             let titan_obj = state.objects.get_mut(&titan).unwrap();
             titan_obj.card_types.core_types.push(CoreType::Creature);
-            titan_obj.power = Some(6);
-            titan_obj.toughness = Some(6);
+            titan_obj.set_power(Some(6));
+            titan_obj.set_toughness(Some(6));
         }
         state
             .objects
@@ -16064,8 +16064,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -16430,7 +16430,10 @@ mod tests {
             assert!(outcome.state().objects[&attacker]
                 .attachments
                 .contains(&aura));
-            assert_eq!(runner.state().objects[&attacker].power, Some(6));
+            assert_eq!(
+                runner.state().objects[&attacker].power(Reader::Outside),
+                Some(6)
+            );
             assert!(runner.state().objects[&attacker].has_keyword(&Keyword::Trample));
             runner.advance_to_combat();
             runner
@@ -16465,7 +16468,7 @@ mod tests {
                 engine::types::events::GameEvent::DamageDealt { source_id, target: TargetRef::Object(id), amount: 3, .. }
                     if *source_id == attacker && *id == walker)));
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 7
             );
 
@@ -16586,7 +16589,8 @@ mod tests {
                 )
             });
             assert!(fallback_action(runner.state(), &config, &no_normal).is_none());
-            let before_loyalty = runner.state().objects[&walker].counters[&CounterType::Loyalty];
+            let before_loyalty =
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty];
             let result = runner
                 .act(action)
                 .expect("issued fallback applies through the reducer");
@@ -16615,7 +16619,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                runner.state().objects[&walker].counters[&CounterType::Loyalty],
+                runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 before_loyalty - if retirement == 0 { 2 } else { 0 }
             );
             assert_eq!(
@@ -16658,8 +16662,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.mana_cost = engine::types::mana::ManaCost::Cost {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 1,
@@ -16938,8 +16942,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = engine::types::mana::ManaCost::Cost {
                 shards: Vec::new(),
                 generic: 1,
@@ -17553,8 +17557,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
         }
         set_cost(state, id, vec![ManaCostShard::Black], 5);
         id
@@ -18088,8 +18092,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&dork).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, dork, vec![ManaCostShard::Green], 0);
         push_mana_ability(&mut state, dork);
@@ -18098,8 +18102,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vanilla).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         set_cost(&mut state, vanilla, vec![ManaCostShard::Green], 0);
 
@@ -19126,8 +19130,8 @@ mod tests {
         match power {
             Some(power) => {
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(power);
-                obj.toughness = Some(power);
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(power));
             }
             None => obj.card_types.core_types.push(CoreType::Artifact),
         }
@@ -19422,8 +19426,8 @@ mod tests {
             let prize = cards[30];
             let object = state.objects.get_mut(&prize).expect("prize is in pool");
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(6);
-            object.toughness = Some(6);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
             WaitingFor::SearchChoice {
                 player: PlayerId(0),
                 library_owner: None,
@@ -22021,8 +22025,8 @@ mod tests {
         for (index, &id) in pile.iter().enumerate() {
             let obj = runner.state_mut().objects.get_mut(&id).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.power = Some(index as i32 + 1);
-            obj.toughness = Some(index as i32 + 1);
+            obj.set_power(Some(index as i32 + 1));
+            obj.set_toughness(Some(index as i32 + 1));
         }
         // Reach-guard: the grading really is strictly increasing under the very
         // scorer `by_value_desc` uses, so `value_desc != parked` is guaranteed.
@@ -25713,7 +25717,7 @@ one on the bottom of your library.";
         let x_drew_bears = p0_hand_holds(line_x.state(), "Grizzly Bears");
         let x_matches = p0_strand_matches(line_x.state());
         let x_counters = line_x.state().objects[&kudzu_x]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied();
         eprintln!(

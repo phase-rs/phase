@@ -4,6 +4,7 @@
 //! Chain: pick (declares P1) -> R1 RevealTop{Controller} -> producer -> [hop] -> dependent ->
 //! SequentialSibling PutCounter guard. P1 is eliminated mid-stack in the "missing player" runs.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::*;
 use engine::types::actions::GameAction;
@@ -397,7 +398,7 @@ fn run(case: Case) -> Outcome {
         spell_zone: s.objects[&spell].zone,
         last_revealed: names(&s.last_revealed_ids),
         guard_counters: s.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
     }

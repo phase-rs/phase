@@ -1187,8 +1187,8 @@ mod tests {
                 Zone::Battlefield,
             );
             let object = state.objects.get_mut(&id).unwrap();
-            object.power = Some(2);
-            object.toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
             id
         };
         let mine = bears(PlayerId(0));
@@ -1197,7 +1197,11 @@ mod tests {
         let twin = bears(PlayerId(1));
         let damaged = bears(PlayerId(1));
         state.objects.get_mut(&tapped).unwrap().tapped = true;
-        state.objects.get_mut(&damaged).unwrap().damage_marked = 1;
+        state
+            .objects
+            .get_mut(&damaged)
+            .unwrap()
+            .set_damage_marked(1);
 
         let viewer = PlayerId(0);
         let visible = filter_state_for_viewer(&state, viewer);
@@ -1446,7 +1450,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .extend(counters);
         };
         permanent("Grizzly Bears", vec![(CounterType::Plus1Plus1, 1)]);

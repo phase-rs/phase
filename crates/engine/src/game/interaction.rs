@@ -14059,8 +14059,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&bear).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
@@ -14877,7 +14877,7 @@ mod counter_removal_projection_tests {
                 .objects
                 .get_mut(&object_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
             CounterCostChoice {
                 object_id,
@@ -14962,13 +14962,13 @@ mod counter_removal_projection_tests {
         );
         assert_eq!(
             state.objects[&left.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&left.counter_type),
             Some(&1)
         );
         assert_eq!(
             state.objects[&right.object_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&right.counter_type),
             None
         );

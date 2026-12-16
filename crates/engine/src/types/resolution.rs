@@ -16849,7 +16849,7 @@ mod tests {
         }
         assert_eq!(
             runner.state().objects[&a]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -16857,7 +16857,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&b]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

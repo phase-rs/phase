@@ -91,10 +91,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -112,7 +112,12 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(4));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(4)
+        );
     }
 
     #[test]
@@ -129,7 +134,7 @@ mod tests {
                 .objects
                 .get(&id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(3)
@@ -146,7 +151,7 @@ mod tests {
                 .objects
                 .get(&id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(3)

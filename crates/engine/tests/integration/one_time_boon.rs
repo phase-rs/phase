@@ -14,6 +14,7 @@
 use engine::ai_support::legal_actions;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     CastingPermission, DelayedTriggerCondition, DelayedTriggerLifetime, Duration,
@@ -599,26 +600,28 @@ fn pup_boon_adds_counters_to_next_creature() {
     drain_stack(&mut runner);
     let entered = runner.state().objects[&bear].clone();
     assert_eq!(
-        entered.counters.get(&CounterType::Plus1Plus1),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1),
         "enters with a +1/+1 counter: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
     assert_eq!(
         entered
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::Trample)),
         Some(&1),
         "enters with a trample counter: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
     assert_eq!(
         entered
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::Vigilance)),
         Some(&1),
         "enters with a vigilance counter: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
     assert!(held_boons(&runner).is_empty());
 }
@@ -648,7 +651,13 @@ fn dragonborn_dies_notes_power_and_pumps_next_creature() {
     runner.cast(bear).resolve();
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(5), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(2))
+    );
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(3, 0)]);
     assert_no_dynamic_perpetual(&runner, bear);
     assert!(held_boons(&runner).is_empty());
@@ -707,7 +716,13 @@ fn dragonborn_zero_power_never_triggers() {
     runner.cast(bear).resolve();
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(5), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(2))
+    );
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(3, 0)]);
     assert_no_dynamic_perpetual(&runner, bear);
     assert!(held_boons(&runner).is_empty());
@@ -735,7 +750,13 @@ fn mephits_excess_notes_and_pumps_next_creature() {
     runner.cast(bear).resolve();
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(4), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(2))
+    );
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(2, 0)]);
     assert_no_dynamic_perpetual(&runner, bear);
     assert!(held_boons(&runner).is_empty());
@@ -846,7 +867,13 @@ fn rothga_perpetual_reads_spell_power_not_granter() {
     runner.cast(bear).resolve();
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(2, 2)]);
     assert_no_dynamic_perpetual(&runner, bear);
     assert!(held_boons(&runner).is_empty());
@@ -873,7 +900,13 @@ fn jaheira_boon_grants_perpetual_pt_and_haste_to_cast_creature() {
     runner.cast(bear).resolve();
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(2))
+    );
     assert_eq!(frozen_perpetual_pt(&runner, bear), vec![(1, 0)]);
     assert_no_dynamic_perpetual(&runner, bear);
     // One combined record — the +1/+0 and the haste ride a single
@@ -950,7 +983,13 @@ fn sequential_notes_grant_independent_boons() {
         .expect("cast Bear");
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(6), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(6), Some(2))
+    );
     let mut frozen = frozen_perpetual_pt(&runner, bear);
     frozen.sort_unstable();
     assert_eq!(frozen, vec![(1, 0), (3, 0)]);
@@ -1008,7 +1047,13 @@ fn noteless_grant_ignores_stale_note_and_reads_live() {
         .expect("cast Proxy");
     drain_stack(&mut runner);
     let proxied = &runner.state().objects[&proxy];
-    assert_eq!((proxied.power, proxied.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (
+            proxied.power(Reader::Outside),
+            proxied.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(2))
+    );
     assert_eq!(held_boon_captures(&runner), vec![None]);
 
     // A later note overwrites the live global (and grants its own boon).
@@ -1030,7 +1075,13 @@ fn noteless_grant_ignores_stale_note_and_reads_live() {
         .expect("cast Bear");
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(8), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(8), Some(2))
+    );
     let mut frozen = frozen_perpetual_pt(&runner, bear);
     frozen.sort_unstable();
     assert_eq!(frozen, vec![(3, 0), (3, 0)]);
@@ -1589,7 +1640,13 @@ fn cross_card_notes_stay_independent() {
         .expect("cast Bear");
     drain_stack(&mut runner);
     let entered = &runner.state().objects[&bear];
-    assert_eq!((entered.power, entered.toughness), (Some(7), Some(2)));
+    assert_eq!(
+        (
+            entered.power(Reader::Outside),
+            entered.toughness(Reader::Outside)
+        ),
+        (Some(7), Some(2))
+    );
     let mut frozen = frozen_perpetual_pt(&runner, bear);
     frozen.sort_unstable();
     assert_eq!(frozen, vec![(2, 0), (3, 0)]);
@@ -1709,7 +1766,7 @@ fn dunbarrow_protected_entrant_not_offered_role() {
     // leave two legal hosts and trip the ChooseTokenHost panic arm).
     assert_eq!(
         runner.state().objects[&soldiers[0]]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "Angelic must have resolved on the protected soldier"
@@ -1774,7 +1831,7 @@ fn dunbarrow_all_entrants_protected_creates_no_token() {
                     && first
                     && !second
                     && runner.state().objects[&soldiers[0]]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         == Some(&1)
                 {
@@ -1832,7 +1889,7 @@ fn dunbarrow_all_entrants_protected_creates_no_token() {
     for soldier in &soldiers {
         assert_eq!(
             runner.state().objects[soldier]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1),
             "both soldiers must carry their Angelic counter"
@@ -2297,8 +2354,14 @@ fn fractional_note_in_non_self_trigger_records_event_power() {
         .id();
     let mut runner = scenario.build();
 
-    assert_eq!(runner.state().objects[&chronicler].power, Some(2));
-    assert_eq!(runner.state().objects[&victim].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&chronicler].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        runner.state().objects[&victim].power(Reader::Outside),
+        Some(5)
+    );
 
     runner.cast(bolt).target_object(victim).resolve();
     drain_stack(&mut runner);
@@ -2495,11 +2558,14 @@ fn swiftspear_choice_grant_survives_cleanup_and_fires_later() {
     runner.cast(bolt).target_player(P1).resolve();
     drain_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "prowess must fire next turn: the 2/2 becomes 3/3"
     );
-    assert_eq!(runner.state().objects[&bear].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&bear].toughness(Reader::Outside),
+        Some(3)
+    );
 }
 
 /// V1 sibling: the haste branch grants only haste.
@@ -2604,11 +2670,14 @@ fn swiftspear_sequential_boons_bind_each_grant_to_its_own_spell() {
     drain_stack(&mut runner);
     for (label, id) in [("first bear", bear_one), ("second bear", bear_two)] {
         assert_eq!(
-            runner.state().objects[&id].power,
+            runner.state().objects[&id].power(Reader::Outside),
             Some(3),
             "{label} must fire its own bound prowess: 2/2 becomes 3/3"
         );
-        assert_eq!(runner.state().objects[&id].toughness, Some(3));
+        assert_eq!(
+            runner.state().objects[&id].toughness(Reader::Outside),
+            Some(3)
+        );
     }
 }
 
@@ -2709,11 +2778,14 @@ fn swiftspear_ordinary_choice_not_doubled_by_valeyard() {
     runner.cast(bolt).target_player(P1).resolve();
     drain_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(3),
         "the bound prowess must fire next turn: the 2/2 becomes 3/3"
     );
-    assert_eq!(runner.state().objects[&bear].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&bear].toughness(Reader::Outside),
+        Some(3)
+    );
 }
 
 // ---------- B1: Bloodrage Alpha (indefinite trigger grant) ----------
@@ -2836,7 +2908,7 @@ fn bloodrage_granted_trigger_survives_cleanup() {
         "the fired boon must be consumed"
     );
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         2,
         "reach guard: the granted fight dealt 2 to the wall pre-cleanup"
     );
@@ -3628,7 +3700,7 @@ fn sourced_ability_still_respects_protection_from_red() {
     }
     drain_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         1,
         "reach guard: the tapped Pyromancer must deal its 1 to the wall"
     );

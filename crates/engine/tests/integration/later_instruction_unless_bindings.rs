@@ -28,6 +28,7 @@
 //! public action path, and followed by an empty stack at `Priority`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -340,7 +341,7 @@ fn mission_runner(starting_counters: u32) -> (GameRunner, ObjectId, ObjectId) {
 
 fn quest_counters(runner: &GameRunner, mission: ObjectId) -> u32 {
     runner.state().objects[&mission]
-        .counters
+        .counters(Reader::Outside)
         .get(&quest())
         .copied()
         .unwrap_or(0)

@@ -16193,7 +16193,10 @@ mod tests {
             .collect();
         let mut a = base.clone();
         a.object_tap_count_this_turn = keys.iter().map(|&id| (id, 1)).collect();
-        a.objects.get_mut(&bear).unwrap().counters =
+        *a.objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters_mut(Reader::Outside) =
             counter_types.iter().cloned().map(|c| (c, 1)).collect();
         let mut b = a.clone();
         let rebuilt = (0..64).find_map(|_| {
@@ -16204,20 +16207,23 @@ mod tests {
                 .cloned()
                 .map(|c| (c, 1))
                 .collect();
-            let a_counters = &a.objects.get(&bear).unwrap().counters;
+            let a_counters = a.objects.get(&bear).unwrap().counters(Reader::Outside);
             (format!("{taps:?}") != format!("{:?}", a.object_tap_count_this_turn)
                 && format!("{counters:?}") != format!("{a_counters:?}"))
             .then_some((taps, counters))
         });
         let (taps, counters) = rebuilt.expect("separately built maps render in a different order");
         b.object_tap_count_this_turn = taps;
-        b.objects.get_mut(&bear).unwrap().counters = counters;
+        *b.objects
+            .get_mut(&bear)
+            .unwrap()
+            .counters_mut(Reader::Outside) = counters;
         assert_eq!(reported(&a, &b), Vec::<String>::new());
 
         b.objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(counter_types[0].clone(), 2);
         assert_eq!(reported(&a, &b), ["objects.*.counters"]);
     }
@@ -17892,7 +17898,7 @@ mod breakpoint_tests {
                 .objects
                 .get_mut(&source)
                 .expect("the source")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, counters);
         }
         let index = runner.state().objects[&source]
@@ -18094,7 +18100,11 @@ mod breakpoint_tests {
     fn marked(state: &GameState, ids: &[ObjectId], damage: u32) -> GameState {
         let mut state = state.clone();
         for id in ids {
-            state.objects.get_mut(id).expect("a creature").damage_marked = damage;
+            state
+                .objects
+                .get_mut(id)
+                .expect("a creature")
+                .set_damage_marked(damage);
         }
         state
     }
@@ -18157,10 +18167,10 @@ mod breakpoint_tests {
             .objects
             .get_mut(&myr)
             .expect("the Myr")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 1);
         layers::evaluate_layers(&mut shrunk);
-        assert_eq!(shrunk.objects[&myr].toughness, Some(0));
+        assert_eq!(shrunk.objects[&myr].toughness(Reader::Outside), Some(0));
         assert_eq!(
             survival_crossing([&with, &with, &shrunk]),
             Some(MeasuredRepetition::Second)
@@ -18202,13 +18212,13 @@ mod breakpoint_tests {
                     lethal_damage::is_destroyed_by_lethal_damage(
                         &state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Outside),
                         false,
                         &[]
                     ),
                     "{} at {} damage",
                     obj.name,
-                    obj.damage_marked
+                    obj.damage_marked(Reader::Outside)
                 );
             }
         }

@@ -2282,6 +2282,7 @@ fn defended_scope_uses_source_controller_anchor(
 mod tests {
     use super::*;
     use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         BasicLandType, ChoiceValue, ChosenSubtypeKind, ContinuousModification, ControllerRef,
@@ -2621,10 +2622,10 @@ mod tests {
             let creature = state.objects.get_mut(&recipient).unwrap();
             creature.card_types.core_types.push(CoreType::Creature);
             creature.base_card_types = creature.card_types.clone();
-            creature.power = Some(2);
-            creature.toughness = Some(2);
-            creature.base_power = Some(2);
-            creature.base_toughness = Some(2);
+            creature.set_power(Some(2));
+            creature.set_toughness(Some(2));
+            creature.set_copiable_base_power(Some(2));
+            creature.set_copiable_base_toughness(Some(2));
             creature.summoning_sick = false;
         }
 
@@ -2806,10 +2807,10 @@ mod tests {
             let creature = state.objects.get_mut(&attacker).unwrap();
             creature.card_types.core_types.push(CoreType::Creature);
             creature.base_card_types = creature.card_types.clone();
-            creature.power = Some(2);
-            creature.toughness = Some(2);
-            creature.base_power = Some(2);
-            creature.base_toughness = Some(2);
+            creature.set_power(Some(2));
+            creature.set_toughness(Some(2));
+            creature.set_copiable_base_power(Some(2));
+            creature.set_copiable_base_toughness(Some(2));
             creature.base_keywords.push(Keyword::Flying);
             creature.keywords.push(Keyword::Flying);
             creature.summoning_sick = false;
@@ -4511,10 +4512,10 @@ mod tests {
         for id in [target_creature, other_creature] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.keywords.push(Keyword::Flying);
         }
 
@@ -4561,7 +4562,11 @@ mod tests {
 
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&target_creature).unwrap().power,
+            state
+                .objects
+                .get(&target_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(1),
             "chosen creature gets -2/-0"
         );
@@ -4575,7 +4580,11 @@ mod tests {
             "chosen creature loses flying"
         );
         assert_eq!(
-            state.objects.get(&other_creature).unwrap().power,
+            state
+                .objects
+                .get(&other_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "non-target creature must not be debuffed"
         );
@@ -4619,8 +4628,8 @@ mod tests {
         for id in [creature_a, creature_b] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.power = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_power(Some(2));
         }
 
         let static_def = StaticDefinition::continuous()
@@ -4649,8 +4658,22 @@ mod tests {
             "zero targets must not register battlefield-wide debuffs"
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&creature_a).unwrap().power, Some(2));
-        assert_eq!(state.objects.get(&creature_b).unwrap().power, Some(2));
+        assert_eq!(
+            state
+                .objects
+                .get(&creature_a)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&creature_b)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
     }
 
     /// Issue #2922 end-to-end: parser output for Mu Yanling's +2 resolves onto
@@ -4686,10 +4709,10 @@ mod tests {
         for id in [target_creature, bystander] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.keywords.push(Keyword::Flying);
         }
 
@@ -4735,14 +4758,28 @@ mod tests {
         );
 
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&target_creature).unwrap().power, Some(2));
+        assert_eq!(
+            state
+                .objects
+                .get(&target_creature)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
         assert!(!state
             .objects
             .get(&target_creature)
             .unwrap()
             .keywords
             .contains(&Keyword::Flying));
-        assert_eq!(state.objects.get(&bystander).unwrap().power, Some(4));
+        assert_eq!(
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(4)
+        );
         assert!(state
             .objects
             .get(&bystander)
@@ -4791,10 +4828,10 @@ mod tests {
         for id in [kithkin, non_kithkin] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         // Only the first creature is a Kithkin.
         state
@@ -4837,12 +4874,16 @@ mod tests {
 
         // Both controlled creatures gain +1/+0 from the PumpAll clause.
         assert_eq!(
-            state.objects.get(&kithkin).unwrap().power,
+            state.objects.get(&kithkin).unwrap().power(Reader::Outside),
             Some(3),
             "Kithkin must get +1/+0"
         );
         assert_eq!(
-            state.objects.get(&non_kithkin).unwrap().power,
+            state
+                .objects
+                .get(&non_kithkin)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "non-Kithkin must also get +1/+0"
         );
@@ -6088,10 +6129,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Chain: RollDie (six-sided) → GenericEffect (+X/+0, X = the result).
@@ -6139,7 +6180,7 @@ mod tests {
         assert!((1..=6).contains(&roll), "d6 result out of range: {roll}");
 
         evaluate_layers(&mut state);
-        let power_after = state.objects.get(&creature).unwrap().power;
+        let power_after = state.objects.get(&creature).unwrap().power(Reader::Outside);
         assert_eq!(
             power_after,
             Some(2 + roll),
@@ -6154,7 +6195,7 @@ mod tests {
         // Stability: a later layer recompute must not re-resolve the pump.
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&creature).unwrap().power,
+            state.objects.get(&creature).unwrap().power(Reader::Outside),
             Some(2 + roll),
             "snapshotted pump must stay stable across layer recomputes",
         );
@@ -6165,7 +6206,7 @@ mod tests {
         state.last_effect_amount = Some(99);
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&creature).unwrap().power,
+            state.objects.get(&creature).unwrap().power(Reader::Outside),
             Some(2 + roll),
             "a later effect's amount must not bleed into the snapshotted pump",
         );

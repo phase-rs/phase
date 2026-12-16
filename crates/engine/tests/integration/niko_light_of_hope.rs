@@ -7,6 +7,7 @@
 //! assert measured state deltas, never AST-internal flags.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::parse_oracle_text;
@@ -239,13 +240,13 @@ fn b_locked_recipient_set_cr_611_2c() {
     // Reach-guard: the pre-existing Shard DID become a copy of donor A.
     let s1 = &outcome.state().objects[&shard1];
     assert_eq!(s1.name, "Ogre Warrior", "pre-existing Shard copies donor A");
-    assert_eq!(s1.power, Some(5));
-    assert_eq!(s1.toughness, Some(5));
+    assert_eq!(s1.power(Reader::Outside), Some(5));
+    assert_eq!(s1.toughness(Reader::Outside), Some(5));
 
     // Bystander B (not targeted) is untouched.
     let b = &outcome.state().objects[&donor_b];
     assert_eq!(b.name, "Grizzly Bear");
-    assert_eq!(b.power, Some(2));
+    assert_eq!(b.power(Reader::Outside), Some(2));
 
     // Donor A was exiled (keep-green exile clause).
     assert_eq!(outcome.zone_of(donor_a), Zone::Exile);
@@ -296,13 +297,13 @@ fn d_copies_the_donor_not_niko() {
     let copy = &outcome.state().objects[&shard];
     // Matches the DONOR.
     assert_eq!(copy.name, "Ogre Warrior");
-    assert_eq!(copy.power, Some(5));
-    assert_eq!(copy.toughness, Some(5));
+    assert_eq!(copy.power(Reader::Outside), Some(5));
+    assert_eq!(copy.toughness(Reader::Outside), Some(5));
     assert!(copy.card_types.subtypes.iter().any(|s| s == "Ogre"));
     // Explicitly NOT Niko's identity.
     assert_ne!(copy.name, "Niko, Light of Hope");
-    assert_ne!(copy.power, Some(3));
-    assert_ne!(copy.toughness, Some(4));
+    assert_ne!(copy.power(Reader::Outside), Some(3));
+    assert_ne!(copy.toughness(Reader::Outside), Some(4));
 }
 
 // ── (c) Opponent-turn co-fire — the AnyTurn discriminator ─────────────────
@@ -783,11 +784,13 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
             "CR 111.10e: Shard token is colorless"
         );
         assert_eq!(
-            shard.power, None,
+            shard.power(Reader::Outside),
+            None,
             "CR 111.10e: Shard token is a noncreature enchantment"
         );
         assert_eq!(
-            shard.toughness, None,
+            shard.toughness(Reader::Outside),
+            None,
             "CR 111.10e: Shard token is a noncreature enchantment"
         );
     }

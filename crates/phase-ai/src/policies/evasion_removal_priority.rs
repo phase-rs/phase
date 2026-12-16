@@ -321,8 +321,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
         id
     }
 
@@ -1221,8 +1221,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&flyer).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.keywords.push(Keyword::Flying);
 
         // AI has a ground creature (can't block flyer)
@@ -1235,8 +1235,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(
@@ -1303,8 +1303,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ground_opp).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
 
         let config = AiConfig::default();
         let ability = ResolvedAbility::new(

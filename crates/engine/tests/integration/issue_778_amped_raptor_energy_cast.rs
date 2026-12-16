@@ -583,8 +583,8 @@ fn raptor_energy_cast_of_a_kicker_spell_pays_the_energy() {
             .core_types
             .push(engine::types::card_type::CoreType::Creature);
         object.base_card_types = object.card_types.clone();
-        object.power = Some(2);
-        object.toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
         object.mana_cost = ManaCost::generic(2);
         bears
     };

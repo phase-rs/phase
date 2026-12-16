@@ -437,7 +437,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), charge_count);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge(), charge_count);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),
@@ -801,7 +802,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), 2);
+        obj.counters_mut(Reader::Outside).insert(charge(), 2);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),

@@ -3151,7 +3151,7 @@ mod tests {
                 r.act(chosen.unwrap()).unwrap();
             }
             assert_eq!(r.state().objects[&guard].zone, Zone::Battlefield);
-            assert_eq!(r.state().objects[&guard].damage_marked, 1);
+            assert_eq!(r.state().objects[&guard].damage_marked(Reader::Outside), 1);
             assert_eq!(r.life(attacker), 20);
         }
     }
@@ -3577,10 +3577,10 @@ mod tests {
                 ));
                 assert!(bears
                     .iter()
-                    .all(|id| branch.state().objects[id].damage_marked == 0));
+                    .all(|id| branch.state().objects[id].damage_marked(Reader::Outside) == 0));
                 assert_eq!(
                     branch.state().objects[&a]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or_default(),
@@ -3673,7 +3673,10 @@ mod tests {
                 "{prevent}"
             );
             assert_eq!(prevented.life(P0), 18);
-            assert_eq!(prevented.state().objects[&b].damage_marked, 2);
+            assert_eq!(
+                prevented.state().objects[&b].damage_marked(Reader::Outside),
+                2
+            );
             assert_eq!(
                 redirect.matches("from Homing Lightning").count(),
                 2,
@@ -3727,13 +3730,13 @@ mod tests {
                 // remainder. B dies only when all four points reach it.
                 assert_eq!(branch.life(P0), 18);
                 assert_eq!(branch.state().objects[&a].zone, Zone::Battlefield);
-                assert_eq!(branch.state().objects[&a].damage_marked, 0);
+                assert_eq!(branch.state().objects[&a].damage_marked(Reader::Outside), 0);
                 let other = &branch.state().objects[&b];
                 if second == 0 {
                     assert_eq!(other.zone, Zone::Graveyard);
                 } else {
                     assert_eq!(other.zone, Zone::Battlefield);
-                    assert_eq!(other.damage_marked, 4 - second);
+                    assert_eq!(other.damage_marked(Reader::Outside), 4 - second);
                 }
                 assert!(branch.state().stack.is_empty());
             }
@@ -4901,13 +4904,19 @@ mod tests {
         let mut obj2 = obj1.clone();
 
         use engine::types::counter::CounterType;
-        obj1.counters.insert(CounterType::Plus1Plus1, 2);
-        obj1.counters.insert(CounterType::Loyalty, 1);
-        obj1.counters.insert(CounterType::Stun, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
 
-        obj2.counters.insert(CounterType::Stun, 1);
-        obj2.counters.insert(CounterType::Plus1Plus1, 2);
-        obj2.counters.insert(CounterType::Loyalty, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
 
         state1.battlefield.push_back(obj_id);
         state1.objects.insert(obj_id, obj1);

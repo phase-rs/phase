@@ -15,6 +15,7 @@
 //! the source itself, so `Power{Source}` is correct and stays. Here the subject
 //! is a separate target, so the source-scoped power must follow it.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -48,7 +49,7 @@ fn punishing_punch_deals_twice_the_subject_creatures_power() {
         .resolve();
 
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         6,
         "Punishing Punch deals twice the SUBJECT's power (2 x 3 = 6), not 0 (the \
          dropped Source referent reads the spell) and not the recipient's own power (4)"

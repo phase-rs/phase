@@ -23,6 +23,7 @@
 //! `apply()`, and read the offered `WaitingFor::SearchChoice` candidates.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{FilterProp, SharedQuality, TargetFilter};
 use engine::types::actions::GameAction;
@@ -43,8 +44,9 @@ fn effective_pt(runner: &mut GameRunner, id: ObjectId) -> (i32, i32) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 
@@ -180,10 +182,10 @@ fn n5_creature_source_is_in_the_reference_population() {
             .objects
             .get_mut(&screen)
             .expect("source exists");
-        source.power = Some(4);
-        source.toughness = Some(4);
-        source.base_power = Some(4);
-        source.base_toughness = Some(4);
+        source.set_power(Some(4));
+        source.set_toughness(Some(4));
+        source.set_copiable_base_power(Some(4));
+        source.set_copiable_base_toughness(Some(4));
     }
 
     assert_eq!(effective_pt(&mut runner, bears), (3, 3));

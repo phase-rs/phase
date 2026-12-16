@@ -2965,9 +2965,9 @@ mod tests {
         let bear = add_library_creature(&mut state, 1, PlayerId(0), "Bear");
         let hound = add_library_creature(&mut state, 2, PlayerId(0), "Hound");
         let drake = add_library_creature(&mut state, 3, PlayerId(0), "Drake");
-        state.objects.get_mut(&bear).unwrap().power = Some(2);
-        state.objects.get_mut(&hound).unwrap().power = Some(2);
-        state.objects.get_mut(&drake).unwrap().power = Some(3);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(2));
+        state.objects.get_mut(&hound).unwrap().set_power(Some(2));
+        state.objects.get_mut(&drake).unwrap().set_power(Some(3));
         let constraint = SearchSelectionConstraint::SharesQualities {
             qualities: vec![SharedQuality::Power],
             relation: SharedQualityRelation::DoesNotShare,
@@ -2998,15 +2998,15 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&artifact_creature).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = crate::types::mana::ManaCost::generic(2);
             obj.card_types.core_types.push(CoreType::Artifact);
         }
         {
             let obj = state.objects.get_mut(&sorcery).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.mana_cost = crate::types::mana::ManaCost::generic(3);
             obj.card_types.core_types = vec![CoreType::Sorcery];
         }
@@ -3026,7 +3026,7 @@ mod tests {
             &constraint
         ));
 
-        state.objects.get_mut(&sorcery).unwrap().power = Some(2);
+        state.objects.get_mut(&sorcery).unwrap().set_power(Some(2));
         assert!(!selection_satisfies_constraint(
             &state,
             &[artifact_creature, sorcery],
@@ -3047,8 +3047,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.card_types.core_types.push(CoreType::Artifact);
         }
         state

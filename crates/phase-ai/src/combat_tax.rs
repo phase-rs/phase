@@ -556,7 +556,12 @@ mod tests {
         let shrunk = scenario.add_creature(P0, "Shrunk Raider", 0, 4).id();
         let guard = scenario.add_creature(P1, "Guard", 1, 1).id();
         let mut runner = scenario.build();
-        runner.state_mut().objects.get_mut(&shrunk).unwrap().power = Some(-2);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&shrunk)
+            .unwrap()
+            .set_power(Some(-2));
 
         assert_eq!(stake_for(runner.state(), &[(guard, shrunk)], &[]), 0);
     }

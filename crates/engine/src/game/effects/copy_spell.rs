@@ -2012,7 +2012,7 @@ mod tests {
             );
             obj.card_types.core_types = vec![CoreType::Planeswalker];
             obj.base_card_types = obj.card_types.clone();
-            obj.loyalty = Some(5);
+            obj.set_loyalty(Some(5));
             obj.base_loyalty = Some(5);
             obj.keywords.push(Keyword::Compleated);
             obj.base_keywords.push(Keyword::Compleated);
@@ -2080,7 +2080,7 @@ mod tests {
             "copy must resolve as a permanent"
         );
         assert_eq!(
-            copy.counters.get(&CounterType::Loyalty),
+            copy.counters(Reader::Outside).get(&CounterType::Loyalty),
             Some(&5),
             "CR 702.150a: a spell copy has no source Phyrexian life payment to reduce loyalty"
         );
@@ -4763,10 +4763,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Sacrifice".to_string(),
                 token_image_ref: None,
-                power: Some(4),
-                toughness: Some(4),
-                base_power: Some(4),
-                base_toughness: Some(4),
+                power: (Some(4)).into(),
+                toughness: (Some(4)).into(),
+                base_power: (Some(4)).into(),
+                base_toughness: (Some(4)).into(),
                 mana_value: 4,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -4801,7 +4801,7 @@ mod tests {
             subtypes: vec!["Nixilis".to_string()],
         };
         obj.base_loyalty = Some(3);
-        obj.loyalty = Some(3);
+        obj.set_loyalty(Some(3));
         state.objects.insert(ObjectId(10), obj);
         state.stack.push_back(StackEntry {
             id: ObjectId(10),
@@ -4841,9 +4841,11 @@ mod tests {
             !copy.card_types.supertypes.contains(&Supertype::Legendary),
             "Casualty copy must not be legendary"
         );
-        assert_eq!(copy.loyalty, Some(4));
+        assert_eq!(copy.loyalty(Reader::Outside), Some(4));
         assert_eq!(
-            copy.counters.get(&CounterType::Loyalty).copied(),
+            copy.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(4),
             "ETB must seed loyalty counters from the stamped entering face"
         );

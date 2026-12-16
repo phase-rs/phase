@@ -3790,7 +3790,12 @@ mod tests {
     fn loyalty_negative_requires_counters() {
         let mut scenario = GameScenario::new();
         let src = scenario.add_creature(P0, "PW", 0, 0).id();
-        scenario.state.objects.get_mut(&src).unwrap().loyalty = Some(3);
+        scenario
+            .state
+            .objects
+            .get_mut(&src)
+            .unwrap()
+            .set_loyalty(Some(3));
         assert!(AbilityCost::Loyalty { amount: -3 }.is_payable_for_spell(&scenario.state, P0, src));
         assert!(!AbilityCost::Loyalty { amount: -4 }.is_payable_for_spell(
             &scenario.state,
@@ -4039,7 +4044,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 3);
         let cost = AbilityCost::RemoveCounter {
             count: 1,
@@ -4058,7 +4063,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .clear();
         assert!(
             !cost.is_payable_for_spell(&scenario.state, P0, src),
@@ -4074,9 +4079,9 @@ mod tests {
         let src = scenario.add_creature(P0, "Mixed Counters", 0, 0).id();
         {
             let obj = scenario.state.objects.get_mut(&src).unwrap();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 1);
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("quest".to_string()), 1);
         }
 
@@ -4121,7 +4126,7 @@ mod tests {
             .objects
             .get_mut(&src)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("storage".to_string()), 3);
         assert!(
             cost.is_payable_for_spell(&scenario.state, P0, src),

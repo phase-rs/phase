@@ -255,7 +255,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 3);
 
         // Remove path: 3 -> 2.
@@ -278,7 +278,7 @@ mod tests {
                 .objects
                 .get(&target)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(2),
@@ -300,7 +300,7 @@ mod tests {
                 .objects
                 .get(&target)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(3),
@@ -345,7 +345,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 3);
 
         // EMPTY-target sub: must inherit the parent's resolved target via threading.
@@ -423,7 +423,7 @@ mod tests {
                 .objects
                 .get(&target)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied(),
             Some(2),
@@ -453,8 +453,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
 
         let ability = adjust_ability(target, source);
@@ -486,12 +488,15 @@ mod tests {
         .unwrap();
         let obj = state.objects.get(&target).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0),
             0,
             "removing the lore kind must take lore 1 -> 0"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -546,7 +551,12 @@ mod tests {
             "no-op must still emit EffectResolved"
         );
         assert!(
-            state.objects.get(&target).unwrap().counters.is_empty(),
+            state
+                .objects
+                .get(&target)
+                .unwrap()
+                .counters(Reader::Outside)
+                .is_empty(),
             "no counters added or removed"
         );
     }
@@ -609,7 +619,8 @@ mod tests {
                 count: 3,
                 cost: ManaCost::zero(),
             });
-            obj.counters.insert(CounterType::Time, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, 3);
         }
 
         // A battlefield permanent with counters — must also be a legal target.
@@ -623,7 +634,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&battlefield_perm).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
 
         // An exiled card WITHOUT the Suspend keyword — must NOT be offered even
@@ -640,7 +652,7 @@ mod tests {
             .objects
             .get_mut(&bare_exile)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 1);
 
         // The Or filter mirrors the parser output for Clockspinning sentence 1:

@@ -5682,8 +5682,8 @@ mod tests {
         let src = scenario.add_creature(P0, "Test Source", 2, 2).id();
         {
             let obj = scenario.state.objects.get_mut(&src).unwrap();
-            obj.loyalty = Some(3);
-            obj.counters
+            obj.set_loyalty(Some(3));
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("charge".to_string()), 2);
         }
         scenario.state.players[P0.0 as usize].life = 20;
@@ -5874,11 +5874,18 @@ mod tests {
             assert_eq!(paid, !stale, "stale={stale}");
             let expected = if stale { 3 } else { 2 };
             assert_eq!(
-                scenario.state.objects[&granter].counters.get(&charge),
+                scenario.state.objects[&granter]
+                    .counters(Reader::Outside)
+                    .get(&charge),
                 Some(&expected),
                 "stale={stale}"
             );
-            assert_eq!(scenario.state.objects[&src].counters.get(&charge), Some(&1));
+            assert_eq!(
+                scenario.state.objects[&src]
+                    .counters(Reader::Outside)
+                    .get(&charge),
+                Some(&1)
+            );
         }
     }
 
@@ -5925,12 +5932,16 @@ mod tests {
             assert_eq!(paid, !stale, "stale={stale}");
             let expected = if stale { 3 } else { 2 };
             assert_eq!(
-                scenario.state.objects[&granter].counters.get(&charge),
+                scenario.state.objects[&granter]
+                    .counters(Reader::Outside)
+                    .get(&charge),
                 Some(&expected),
                 "stale={stale}"
             );
             assert_eq!(
-                scenario.state.objects[&carrier].counters.get(&charge),
+                scenario.state.objects[&carrier]
+                    .counters(Reader::Outside)
+                    .get(&charge),
                 Some(&1)
             );
         }
@@ -7499,7 +7510,7 @@ mod tests {
                     let poison =
                         state.players[P0.0 as usize].player_counter(&PlayerCounterKind::Poison);
                     let source_counters = state.objects[&source]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&probe_counter)
                         .copied()
                         .unwrap_or(0);
@@ -8221,6 +8232,7 @@ mod dandan_read_sweep_tests {
 #[cfg(test)]
 mod loyalty_cost_magnitude_tests {
     use super::{pay_ability_cost_for_activation_with_loyalty_tally, AbilityCost, PaymentOutcome};
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0};
     use crate::types::counter::CounterType;
 
@@ -8251,10 +8263,13 @@ mod loyalty_cost_magnitude_tests {
         .expect("the walker has enough loyalty to pay the full fixed cost");
         assert_eq!(paid, PaymentOutcome::Paid);
         assert_eq!(
-            scenario.state.objects[&walker].counters[&CounterType::Loyalty],
+            scenario.state.objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
             1
         );
-        assert_eq!(scenario.state.objects[&walker].loyalty, Some(1));
+        assert_eq!(
+            scenario.state.objects[&walker].loyalty(Reader::Outside),
+            Some(1)
+        );
         assert_eq!(context.loyalty_counters_removed, Some(magnitude));
         assert_eq!(context.cost_removed_counter_amount, None);
     }

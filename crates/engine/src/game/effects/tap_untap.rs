@@ -1099,7 +1099,9 @@ mod tests {
         );
         let object = state.objects.get_mut(&faerie).unwrap();
         object.tapped = true;
-        object.counters.insert(CounterType::Stun, 2);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 2);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
 
@@ -1126,7 +1128,9 @@ mod tests {
 
         assert!(state.objects[&faerie].tapped);
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(events.iter().any(|event| matches!(event, GameEvent::CounterRemoved { object_id, counter_type: CounterType::Stun, count: 1, .. } if *object_id == faerie)));
@@ -1186,7 +1190,7 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         assert!(
@@ -1200,7 +1204,9 @@ mod tests {
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             Some(&1)
         );
         assert!(
@@ -1233,13 +1239,15 @@ mod tests {
             .objects
             .get_mut(&faerie)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let duration_id = install_stun_duration(&mut state, faerie);
         let mut events = Vec::new();
         resolve_set_tap_state(&mut state, &make_untap_ability(faerie), &mut events).unwrap();
         assert_eq!(
-            state.objects[&faerie].counters.get(&CounterType::Stun),
+            state.objects[&faerie]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
             None
         );
         assert_eq!(state.resolved_rules_journal.entries().iter().filter(|entry| matches!(&entry.command,

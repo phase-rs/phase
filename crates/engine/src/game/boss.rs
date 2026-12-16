@@ -2786,7 +2786,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(4), Some(2)),
             "a 2/2 Ninja gets +2/+0 with two bosses deployed — the graft-time \
              count (1) must not stick"
@@ -2810,7 +2813,10 @@ mod tests {
         crate::game::layers::flush_layers(&mut state);
         let ninja_obj = state.objects.get(&ninja).expect("ninja");
         assert_eq!(
-            (ninja_obj.power, ninja_obj.toughness),
+            (
+                ninja_obj.power(Reader::Outside),
+                ninja_obj.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "with Chrome Dome gone the Ninja falls back to base P/T"
         );
@@ -2897,10 +2903,10 @@ mod tests {
             obj.card_types.subtypes.push((*subtype).to_string());
         }
         obj.keywords.extend(keywords.iter().cloned());
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -3227,7 +3233,11 @@ mod tests {
                         .find(|id| state.objects.get(id).is_some_and(|o| o.name == "Hero Bear"))
                         .expect("the Bear survives to carry damage");
                     assert_eq!(
-                        state.objects.get(&bear).expect("bear").damage_marked,
+                        state
+                            .objects
+                            .get(&bear)
+                            .expect("bear")
+                            .damage_marked(Reader::Outside),
                         2,
                         "Rampage deals 2 to each hero creature"
                     );
@@ -3530,8 +3540,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3579,7 +3589,10 @@ mod tests {
         let obj = state.objects.get(&bear).expect("bear");
         assert!(obj.tapped, "the pick taps");
         assert_eq!(
-            obj.counters.get(&CounterType::Stun).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Stun)
+                .copied()
+                .unwrap_or(0),
             bosses as u32,
             "one stun counter per boss"
         );
@@ -3588,7 +3601,9 @@ mod tests {
             .get(&find_battlefield(&state, "Hero Griffin"))
             .expect("griffin");
         assert!(!griffin.tapped);
-        assert!(!griffin.counters.contains_key(&CounterType::Stun));
+        assert!(!griffin
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
     }
 
     /// Savanti Romero's Curse bounces each hero's pick to its owner's hand.
@@ -3638,8 +3653,8 @@ mod tests {
         for name in ["Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             let obj = state.objects.get_mut(&id).expect("creature");
-            obj.power = Some(5);
-            obj.base_power = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
         }
         let boss_life = seat_life(&state, horde);
         let (_, progress) =
@@ -3720,7 +3735,11 @@ mod tests {
         for name in ["Hero Bear", "Hero Griffin", "Hero Turtle"] {
             let id = find_battlefield(&state, name);
             assert_eq!(
-                state.objects.get(&id).expect("creature").damage_marked,
+                state
+                    .objects
+                    .get(&id)
+                    .expect("creature")
+                    .damage_marked(Reader::Outside),
                 4,
                 "Rampage resolved twice (2 + 2)"
             );

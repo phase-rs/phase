@@ -256,8 +256,8 @@ mod tests {
         let card_id = state.objects.get(&id).unwrap().card_id;
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.trigger_definitions.push(trigger);
         card_id
     }
@@ -314,8 +314,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
 
         let score_with_creature = should_play_now(
             &state,
@@ -633,8 +633,8 @@ mod tests {
         );
         let target_object = state.objects.get_mut(&target).unwrap();
         target_object.card_types.core_types.push(CoreType::Creature);
-        target_object.power = Some(3);
-        target_object.toughness = Some(3);
+        target_object.set_power(Some(3));
+        target_object.set_toughness(Some(3));
 
         let vanilla_score = should_play_now(
             &state,
@@ -988,8 +988,8 @@ mod tests {
                 .map(|object| object.id)
                 .unwrap();
             let obj = state.objects.get_mut(&object_id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             if let Some(trigger) = trigger {
                 obj.trigger_definitions.push(trigger);
             }

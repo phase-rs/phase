@@ -209,8 +209,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&opp).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
 
         // AI casting a defensive creature (1/3)
         let spell = create_object(
@@ -222,8 +222,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(3);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(3));
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Draw {
@@ -282,8 +282,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Draw {

@@ -962,8 +962,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Land);
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -1071,8 +1071,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         assert_eq!(
@@ -1140,8 +1140,8 @@ mod tests {
             let id = create_object(&mut state, card, AI, "Bear".to_string(), Zone::Battlefield);
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             id
         };
 
@@ -1231,8 +1231,8 @@ mod tests {
         let id = create_object(state, card, AI, "Body".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.tapped = tapped;
         id
     }
@@ -1540,8 +1540,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&commander).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.is_commander = true;
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],

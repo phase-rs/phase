@@ -981,10 +981,10 @@ pub(crate) mod projection_fixtures {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -2028,8 +2028,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         (state, id)
     }
 
@@ -2057,7 +2057,7 @@ mod tests {
         // Simulate Ouroboroid effect: same ObjectId, higher projected power.
         let (base, id) = state_with_opp_creature("Scaly", 1);
         let mut projected = base.clone();
-        projected.objects.get_mut(&id).unwrap().power = Some(9);
+        projected.objects.get_mut(&id).unwrap().set_power(Some(9));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2106,8 +2106,8 @@ mod tests {
         );
         let obj = projected.objects.get_mut(&token_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
@@ -2136,7 +2136,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&ai_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
 
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,

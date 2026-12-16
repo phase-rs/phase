@@ -2961,7 +2961,7 @@ mod lethality_tests {
             .objects
             .get_mut(&wall)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
         let state = runner.state();
         assert_eq!(
             lethal_to_creature(state, wall, &[&deal_damage(2)]),

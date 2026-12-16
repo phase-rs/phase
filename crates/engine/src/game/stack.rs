@@ -9613,7 +9613,7 @@ mod tests {
             let battle = state.objects.get_mut(&battle_id).unwrap();
             battle.card_types.core_types.push(CoreType::Battle);
             battle.card_types.subtypes.push("Siege".to_string());
-            battle.defense = Some(4);
+            battle.set_defense(Some(4));
             battle.base_defense = Some(4);
         }
 
@@ -9637,7 +9637,7 @@ mod tests {
         assert!(!state.players[0].graveyard.contains(&battle_id));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(4)
@@ -10103,8 +10103,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&first_target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         let second_target = create_object(
@@ -10117,8 +10117,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&second_target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
 
         let spell_id = create_object(
@@ -10179,7 +10179,10 @@ mod tests {
         resolve_top(&mut state, &mut events);
 
         assert!(state.players[0].graveyard.contains(&spell_id));
-        assert_eq!(state.objects[&second_target].damage_marked, 2);
+        assert_eq!(
+            state.objects[&second_target].damage_marked(Reader::Outside),
+            2
+        );
         assert!(
             events.iter().any(|event| matches!(
                 event,
@@ -10862,8 +10865,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         state.battlefield.push_back(target_id);
 
@@ -11673,10 +11676,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&spell_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
 
         let resolved = ResolvedAbility::new(
@@ -11880,6 +11883,7 @@ mod tests {
     // run_post_action_pipeline) — they are runtime tests, not shape tests.
 
     mod batch_resolve {
+        use crate::game::object_reads::Reader;
         // Driver internals under test (the stack module).
         use super::super::{
             batch_run_len, consumed_trigger_event_occurrences, effects,
@@ -12078,10 +12082,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -12112,7 +12116,7 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&id).unwrap();
                 obj.base_loyalty = Some(loyalty);
-                obj.loyalty = Some(loyalty);
+                obj.set_loyalty(Some(loyalty));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Planeswalker],
@@ -12148,10 +12152,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -12202,10 +12206,10 @@ mod tests {
             );
             {
                 let obj = state.objects.get_mut(&id).unwrap();
-                obj.base_power = Some(power);
-                obj.base_toughness = Some(toughness);
-                obj.power = Some(power);
-                obj.toughness = Some(toughness);
+                obj.set_copiable_base_power(Some(power));
+                obj.set_copiable_base_toughness(Some(toughness));
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(toughness));
                 obj.base_card_types = crate::types::card_type::CardType {
                     supertypes: vec![],
                     core_types: vec![CoreType::Creature],
@@ -12333,10 +12337,10 @@ mod tests {
             );
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             source
         }
 
@@ -12613,8 +12617,8 @@ mod tests {
             assert!(batched.stack.is_empty() && sequential.stack.is_empty());
             for id in token_ids(&batched) {
                 let o = &batched.objects[&id];
-                assert_eq!(o.power, Some(1));
-                assert_eq!(o.toughness, Some(1));
+                assert_eq!(o.power(Reader::Outside), Some(1));
+                assert_eq!(o.toughness(Reader::Outside), Some(1));
                 assert!(o.card_types.core_types.contains(&CoreType::Creature));
             }
         }
@@ -12988,14 +12992,14 @@ mod tests {
             assert_eq!(state.stack.len(), 1);
             assert_eq!(
                 state.objects[&top_source]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied(),
                 Some(2)
             );
             assert!(
                 !state.objects[&lower_source]
-                    .counters
+                    .counters(Reader::Outside)
                     .contains_key(&CounterType::Plus1Plus1),
                 "different-source trigger below the prefix must remain unresolved"
             );
@@ -13133,7 +13137,7 @@ mod tests {
                 .objects
                 .get_mut(&source)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Minus1Minus1, 1);
 
             push_self_counter_trigger(&mut state, source, life_event(PlayerId(0), 1));
@@ -14104,7 +14108,7 @@ mod tests {
                 .iter()
                 .map(|id| {
                     state.objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0)
@@ -14203,7 +14207,7 @@ mod tests {
                 .iter()
                 .map(|id| {
                     state.objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0)
@@ -15644,10 +15648,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -15745,13 +15749,14 @@ mod tests {
             }];
             {
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
-                o.counters.insert(CounterType::Plus1Plus1, 2);
+                o.counters_mut(Reader::Outside)
+                    .insert(CounterType::Plus1Plus1, 2);
                 o.base_static_definitions = Arc::new(vec![sd.clone()]);
                 o.static_definitions = vec![sd].into();
             }
@@ -15806,10 +15811,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -15909,10 +15914,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 creature_ids.push(id);
@@ -15958,7 +15963,11 @@ mod tests {
             flush_layers(&mut base);
             for &id in &creature_ids {
                 let o = base.objects.get(&id).unwrap();
-                assert_eq!(o.power, Some(2), "condition should be off below threshold");
+                assert_eq!(
+                    o.power(Reader::Outside),
+                    Some(2),
+                    "condition should be off below threshold"
+                );
             }
 
             let src = add_scute_source(&mut base);
@@ -15993,7 +16002,7 @@ mod tests {
             for &id in &creature_ids {
                 let o = normal.objects.get(&id).unwrap();
                 assert_eq!(
-                    o.power,
+                    o.power(Reader::Outside),
                     Some(3),
                     "pre-existing creature must be buffed after the condition flips on"
                 );
@@ -16086,10 +16095,10 @@ mod tests {
             );
             {
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![];
@@ -16172,10 +16181,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -16269,10 +16278,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -16381,10 +16390,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![];
@@ -16472,7 +16481,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .filter(|o| o.name.starts_with("WashBear"))
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .collect();
                 pts.sort();
                 pts
@@ -16519,10 +16528,10 @@ mod tests {
             );
             {
                 let o = state.objects.get_mut(&bear).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -16625,7 +16634,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .find(|o| o.name == "GateBear")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .unwrap()
             };
             assert_eq!(
@@ -16658,10 +16667,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -16751,7 +16760,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| state.objects.get(id))
                     .find(|o| o.name == "TheftBear0")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .unwrap()
             };
             assert_eq!(
@@ -16784,10 +16793,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = base.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_card_types.subtypes = vec!["Bear".to_string()];
@@ -16840,10 +16849,10 @@ mod tests {
                 );
                 {
                     let o = s.objects.get_mut(&id).unwrap();
-                    o.base_power = Some(1);
-                    o.base_toughness = Some(1);
-                    o.power = Some(1);
-                    o.toughness = Some(1);
+                    o.set_copiable_base_power(Some(1));
+                    o.set_copiable_base_toughness(Some(1));
+                    o.set_power(Some(1));
+                    o.set_toughness(Some(1));
                     o.base_card_types.core_types = vec![CoreType::Creature];
                     o.card_types.core_types = vec![CoreType::Creature];
                     o.base_card_types.subtypes = vec!["Insect".to_string()];
@@ -16901,10 +16910,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -16966,10 +16975,10 @@ mod tests {
                     generic: 0,
                 };
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(1);
-                o.base_toughness = Some(1);
-                o.power = Some(1);
-                o.toughness = Some(1);
+                o.set_copiable_base_power(Some(1));
+                o.set_copiable_base_toughness(Some(1));
+                o.set_power(Some(1));
+                o.set_toughness(Some(1));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -17043,10 +17052,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
                 o.base_color = vec![ManaColor::Green];
@@ -17143,10 +17152,10 @@ mod tests {
                     Zone::Battlefield,
                 );
                 let o = state.objects.get_mut(&id).unwrap();
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
-                o.power = Some(2);
-                o.toughness = Some(2);
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
                 o.base_card_types.core_types = vec![CoreType::Creature];
                 o.card_types.core_types = vec![CoreType::Creature];
             }
@@ -17293,10 +17302,10 @@ mod tests {
                 Zone::Battlefield,
             );
             let o = state.objects.get_mut(&id).unwrap();
-            o.base_power = Some(2);
-            o.base_toughness = Some(2);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_copiable_base_power(Some(2));
+            o.set_copiable_base_toughness(Some(2));
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.base_card_types.core_types = vec![CoreType::Creature];
             o.card_types.core_types = vec![CoreType::Creature];
             o.base_color.clone_from(&colors);
@@ -17312,7 +17321,7 @@ mod tests {
                 .iter()
                 .filter_map(|id| state.objects.get(id))
                 .filter(|o| o.name.starts_with(prefix))
-                .map(|o| (o.power, o.toughness))
+                .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                 .collect();
             pts.sort();
             pts
@@ -17327,7 +17336,7 @@ mod tests {
                 .iter()
                 .filter_map(|id| state.objects.get(id))
                 .filter(|o| o.base_name.starts_with(prefix))
-                .map(|o| (o.power, o.toughness))
+                .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                 .collect();
             pts.sort();
             pts
@@ -17564,8 +17573,11 @@ mod tests {
                     .battlefield
                     .iter()
                     .filter_map(|id| s.objects.get(id))
-                    .filter(|o| o.base_power == Some(2) && o.base_toughness == Some(2))
-                    .map(|o| (o.power, o.toughness))
+                    .filter(|o| {
+                        o.copiable_base_power(Reader::Outside) == Some(2)
+                            && o.copiable_base_toughness(Reader::Outside) == Some(2)
+                    })
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .collect();
                 pts.sort();
                 pts
@@ -17733,8 +17745,8 @@ mod tests {
                 s.battlefield
                     .iter()
                     .filter_map(|id| s.objects.get(id))
-                    .find(|o| o.base_power == Some(2))
-                    .map(|o| (o.power, o.toughness))
+                    .find(|o| o.copiable_base_power(Reader::Outside) == Some(2))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .expect("pre-existing Doppelganger on battlefield")
             };
             assert_eq!(
@@ -17964,7 +17976,7 @@ mod tests {
                     .iter()
                     .filter_map(|id| s.objects.get(id))
                     .find(|o| o.name == "Insect")
-                    .map(|o| (o.power, o.toughness))
+                    .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
                     .expect("entrant on battlefield")
             };
             // Non-vacuity: the P/T writer genuinely reaches the entrant, and the
@@ -18621,9 +18633,14 @@ mod tests {
             for &id in a.battlefield.iter() {
                 let oa = a.objects.get(&id).expect("a object");
                 let ob = b.objects.get(&id).expect("b object");
-                assert_eq!(oa.power, ob.power, "{label}: power mismatch for {id:?}");
                 assert_eq!(
-                    oa.toughness, ob.toughness,
+                    oa.power(Reader::Outside),
+                    ob.power(Reader::Outside),
+                    "{label}: power mismatch for {id:?}"
+                );
+                assert_eq!(
+                    oa.toughness(Reader::Outside),
+                    ob.toughness(Reader::Outside),
                     "{label}: toughness mismatch for {id:?}"
                 );
                 assert_eq!(
@@ -18910,8 +18927,13 @@ mod tests {
         let obj = &state.objects[&spell_id];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Loyalty).copied(), Some(6));
-        assert_eq!(obj.loyalty, Some(6));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
+            Some(6)
+        );
+        assert_eq!(obj.loyalty(Reader::Outside), Some(6));
     }
 
     /// CR 310.4b + CR 712.14a: The same cast-transformed stack path must use the
@@ -18961,8 +18983,13 @@ mod tests {
         let obj = &state.objects[&spell_id];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(obj.transformed);
-        assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(5));
-        assert_eq!(obj.defense, Some(5));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Defense)
+                .copied(),
+            Some(5)
+        );
+        assert_eq!(obj.defense(Reader::Outside), Some(5));
     }
 
     /// **§6 R26 — `resolve_top`'s BEHAVIOUR IS UNCHANGED ACROSS THE
@@ -19144,7 +19171,7 @@ mod tests {
                 let obj = state.objects.get_mut(&spell_id).unwrap();
                 obj.card_types.core_types.push(CoreType::Planeswalker);
                 obj.printed_loyalty = Some(crate::types::card::PrintedLoyalty::X);
-                obj.loyalty = None;
+                obj.set_loyalty(None);
             }
             if let Some(x_value) = snapshot_x {
                 state.stack_paid_facts.insert(
@@ -19183,7 +19210,7 @@ mod tests {
             );
             assert_eq!(
                 state.objects[&spell_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0),

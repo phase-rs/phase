@@ -3101,10 +3101,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.base_characteristics_initialized = true;
             obj.base_replacement_definitions = Arc::new(vec![printed_def()]);
             obj.replacement_definitions = vec![printed_def()].into();
@@ -3199,10 +3199,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_color = vec![ManaColor::Black];
             obj.base_characteristics_initialized = true;
             let mut back = snapshot_object_base_face(obj);
@@ -3252,13 +3252,14 @@ mod tests {
         {
             let obj = state.objects.get_mut(&fixture).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             let mut back = snapshot_object_face(obj);
             back.name = "Unseeded Back".to_string();
             obj.back_face = Some(back);
             assert!(
-                !obj.base_characteristics_initialized && obj.base_power.is_none(),
+                !obj.base_characteristics_initialized
+                    && obj.copiable_base_power(Reader::Outside).is_none(),
                 "reach-guard: the fixture's base is unseeded"
             );
         }
@@ -4115,7 +4116,7 @@ mod tests {
         source.base_printed_loyalty = Some(PrintedLoyalty::X);
         source.printed_loyalty = Some(PrintedLoyalty::X);
         source.base_loyalty = Some(0);
-        source.loyalty = Some(0);
+        source.set_loyalty(Some(0));
 
         let values = intrinsic_copiable_values(&source);
         assert_eq!(values.printed_loyalty, Some(PrintedLoyalty::X));
@@ -4746,8 +4747,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert!(obj.keywords.is_empty());
         assert!(obj.abilities.is_empty());
 
@@ -4808,7 +4809,7 @@ mod tests {
             let object = state.objects.get_mut(id).unwrap();
             object.prototype_form = Some(form.clone());
             object.name = "stale display".to_string();
-            object.power = Some(77);
+            object.set_power(Some(77));
         }
         // CR 718.3b: the ordinary positive is a permanent inside the form's
         // lifetime; `expired` stays in the library, outside it (CR 718.4).
@@ -4818,8 +4819,8 @@ mod tests {
             object.is_token = true;
             object.zone = Zone::Battlefield;
             object.base_printed_ref = None;
-            object.power = Some(6);
-            object.toughness = Some(8);
+            object.set_power(Some(6));
+            object.set_toughness(Some(8));
         }
         {
             let object = state.objects.get_mut(face_down).unwrap();
@@ -4848,14 +4849,17 @@ mod tests {
         assert_eq!(state.objects[ordinary].name, "Form isolation");
         assert_eq!(
             (
-                state.objects[ordinary].power,
-                state.objects[ordinary].toughness
+                state.objects[ordinary].power(Reader::Outside),
+                state.objects[ordinary].toughness(Reader::Outside)
             ),
             (Some(2), Some(1))
         );
         assert_eq!(state.objects[ordinary].mana_cost, form.mana_cost);
         assert_eq!(state.objects[ordinary].color, form.colors);
-        assert_eq!(state.objects[ordinary].base_power, Some(4));
+        assert_eq!(
+            state.objects[ordinary].copiable_base_power(Reader::Outside),
+            Some(4)
+        );
         assert_eq!(state.objects[ordinary].prototype_form, Some(form.clone()));
         // CR 718.4: outside the stack and battlefield the refreshed card keeps
         // only its normal characteristics, and the expired form is dropped.
@@ -4865,8 +4869,8 @@ mod tests {
         );
         assert_eq!(
             (
-                state.objects[expired].power,
-                state.objects[expired].toughness
+                state.objects[expired].power(Reader::Outside),
+                state.objects[expired].toughness(Reader::Outside)
             ),
             (Some(4), Some(3))
         );
@@ -4880,7 +4884,10 @@ mod tests {
         assert!(state.objects[expired].color.is_empty());
         assert_eq!(state.objects[expired].prototype_form, None);
         assert_eq!(
-            (state.objects[token].power, state.objects[token].toughness),
+            (
+                state.objects[token].power(Reader::Outside),
+                state.objects[token].toughness(Reader::Outside)
+            ),
             (Some(6), Some(8))
         );
         assert_eq!(state.objects[token].name, "stale display");
@@ -4894,8 +4901,8 @@ mod tests {
         );
         assert_eq!(
             (
-                state.objects[face_down].power,
-                state.objects[face_down].toughness
+                state.objects[face_down].power(Reader::Outside),
+                state.objects[face_down].toughness(Reader::Outside)
             ),
             (Some(2), Some(2))
         );
@@ -4906,7 +4913,7 @@ mod tests {
         );
         for id in [missing_ref, missing_face] {
             assert_eq!(state.objects[id].name, "stale display");
-            assert_eq!(state.objects[id].power, Some(77));
+            assert_eq!(state.objects[id].power(Reader::Outside), Some(77));
         }
     }
 
@@ -5079,8 +5086,9 @@ mod tests {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             obj.base_loyalty = Some(3);
-            obj.loyalty = Some(1);
-            obj.counters.insert(CounterType::Loyalty, 1);
+            obj.set_loyalty(Some(1));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 1);
             obj.base_characteristics_initialized = true;
             obj.printed_ref = printed_ref_from_face(&face);
             obj.base_printed_ref = obj.printed_ref.clone();
@@ -5089,7 +5097,7 @@ mod tests {
         rehydrate_game_from_card_db(&mut state, &db);
 
         assert_eq!(
-            state.objects.get(&pw_id).unwrap().loyalty,
+            state.objects.get(&pw_id).unwrap().loyalty(Reader::Outside),
             Some(1),
             "rehydration must not reset loyalty to printed base when counters differ"
         );
@@ -5098,7 +5106,7 @@ mod tests {
                 .objects
                 .get(&pw_id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&1)
         );
@@ -5133,8 +5141,9 @@ mod tests {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
             obj.base_defense = Some(5);
-            obj.defense = Some(2);
-            obj.counters.insert(CounterType::Defense, 2);
+            obj.set_defense(Some(2));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 2);
             obj.base_characteristics_initialized = true;
             obj.printed_ref = printed_ref_from_face(&face);
             obj.base_printed_ref = obj.printed_ref.clone();
@@ -5143,7 +5152,11 @@ mod tests {
         rehydrate_game_from_card_db(&mut state, &db);
 
         assert_eq!(
-            state.objects.get(&battle_id).unwrap().defense,
+            state
+                .objects
+                .get(&battle_id)
+                .unwrap()
+                .defense(Reader::Outside),
             Some(2),
             "rehydration must not reset defense to printed base when counters differ"
         );
@@ -5152,7 +5165,7 @@ mod tests {
                 .objects
                 .get(&battle_id)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense),
             Some(&2)
         );

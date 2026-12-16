@@ -315,8 +315,8 @@ mod tests {
             subtypes: Vec::new(),
         };
         obj.mana_cost = ManaCost::generic(mv);
-        obj.power = Some(mv as i32);
-        obj.toughness = Some(mv as i32);
+        obj.set_power(Some(mv as i32));
+        obj.set_toughness(Some(mv as i32));
         if let Some(k) = kw {
             obj.keywords.push(k);
         }
@@ -338,8 +338,8 @@ mod tests {
             core_types: vec![CoreType::Creature],
             subtypes: Vec::new(),
         };
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         state.battlefield.push_back(oid);
         oid
     }

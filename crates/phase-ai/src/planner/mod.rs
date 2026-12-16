@@ -2854,8 +2854,8 @@ pub(crate) mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(toughness));
         }
 
         // Exactly one TAPPED land for p0. It does double duty: `available_mana`
@@ -3159,7 +3159,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let mut positive = absent.clone();
@@ -3167,7 +3167,7 @@ pub(crate) mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         assert_eq!(quick_state_hash(&absent), quick_state_hash(&stale));
@@ -3294,8 +3294,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -3551,8 +3551,8 @@ pub(crate) mod tests {
         {
             let obj = state.objects.get_mut(&creature_in_hand).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 1,
@@ -6346,8 +6346,8 @@ pub(crate) mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.entered_battlefield_turn = Some(1);
         obj.summoning_sick = false;
         id
@@ -6731,7 +6731,7 @@ pub(crate) mod tests {
                 .as_mut()
                 .expect("a real record carries its source context");
             context.printing = DisplayOnly::new(printing.clone());
-            context.lki.power = Some(power);
+            context.lki.power = (Some(power)).into();
             record
         };
         let event = |power: i32| GameEvent::ZoneChanged {

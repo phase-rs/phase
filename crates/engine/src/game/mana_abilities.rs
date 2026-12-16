@@ -9985,7 +9985,7 @@ mod tests {
         );
         let ability = gemstone_caverns_mana_ability();
         let obj = state.objects.get_mut(&source).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("luck".to_string()), 1);
         Arc::make_mut(&mut obj.abilities).push(ability.clone());
 
@@ -10894,7 +10894,7 @@ mod tests {
         resolve_mana_ability(&mut state, id, PlayerId(0), &def, &mut events, None).unwrap();
 
         assert_eq!(state.players[0].mana_pool.count_color(ManaType::Green), 1);
-        let counters = &state.objects.get(&id).unwrap().counters;
+        let counters = state.objects.get(&id).unwrap().counters(Reader::Outside);
         assert_eq!(
             counters
                 .get(&CounterType::PowerToughness {
@@ -11891,7 +11891,7 @@ mod tests {
                     .objects
                     .get_mut(&blossom)
                     .unwrap()
-                    .counters
+                    .counters_mut(Reader::Outside)
                     .insert(CounterType::Generic("petal".to_string()), counters);
             }
             let def = state.objects.get(&blossom).unwrap().abilities[0].clone();
@@ -16079,7 +16079,7 @@ mod tests {
         // `Generic("MINING")` while the lookup key would be `Generic("mining")`
         // and the payability check would return false.
         let mining_key = crate::types::counter::parse_counter_type("MINING");
-        obj.counters.insert(mining_key, 3);
+        obj.counters_mut(Reader::Outside).insert(mining_key, 3);
 
         let ability = AbilityDefinition::new(
             AbilityKind::Activated,
@@ -16168,7 +16168,7 @@ mod tests {
             .objects
             .get(&land)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("mining".to_string()))
             .copied()
             .unwrap_or(0);
@@ -16193,7 +16193,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 3);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 3);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16251,7 +16251,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -16282,7 +16282,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 3);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 3);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16336,7 +16336,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -16395,7 +16395,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 3);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 3);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16459,7 +16459,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -16491,8 +16491,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 5);
-            obj.counters.insert(charge.clone(), 5);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 5);
+            obj.counters_mut(Reader::Outside).insert(charge.clone(), 5);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16621,7 +16621,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -16630,7 +16630,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge)
                 .copied()
                 .unwrap_or(0),
@@ -16666,7 +16666,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 5);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 5);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16748,7 +16748,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -16782,8 +16782,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 3);
-            obj.counters.insert(charge.clone(), 2);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 3);
+            obj.counters_mut(Reader::Outside).insert(charge.clone(), 2);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16865,12 +16865,12 @@ mod tests {
 
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0)
                 + state.objects[&land]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&charge)
                     .copied()
                     .unwrap_or(0),
@@ -16902,7 +16902,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 5);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 5);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -16984,7 +16984,7 @@ mod tests {
         // announced, so state never ends up claiming both leaves succeeded.
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -17022,8 +17022,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&land).unwrap();
             obj.card_types.core_types.push(CoreType::Land);
-            obj.counters.insert(storage.clone(), 3);
-            obj.counters.insert(charge.clone(), 2);
+            obj.counters_mut(Reader::Outside).insert(storage.clone(), 3);
+            obj.counters_mut(Reader::Outside).insert(charge.clone(), 2);
             Arc::make_mut(&mut obj.abilities).push(
                 AbilityDefinition::new(
                     AbilityKind::Activated,
@@ -17085,7 +17085,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&storage)
                 .copied()
                 .unwrap_or(0),
@@ -17094,7 +17094,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .get(&charge)
                 .copied()
                 .unwrap_or(0),
@@ -17115,7 +17115,7 @@ mod tests {
             .objects
             .get_mut(&land)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(mining_key, 0);
 
         let def = state
@@ -17159,7 +17159,8 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Land);
         let mining_key = crate::types::counter::parse_counter_type("MINING");
-        obj.counters.insert(mining_key, initial_mining_counters);
+        obj.counters_mut(Reader::Outside)
+            .insert(mining_key, initial_mining_counters);
 
         let sacrifice_if_depleted = AbilityDefinition::new(
             AbilityKind::Spell,
@@ -18633,7 +18634,7 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Artifact);
         let charge_key = crate::types::counter::parse_counter_type("charge");
-        obj.counters.insert(charge_key, 2);
+        obj.counters_mut(Reader::Outside).insert(charge_key, 2);
 
         let ability = AbilityDefinition::new(
             AbilityKind::Activated,
@@ -18712,7 +18713,7 @@ mod tests {
             .objects
             .get(&prism)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string()))
             .copied()
             .unwrap_or(0);
@@ -18731,7 +18732,12 @@ mod tests {
         let prism = make_pentad_prism(&mut state, player);
 
         // Remove all charge counters.
-        state.objects.get_mut(&prism).unwrap().counters.clear();
+        state
+            .objects
+            .get_mut(&prism)
+            .unwrap()
+            .counters_mut(Reader::Outside)
+            .clear();
 
         let def = state
             .objects
@@ -19132,8 +19138,8 @@ mod tests {
                     );
                     let obj = state.objects.get_mut(&id).unwrap();
                     obj.card_types.core_types.push(CoreType::Creature);
-                    obj.power = Some(1);
-                    obj.toughness = Some(1);
+                    obj.set_power(Some(1));
+                    obj.set_toughness(Some(1));
                     obj.tapped = false;
                     obj.summoning_sick = false;
                     id
@@ -19445,7 +19451,7 @@ mod tests {
         let state = runner.state();
         let counters_on_bears = |game_state: &GameState| {
             game_state.objects[&bears]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

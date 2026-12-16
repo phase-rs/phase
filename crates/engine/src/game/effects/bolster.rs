@@ -207,10 +207,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(toughness);
-        obj.power = Some(1);
-        obj.toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(toughness));
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -259,7 +259,12 @@ mod tests {
 
         // Counters placed on the smallest creature
         let obj = state.objects.get(&small).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(2));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(2)
+        );
         // Should NOT be waiting for a choice
         assert!(
             !matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. }),

@@ -533,8 +533,8 @@ mod tests {
         {
             let titan_obj = state.objects.get_mut(&titan).unwrap();
             titan_obj.card_types.core_types.push(CoreType::Creature);
-            titan_obj.power = Some(6);
-            titan_obj.toughness = Some(6);
+            titan_obj.set_power(Some(6));
+            titan_obj.set_toughness(Some(6));
             titan_obj.keywords.push(Keyword::Flying);
         }
 
@@ -610,8 +610,8 @@ mod tests {
         for object_id in [first, second] {
             let object = state.objects.get_mut(&object_id).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(6);
-            object.toughness = Some(6);
+            object.set_power(Some(6));
+            object.set_toughness(Some(6));
         }
         Arc::make_mut(&mut state.objects.get_mut(&removal).unwrap().abilities).push(
             AbilityDefinition::new(
@@ -665,8 +665,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&titan).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
             obj.keywords.push(Keyword::Flying);
         }
         let ballista = create_object(

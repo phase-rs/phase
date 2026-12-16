@@ -42824,8 +42824,8 @@ mod issue_4548_full_create_tests {
                 name.to_string(),
                 engine::types::zones::Zone::Battlefield,
             );
-            flyer.power = Some(power);
-            flyer.toughness = Some(toughness);
+            flyer.set_power(Some(power));
+            flyer.set_toughness(Some(toughness));
             flyer.keywords = vec![engine::types::Keyword::Flying];
             state.objects.insert(id, flyer);
             state.battlefield.push_back(id);
@@ -51166,8 +51166,8 @@ mod issue_4548_deadlock_tests {
             105,
         );
         let permanent = state.objects.get_mut(&permanent).expect("permanent exists");
-        permanent.power = Some(2);
-        permanent.toughness = Some(2);
+        permanent.set_power(Some(2));
+        permanent.set_toughness(Some(2));
         permanent.keywords = vec![engine::types::Keyword::Flying];
         state
     }

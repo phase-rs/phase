@@ -5580,8 +5580,10 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.face_down = true;
             object.tapped = true;
-            object.damage_marked = 2;
-            object.counters.insert(CounterType::Plus1Plus1, 3);
+            object.set_damage_marked(2);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let view = zones_of(&state, PlayerId(0));
@@ -5659,7 +5661,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let view = zones_of(&state, PlayerId(0));
@@ -6644,7 +6646,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();

@@ -198,6 +198,7 @@ fn set_designation(state: &mut GameState, to: DayNight, events: &mut Vec<GameEve
 mod tests {
     use super::*;
     use crate::game::game_object::BackFaceData;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::identifiers::CardId;
@@ -215,10 +216,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -447,8 +448,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.transformed);
         assert_eq!(obj.name, "Nightbound Werewolf");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -473,8 +474,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.transformed);
         assert_eq!(obj.name, "Daybound Werewolf");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     fn transformed_events(events: &[GameEvent], id: crate::types::identifiers::ObjectId) -> usize {

@@ -257,10 +257,10 @@ mod tests {
         let id = create_object(state, CardId(2), AI, "Bear".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(base_power);
-        obj.power = Some(base_power);
-        obj.base_toughness = Some(base_power);
-        obj.toughness = Some(base_power);
+        obj.set_copiable_base_power(Some(base_power));
+        obj.set_power(Some(base_power));
+        obj.set_copiable_base_toughness(Some(base_power));
+        obj.set_toughness(Some(base_power));
         id
     }
 
@@ -270,7 +270,7 @@ mod tests {
     fn attach(state: &mut GameState, equip: ObjectId, host: ObjectId, live_buff: i32) {
         state.objects.get_mut(&equip).unwrap().attached_to = Some(AttachTarget::Object(host));
         let h = state.objects.get_mut(&host).unwrap();
-        h.power = Some(h.power.unwrap_or(0) + live_buff);
+        h.set_power(Some(h.power(Reader::Outside).unwrap_or(0) + live_buff));
     }
 
     fn policy_verdict(state: &GameState, action: GameAction) -> PolicyVerdict {

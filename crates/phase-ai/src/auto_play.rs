@@ -1302,8 +1302,8 @@ mod tests {
             .objects
             .get_mut(&bear)
             .expect("created bear must exist");
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.summoning_sick = false;
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,

@@ -237,7 +237,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         let mut ability = AbilityDefinition::new(AbilityKind::Activated, effect);
         ability.cost = Some(AbilityCost::Loyalty { amount });
         Arc::make_mut(&mut obj.abilities).push(ability);

@@ -489,7 +489,7 @@ mod tests {
             .objects
             .get_mut(&creature_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let candidate = activate_candidate(gen_id, 0);
@@ -579,7 +579,7 @@ mod tests {
             .objects
             .get_mut(&stale)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 0);
 
         let candidate = activate_candidate(gen_id, 0);

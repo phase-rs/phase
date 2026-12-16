@@ -1503,6 +1503,7 @@ pub fn manifest(
 mod tests {
     use super::super::printed_cards::snapshot_object_face;
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::QuantityExpr;
     use crate::types::identifiers::CardId;
@@ -1517,8 +1518,8 @@ mod tests {
             Zone::Hand,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(4);
-        obj.toughness = Some(5);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -1555,8 +1556,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
         assert!(obj.card_types.subtypes.is_empty());
         assert!(obj.keywords.is_empty());
@@ -1837,8 +1838,16 @@ mod tests {
             obj.face_down,
             "resumed morph entry must be FACE DOWN (CR 708.3) — face-up resume leaks the hidden card"
         );
-        assert_eq!(obj.power, Some(2), "vanilla 2/2 face-down profile");
-        assert_eq!(obj.toughness, Some(2), "vanilla 2/2 face-down profile");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(2),
+            "vanilla 2/2 face-down profile"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(2),
+            "vanilla 2/2 face-down profile"
+        );
         assert_eq!(obj.name, "", "face-down profile hides the printed name");
         assert!(obj.card_types.subtypes.is_empty());
         assert!(
@@ -1924,8 +1933,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Secret Creature");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(5));
         assert!(obj.card_types.subtypes.iter().any(|i| i == "Beast"));
         assert!(obj.keywords.contains(&Keyword::Trample));
         assert!(obj
@@ -2073,7 +2082,7 @@ mod tests {
         // five +1/+1 counters (and there is no stack trigger / response window).
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2130,7 +2139,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2249,8 +2258,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2266,8 +2275,8 @@ mod tests {
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert!(obj.keywords.is_empty());
 
         // Original data preserved
@@ -2289,8 +2298,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2306,7 +2315,7 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.face_down);
         assert_eq!(obj.name, "Manifest Target");
-        assert_eq!(obj.power, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(5));
     }
 
     #[test]
@@ -2322,8 +2331,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2361,8 +2370,8 @@ mod tests {
             Zone::Library,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -2420,8 +2429,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.face_down);
         assert_eq!(obj.name, "");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         // CR 708.2a: Creature always present; Artifact added (CR 205.1a).
         assert_eq!(
             obj.card_types.core_types,

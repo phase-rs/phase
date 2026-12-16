@@ -1073,6 +1073,7 @@ pub fn resolve_all(
 mod tests {
     use super::*;
     use crate::game::effects::change_zone;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{CastingVariant, StackEntry};
@@ -1259,7 +1260,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

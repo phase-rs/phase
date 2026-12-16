@@ -1533,8 +1533,8 @@ mod tests {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -1557,8 +1557,8 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         id
     }
@@ -1732,7 +1732,7 @@ mod tests {
             .as_ref()
             .expect("Enlist trigger must carry tapped creature LKI");
         assert_eq!(snapshot.object_id, helper);
-        assert_eq!(snapshot.lki.power, Some(3));
+        assert_eq!(snapshot.lki.power.read(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -1813,7 +1813,7 @@ mod tests {
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
         assert_eq!(state.players[1].life, 15);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -1869,9 +1869,9 @@ mod tests {
         .unwrap();
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
-        assert_eq!(state.objects[&pw].loyalty, Some(2));
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(2));
         assert_eq!(state.players[1].life, 20);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 702.19b regression: a trample attacker whose power is less than the
@@ -1944,7 +1944,10 @@ mod tests {
         // proving the assignment was applied, not silently dropped. It survives
         // (1 < toughness 2) while the five lethally-damaged blockers are removed
         // by SBAs (CR 704.5g), so it's the one observable post-resolution.
-        assert_eq!(state.objects[&blockers[5]].damage_marked, 1);
+        assert_eq!(
+            state.objects[&blockers[5]].damage_marked(Reader::Outside),
+            1
+        );
     }
 
     /// CR 702.19b guard: the lethal-to-all precondition still bites when excess

@@ -179,6 +179,7 @@ pub(crate) fn optional_exact_selection_is_infeasible(
 mod tests {
     use super::optional_exact_selection_is_infeasible;
     use crate::game::effects::resolve_ability_chain;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::GameScenario;
     use crate::parser::oracle_effect::parse_effect_chain;
     use crate::types::ability::{
@@ -277,14 +278,14 @@ mod tests {
             .objects
             .get_mut(&creatures[0])
             .expect("first creature exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(optional_exact_selection_is_infeasible(&state, &ability));
         state
             .objects
             .get_mut(&creatures[1])
             .expect("second creature exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(
             !optional_exact_selection_is_infeasible(&state, &ability),
@@ -396,7 +397,9 @@ mod tests {
                     .state()
                     .objects
                     .get(&creature)
-                    .and_then(|object| object.counters.get(&CounterType::Plus1Plus1))
+                    .and_then(|object| object
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Plus1Plus1))
                     .copied()
                     .unwrap_or_default(),
                 0,

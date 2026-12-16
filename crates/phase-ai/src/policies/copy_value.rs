@@ -437,10 +437,10 @@ mod tests {
         );
         let object = state.objects.get_mut(&object_id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
-        object.base_power = Some(1);
-        object.base_toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
+        object.set_copiable_base_power(Some(1));
+        object.set_copiable_base_toughness(Some(1));
         object.base_keywords.push(Keyword::Flying);
         object.keywords.push(Keyword::Flying);
         object.replacement_definitions.push(
@@ -483,10 +483,10 @@ mod tests {
         );
         let object = state.objects.get_mut(&object_id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
-        object.base_power = Some(power);
-        object.base_toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
+        object.set_copiable_base_power(Some(power));
+        object.set_copiable_base_toughness(Some(toughness));
         object.mana_cost = ManaCost::generic(mana_value);
         object.card_types.supertypes.retain(|_| false);
         object_id

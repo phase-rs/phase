@@ -22,6 +22,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -151,8 +152,8 @@ fn declining_jinnie_creates_the_original_tokens() {
     );
     assert!(
         tokens.iter().all(|token| has_subtype(token, "Soldier")
-            && token.power == Some(1)
-            && token.toughness == Some(1)),
+            && token.power(Reader::Outside) == Some(1)
+            && token.toughness(Reader::Outside) == Some(1)),
         "both are the original 1/1 Soldiers"
     );
     assert!(
@@ -273,7 +274,9 @@ fn jinnie_that_many_does_not_leak_into_primos_damage_dealt() {
         panic!("that many: one Cat for the one Fractal, got {cats:?}");
     };
     assert_eq!(
-        cat.counters.get(&CounterType::Plus1Plus1).copied(),
+        cat.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2),
         "the counters equal the 2 damage dealt"
     );
@@ -380,7 +383,7 @@ fn accepting_jinnie_on_an_amass_army_finishes_the_spell_in_the_answer() {
         "CR 614.6: the replaced Army is never created"
     );
     assert_eq!(
-        cat.counters
+        cat.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -408,7 +411,9 @@ fn declining_jinnie_on_an_amass_army_finishes_the_spell_in_the_answer() {
     };
     assert!(has_subtype(army, "Army") && has_subtype(army, "Zombie"));
     assert_eq!(
-        army.counters.get(&CounterType::Plus1Plus1).copied(),
+        army.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "CR 701.47a: the Army receives the +1/+1 counter"
     );
@@ -1060,8 +1065,8 @@ fn jinnie_declined_inside_kalitas_continuations_keeps_both_zombies() {
     assert_eq!(tokens.len(), 2, "both Zombies are created");
     assert!(
         tokens.iter().all(|token| has_subtype(token, "Zombie")
-            && token.power == Some(2)
-            && token.toughness == Some(2)),
+            && token.power(Reader::Outside) == Some(2)
+            && token.toughness(Reader::Outside) == Some(2)),
         "both are Kalitas's 2/2 Zombies"
     );
 }

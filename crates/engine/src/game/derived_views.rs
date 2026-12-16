@@ -5968,8 +5968,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&hidden).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7213,10 +7213,10 @@ mod tests {
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
                 departure_copy: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 colors: Vec::new(),
                 mana_value: 0,
                 controller: PlayerId(1),
@@ -9174,7 +9174,8 @@ mod tests {
             .get_mut(&id)
             .expect("the bearer was just created");
         for (counter, count) in counters {
-            obj.counters.insert(counter.clone(), *count);
+            obj.counters_mut(Reader::Outside)
+                .insert(counter.clone(), *count);
         }
         id
     }
@@ -9379,7 +9380,7 @@ mod tests {
             .objects
             .get_mut(&walker)
             .expect("the walker exists")
-            .loyalty = Some(4);
+            .set_loyalty(Some(4));
         let creature = make_counter_bearer(
             &mut state,
             2,
@@ -9387,7 +9388,7 @@ mod tests {
             &[(CounterType::Loyalty, 1)],
         );
         assert!(
-            state.objects[&creature].loyalty.is_none(),
+            state.objects[&creature].loyalty(Reader::Outside).is_none(),
             "reach-guard: arm 2's object must have NO loyalty characteristic, or it is arm 1 again"
         );
 
@@ -9485,7 +9486,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hidden).expect("the bearer exists");
             obj.face_down = true;
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
         }
         let viewer = PlayerId(1);
         let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
@@ -9501,7 +9503,8 @@ mod tests {
 
         // ARM 2 — THE PIN: `hide_card` does not clear counters.
         assert_eq!(
-            filtered.objects[&hidden].counters, state.objects[&hidden].counters,
+            filtered.objects[&hidden].counters(Reader::Outside),
+            state.objects[&hidden].counters(Reader::Outside),
             "`hide_card` must leave the counter map alone; clearing it there turns the widened \
              projection into a leak"
         );

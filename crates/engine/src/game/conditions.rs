@@ -459,14 +459,15 @@ mod tests {
         let charge = CounterType::Generic("charge".to_string());
         let oil = CounterType::Generic("oil".to_string());
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(charge.clone(), u32::MAX);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge.clone(), u32::MAX);
         assert!(counter_condition_matches(
             obj,
             &CounterMatch::Any,
             0,
             Some(u32::MAX)
         ));
-        obj.counters.insert(oil, 1);
+        obj.counters_mut(Reader::Outside).insert(oil, 1);
         assert!(!counter_condition_matches(
             obj,
             &CounterMatch::Any,

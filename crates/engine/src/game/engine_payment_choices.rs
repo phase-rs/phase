@@ -6091,7 +6091,7 @@ mod tests {
                             .objects
                             .get_mut(&subject)
                             .unwrap()
-                            .counters
+                            .counters_mut(Reader::Outside)
                             .insert(CounterType::Plus1Plus1, 1);
                     }
                     let filter = if binding == 1 {
@@ -6148,7 +6148,7 @@ mod tests {
                     let result = payment_action(&mut state, pay);
                     assert_eq!(
                         state.objects[&subject]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&CounterType::Plus1Plus1)
                             .copied()
                             .unwrap_or(0),
@@ -7388,7 +7388,7 @@ mod tests {
             // Every firing resolved once, with its own occurrence's amount.
             assert_eq!(
                 runner.state().objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7622,7 +7622,7 @@ mod tests {
             assert_eq!(runner.state().players[2].hand.len(), hand + gains);
             assert_eq!(
                 runner.state().objects[&sentinel]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7630,7 +7630,7 @@ mod tests {
             );
             assert_eq!(
                 runner.state().objects[&cost]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -9729,7 +9729,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let pending = ResolvedAbility::new(gain_life(4), vec![], source, PlayerId(0));
@@ -9757,7 +9757,7 @@ mod tests {
         let remaining = state
             .objects
             .get(&source)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
             .copied()
             .unwrap_or(0);
         assert_eq!(remaining, 1, "1 +1/+1 counter removed, 1 remains");
@@ -10496,7 +10496,7 @@ mod tests {
 
     fn ward_rock_powered(state: &mut GameState, name: &str, card: u64, power: i32) -> ObjectId {
         let id = ward_rock(state, name, card);
-        state.objects.get_mut(&id).unwrap().power = Some(power);
+        state.objects.get_mut(&id).unwrap().set_power(Some(power));
         id
     }
 

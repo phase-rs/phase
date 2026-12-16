@@ -443,6 +443,7 @@ mod tests {
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::bracket_estimate::CommanderBracketTier;
     use engine::game::effects::draw::can_draw_at_least_one;
+    use engine::game::object_reads::Reader;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ContinuousModification,
@@ -789,8 +790,8 @@ mod tests {
             .get_mut(&id)
             .expect("replacement source exists");
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
         object.replacement_definitions.push(replacement);
     }
 
@@ -851,8 +852,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(p);
-        obj.toughness = Some(t);
+        obj.set_power(Some(p));
+        obj.set_toughness(Some(t));
         id
     }
 
@@ -1320,8 +1321,8 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("Spark Reaper source exists");
-        source_object.power = Some(1);
-        source_object.toughness = Some(1);
+        source_object.set_power(Some(1));
+        source_object.set_toughness(Some(1));
         let features = features_with(
             0.0,
             0.0,
@@ -1600,8 +1601,8 @@ mod tests {
         // Make the source itself a creature that matches the sac filter.
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         assert_reject(
             &verdict_for(&state, source, plain_features()),
@@ -1623,8 +1624,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         token_creature(&mut state, "Zombie Token", 1, 1);
         assert_neutral(
@@ -1650,8 +1651,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&source).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         assert_neutral(
             &verdict_for(&state, source, plain_features()),
@@ -2267,7 +2268,7 @@ mod tests {
                 .objects
                 .get_mut(&source)
                 .expect("source exists")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
 
             let ability = state.objects[&source]
@@ -2311,7 +2312,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = state.objects[&source]
@@ -2342,7 +2343,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = state.objects[&source]
@@ -2607,8 +2608,8 @@ mod tests {
             activated(draw_to(1, TargetFilter::Player), sacrifice_self_cost()),
         );
         let object = state.objects.get_mut(&source).expect("source exists");
-        object.power = Some(3);
-        object.toughness = Some(4);
+        object.set_power(Some(3));
+        object.set_toughness(Some(4));
 
         let verdict = verdict_for(&state, source, plain_features());
         assert_reject(&verdict, "self_cost_benefit_underwater");
@@ -2625,8 +2626,8 @@ mod tests {
             activated(draw_to(2, opponent_player_filter()), sacrifice_self_cost()),
         );
         let object = state.objects.get_mut(&source).expect("source exists");
-        object.power = Some(3);
-        object.toughness = Some(4);
+        object.set_power(Some(3));
+        object.set_toughness(Some(4));
 
         let verdict = verdict_for(&state, source, plain_features());
         assert_reject(&verdict, "self_cost_trivial_benefit");

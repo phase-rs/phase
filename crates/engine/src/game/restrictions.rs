@@ -3384,7 +3384,7 @@ mod tests {
             .unwrap();
         assert_eq!(runner.state().objects[&bear].zone, Zone::Exile);
         assert_eq!(
-            runner.state().objects[&bear].counters[&CounterType::Time],
+            runner.state().objects[&bear].counters(Reader::Outside)[&CounterType::Time],
             2
         );
         assert!(crate::game::keywords::object_has_effective_keyword_kind(
@@ -3402,7 +3402,7 @@ mod tests {
             .objects
             .get_mut(&bear)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Time, 2);
         assert!(!crate::game::keywords::object_has_effective_keyword_kind(
             runner.state(),
@@ -4182,7 +4182,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
         let power_cond = ParsedCondition::CreaturesYouControlTotalPowerAtLeast { minimum: 4 };
 
@@ -4197,7 +4197,7 @@ mod tests {
             let obj = state.objects.get_mut(&goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(1);
+            obj.set_power(Some(1));
         }
         let other_goblin = create_object(
             &mut state,
@@ -4210,7 +4210,7 @@ mod tests {
             let obj = state.objects.get_mut(&other_goblin).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Goblin".to_string());
-            obj.power = Some(2);
+            obj.set_power(Some(2));
         }
         let subtype_count_cond = ParsedCondition::YouControlSubtypeCountAtLeast {
             subtype: "Goblin".to_string(),
@@ -4831,7 +4831,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
+            obj.set_power(Some(power));
         }
 
         assert!(parse_and_evaluate_condition(
@@ -5161,7 +5161,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&artifact).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("oil".to_string()), 2);
 
         assert!(parse_and_evaluate_condition(

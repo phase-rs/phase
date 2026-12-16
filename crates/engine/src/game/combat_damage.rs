@@ -5037,8 +5037,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -5297,7 +5297,7 @@ mod tests {
             .objects
             .get_mut(&shield_blocker)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         setup_combat(
             &mut shield_state,
@@ -5503,9 +5503,9 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Attacker dealt 2 to blocker
-        assert_eq!(state.objects[&blocker].damage_marked, 2);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 2);
         // Blocker dealt 0 to attacker
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
         // No player damage
         assert_eq!(state.players[1].life, 20);
     }
@@ -5577,7 +5577,8 @@ mod tests {
                     "{row}: reach guard: the unblocked attacker's damage was dealt"
                 );
                 assert_eq!(
-                    state.objects[&blocked].damage_marked, 1,
+                    state.objects[&blocked].damage_marked(Reader::Outside),
+                    1,
                     "{row}: the normal blocker still deals its damage"
                 );
                 assert!(
@@ -5662,8 +5663,8 @@ mod tests {
         let attacker = create_creature(&mut state, PlayerId(0), "Kithkin", 2, 2);
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let ts = state.next_timestamp();
         state
@@ -5692,7 +5693,7 @@ mod tests {
 
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&attacker].toughness,
+            state.objects[&attacker].toughness(Reader::Outside),
             Some(3),
             "buff must apply: 2/2 + 1/+1 = 3/3"
         );
@@ -5704,7 +5705,8 @@ mod tests {
         let mut events = Vec::new();
         resolve_combat_damage(&mut state, &mut events);
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "blocker deals 2 to attacker"
         );
 
@@ -5856,7 +5858,7 @@ mod tests {
             .objects
             .get_mut(&shielded)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let atk1 = create_creature(&mut state, PlayerId(0), "Attacker A", 3, 3);
         let atk2 = create_creature(&mut state, PlayerId(0), "Attacker B", 3, 3);
@@ -5884,11 +5886,14 @@ mod tests {
         };
 
         assert_eq!(
-            state.objects[&shielded].damage_marked, 0,
+            state.objects[&shielded].damage_marked(Reader::Outside),
+            0,
             "all simultaneous combat damage must be prevented"
         );
         assert_eq!(
-            state.objects[&shielded].counters.get(&CounterType::Shield),
+            state.objects[&shielded]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None,
             "exactly one shield counter consumed for the whole batch"
         );
@@ -5983,7 +5988,7 @@ mod tests {
         // SBAs ran between steps -- blocker should have been destroyed
         // Blocker can't deal damage back in regular step (dead)
         // Attacker should have 0 damage
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
         // Blocker should be in graveyard (SBAs ran between steps)
         assert!(!state.battlefield.contains(&blocker));
 
@@ -5992,7 +5997,7 @@ mod tests {
         let second = resolve_combat_damage(&mut state, &mut events);
         assert!(second.is_none(), "the regular step completes: {second:?}");
         assert!(state.combat.as_ref().unwrap().regular_damage_done);
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 510.4 + CR 702.7b: Youthful Knight (2/1, first strike) blocked by Goblin
@@ -6020,13 +6025,14 @@ mod tests {
             !state.battlefield.contains(&piker),
             "reach guard: the Piker died"
         );
-        assert_eq!(state.objects[&knight].damage_marked, 0);
+        assert_eq!(state.objects[&knight].damage_marked(Reader::Outside), 0);
 
         let second = resolve_combat_damage(&mut state, &mut events);
 
         assert!(second.is_none());
         assert_eq!(
-            state.objects[&knight].damage_marked, 0,
+            state.objects[&knight].damage_marked(Reader::Outside),
+            0,
             "the dead Piker deals no regular-step damage"
         );
         assert_eq!(
@@ -6259,7 +6265,7 @@ mod tests {
             state.objects[&attacker].zone,
             crate::types::zones::Zone::Battlefield
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 4);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 4);
         assert_eq!(state.players[1].life, 17);
     }
 
@@ -6708,13 +6714,13 @@ mod tests {
             crate::types::zones::Zone::Battlefield,
             "the unassigned blocker remains on the battlefield"
         );
-        assert_eq!(state.objects[&blocker2].damage_marked, 0);
+        assert_eq!(state.objects[&blocker2].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&attacker].zone,
             crate::types::zones::Zone::Battlefield,
             "Fatty survives with one less than lethal damage"
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 4);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 4);
         // No damage to player
         assert_eq!(state.players[1].life, 20);
     }
@@ -6843,10 +6849,10 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Wither: 3 -1/-1 counters instead of damage_marked
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&blocker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6891,10 +6897,10 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         // Infect: -1/-1 counters on creature
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&blocker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6983,7 +6989,7 @@ mod tests {
         let mut events = Vec::new();
         resolve_combat_damage(&mut state, &mut events);
 
-        assert_eq!(state.objects[&blocker].damage_marked, 3);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 3);
         assert_eq!(state.players[1].poison_counters, 0);
     }
 
@@ -7230,7 +7236,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&mutant]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -7238,7 +7244,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&human]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),
@@ -7416,7 +7422,7 @@ mod tests {
             state.battlefield.contains(&attacker_a),
             "Attacker A should survive: toughness 5 (3+2) > 3 damage"
         );
-        assert_eq!(state.objects[&attacker_a].damage_marked, 3);
+        assert_eq!(state.objects[&attacker_a].damage_marked(Reader::Outside), 3);
 
         // Blocker died — took 3 damage on 3 toughness (attacker dealt 3 at assignment time).
         assert!(
@@ -7444,8 +7450,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         id
     }
@@ -7479,7 +7485,7 @@ mod tests {
         // PW should have lost 2 loyalty (4 → 2), player life unchanged
         let pw_obj = state.objects.get(&pw).unwrap();
         assert_eq!(
-            pw_obj.loyalty,
+            pw_obj.loyalty(Reader::Outside),
             Some(2),
             "PW should have 2 loyalty after 2 damage"
         );
@@ -7555,7 +7561,10 @@ mod tests {
                     );
                     let mut events = Vec::new();
                     assert!(resolve_combat_damage(&mut state, &mut events).is_none());
-                    assert_eq!(state.objects[&pw].loyalty, Some(if ended { 10 } else { 8 }));
+                    assert_eq!(
+                        state.objects[&pw].loyalty(Reader::Outside),
+                        Some(if ended { 10 } else { 8 })
+                    );
                     assert_eq!(
                         (state.players[0].life, state.players[1].life),
                         (20, if ended && over_pw { 18 } else { 20 })
@@ -7635,7 +7644,7 @@ mod tests {
         // Blocker has 2 toughness: 2 damage lethal, 3 excess to PW (not player)
         let pw_obj = state.objects.get(&pw).unwrap();
         assert_eq!(
-            pw_obj.loyalty,
+            pw_obj.loyalty(Reader::Outside),
             Some(3),
             "PW should have 3 loyalty (6 - 3 trample excess)"
         );
@@ -7730,7 +7739,7 @@ mod tests {
 
         // 7 power: 2 lethal to blocker, 3 to PW (loyalty), 2 to PW controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty (3 - 3)"
         );
@@ -7785,7 +7794,7 @@ mod tests {
 
         // CR 702.19f: All 5 excess (7 - 2 lethal) goes to PW, not player
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should lose all loyalty to excess"
         );
@@ -7943,7 +7952,7 @@ mod tests {
 
         // CR 702.19d + CR 702.19c: 3 to PW (loyalty), 2 to controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty"
         );
@@ -8004,7 +8013,7 @@ mod tests {
 
         // 6 power: 1 deathtouch lethal to blocker, 3 to PW (loyalty), 2 to controller
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(0),
             "PW should have 0 loyalty"
         );
@@ -8236,7 +8245,8 @@ mod tests {
         resolve_combat_damage(&mut state, &mut events);
 
         assert_eq!(
-            state.objects[&blocker].damage_marked, 3,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            3,
             "X's 3 to-creature damage applies normally"
         );
         assert_eq!(
@@ -8706,7 +8716,7 @@ mod tests {
             Zone::Battlefield,
             "attacker with regen shield must survive lethal combat damage"
         );
-        assert_eq!(state.objects[&attacker].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 0);
     }
 
     // ── `combat_damage_to_defender` (CR 510.1 / 702.4b / 702.7b / 702.19b/d) ──
@@ -8765,8 +8775,8 @@ mod tests {
         kw(&mut state, a, vec![Keyword::Trample]);
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 4);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
-        state.objects.get_mut(&b1).unwrap().damage_marked = 3;
-        state.objects.get_mut(&b2).unwrap().damage_marked = 3;
+        state.objects.get_mut(&b1).unwrap().set_damage_marked(3);
+        state.objects.get_mut(&b2).unwrap().set_damage_marked(3);
         // CR 702.19b: "take into account damage already marked" — 1 + 1, not 4 + 4.
         assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 9);
     }
@@ -8886,7 +8896,7 @@ mod tests {
                 Keyword::Indestructible,
             ],
         );
-        state.objects.get_mut(&a).unwrap().damage_marked = 3;
+        state.objects.get_mut(&a).unwrap().set_damage_marked(3);
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 2);
         kw(
             &mut state,
@@ -9374,7 +9384,8 @@ mod tests {
              CR 704.5g never removed it"
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "reach-guard: the creature leg was prevented, not merely survived"
         );
         assert_eq!(
@@ -9917,7 +9928,8 @@ mod tests {
         assert_eq!(state.players[0].life, 22, "the lifelinker gained 2");
         assert_eq!(state.players[1].life, 18, "the lifelinker dealt 2");
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "the blocker's return damage (remaining) still lands"
         );
         assert!(state.pending_combat_lifelink.is_none());
@@ -10000,11 +10012,13 @@ mod tests {
         // the only damage the attacker takes (the fixture blocker assigns
         // none, so there is no return leg).
         assert_eq!(
-            state.objects[&attacker].damage_marked, 2,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            2,
             "reflection 2, delivered exactly once"
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "E was prevented: the blocker takes nothing"
         );
         let dealt_to_attacker: Vec<(u32, bool)> = events
@@ -10299,11 +10313,13 @@ mod tests {
         );
         assert_eq!(state.players[1].life, 20 + gains[0]);
         assert_eq!(
-            state.objects[&blocker].damage_marked, 2,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            2,
             "E's stashed survivor applies exactly once"
         );
         assert_eq!(
-            state.objects[&attacker].damage_marked, 5,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            5,
             "the blocker's return damage (remaining) still lands"
         );
     }
@@ -10340,7 +10356,7 @@ mod tests {
         answer_replacement_choice(&mut state, &mut events, 0);
 
         // 5 − 2 − 2 = 1 dealt; the gain is simultaneous, exactly once.
-        assert_eq!(state.objects[&blocker].damage_marked, 1);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 1);
         assert_eq!(
             state.players[0].life, 21,
             "the lifelinker gains its 1 dealt"
@@ -10510,7 +10526,7 @@ mod tests {
             vec![5],
             "the tally records only this batch's prevented, got {events:?}"
         );
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert!(state.pending_combat_lifelink.is_none());
 
         // Paired guard: a lone Next(5) inline ends in the same consumed state.
@@ -10839,7 +10855,7 @@ mod tests {
             "accept settles, got {:?}",
             state.waiting_for
         );
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
         assert!(
             events
                 .iter()
@@ -10861,7 +10877,8 @@ mod tests {
             state.waiting_for
         );
         assert_eq!(
-            state.objects[&blocker].damage_marked, 3,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            3,
             "decline deals full damage"
         );
         assert!(
@@ -11077,7 +11094,8 @@ mod tests {
         assert!(state.pending_replacement.is_none());
         assert!(state.combat.as_ref().unwrap().regular_damage_done);
         assert_eq!(
-            state.objects[&blocker].damage_marked, 0,
+            state.objects[&blocker].damage_marked(Reader::Outside),
+            0,
             "10 - 5 - 5: the survivor applies exactly once"
         );
         let mut prevented: Vec<u32> = events
@@ -11094,7 +11112,8 @@ mod tests {
             "two shields' aggregates publish once each (a 0 prevention is not an event), got {events:?}"
         );
         assert_eq!(
-            state.objects[&attacker].damage_marked, 1,
+            state.objects[&attacker].damage_marked(Reader::Outside),
+            1,
             "the blocker's return damage (remaining) still lands"
         );
     }
@@ -11192,12 +11211,12 @@ mod tests {
                 && prevented.contains(&(TargetRef::Object(warded), 3)),
             "both preventions publish once with correct per-recipient amounts, got {prevented:?}"
         );
-        assert_eq!(state.objects[&guarded].damage_marked, 0);
-        assert_eq!(state.objects[&warded].damage_marked, 0);
+        assert_eq!(state.objects[&guarded].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&warded].damage_marked(Reader::Outside), 0);
         assert_eq!(
             (
-                state.objects[&red_attacker].damage_marked,
-                state.objects[&rg_attacker].damage_marked
+                state.objects[&red_attacker].damage_marked(Reader::Outside),
+                state.objects[&rg_attacker].damage_marked(Reader::Outside)
             ),
             (2, 2),
             "both returns (decided prefix) still land"

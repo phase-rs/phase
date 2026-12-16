@@ -13,6 +13,7 @@
 //! `ChooseReplacement`, and every negative row carries a positive reach guard in
 //! the same test.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::derived_views::{UnlessDrawCostView, UnlessDrawPaymentStage};
@@ -159,7 +160,7 @@ fn upkeep_board<Fixture>(
             .objects
             .get_mut(&enchantment)
             .expect("the cumulative-upkeep enchantment exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, age_counters_before);
     }
     (runner, enchantment, fixture)
@@ -401,7 +402,7 @@ fn paying_draws_a_card_per_age_counter_and_keeps_vortex() {
         assert_eq!(zone_of(&runner, vortex), Zone::Battlefield);
         assert_eq!(
             runner.state().objects[&vortex]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Age),
             Some(&(draws as u32))
         );
@@ -1485,7 +1486,7 @@ fn a_counter_prohibition_arriving_mid_payment_still_pays_the_later_legs() {
             "{row}: the mana leg after the counter leg is paid"
         );
         let probe_counters = runner.state().objects[&vortex]
-            .counters
+            .counters(Reader::Outside)
             .get(&probe_counter)
             .copied()
             .unwrap_or(0);
@@ -2178,7 +2179,7 @@ fn a_departing_payer_takes_the_owed_instructions_with_them() {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     runner
@@ -2708,7 +2709,7 @@ fn three_player_boundary() -> (GameRunner, ObjectId) {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     runner
@@ -2974,7 +2975,7 @@ fn hullbreacher_unmuted_mid_payment() -> (GameRunner, ObjectId, ObjectId) {
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, AGE - 1);
     advance_through_upkeep(&mut runner);
     assert_draw_cost_prompt(&runner, AGE as usize, 1);
@@ -3229,7 +3230,7 @@ fn three_player_vortex_board<Fixture>(
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, age_counters_before);
     }
     (runner, vortex, fixture)

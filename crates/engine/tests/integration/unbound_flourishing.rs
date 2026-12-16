@@ -27,6 +27,7 @@
 //! activation of the same source with clean draw counts, which no printed card
 //! gives (the Magus Lucea Kane rows use the same shape).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, EffectKind, SacrificeRequirement, TargetFilter, TargetRef,
@@ -387,7 +388,7 @@ fn modify_x_events(events: &[GameEvent], source: ObjectId) -> usize {
 
 fn counters(runner: &GameRunner, object: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -847,7 +848,10 @@ fn copies_katara_waterbend_x_activation() {
     drain_stack(&mut runner);
     let katara_object = &runner.state().objects[&katara];
     assert_eq!(
-        (katara_object.power, katara_object.toughness),
+        (
+            katara_object.power(Reader::Outside),
+            katara_object.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2))
     );
 }

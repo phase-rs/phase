@@ -29251,6 +29251,7 @@ mod resolving_carrier_settle_tests {
         resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
         take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::actions::GameAction;
@@ -30057,7 +30058,7 @@ mod resolving_carrier_settle_tests {
                 GameEvent::StackResolved { object_id, .. } if *object_id == lower)));
             let observer_counters = |state: &GameState| {
                 state.objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -30406,7 +30407,7 @@ mod resolving_carrier_settle_tests {
                 resolve_from_nonactive_window(&mut runner);
                 assert_eq!(
                     runner.state().objects[&observer]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1),
                     Some(&1)
                 );
@@ -32600,8 +32601,8 @@ mod pt_publication_work_tests {
         assert_eq!(glows(&batch.events), bears.len());
         assert!(bears
             .iter()
-            .all(|id| ordinary.objects[id].power == Some(2)
-                && ordinary.objects[id].toughness == Some(4)));
+            .all(|id| ordinary.objects[id].power(Reader::Outside) == Some(2)
+                && ordinary.objects[id].toughness(Reader::Outside) == Some(4)));
         let rules = batch.events.len() - bears.len();
         assert!(rules > 0);
         let (bounded, bounded_batch) = drive(rules + 1);
@@ -32649,7 +32650,7 @@ mod pt_publication_work_tests {
             );
             let started = std::time::Instant::now();
             let result = apply(state, P1, GameAction::PassPriority).unwrap();
-            assert_eq!(state.objects[&bears[0]].power, Some(5));
+            assert_eq!(state.objects[&bears[0]].power(Reader::Outside), Some(5));
             assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
             assert_eq!(result.events.iter().filter(|e| matches!(e,
                 GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
@@ -32680,11 +32681,19 @@ mod pt_publication_work_tests {
             );
             let mut before = s.build().state().clone();
             super::super::layers::flush_layers(&mut before);
-            before.objects.get_mut(&bear).unwrap().power = Some(old);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(new);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(old));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(new));
             let mut after = before.clone();
-            after.objects.get_mut(&bear).unwrap().power = Some(new);
-            after.objects.get_mut(&bear).unwrap().toughness = Some(old);
+            after.objects.get_mut(&bear).unwrap().set_power(Some(new));
+            after
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(old));
             let mut events = Vec::new();
             emit_power_toughness_presentation(&before, &after, &mut events);
             assert_eq!(events.len(), 1);
@@ -32734,13 +32743,17 @@ mod pt_publication_work_tests {
                 apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
             }
             .unwrap();
-            assert_eq!(r.state().objects[&bear].power, Some(5));
+            assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(5));
             assert!(result.events.iter().all(
                 |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"
             ));
             let mut before = r.state().clone();
-            before.objects.get_mut(&bear).unwrap().power = Some(2);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(2);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(2));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(2));
             let mut outer = Vec::new();
             emit_power_toughness_presentation(&before, r.state(), &mut outer);
             assert_eq!(

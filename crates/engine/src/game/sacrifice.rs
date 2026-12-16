@@ -734,7 +734,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),

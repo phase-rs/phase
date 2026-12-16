@@ -1255,8 +1255,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.keywords = keywords;
         id
     }
@@ -2555,7 +2555,11 @@ mod tests {
         let current_threat = threat_level(&state, PlayerId(0), PlayerId(1));
 
         let mut projected_state = state.clone();
-        projected_state.objects.get_mut(&creature).unwrap().power = Some(9);
+        projected_state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_power(Some(9));
         let projection = Projection {
             horizon_reached: ProjectionHorizon::OpponentBeginCombat,
             state: projected_state.clone(),

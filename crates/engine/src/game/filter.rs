@@ -17375,8 +17375,8 @@ mod tests {
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push("Bear".to_string());
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&copied]);
         let mut event = carried_entry(
@@ -17623,8 +17623,8 @@ mod tests {
             (
                 obj.card_types.clone(),
                 obj.color.clone(),
-                obj.power,
-                obj.toughness,
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
                 obj.keywords.clone(),
             )
         };
@@ -17842,10 +17842,10 @@ mod tests {
                 let obj = runner.state_mut().objects.get_mut(&relic).unwrap();
                 obj.card_types.core_types = vec![CoreType::Artifact];
                 obj.base_card_types = obj.card_types.clone();
-                obj.power = None;
-                obj.toughness = None;
-                obj.base_power = None;
-                obj.base_toughness = None;
+                obj.set_power(None);
+                obj.set_toughness(None);
+                obj.set_copiable_base_power(None);
+                obj.set_copiable_base_toughness(None);
             }
             let state = runner.state_mut().clone();
             let ctx = FilterContext::from_source(&state, ObjectId(100));
@@ -19588,10 +19588,10 @@ mod tests {
             LKISnapshot {
                 name: "Forest".to_string(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(0),
@@ -19652,10 +19652,10 @@ mod tests {
         let mut state = setup();
         let id = add_creature(&mut state, PlayerId(0), "Summed Bear");
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
 
         let total_filter = |scope, comparator, value| {
             TargetFilter::Typed(TypedFilter::creature().properties(vec![
@@ -19887,7 +19887,11 @@ mod tests {
             is_combat: true,
             ..Default::default()
         });
-        state.objects.get_mut(&creature).unwrap().damage_marked = 0;
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_damage_marked(0);
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::WasDealtDamageThisTurn]),
@@ -21385,9 +21389,9 @@ mod tests {
         let neg = add_creature(&mut state, PlayerId(0), "Negative");
         let zero = add_creature(&mut state, PlayerId(0), "Zero");
         let pos = add_creature(&mut state, PlayerId(0), "Positive");
-        state.objects.get_mut(&neg).unwrap().power = Some(-1);
-        state.objects.get_mut(&zero).unwrap().power = Some(0);
-        state.objects.get_mut(&pos).unwrap().power = Some(1);
+        state.objects.get_mut(&neg).unwrap().set_power(Some(-1));
+        state.objects.get_mut(&zero).unwrap().set_power(Some(0));
+        state.objects.get_mut(&pos).unwrap().set_power(Some(1));
 
         // CR 208.1: "power less than 0" is strict, so power −1 matches while 0 and
         // +1 do not — the discriminating boundary.
@@ -23047,20 +23051,20 @@ mod tests {
         let entered = add_creature(&mut state, PlayerId(0), "Entered Creature");
         {
             let obj = state.objects.get_mut(&entered).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
         }
         let matching = add_creature(&mut state, PlayerId(0), "Matching Creature");
         {
             let obj = state.objects.get_mut(&matching).unwrap();
-            obj.power = Some(4);
-            obj.toughness = Some(1);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(1));
         }
         let nonmatching = add_creature(&mut state, PlayerId(0), "Nonmatching Creature");
         {
             let obj = state.objects.get_mut(&nonmatching).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         let ability = ResolvedAbility::new(
             Effect::SearchLibrary {
@@ -24467,10 +24471,10 @@ mod tests {
             lki: LKISnapshot {
                 name: String::new(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 0,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -24480,7 +24484,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -27247,9 +27251,9 @@ mod tests {
         };
         let mut state = setup();
         let weak = add_creature(&mut state, PlayerId(0), "Weak");
-        state.objects.get_mut(&weak).unwrap().power = Some(2);
+        state.objects.get_mut(&weak).unwrap().set_power(Some(2));
         let strong = add_creature(&mut state, PlayerId(0), "Strong");
-        state.objects.get_mut(&strong).unwrap().power = Some(5);
+        state.objects.get_mut(&strong).unwrap().set_power(Some(5));
 
         let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             FilterProp::PtComparison {
@@ -27611,14 +27615,14 @@ mod tests {
             .objects
             .get_mut(&three)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let one = add_creature(&mut state, PlayerId(0), "One");
         state
             .objects
             .get_mut(&one)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let filter =
@@ -27661,7 +27665,7 @@ mod tests {
             .objects
             .get_mut(&with)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let without = add_creature(&mut state, PlayerId(0), "Bare");
 
@@ -27691,14 +27695,14 @@ mod tests {
             .objects
             .get_mut(&stunned)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         let pumped = add_creature(&mut state, PlayerId(0), "Pumped");
         state
             .objects
             .get_mut(&pumped)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let bare = add_creature(&mut state, PlayerId(0), "Bare");
 
@@ -27728,8 +27732,10 @@ mod tests {
         let mixed = add_creature(&mut state, PlayerId(0), "Mixed");
         {
             let obj = state.objects.get_mut(&mixed).unwrap();
-            obj.counters.insert(CounterType::Stun, 1);
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Stun, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let ctx = FilterContext::from_source_with_controller(ObjectId(999), PlayerId(0));
 
@@ -28166,7 +28172,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&cre).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.counters.insert(CounterType::Plus1Plus1, 1);
+            o.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         let filter =
@@ -28513,10 +28520,10 @@ mod tests {
         let lki = crate::types::game_state::LKISnapshot {
             name: "Returned Creature".into(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 3,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -28565,10 +28572,10 @@ mod tests {
         let lki = crate::types::game_state::LKISnapshot {
             name: "Original Entrant".into(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -28707,10 +28714,10 @@ mod tests {
         let mut lki = crate::types::game_state::LKISnapshot {
             name: "Destroyed Land".into(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -28857,10 +28864,10 @@ mod tests {
         let lki = |tapped: bool| LKISnapshot {
             name: "Tap Probe".to_string(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -28964,10 +28971,10 @@ mod tests {
         // base 1/1, current 2/2 (had a +1/+1 counter when it left the battlefield).
         let record = ZoneChangeRecord {
             core_types: vec![CoreType::Creature],
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(1),
-            base_toughness: Some(1),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(1)).into(),
+            base_toughness: (Some(1)).into(),
             ..ZoneChangeRecord::test_minimal(ObjectId(7), Some(Zone::Battlefield), Zone::Graveyard)
         };
 
@@ -29018,9 +29025,9 @@ mod tests {
             "Layered Creature".to_string(),
             Zone::Battlefield,
         );
-        object.base_toughness = Some(1);
-        object.layer_base_toughness = Some(4);
-        object.toughness = Some(7);
+        object.set_copiable_base_toughness(Some(1));
+        object.set_layer_base_toughness(Some(4));
+        object.set_toughness(Some(7));
 
         assert_eq!(
             object_pt_value(&object, PtStat::Toughness, PtValueScope::Base),
@@ -29055,22 +29062,31 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             // Base 1/1 (layer-7b values), plus a +1/+1 counter (layer 7c).
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.base_card_types = obj.card_types.clone();
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
 
         // Live layer pass: current becomes 2/2, base stays 1/1.
         evaluate_layers(&mut state);
         {
             let obj = &state.objects[&id];
-            assert_eq!(obj.power, Some(2), "counter should raise current power");
-            assert_eq!(obj.toughness, Some(2));
-            assert_eq!(obj.base_power, Some(1), "layer-7b base power unchanged");
-            assert_eq!(obj.base_toughness, Some(1));
+            assert_eq!(
+                obj.power(Reader::Outside),
+                Some(2),
+                "counter should raise current power"
+            );
+            assert_eq!(obj.toughness(Reader::Outside), Some(2));
+            assert_eq!(
+                obj.copiable_base_power(Reader::Outside),
+                Some(1),
+                "layer-7b base power unchanged"
+            );
+            assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(1));
         }
 
         // Authoritative production snapshot constructor (the dies/LTB path).
@@ -29081,13 +29097,17 @@ mod tests {
         );
         // The record must carry the layer-7b base, not the current value.
         assert_eq!(
-            record.base_power,
+            record.base_power.read(Reader::Outside),
             Some(1),
             "snapshot must capture layer-7b base power, not current"
         );
-        assert_eq!(record.base_toughness, Some(1));
-        assert_eq!(record.power, Some(2), "snapshot must capture current power");
-        assert_eq!(record.toughness, Some(2));
+        assert_eq!(record.base_toughness.read(Reader::Outside), Some(1));
+        assert_eq!(
+            record.power.read(Reader::Outside),
+            Some(2),
+            "snapshot must capture current power"
+        );
+        assert_eq!(record.toughness.read(Reader::Outside), Some(2));
 
         let source_ctx =
             source_context_from_filter(&state, id, Some(PlayerId(0)), None, None, None, None, None);
@@ -29250,6 +29270,7 @@ mod tests {
             .unwrap()
             .lki
             .counters
+            .read_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let malformed = ZoneChangeRecord {
             object_id: ObjectId(101),
@@ -29846,10 +29867,10 @@ mod tests {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
-            power: Some(2),
-            toughness: Some(3),
-            base_power: Some(2),
-            base_toughness: Some(3),
+            power: (Some(2)).into(),
+            toughness: (Some(3)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(3)).into(),
             colors: vec![],
             mana_value: 5,
             controller: PlayerId(0),
@@ -29955,10 +29976,10 @@ mod tests {
         let creature_lki = LKISnapshot {
             name: "Test Creature".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -29968,7 +29989,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -29980,10 +30001,10 @@ mod tests {
         let land_lki = LKISnapshot {
             name: "Test Land".to_string(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -29993,7 +30014,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -30126,10 +30147,10 @@ mod tests {
         let copied_lki = LKISnapshot {
             name: "Grizzly Bears".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller: PlayerId(1),
             owner: PlayerId(1),
@@ -30139,7 +30160,7 @@ mod tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,
@@ -30277,10 +30298,10 @@ mod tests {
             LKISnapshot {
                 name: "Stolen Bear".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 // The pre-exile (at-departure) controller is P0 — what the
                 // look-back filter must read.
@@ -30354,10 +30375,10 @@ mod tests {
             LKISnapshot {
                 name: "Cast From Exile".to_string(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -30956,8 +30977,8 @@ mod tests {
             let obj = state.objects.get_mut(&green_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.color = vec![ManaColor::Green];
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         let values =
             crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&green_source]);
@@ -33564,10 +33585,10 @@ mod entry_observation_tests {
             let obj = state.objects.get_mut(&entrant).expect("created");
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.card_types.subtypes = vec!["Bear".to_string()];
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.keywords = keywords.to_vec();
             obj.base_keywords = keywords.to_vec();
             shape(obj);
@@ -33619,7 +33640,7 @@ mod entry_observation_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, n);
         mark_layers_full(state);
         flush_layers(state);
@@ -33629,7 +33650,11 @@ mod entry_observation_tests {
     fn entry_observation_overrides_later_counters() {
         let mut f = fixture(true);
         add_counters(&mut f.state, f.entrant, 2);
-        assert_eq!(f.state.objects[&f.entrant].power, Some(3), "precondition");
+        assert_eq!(
+            f.state.objects[&f.entrant].power(Reader::Outside),
+            Some(3),
+            "precondition"
+        );
         let record = f.record.clone();
         assert_eq!(both(&f, &record, &power_at_least(3)), (false, true));
     }
@@ -34044,10 +34069,10 @@ mod attached_set_host_filter_tests {
         crate::types::game_state::LKISnapshot {
             name: String::new(),
             token_image_ref: None,
-            power: None,
-            toughness: None,
-            base_power: None,
-            base_toughness: None,
+            power: (None).into(),
+            toughness: (None).into(),
+            base_power: (None).into(),
+            base_toughness: (None).into(),
             mana_value: 0,
             controller: PlayerId(0),
             owner: PlayerId(0),
@@ -34249,10 +34274,10 @@ mod attached_set_host_filter_tests {
             crate::types::game_state::LKISnapshot {
                 name: "Host".into(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),

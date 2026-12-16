@@ -4400,8 +4400,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.keywords = keywords;
         obj.entered_battlefield_turn = Some(1);
         id
@@ -4752,7 +4752,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(loyalty);
+        obj.set_loyalty(Some(loyalty));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -8425,7 +8425,7 @@ mod tests {
         assert!(
             bears
                 .iter()
-                .filter_map(|id| runner.state().objects.get(id)?.power)
+                .filter_map(|id| runner.state().objects.get(id)?.power(Reader::Outside))
                 .sum::<i32>()
                 < runner.state().players[PlayerId(1).0 as usize].life,
             "the redirect path must remain live for this exact certified declaration"
@@ -8872,7 +8872,11 @@ mod tests {
                 max: 1,
             }));
         let damaged = add_creature(&mut state, PlayerId(1), "Damaged Wall", 0, 6, vec![]);
-        state.objects.get_mut(&damaged).unwrap().damage_marked = 5;
+        state
+            .objects
+            .get_mut(&damaged)
+            .unwrap()
+            .set_damage_marked(5);
         add_creature(&mut state, PlayerId(1), "Wall", 0, 5, vec![]);
         let pw = add_planeswalker(&mut state, PlayerId(1), 4);
         let attacks = declare_attacks(&state);
@@ -9919,7 +9923,7 @@ mod tests {
         let (mut state, attacker, blockers) =
             lethal_attacker_board_with(4, 2, vec![Keyword::Menace, Keyword::Trample]);
         for &bid in &blockers {
-            state.objects.get_mut(&bid).unwrap().damage_marked = 3;
+            state.objects.get_mut(&bid).unwrap().set_damage_marked(3);
         }
 
         let assignments = choose_blockers(&state, PlayerId(1), &[attacker]);
@@ -10296,7 +10300,7 @@ mod tests {
         let mut state = setup();
         let atk = add_creature(&mut state, PlayerId(0), "Bear", 2, 2, vec![]);
         let blk = add_creature(&mut state, PlayerId(1), "Wounded", 3, 3, vec![]);
-        state.objects.get_mut(&blk).unwrap().damage_marked = 2;
+        state.objects.get_mut(&blk).unwrap().set_damage_marked(2);
 
         let (_, blocker_survives) = evaluate_block_outcome(
             state.objects.get(&blk).unwrap(),
@@ -11398,7 +11402,7 @@ mod tests {
                     let after = declare_and_resolve_unblocked(state, &attacks);
                     assert_eq!(
                         after.objects[&observer]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&engine::types::counter::CounterType::Generic(
                                 "charge".to_string()
                             ))

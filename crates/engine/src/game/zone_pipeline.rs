@@ -10187,8 +10187,8 @@ mod entering_aura_attachment_tests {
         let obj = state.objects.get_mut(&id).expect("just created");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         id
     }
 
@@ -11420,8 +11420,8 @@ mod entering_aura_attachment_tests {
         let obj = state.objects.get_mut(&id).expect("just created");
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
         let announced = ObjectIncarnationRef::from_object(&state.objects[&id]);
         let mut events = Vec::new();
         let _ = move_object(
@@ -14658,10 +14658,10 @@ mod w3_library_placement_tests {
             let obj = state.objects.get_mut(&card).unwrap();
             obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(4);
-            obj.base_power = Some(4);
-            obj.toughness = Some(5);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(4));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_toughness(Some(5));
         }
 
         let mut events = Vec::new();
@@ -14685,8 +14685,8 @@ mod w3_library_placement_tests {
             "the replacement destination is public Battlefield"
         );
         assert_eq!(obj.name, "Printed Creature");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(5));
         assert!(obj.face_down_cause.is_none());
 
         let public_record = events.iter().find_map(|event| match event {
@@ -14877,10 +14877,10 @@ mod w3_library_placement_tests {
             let obj = state.objects.get_mut(&card).unwrap();
             obj.card_types.core_types = vec![crate::types::card_type::CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(6);
-            obj.base_power = Some(6);
-            obj.toughness = Some(7);
-            obj.base_toughness = Some(7);
+            obj.set_power(Some(6));
+            obj.set_copiable_base_power(Some(6));
+            obj.set_toughness(Some(7));
+            obj.set_copiable_base_toughness(Some(7));
         }
 
         let search = face_down_self_search(first_redirect, PlayerId(0));
@@ -14910,8 +14910,8 @@ mod w3_library_placement_tests {
         assert!(!obj.face_down);
         assert!(obj.face_down_cause.is_none());
         assert_eq!(obj.name, "Printed Battlefield Creature");
-        assert_eq!(obj.power, Some(6));
-        assert_eq!(obj.toughness, Some(7));
+        assert_eq!(obj.power(Reader::Outside), Some(6));
+        assert_eq!(obj.toughness(Reader::Outside), Some(7));
         let public_record = events.iter().find_map(|event| match event {
             GameEvent::ZoneChanged {
                 object_id,
@@ -16383,9 +16383,13 @@ mod face_down_exile_entry_tests {
             "the exile-exit cleanup clears face_down mid-move (CR 400.7); the \
              entry must re-assert it so the card does not leak face up"
         );
-        assert_eq!(obj.power, Some(2), "a face-down card is a 2/2 (CR 708.2a)");
         assert_eq!(
-            obj.toughness,
+            obj.power(Reader::Outside),
+            Some(2),
+            "a face-down card is a 2/2 (CR 708.2a)"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
             Some(2),
             "a face-down card is a 2/2 (CR 708.2a)"
         );
@@ -17266,10 +17270,10 @@ mod effect_driven_transformed_entry_tests {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let anger = create_object(
             &mut state,
@@ -22505,7 +22509,7 @@ mod effect_driven_entry_noop_tests {
 
     fn counters(state: &GameState, id: ObjectId) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -22560,7 +22564,7 @@ mod effect_driven_entry_noop_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let incarnation = state.objects[&id].incarnation;
 

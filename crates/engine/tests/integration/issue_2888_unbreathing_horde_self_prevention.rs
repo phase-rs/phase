@@ -3,6 +3,7 @@
 //! damage to the Horde itself is prevented and removes a +1/+1 counter.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::counter::CounterType;
@@ -75,11 +76,15 @@ fn unbreathing_horde_prevents_only_damage_to_itself() {
 
     let horde_obj = &runner.state().objects[&horde];
     assert_eq!(
-        horde_obj.damage_marked, 0,
+        horde_obj.damage_marked(Reader::Outside),
+        0,
         "damage to Unbreathing Horde itself must be prevented"
     );
     assert_eq!(
-        horde_obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        horde_obj
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         None,
         "preventing damage must remove the Horde's +1/+1 counter"
     );

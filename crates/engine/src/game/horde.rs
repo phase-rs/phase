@@ -1773,10 +1773,10 @@ mod tests {
                 o.card_types.supertypes.push(Supertype::Legendary);
                 o.card_types.core_types.push(CoreType::Creature);
                 o.base_card_types = o.card_types.clone();
-                o.power = Some(2);
-                o.toughness = Some(2);
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
             }
             bosses.push((n, boss));
         }
@@ -2438,8 +2438,8 @@ mod tests {
         for &id in &[grunt, wall] {
             let o = state.objects.get_mut(&id).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         {
@@ -2461,8 +2461,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&attacker).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         state.combat = Some(crate::game::combat::CombatState {
@@ -2517,8 +2517,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&grunt).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         crate::game::layers::flush_layers(&mut state);
@@ -2533,8 +2533,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&attacker).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         state.combat = Some(crate::game::combat::CombatState {
@@ -2768,7 +2768,7 @@ mod tests {
         assert_eq!(first.len(), 1, "one Orc Army entered");
         assert_eq!(
             state.objects[&first[0]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -2797,7 +2797,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&second[0]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -2909,10 +2909,10 @@ mod tests {
             shards: vec![],
             generic: 2,
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -3365,10 +3365,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 

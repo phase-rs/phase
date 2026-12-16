@@ -2229,8 +2229,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -2499,8 +2499,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let mut creature_card = TypedFilter::creature();
         creature_card.controller = Some(ControllerRef::You);
@@ -2647,10 +2647,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(0);
-        obj.toughness = Some(printed_toughness);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(printed_toughness);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(printed_toughness));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(printed_toughness));
         obj.replacement_definitions.push(
             ReplacementDefinition::new(ReplacementEvent::Moved)
                 .execute(AbilityDefinition::new(
@@ -3622,7 +3622,13 @@ mod tests {
         let forest = &runner.state().objects[&forest];
         assert!(forest.card_types.core_types.contains(&CoreType::Creature));
         assert!(forest.card_types.core_types.contains(&CoreType::Land));
-        assert_eq!((forest.power, forest.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (
+                forest.power(Reader::Outside),
+                forest.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3))
+        );
     }
 
     const PLEDGE_OF_UNITY: &str = "Put a +1/+1 counter on each creature you control. You gain 1 life for each creature you control.";
@@ -4788,8 +4794,8 @@ mod tests {
         let obj = state.objects.get_mut(&existing).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.supertypes.push(Supertype::Legendary);
-        obj.power = Some(2);
-        obj.toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(1));
 
         // AI tries to cast a second copy from hand
         let spell_id = create_object(
@@ -4802,8 +4808,8 @@ mod tests {
         let obj2 = state.objects.get_mut(&spell_id).unwrap();
         obj2.card_types.core_types.push(CoreType::Creature);
         obj2.card_types.supertypes.push(Supertype::Legendary);
-        obj2.power = Some(2);
-        obj2.toughness = Some(1);
+        obj2.set_power(Some(2));
+        obj2.set_toughness(Some(1));
         obj2.abilities = Arc::new(vec![engine::types::ability::AbilityDefinition::new(
             engine::types::ability::AbilityKind::Spell,
             Effect::Draw {
@@ -4862,8 +4868,8 @@ mod tests {
         let obj = state.objects.get_mut(&spell_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.supertypes.push(Supertype::Legendary);
-        obj.power = Some(2);
-        obj.toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(1));
         obj.abilities = Arc::new(vec![engine::types::ability::AbilityDefinition::new(
             engine::types::ability::AbilityKind::Spell,
             Effect::Draw {
@@ -4928,8 +4934,8 @@ mod tests {
         let obj = state.objects.get_mut(&existing).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.card_types.supertypes.push(Supertype::Legendary);
-        obj.power = Some(2);
-        obj.toughness = Some(1);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(1));
 
         // A Mirror-Gallery-class permanent grants a GLOBAL legend-rule exemption
         // (affected = None => applies to every legendary permanent).
@@ -4958,8 +4964,8 @@ mod tests {
         let obj2 = state.objects.get_mut(&spell_id).unwrap();
         obj2.card_types.core_types.push(CoreType::Creature);
         obj2.card_types.supertypes.push(Supertype::Legendary);
-        obj2.power = Some(2);
-        obj2.toughness = Some(1);
+        obj2.set_power(Some(2));
+        obj2.set_toughness(Some(1));
         obj2.abilities = Arc::new(vec![engine::types::ability::AbilityDefinition::new(
             engine::types::ability::AbilityKind::Spell,
             Effect::Draw {
@@ -7587,8 +7593,8 @@ mod tests {
             );
             let object = state.objects.get_mut(&creature).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
-            object.power = Some(3);
-            object.toughness = Some(3);
+            object.set_power(Some(3));
+            object.set_toughness(Some(3));
         }
 
         let effect = Effect::DealDamage {

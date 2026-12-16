@@ -30,6 +30,7 @@
 //! permanent carries its own choice-raising entry replacement, each substitute
 //! token raises one more, and the Dead Reveler rows below drive five.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::database::synthesis::synthesize_unleash;
@@ -514,7 +515,7 @@ fn accept_creates_copies_of_the_chosen_creature() {
             copy.card_types.subtypes
         );
         assert_eq!(
-            (copy.power, copy.toughness),
+            (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
             (Some(5), Some(4)),
             "each copy has the chosen creature's P/T, not the 1/1 Soldier spec"
         );
@@ -752,8 +753,8 @@ fn an_opponents_esix_token_copy_is_a_legal_choice() {
         obj.is_token = true;
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types.core_types = vec![CoreType::Creature];
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
     }
 
     resolve_token_source(&mut runner, P0, THREE_SOLDIERS);
@@ -1203,7 +1204,7 @@ fn substitute_copies_do_not_re_enter_esixs_own_replacement() {
     );
     for c in &copies {
         assert_eq!(
-            (c.power, c.toughness),
+            (c.power(Reader::Outside), c.toughness(Reader::Outside)),
             (Some(5), Some(4)),
             "each is a copy of the chosen creature, not a copy-of-copy or a Soldier"
         );
@@ -1287,7 +1288,7 @@ fn grant_unleash(state: &mut GameState, id: ObjectId) {
 }
 
 fn p1p1_counters(obj: &GameObject) -> u32 {
-    obj.counters
+    obj.counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

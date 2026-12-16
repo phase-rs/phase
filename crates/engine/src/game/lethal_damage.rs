@@ -394,12 +394,16 @@ mod tests {
             0,
             "deathtouch never raises the requirement above the ordinary 0"
         );
-        state.objects.get_mut(&mine).unwrap().power = Some(-1);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(-1));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&mine]), 0);
-        state.objects.get_mut(&mine).unwrap().power = Some(5);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(5));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&mine]), 5);
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&theirs]), 4);
-        state.objects.get_mut(&theirs).unwrap().toughness = Some(0);
+        state
+            .objects
+            .get_mut(&theirs)
+            .unwrap()
+            .set_toughness(Some(0));
         assert_eq!(lethal_damage_threshold(&state, &state.objects[&theirs]), 0);
     }
 

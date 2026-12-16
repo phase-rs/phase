@@ -4984,10 +4984,10 @@ mod tests {
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types = vec![CoreType::Creature];
         object.base_card_types = object.card_types.clone();
-        object.power = Some(4);
-        object.toughness = Some(3);
-        object.base_power = object.power;
-        object.base_toughness = object.toughness;
+        object.set_power(Some(4));
+        object.set_toughness(Some(3));
+        object.set_copiable_base_power(object.power(Reader::Outside));
+        object.set_copiable_base_toughness(object.toughness(Reader::Outside));
         object.base_characteristics_initialized = true;
         object.base_static_definitions = Arc::new(if intrinsic {
             vec![canonical.clone(), unrelated.clone()]
@@ -5203,10 +5203,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).expect("created");
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         crate::game::layers::mark_layers_full(state);
         crate::game::layers::flush_layers(state);
@@ -5225,11 +5225,11 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
         crate::game::layers::mark_layers_full(&mut state);
         assert_eq!(
-            state.objects[&id].power,
+            state.objects[&id].power(Reader::Outside),
             Some(1),
             "precondition: power not yet flushed"
         );
@@ -5242,7 +5242,7 @@ mod tests {
             .next()
             .expect("the entry is observed");
         assert_eq!(row.identity.reference.object_id, id);
-        assert_eq!(row.lki.power, Some(2));
+        assert_eq!(row.lki.power.read(Reader::Outside), Some(2));
     }
 
     /// U5 — capture is idempotent: an entry already observed keeps its first row.
@@ -5258,7 +5258,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
         crate::game::layers::mark_layers_full(&mut state);
         settle_battlefield_entry_observations(&mut state, &events);
@@ -5269,7 +5269,11 @@ mod tests {
             .values()
             .next()
             .unwrap();
-        assert_eq!(row.lki.power, Some(1), "the first observation is kept");
+        assert_eq!(
+            row.lki.power.read(Reader::Outside),
+            Some(1),
+            "the first observation is kept"
+        );
     }
 
     /// U5 — CR 400.7: an entrant that is no longer the entered incarnation is not observed;
@@ -5942,10 +5946,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -6458,7 +6462,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
@@ -6466,18 +6470,18 @@ mod tests {
         // exist on the exit boundary (CR 122.2).
         move_to_zone(&mut state, id, Zone::Exile, &mut events);
         assert!(
-            state.objects[&id].counters.is_empty(),
+            state.objects[&id].counters(Reader::Outside).is_empty(),
             "counters must cease to exist when leaving the battlefield (CR 122.2); had {:?}",
-            state.objects[&id].counters
+            state.objects[&id].counters(Reader::Outside)
         );
 
         // Personify step 2: Exile → Battlefield. The new object on the
         // battlefield must have no counters — there's nothing to restore.
         move_to_zone(&mut state, id, Zone::Battlefield, &mut events);
         assert!(
-            state.objects[&id].counters.is_empty(),
+            state.objects[&id].counters(Reader::Outside).is_empty(),
             "returning object is a new object per CR 400.7 — no counters carry; had {:?}",
-            state.objects[&id].counters
+            state.objects[&id].counters(Reader::Outside)
         );
     }
 
@@ -7340,13 +7344,13 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 3);
 
         let mut events = Vec::new();
         move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
 
-        assert!(state.objects[&id].counters.is_empty());
+        assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
 
     #[test]
@@ -7364,13 +7368,13 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 2);
 
         let mut events = Vec::new();
         move_to_library_at_index(&mut state, id, Some(0), &mut events);
 
-        assert!(state.objects[&id].counters.is_empty());
+        assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
 
     /// CR 113.6b + CR 400.7 + CR 611.3a: the SIBLING primitive
@@ -7510,13 +7514,13 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1);
 
         let mut events = Vec::new();
         move_to_zone(&mut state, id, Zone::Hand, &mut events);
 
-        assert!(state.objects[&id].counters.is_empty());
+        assert!(state.objects[&id].counters(Reader::Outside).is_empty());
     }
 
     /// CR 122.2 + CR 113.6b building-block test for
@@ -7534,7 +7538,7 @@ mod tests {
             zone,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 4);
         // "Counters remain on ~ as it moves to any zone other than a player's
         // hand or library." Functions in every zone the object can leave with
@@ -7566,7 +7570,7 @@ mod tests {
             move_to_zone(&mut state, id, to, &mut events);
             assert_eq!(
                 state.objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied(),
                 Some(4),
@@ -7585,7 +7589,7 @@ mod tests {
             let mut events = Vec::new();
             move_to_zone(&mut state, id, to, &mut events);
             assert!(
-                state.objects[&id].counters.is_empty(),
+                state.objects[&id].counters(Reader::Outside).is_empty(),
                 "counters should clear on move to excluded zone {to:?}"
             );
         }
@@ -7601,7 +7605,7 @@ mod tests {
         move_to_zone(&mut state, id, Zone::Battlefield, &mut events);
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied(),
             Some(4),
@@ -8423,10 +8427,10 @@ mod tests {
                 subtypes: vec!["God".to_string()],
             };
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             // Store back face data (original MDFC back face).
             obj.back_face = Some(BackFaceData {
                 is_swap_snapshot: false,
@@ -8497,7 +8501,11 @@ mod tests {
             "modal_back_face must be cleared after leaving battlefield"
         );
         assert_eq!(obj.name, "Front Face", "must show front face in graveyard");
-        assert_eq!(obj.power, Some(1), "power must revert to front face");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(1),
+            "power must revert to front face"
+        );
         assert_eq!(obj.card_types.core_types, vec![CoreType::Creature]);
     }
 

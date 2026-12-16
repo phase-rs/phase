@@ -239,8 +239,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         obj.trigger_definitions.push(spiteful_trigger());
         assert_eq!(
             opponent_creature_reflection_penalty(&state, id, PlayerId(0), 1),

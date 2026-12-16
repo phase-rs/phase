@@ -7935,8 +7935,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(toughness);
+        object.set_power(Some(1));
+        object.set_toughness(Some(toughness));
         object.mana_cost = match generic {
             0 => ManaCost::NoCost,
             generic => ManaCost::Cost {
@@ -8590,8 +8590,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -8646,8 +8646,8 @@ mod tests {
             "Big".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&small).unwrap().power = Some(3);
-        state.objects.get_mut(&big).unwrap().power = Some(5);
+        state.objects.get_mut(&small).unwrap().set_power(Some(3));
+        state.objects.get_mut(&big).unwrap().set_power(Some(5));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[small, big]);
@@ -8678,9 +8678,9 @@ mod tests {
         let a = create_object(&mut state, CardId(1), p0, "A".into(), Zone::Battlefield);
         let b = create_object(&mut state, CardId(2), p0, "B".into(), Zone::Battlefield);
         let c = create_object(&mut state, CardId(3), p0, "C".into(), Zone::Battlefield);
-        state.objects.get_mut(&a).unwrap().power = Some(2);
-        state.objects.get_mut(&b).unwrap().power = Some(2);
-        state.objects.get_mut(&c).unwrap().power = Some(2);
+        state.objects.get_mut(&a).unwrap().set_power(Some(2));
+        state.objects.get_mut(&b).unwrap().set_power(Some(2));
+        state.objects.get_mut(&c).unwrap().set_power(Some(2));
         let vehicle = crate::types::identifiers::ObjectId(99);
 
         let actions = crew_vehicle_candidates(&state, p0, vehicle, 3, &[a, b, c]);
@@ -8735,7 +8735,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&c).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
+        obj.set_power(Some(2));
         c
     }
 
@@ -8884,7 +8884,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&vehicle).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
+            obj.set_power(Some(4));
         }
 
         assert!(
@@ -8913,8 +8913,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.goaded_by.insert(PlayerId(1));
             ids.push(c);
         }
@@ -9309,8 +9309,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };
@@ -9361,8 +9361,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
         }
         let first = AttackTarget::Player(PlayerId(1));
@@ -9421,8 +9421,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             obj.goaded_by.insert(goader);
             id
@@ -9480,8 +9480,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.summoning_sick = false;
             id
         };

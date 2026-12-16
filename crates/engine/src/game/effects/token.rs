@@ -7553,8 +7553,8 @@ mod tests {
         let obj = &state.objects[&state.battlefield[0]];
 
         assert_eq!(obj.name, "Soldier");
-        assert_eq!(obj.power, Some(1));
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(1));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert_eq!(obj.color, vec![ManaColor::White]);
         assert_eq!(obj.card_id, CardId(0));
@@ -7583,7 +7583,7 @@ mod tests {
         assert_eq!(obj.name, "Treasure");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(!obj.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!(obj.power, None);
+        assert_eq!(obj.power(Reader::Outside), None);
     }
 
     #[test]
@@ -7592,7 +7592,7 @@ mod tests {
         let obj = &state.objects[&state.battlefield[0]];
 
         assert_eq!(obj.name, "Dragon");
-        assert_eq!(obj.power, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(obj.color, vec![ManaColor::Red]);
     }
@@ -7630,7 +7630,7 @@ mod tests {
 
         let obj = &state.objects[&state.battlefield[0]];
         assert_eq!(obj.name, "Soldier");
-        assert_eq!(obj.power, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(1));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     }
 
@@ -7725,8 +7725,8 @@ mod tests {
         for &obj_id in &state.battlefield {
             let obj = &state.objects[&obj_id];
             assert_eq!(obj.name, "Soldier");
-            assert_eq!(obj.power, Some(1));
-            assert_eq!(obj.toughness, Some(1));
+            assert_eq!(obj.power(Reader::Outside), Some(1));
+            assert_eq!(obj.toughness(Reader::Outside), Some(1));
             assert_eq!(obj.card_id, CardId(0));
         }
 
@@ -7773,8 +7773,8 @@ mod tests {
         assert_eq!(obj.name, "Treasure");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(obj.card_types.subtypes.iter().any(|i| i == "Treasure"));
-        assert_eq!(obj.power, None);
-        assert_eq!(obj.toughness, None);
+        assert_eq!(obj.power(Reader::Outside), None);
+        assert_eq!(obj.toughness(Reader::Outside), None);
     }
 
     #[test]
@@ -8444,8 +8444,8 @@ mod tests {
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Eldrazi".to_string(), "Drone".to_string()],
             };
-            obj.power = Some(2);
-            obj.toughness = Some(3);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(3));
             obj.trigger_definitions = parsed.triggers.clone().into();
             Arc::make_mut(&mut obj.base_trigger_definitions).extend(parsed.triggers.clone());
         }
@@ -8517,7 +8517,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&chrysalis]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -9328,12 +9328,12 @@ mod tests {
             obj.is_token = true;
             obj.token_image_ref = preset.token_image_ref.clone();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         inject_catalog_token_abilities(&mut state, obj_id);
 
-        state.objects.get_mut(&obj_id).unwrap().damage_marked = 1;
+        state.objects.get_mut(&obj_id).unwrap().set_damage_marked(1);
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
         process_triggers(&mut state, &events);
@@ -9395,8 +9395,8 @@ mod tests {
             obj.is_token = true;
             obj.token_image_ref = preset.token_image_ref.clone();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
         inject_catalog_token_abilities(runner.state_mut(), pest);
 
@@ -12349,10 +12349,10 @@ mod tests {
             build_catalog_token(&mut state, "Pilot", "6c112277-fd0b-5566-a5f5-0f59216e0444");
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
         }
 
         assert!(
@@ -12408,10 +12408,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
             obj.is_token = true;
-            obj.power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
             obj.token_image_ref = aetherdrift_pilot.token_image_ref.clone();
             // The creating effect (Shorikai/Kotori) already granted the crew-only
             // static via its `with "..."` clause.
@@ -12527,10 +12527,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
 
         let equip_def = injected_equip_ability(&state.objects[&cragflame])
@@ -12556,12 +12556,12 @@ mod tests {
         crate::game::layers::evaluate_layers(&mut state);
         let buffed = &state.objects[&bear];
         assert_eq!(
-            buffed.power,
+            buffed.power(Reader::Outside),
             Some(3),
             "equipped creature gets +1/+1 (power)"
         );
         assert_eq!(
-            buffed.toughness,
+            buffed.toughness(Reader::Outside),
             Some(3),
             "equipped creature gets +1/+1 (toughness)"
         );
@@ -13254,7 +13254,11 @@ mod tests {
         state
             .objects
             .get(&zabu)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|o| {
+                o.counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1)
+                    .copied()
+            })
             .unwrap_or(0)
     }
 
@@ -13347,10 +13351,10 @@ mod tests {
         let id = create_object(state, CardId(0), owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(pt);
-        obj.toughness = Some(pt);
-        obj.base_power = Some(pt);
-        obj.base_toughness = Some(pt);
+        obj.set_power(Some(pt));
+        obj.set_toughness(Some(pt));
+        obj.set_copiable_base_power(Some(pt));
+        obj.set_copiable_base_toughness(Some(pt));
         id
     }
 
@@ -13404,7 +13408,7 @@ mod tests {
             .iter()
             .map(|id| {
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -13806,8 +13810,8 @@ mod attach_host_authority_tests {
             Zone::Battlefield,
         );
         obj.is_token = true;
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.base_color = vec![crate::types::mana::ManaColor::Red];
         obj.base_card_types.subtypes = vec!["Goblin".to_string()];
         obj
@@ -13829,8 +13833,8 @@ mod attach_host_authority_tests {
         let mut obj = art_fixture();
         // Pumped P/T, a color setter, an anthem keyword grant, and a granted
         // activated ability: all live-layer, none of it printed.
-        obj.power = Some(4);
-        obj.toughness = Some(4);
+        obj.set_power(Some(4));
+        obj.set_toughness(Some(4));
         obj.color = vec![crate::types::mana::ManaColor::Blue];
         obj.keywords = vec![Keyword::Flying];
         obj.abilities = Arc::new(vec![treasure_ability()]);

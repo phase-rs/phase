@@ -106,10 +106,10 @@ fn give_body(runner: &mut GameRunner, id: ObjectId) {
         .objects
         .get_mut(&id)
         .expect("library-top card exists");
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
 }
 
 /// Drive the turn to the beginning of the end step, declaring no attackers and

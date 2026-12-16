@@ -101,10 +101,10 @@ fn battlefield_entry_event(state: &mut GameState, controller: PlayerId) -> GameE
     let obj = state.objects.get_mut(&id).expect("entering object exists");
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     let obj = state.objects.get(&id).expect("entering object exists");
     let record: ZoneChangeRecord =
         obj.snapshot_for_zone_change(id, Some(Zone::Hand), Zone::Battlefield);

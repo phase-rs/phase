@@ -6615,10 +6615,10 @@ mod tests {
 
         let obj = &state.objects[&bear_id];
         assert_eq!(obj.name, "Bear");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
         assert_eq!(obj.zone, Zone::Battlefield);
         // Not summoning sick by default (entered previous turn)
@@ -6637,8 +6637,8 @@ mod tests {
 
         let obj = &state.objects[&id];
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
         assert_eq!(obj.zone, Zone::Battlefield);
     }
 
@@ -7022,10 +7022,10 @@ mod tests {
         let obj = &runner.state().objects[&id];
 
         assert_eq!(obj.name, "Bear");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
-        assert_eq!(obj.base_power, Some(2));
-        assert_eq!(obj.base_toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_power(Reader::Outside), Some(2));
+        assert_eq!(obj.copiable_base_toughness(Reader::Outside), Some(2));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     }
 
@@ -7149,8 +7149,16 @@ mod tests {
         assert!(obj.card_types.core_types.contains(&CoreType::Instant));
         assert!(!obj.abilities.is_empty());
         // Instants/sorceries must not have power/toughness
-        assert_eq!(obj.power, None, "instants should not have power");
-        assert_eq!(obj.toughness, None, "instants should not have toughness");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            None,
+            "instants should not have power"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            None,
+            "instants should not have toughness"
+        );
     }
 
     #[test]
@@ -7166,7 +7174,7 @@ mod tests {
 
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7186,7 +7194,7 @@ mod tests {
         let obj = &runner.state().objects[&id];
 
         assert_eq!(obj.name, "Vanilla Bear");
-        assert_eq!(obj.power, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
         assert!(obj.abilities.is_empty());
         assert!(obj.keywords.is_empty());
     }
@@ -7266,7 +7274,7 @@ mod tests {
             "CR 701.19b: a regenerated creature is tapped"
         );
         assert_eq!(
-            outcome.state().objects[&victim].damage_marked,
+            outcome.state().objects[&victim].damage_marked(Reader::Outside),
             0,
             "CR 701.19a: regeneration removes all marked damage"
         );
@@ -7361,16 +7369,16 @@ mod tests {
 
         // (c) CR 613.4b: base power and toughness set to 1/1.
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(1),
             "effective power must be 1, got {:?}",
-            obj.power
+            obj.power(Reader::Outside)
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(1),
             "effective toughness must be 1, got {:?}",
-            obj.toughness
+            obj.toughness(Reader::Outside)
         );
     }
 }
