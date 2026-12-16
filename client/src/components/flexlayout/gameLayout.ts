@@ -51,6 +51,7 @@ export interface LayoutPlan {
   portrait: boolean;
   railScale: number;
   railInline: number;
+  dockedRailWidth: number;
   railRunway: number;
   railScroll: boolean;
   fanAnchor: number;
@@ -107,8 +108,11 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // the space reserved AWAY from the hand/battlefield depends on whether it
   // is actually there right now.
   const railDocked = input.railDocked ?? true;
-  const dockedRailWidth = railDocked ? railWidth : 0;
-  const handWidth = width - (portrait ? 0 : dockedRailWidth);
+  // If even half-size piles and the minimum fan cannot share this
+  // landscape row, use the existing scrollable row below the hand.
+  const belowHand = portrait || (mobile && width - railWidth < centreMinimum + Math.ceil(piles.width / 2));
+  const dockedRailWidth = railDocked && !belowHand ? railWidth : 0;
+  const handWidth = width - dockedRailWidth;
   const pileWidth = Math.min(requestedPileWidth, Math.max(0, handWidth - centreMinimum));
   const pileScale = pileWidth < requestedPileWidth ? pileWidth / piles.width : input.pileScale;
   const pileHeight = Math.ceil(piles.height * pileScale);
@@ -134,7 +138,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     : Math.max(height, columnFloor) - (stackWidth && stackOnRight ? STACK_MIN_DOCK_PX : 0));
   const railHeight = Math.min(naturalHeight, maxHeight);
   // A detached rail no longer claims a track in either orientation.
-  const railBelow = portrait && railDocked ? railHeight : 0;
+  const railBelow = belowHand && railDocked ? railHeight : 0;
 
   // Ported verbatim from main's index.css `--game-player-row-height` (the fan's
   // vertical anchor): 405 (desktop/landscape) or 1008 (`width<64rem` portrait).
@@ -197,7 +201,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
   const shared = Math.max(handFloor, reach, bandPixels(input.bands.bottom, height, scale, compact));
-  const sideDock = !portrait && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
+  const sideDock = !belowHand && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
   const rightDock = sideDock ? dockedRailWidth : 0;
   // Sharing the rail's side track is a real conflict only while the rail is
   // actually sitting there. Detached, there is no shared track to avoid, so
@@ -246,7 +250,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Neither saved bands nor intrinsic chrome may eat the field. When the log
   // or toolbar leaves less than the functional minima, scroll the independent
   // outer viewport, not a zero-height field or a header-only stack.
-  const bottomMin = Math.max(handFloor, !railDocked || (sideDock && !stackAboveRail) || portrait || (bar && !stackWidth) ? 0 : railHeight);
+  const bottomMin = Math.max(handFloor, !railDocked || (sideDock && !stackAboveRail) || belowHand || (bar && !stackWidth) ? 0 : railHeight);
   const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
     railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
   const available = frameHeight - railBelow - stackRow;
@@ -268,9 +272,9 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     : { x: stackOnRight ? width - stackInline : 0, y: 0, width: stackInline,
         height: Math.min(top + boardHeight, stackSharesRail ? rail.y : frameHeight) };
   const railRunway = sideDock && !stackAboveRail && (!stackSharesRail || !stackWidth) ? rail.y
-    : portrait ? 0 : Math.max(0, rail.y - (frameHeight - bottom));
+    : belowHand ? 0 : Math.max(0, rail.y - (frameHeight - bottom));
   return {
-    battlefield, stack, rail, sideDock, railDocked, portrait, railScale, railInline, railRunway, frameHeight,
+    battlefield, stack, rail, sideDock, railDocked, portrait, railScale, railInline, dockedRailWidth, railRunway, frameHeight,
     frameScroll: frameHeight > height,
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,

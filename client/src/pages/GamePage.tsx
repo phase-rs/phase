@@ -1680,20 +1680,9 @@ function GamePageContent({
     "--hand-piles-reserve": `${plan.pileWidth}px`,
     // Only the side log narrows the board. Below lg it takes height instead.
     "--game-log-width": logPanelOpen && !isMobile ? "20rem" : "0px",
-    // The HUD plate (PlayerArea) nets this against --hand-piles-reserve to stay centred
-    // between the two reserved corners. rail.width (gameLayout.ts) already folds in
-    // railScale AND its own 2*gap margin (railWidth = ceil(railInline*railScale) + 2*gap),
-    // so this must neither multiply by railScale again (that double-scaled the reservation)
-    // nor add another gap on top (that reserved a third one) - Astra F1, 2026-12-14.
-    // It reserves the track's own width only while docked - the rail docks by default and
-    // can float over the hand (Howard's rule); once the player drags it off its dock, main
-    // gives the hand its full width back, so this must too, or the hand keeps a phantom
-    // reserved hole where the rail no longer is (Astra F2, 2026-12-14).
-    // In portrait the rail is a full-width bottom bar (rail.width === the whole
-    // viewport, gameLayout.ts's own railWidth), not a side column beside the
-    // hand - reserving that here would shift the HUD by a space the hand never
-    // gives up (Sol review finding 1).
-    "--corner-hand-reserve": plan.railDocked && !plan.portrait ? `${rail.width}px` : "0px",
+    // The plate and hand share the same right inset. A detached rail or
+    // a rail in the row below the hand takes no horizontal space here.
+    "--corner-hand-reserve": `${plan.dockedRailWidth}px`,
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
