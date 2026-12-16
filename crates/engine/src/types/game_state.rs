@@ -19798,6 +19798,153 @@ fn flag_legacy_unmarked_placement_queue(value: &mut serde_json::Value) {
     }
 }
 
+/// CR 120.1 + CR 500.1 + CR 603.4: flags a persisted payload whose
+/// `damage_dealt_last_turn` key is absent, i.e. written before the field
+/// existed, so its prior-turn damage history is unavailable (not a recorded
+/// quiet turn). The current writer always emits the key, `[]` for a quiet
+/// turn; restore refuses the save if the restored game can read last-turn
+/// damage (`turns::validate_legacy_damage_history`).
+fn flag_legacy_unrecorded_damage_last_turn(value: &mut serde_json::Value) {
+    let Some(state) = value.as_object_mut() else {
+        return;
+    };
+    if !state.contains_key("damage_dealt_last_turn") {
+        state.insert(
+            "legacy_unrecorded_damage_last_turn".into(),
+            serde_json::Value::Bool(true),
+        );
+    }
+}
+
+#[cfg(test)]
+mod legacy_unrecorded_damage_last_turn_tests {
+    use super::*;
+    use serde_json::json;
+
+    const KEY: &str = "legacy_unrecorded_damage_last_turn";
+
+    fn flagged(mut value: serde_json::Value) -> bool {
+        flag_legacy_unrecorded_damage_last_turn(&mut value);
+        value.get(KEY) == Some(&serde_json::Value::Bool(true))
+    }
+
+    /// CR 120.1 + CR 500.1 + CR 603.4: the current writer always emits the
+    /// prior-turn ledger, `[]` for a quiet turn, so absence is unambiguous.
+    #[test]
+    fn damage_dealt_last_turn_is_always_serialized_even_when_empty() {
+        let state = GameState::new_two_player(11);
+        let value = serde_json::to_value(&state).expect("the state serializes");
+        assert_eq!(
+            value.get("damage_dealt_last_turn"),
+            Some(&json!([])),
+            "REACH-GUARD: a quiet current-format state writes an explicit empty ledger"
+        );
+        let restored: GameState = serde_json::from_value(value).expect("the state round-trips");
+        assert!(restored.damage_dealt_last_turn.is_empty());
+    }
+
+    /// CR 120.1 + CR 500.1 + CR 603.4: only an absent key is flagged as
+    /// unavailable history; a present `[]` (or non-empty) ledger is recorded
+    /// history. Raw, trusted-envelope, and nested checkpoint payloads all
+    /// decode through the persistence ingress and carry the fact.
+    #[test]
+    fn missing_key_flags_raw_trusted_and_nested_checkpoint_carriers_but_not_present_empty() {
+        assert!(flagged(json!({})), "REACH-GUARD: an absent key is flagged");
+        assert!(
+            !flagged(json!({ "damage_dealt_last_turn": [] })),
+            "present empty"
+        );
+        assert!(
+            !flagged(json!({ "damage_dealt_last_turn": [{ "amount": 2 }] })),
+            "present non-empty"
+        );
+
+        let state = GameState::new_two_player(12);
+        let mut raw = serde_json::to_value(&state).expect("the state serializes");
+        raw.as_object_mut()
+            .expect("state is a JSON object")
+            .remove("damage_dealt_last_turn");
+        let decoded: PersistedGameState =
+            serde_json::from_value(raw).expect("raw persisted payload decodes");
+        let PersistedGameState::Raw(decoded) = decoded else {
+            panic!("a bare state payload decodes as Raw");
+        };
+        assert!(
+            decoded.legacy_unrecorded_damage_last_turn,
+            "REACH-GUARD: the raw omission reaches the persistence ingress"
+        );
+
+        let mut trusted = serde_json::to_value(PersistedGameState::capture(state.clone()))
+            .expect("the trusted payload serializes");
+        trusted["state"]
+            .as_object_mut()
+            .expect("envelope state is a JSON object")
+            .remove("damage_dealt_last_turn");
+        let decoded: PersistedGameState =
+            serde_json::from_value(trusted).expect("trusted payload decodes");
+        let PersistedGameState::Trusted(envelope) = decoded else {
+            panic!("an envelope payload decodes as Trusted");
+        };
+        assert!(envelope.state.legacy_unrecorded_damage_last_turn);
+
+        let checkpoint_state = state.clone();
+        let mut checkpoint = serde_json::to_value(PaymentRecoveryCheckpoint {
+            state: Box::new(checkpoint_state),
+            events: Vec::new(),
+            log_entries: Vec::new(),
+            consumed: 0,
+        })
+        .expect("the checkpoint serializes");
+        checkpoint["state"]
+            .as_object_mut()
+            .expect("checkpoint state is a JSON object")
+            .remove("damage_dealt_last_turn");
+        let decoded: PaymentRecoveryCheckpoint =
+            serde_json::from_value(checkpoint).expect("the checkpoint decodes");
+        assert!(
+            decoded.state.legacy_unrecorded_damage_last_turn,
+            "REACH-GUARD: the nested checkpoint decodes through the persistence ingress"
+        );
+
+        let present = serde_json::to_value(&state).expect("the state serializes");
+        let decoded: PersistedGameState =
+            serde_json::from_value(present).expect("present-empty raw payload decodes");
+        let PersistedGameState::Raw(decoded) = decoded else {
+            panic!("a bare state payload decodes as Raw");
+        };
+        assert!(
+            !decoded.legacy_unrecorded_damage_last_turn,
+            "a present empty ledger records a quiet turn, not unavailable history"
+        );
+    }
+
+    /// The flag is decode-only: a state never writes it.
+    #[test]
+    fn legacy_flag_is_never_serialized() {
+        let mut state = GameState::new_two_player(13);
+        state.legacy_unrecorded_damage_last_turn = true;
+        let value = serde_json::to_value(&state).expect("the state serializes");
+        assert!(value.get(KEY).is_none());
+    }
+
+    /// Direct transport decode deliberately does not flag key absence: viewer
+    /// projections and transport are not persistence restores.
+    #[test]
+    fn direct_current_raw_decode_does_not_flag_missing_damage_dealt_last_turn() {
+        let state = GameState::new_two_player(14);
+        let mut raw = serde_json::to_value(&state).expect("the state serializes");
+        raw.as_object_mut()
+            .expect("state is a JSON object")
+            .remove("damage_dealt_last_turn");
+        let decoded = GameStateDecode::decode(raw, GameStateDecodeMode::DirectCurrentRaw)
+            .expect("the transport payload decodes");
+        assert!(!decoded.legacy_unrecorded_damage_last_turn);
+        let bare: GameState =
+            serde_json::from_value(serde_json::to_value(&state).unwrap()).expect("bare decode");
+        assert!(!bare.legacy_unrecorded_damage_last_turn);
+    }
+}
+
 #[cfg(test)]
 mod legacy_unmarked_placement_queue_tests {
     use super::*;
@@ -26087,6 +26234,15 @@ pub enum PersistedRestoreError {
     /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
     #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
     LegacyOptionalPaymentChoiceNotRestorable,
+    /// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: a save
+    /// written before the prior-turn damage ledger was persisted cannot prove what
+    /// damage was dealt last turn. The old writer rotated `damage_dealt_this_turn`
+    /// into its next turn frame and persisted no prior-turn replacement. The
+    /// history is never invented as a quiet turn, so restore refuses when the
+    /// restored game contains an ability that checks it (including a graveyard
+    /// ability installed by current card-DB face rehydration).
+    #[error("RESTORE_INCOMPATIBLE_LAST_TURN_DAMAGE_HISTORY: This saved game was made by an earlier version of the game that did not record what damage was dealt last turn, and the restored game contains an ability that checks that history. It cannot be continued. Load a current save or start a new game.")]
+    LegacyLastTurnDamageHistoryNotRestorable,
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -26333,6 +26489,35 @@ impl PreparedPersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             crate::game::turns::validate_legacy_hand_size_order(&checkpoint.state)?;
+        }
+        // Take the missing-history fact from both payloads: the live board and a
+        // staged recovery checkpoint are checked together. ORs the top-level
+        // missing-key fact with the checkpoint's own decode flag (the nested
+        // checkpoint payload also passes through `decode_persisted_resolution_state`,
+        // so it carries its own flag when its key is absent).
+        let mut legacy_unrecorded_damage_history =
+            std::mem::take(&mut state.legacy_unrecorded_damage_last_turn);
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            legacy_unrecorded_damage_history |=
+                std::mem::take(&mut checkpoint.state.legacy_unrecorded_damage_last_turn);
+        }
+        crate::game::turns::validate_legacy_damage_history(
+            &state,
+            legacy_unrecorded_damage_history,
+        )?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            crate::game::turns::validate_legacy_damage_history(
+                &checkpoint.state,
+                legacy_unrecorded_damage_history,
+            )?;
         }
         Ok(state)
     }
@@ -36517,8 +36702,10 @@ declare_game_state! {
     /// turn-skip early returns. Backed by `im::Vector` for structural sharing
     /// on AI-search clones and boxed to keep `GameState` within its stack
     /// budget (`game_state_size.rs`, mirroring `replacement_continuations`);
-    /// elided when empty for compact serialization.
-    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    /// always serialized, including empty: a present `[]` records a quiet prior
+    /// turn, while absence identifies a pre-field writer whose prior-turn
+    /// history is unavailable.
+    #[serde(default)]
     pub damage_dealt_last_turn: Box<im::Vector<DamageRecord>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
@@ -37880,6 +38067,12 @@ declare_game_state! {
     /// `PersistedGameState::prepare_for_restore`.
     #[serde(default, skip_serializing)]
     pub(crate) legacy_unmarked_placement_queue: bool,
+
+    /// Decode-only carrier: the persisted payload had no `damage_dealt_last_turn`
+    /// key, so its prior-turn damage history is unavailable (written before the
+    /// field existed). Always false after `PersistedGameState::prepare_for_restore`.
+    #[serde(default, skip_serializing)]
+    pub(crate) legacy_unrecorded_damage_last_turn: bool,
 
     /// CR 601.2c + CR 601.2i: a spell announcement's trigger carrier, held here
     /// for the duration of ONE reducer action and returned to whichever
@@ -40656,6 +40849,7 @@ impl GameStateDecode {
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
+        flag_legacy_unrecorded_damage_last_turn(&mut value);
         migrate_legacy_as_though_flash_grants(&mut value);
         if let Some(config) = value.get_mut("format_config") {
             crate::types::format::FormatConfig::migrate_persisted(config);
@@ -48279,6 +48473,7 @@ impl GameState {
             pending_cast: None,
             legacy_unrouted_pending_casts: Vec::new(),
             legacy_unmarked_placement_queue: false,
+            legacy_unrecorded_damage_last_turn: false,
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
@@ -52916,6 +53111,7 @@ impl GameState {
             pending_cast: _,
             legacy_unrouted_pending_casts: _,
             legacy_unmarked_placement_queue: _,
+            legacy_unrecorded_damage_last_turn: _,
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
@@ -54394,6 +54590,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_cast: _,
         legacy_unrouted_pending_casts: _,
         legacy_unmarked_placement_queue: _,
+        legacy_unrecorded_damage_last_turn: _,
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,

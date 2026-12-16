@@ -23,16 +23,30 @@
 //! CR 704.5a + CR 800.4i: look-back over `"last turn"` still finds actions
 //! involving an eliminated opponent.
 
+use std::sync::Arc;
+
+use engine::database::synthesis::synthesize_all;
+use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::engine::apply;
+use engine::game::printed_cards::{
+    install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, FilterProp, TargetFilter};
+use engine::game::zones::create_object;
+use engine::parser::oracle::parse_oracle_text;
+use engine::types::ability::{Effect, FilterProp, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::card_type::CoreType;
+use engine::types::card::{CardFace, PrintedCardRef};
+use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -40,6 +54,16 @@ use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
+
+/// Real Scryfall oracle id for Command the Stage (`FRA #77`), matching the
+/// synthetic restore database face and the released-writer fixture.
+const COMMAND_THE_STAGE_ORACLE_ID: &str = "13bfc51f-d079-40ef-a4ba-47d06d3150a3";
+
+/// Verbatim Scryfall Oracle text for Vedalken Shackles (`5DN #163`, `{3}` Artifact).
+const VEDALKEN_SHACKLES_ORACLE: &str = "You may choose not to untap this artifact during your untap step.\n{2}, {T}: Gain control of target creature with power less than or equal to the number of Islands you control for as long as this artifact remains tapped.";
+
+/// Verbatim Scryfall Oracle text for Zoraline, Cosmos Caller (`BLB #235`, `{1}{W}{B}` Creature).
+const ZORALINE_ORACLE_WITH_KEYWORDS: &str = "Flying, vigilance\nWhenever a Bat you control attacks, you gain 1 life.\nWhenever Zoraline enters or attacks, you may pay {W}{B} and 2 life. When you do, return target nonland permanent card with mana value 3 or less from your graveyard to the battlefield with a finality counter on it.";
 
 /// Verbatim Scryfall Oracle text for Command the Stage (`FRA #77`, `{2}{R}` Sorcery).
 const COMMAND_THE_STAGE_ORACLE: &str = "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.";
@@ -1396,4 +1420,678 @@ fn command_the_stage_two_headed_giant_teammate_damage_ignored_opposing_team_retu
         Zone::Hand,
         "Command the Stage must return to P0's hand after opposing-team noncombat damage"
     );
+}
+
+fn command_the_stage_printed_ref() -> PrintedCardRef {
+    PrintedCardRef {
+        oracle_id: COMMAND_THE_STAGE_ORACLE_ID.to_owned(),
+        face_name: "Command the Stage".to_owned(),
+    }
+}
+
+/// Synthetic current card database carrying Command the Stage's face parsed from
+/// verbatim Oracle text plus its synthesized trigger (same export shape as the
+/// `aang_compound_tail` synthetic DB pattern).
+fn command_the_stage_restore_db() -> Arc<CardDatabase> {
+    let parsed = parse_oracle_text(
+        COMMAND_THE_STAGE_ORACLE,
+        "Command the Stage",
+        &[],
+        &["Sorcery".to_owned()],
+        &[],
+    );
+    let mut face = CardFace {
+        name: "Command the Stage".to_owned(),
+        mana_cost: ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        },
+        card_type: CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Sorcery],
+            subtypes: vec![],
+        },
+        oracle_text: Some(COMMAND_THE_STAGE_ORACLE.to_owned()),
+        keywords: vec![],
+        abilities: parsed.abilities,
+        triggers: parsed.triggers,
+        static_abilities: parsed.statics,
+        replacements: parsed.replacements,
+        parse_warnings: parsed.parse_warnings,
+        modal: parsed.modal,
+        additional_cost: parsed.additional_cost,
+        casting_restrictions: parsed.casting_restrictions,
+        casting_options: parsed.casting_options,
+        solve_condition: parsed.solve_condition,
+        strive_cost: parsed.strive_cost,
+        scryfall_oracle_id: Some(COMMAND_THE_STAGE_ORACLE_ID.to_owned()),
+        ..Default::default()
+    };
+    synthesize_all(&mut face);
+    assert!(
+        !face.triggers.is_empty(),
+        "REACH: the synthetic Command the Stage face has its graveyard trigger"
+    );
+    let mut entries = serde_json::Map::new();
+    let mut face_json = serde_json::to_value(face).expect("synthetic face serializes");
+    face_json["face_index"] = serde_json::json!(0);
+    entries.insert("command the stage".to_owned(), face_json);
+    let db = Arc::new(
+        CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
+            .expect("synthetic Command the Stage export imports"),
+    );
+    let face = db
+        .get_face_by_printed_ref(&command_the_stage_printed_ref())
+        .expect("REACH: printed ref resolves in the synthetic restore database");
+    assert!(
+        !face.triggers.is_empty(),
+        "REACH: the database face carries the synthesized Command the Stage trigger"
+    );
+    db
+}
+
+fn restore_through_production(
+    value: serde_json::Value,
+    db: &Arc<CardDatabase>,
+) -> Result<GameState, PersistedRestoreError> {
+    let saved: PersistedGameState =
+        serde_json::from_value(value).expect("saved payload decodes as PersistedGameState");
+    saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .and_then(|prepared| {
+            prepared.finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                install_card_db(state, Arc::clone(db));
+                Ok(())
+            })
+        })
+}
+
+fn gunzip_fixture(gz: &[u8]) -> serde_json::Value {
+    use std::io::Read;
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut json)
+        .expect("fixture .json.gz must inflate to UTF-8 JSON");
+    serde_json::from_str(&json).expect("fixture must be JSON")
+}
+
+/// Drive a runner through priority passes and empty declarations until the next
+/// turn's `WaitingFor::UntapChoice` is reached for `expected_player`.
+fn advance_to_untap_choice(runner: &mut GameRunner, expected_player: PlayerId) {
+    for _ in 0..160 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::UntapChoice { player, .. } if player == expected_player => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while advancing to UntapChoice");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: Vec::new(),
+                        bands: Vec::new(),
+                    })
+                    .expect("declare no attackers while advancing to UntapChoice");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: Vec::new(),
+                    })
+                    .expect("declare no blockers while advancing to UntapChoice");
+            }
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("choose draw step order while advancing to UntapChoice");
+            }
+            other => panic!("unexpected waiting state while advancing to UntapChoice: {other:?}"),
+        }
+    }
+    panic!("did not reach UntapChoice for {expected_player:?} within step budget");
+}
+
+/// After answering `ChooseUntap`, pass priority through the remainder of the
+/// untap step until `expected_player`'s upkeep opens (triggers are collected).
+fn advance_from_untap_to_upkeep(runner: &mut GameRunner, expected_player: PlayerId) {
+    for _ in 0..64 {
+        let state = runner.state();
+        if state.phase == Phase::Upkeep && state.active_player == expected_player {
+            return;
+        }
+        match state.waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority into upkeep");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: Vec::new(),
+                        bands: Vec::new(),
+                    })
+                    .expect("declare no attackers while advancing to upkeep");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: Vec::new(),
+                    })
+                    .expect("declare no blockers while advancing to upkeep");
+            }
+            WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    })
+                    .expect("choose draw step order while advancing to upkeep");
+            }
+            other => panic!("unexpected waiting state while advancing to upkeep: {other:?}"),
+        }
+    }
+    panic!("did not reach upkeep for {expected_player:?} within step budget");
+}
+
+/// Current-head board at P1's first `UntapChoice` prompt: Command the Stage sits
+/// in P0's graveyard with its current printed face, P1 has three untapped Islands
+/// + Vedalken Shackles holding P0's 2/2, and (when `with_shock`) P0 cast Shock at
+///   P1 on turn 1 so the prior-turn noncombat damage ledger is populated.
+fn untap_prompt_board(with_shock: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = scenario_with_libraries(2);
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let cts = add_command_the_stage_in_graveyard(&mut scenario, P0);
+    let shock = with_shock.then(|| add_shock(&mut scenario, P0));
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let shackles = scenario
+        .add_artifact_from_oracle(P1, "Vedalken Shackles", VEDALKEN_SHACKLES_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![],
+            generic: 3,
+        })
+        .id();
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red)]);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue), mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+    {
+        let printed_ref = command_the_stage_printed_ref();
+        let command = runner
+            .state_mut()
+            .objects
+            .get_mut(&cts)
+            .expect("Command the Stage was seeded in the graveyard");
+        command.printed_ref = Some(printed_ref.clone());
+        command.base_printed_ref = Some(printed_ref);
+    }
+
+    if let Some(shock) = shock {
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(
+            runner.state().players[1].life,
+            18,
+            "REACH: Shock dealt 2 noncombat damage to P1"
+        );
+        assert!(
+            !runner.state().damage_dealt_this_turn.is_empty(),
+            "REACH: Shock damage is recorded in damage_dealt_this_turn"
+        );
+        assert_idle(&runner);
+    }
+
+    pass_priority_to(&mut runner, P1);
+    runner.activate(shackles, 0).target_object(bear).resolve();
+    assert!(
+        runner.state().objects[&shackles].tapped,
+        "REACH: P1 activated Vedalken Shackles"
+    );
+    assert_eq!(
+        runner.state().objects[&bear].controller,
+        P1,
+        "REACH: Shackles took control of the 2/2 creature"
+    );
+    assert_idle(&runner);
+
+    advance_to_untap_choice(&mut runner, P1);
+    let WaitingFor::UntapChoice {
+        player, candidates, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P1's UntapChoice prompt");
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates, &vec![shackles]);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::Untap);
+    (runner, cts, shackles)
+}
+
+/// CR 113.6m + CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 (F1-A):
+/// the unedited released v0.145.0 save at P1's `UntapChoice` prompt has no
+/// `damage_dealt_last_turn` key and no saved Command the Stage trigger. Current
+/// card-DB rehydration installs the graveyard trigger on its `printed_ref`, so
+/// restore refuses the save with the explicit missing-history error instead of
+/// fabricating a quiet prior turn.
+#[test]
+fn released_v0_145_save_at_untap_prompt_is_refused_for_command_the_stage() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/command_the_stage_untap_prompt.json.gz"
+    ));
+    assert!(
+        raw["state"].get("damage_dealt_last_turn").is_none(),
+        "REACH: the released v0.145.0 writer omitted damage_dealt_last_turn"
+    );
+    assert_eq!(
+        raw["state"]["waiting_for"]["type"],
+        serde_json::json!("UntapChoice"),
+        "REACH: the released save is at P1's UntapChoice prompt"
+    );
+    let command_objects: Vec<&serde_json::Value> = raw["state"]["objects"]
+        .as_object()
+        .expect("saved objects map")
+        .values()
+        .filter(|object| {
+            object["name"] == serde_json::json!("Command the Stage")
+                && object["zone"] == serde_json::json!("Graveyard")
+                && object["owner"] == serde_json::json!(0)
+        })
+        .collect();
+    assert_eq!(
+        command_objects.len(),
+        1,
+        "REACH: Command the Stage is in P0's graveyard in the released save"
+    );
+    let saved_command = command_objects[0];
+    assert_eq!(
+        saved_command["printed_ref"]["oracle_id"],
+        serde_json::json!(COMMAND_THE_STAGE_ORACLE_ID)
+    );
+    assert_eq!(
+        saved_command["printed_ref"]["face_name"],
+        serde_json::json!("Command the Stage")
+    );
+    assert!(
+        saved_command["trigger_definitions"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "REACH: released save has no Command the Stage trigger definitions"
+    );
+
+    let db = command_the_stage_restore_db();
+    let error = restore_through_production(raw, &db)
+        .expect_err("the released save cannot prove last-turn damage history");
+    assert!(
+        matches!(
+            &error,
+            PersistedRestoreError::LegacyLastTurnDamageHistoryNotRestorable
+        ),
+        "expected LegacyLastTurnDamageHistoryNotRestorable, got {error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("RESTORE_INCOMPATIBLE_LAST_TURN_DAMAGE_HISTORY:"),
+        "{error}"
+    );
+}
+
+/// CR 113.6m + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 (F1-B): a current-format
+/// save at the same P1 `UntapChoice` prompt carries the explicit Shock record in
+/// `damage_dealt_last_turn`, restores through production rehydration, and returns
+/// Command the Stage from P0's graveyard to P0's hand at P1's upkeep.
+#[test]
+fn current_format_save_at_the_same_untap_prompt_restores_and_returns_command_the_stage() {
+    let (runner, cts, shackles) = untap_prompt_board(true);
+    let saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).expect("save");
+    let ledger = saved["state"]["damage_dealt_last_turn"]
+        .as_array()
+        .expect("current writer always serializes damage_dealt_last_turn");
+    assert!(
+        ledger.iter().any(|record| {
+            record["amount"] == serde_json::json!(2)
+                && record["is_combat"] == serde_json::json!(false)
+        }),
+        "REACH: the current-format save carries the Shock record, got {ledger:?}"
+    );
+    assert_eq!(
+        saved["state"]["waiting_for"]["type"],
+        serde_json::json!("UntapChoice")
+    );
+
+    let db = command_the_stage_restore_db();
+    let restored = restore_through_production(saved, &db)
+        .expect("current-format save restores with a present damage ledger");
+    assert!(
+        restored.damage_dealt_last_turn.iter().any(|record| {
+            record.target == TargetRef::Player(P1) && record.amount == 2 && !record.is_combat
+        }),
+        "REACH: restored ledger still holds the Shock record"
+    );
+    let WaitingFor::UntapChoice {
+        player, candidates, ..
+    } = &restored.waiting_for
+    else {
+        panic!(
+            "expected restored UntapChoice prompt, got {:?}",
+            restored.waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates, &vec![shackles]);
+
+    let mut runner = GameRunner::from_state(restored);
+    runner
+        .act(GameAction::ChooseUntap {
+            object_id: shackles,
+            untap: false,
+        })
+        .expect("answer P1's UntapChoice");
+    advance_from_untap_to_upkeep(&mut runner, P1);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Command the Stage must trigger at the beginning of P1's upkeep"
+    );
+    assert_eq!(runner.state().stack[0].source_id, cts);
+    assert!(matches!(
+        runner.state().stack[0].kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    resolve_current_stack(&mut runner);
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&cts].zone,
+        Zone::Hand,
+        "Command the Stage must return from P0's graveyard to P0's hand"
+    );
+}
+
+/// CR 113.6m + CR 120.2b + CR 603.4 (F1-C): a current-format quiet-turn save at
+/// the same prompt serializes an explicit empty `"damage_dealt_last_turn": []`,
+/// restores normally, and does not return Command the Stage at P1's upkeep.
+#[test]
+fn current_format_quiet_turn_save_is_not_treated_as_unavailable_history() {
+    let (runner, cts, shackles) = untap_prompt_board(false);
+    let saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).expect("save");
+    assert_eq!(
+        saved["state"].get("damage_dealt_last_turn"),
+        Some(&serde_json::json!([])),
+        "REACH: a quiet current-format turn writes an explicit empty ledger"
+    );
+    assert_eq!(
+        saved["state"]["waiting_for"]["type"],
+        serde_json::json!("UntapChoice")
+    );
+
+    let db = command_the_stage_restore_db();
+    let restored = restore_through_production(saved, &db)
+        .expect("a recorded quiet turn is not unavailable history");
+    assert!(restored.damage_dealt_last_turn.is_empty());
+    let WaitingFor::UntapChoice {
+        player, candidates, ..
+    } = &restored.waiting_for
+    else {
+        panic!(
+            "expected restored UntapChoice prompt, got {:?}",
+            restored.waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(candidates, &vec![shackles]);
+
+    let mut runner = GameRunner::from_state(restored);
+    runner
+        .act(GameAction::ChooseUntap {
+            object_id: shackles,
+            untap: false,
+        })
+        .expect("answer P1's UntapChoice");
+    advance_from_untap_to_upkeep(&mut runner, P1);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(
+        !runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == cts),
+        "a recorded quiet prior turn must not trigger Command the Stage"
+    );
+    resolve_current_stack(&mut runner);
+    assert_idle(&runner);
+    assert_eq!(
+        runner.state().objects[&cts].zone,
+        Zone::Graveyard,
+        "Command the Stage must remain in the graveyard after a quiet prior turn"
+    );
+}
+
+/// CR 120.1 + CR 500.1 + CR 603.4 (F1-D): an unedited pre-field released v0.143.0
+/// save with no LastTurn reader still restores through the same production
+/// rehydration path, even though the restore database contains Command the Stage.
+#[test]
+fn legacy_save_missing_last_turn_history_without_a_reader_still_restores() {
+    let raw = gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_143_0/sprout_swarm_after_collapse.json.gz"
+    ));
+    assert!(
+        raw["state"].get("damage_dealt_last_turn").is_none(),
+        "REACH: the released v0.143.0 writer omitted damage_dealt_last_turn"
+    );
+    let db = command_the_stage_restore_db();
+    let restored = restore_through_production(raw, &db)
+        .expect("a legacy save without a last-turn damage reader still restores");
+    assert!(
+        matches!(&restored.waiting_for, WaitingFor::Priority { player } if *player == P0),
+        "expected P0 priority after restoring the v0.143.0 save, got {:?}",
+        restored.waiting_for
+    );
+    assert_eq!(restored.phase, Phase::BeginCombat);
+    let saprolings = restored
+        .battlefield
+        .iter()
+        .filter(|id| {
+            restored
+                .objects
+                .get(id)
+                .is_some_and(|object| object.controller == P0 && object.name == "Saproling")
+        })
+        .count();
+    assert_eq!(
+        saprolings, 209,
+        "REACH: the restored post-collapse board is intact"
+    );
+}
+
+/// Shared fixture for F1-E: a coherent staged payment transaction produced through
+/// the production cast/optional/replacement flow (Zoraline, Cosmos Caller paying
+/// with Blood Pet under two graveyard-exile replacements), with an uninvolved
+/// player conceding so the live recovery checkpoint is stored.
+fn staged_payment_checkpoint_save() -> serde_json::Value {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Blood Pet", 1, 1, "Sacrifice this creature: Add {B}.");
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_enchantment_from_oracle(
+        P1,
+        "Rest in Peace",
+        "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.",
+    );
+    scenario.add_enchantment_from_oracle(
+        P1,
+        "Leyline of the Void",
+        "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf a card would be put into an opponent's graveyard from anywhere, exile it instead.",
+    );
+    let zoraline = scenario
+        .add_creature_to_hand(P0, "Zoraline, Cosmos Caller", 3, 3)
+        .as_legendary()
+        .with_subtypes(vec!["Bat", "Cleric"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White, ManaCostShard::Black],
+            generic: 1,
+        })
+        .from_oracle_text_with_keywords(&["Flying", "Vigilance"], ZORALINE_ORACLE_WITH_KEYWORDS)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            mana(ManaType::White),
+            mana(ManaType::Black),
+            mana(ManaType::Colorless),
+        ],
+    );
+    let mut runner = scenario.build();
+    runner
+        .cast(zoraline)
+        .commit()
+        .stop_at_optional()
+        .resolve()
+        .assert_zone(&[zoraline], Zone::Battlefield);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    // CR 605.3a + CR 616.1: paying with Blood Pet pauses at the exile replacements.
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept Zoraline's optional payment");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        }
+    ));
+
+    // CR 104.3a: an uninvolved player may concede during this prompt; the staged
+    // payment preserves its accepted prefix in a recovery checkpoint.
+    let departing = P2;
+    apply(
+        runner.state_mut(),
+        departing,
+        GameAction::Concede {
+            player_id: departing,
+        },
+    )
+    .expect("uninvolved player concedes during the staged payment");
+    assert!(
+        runner
+            .state()
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+            .is_some(),
+        "REACH: the staged payment carries a recovery checkpoint"
+    );
+
+    // Put Command the Stage in the recovery checkpoint's graveyard only, with the
+    // real printed ref and no saved trigger definitions (current-DB rehydration
+    // will install the graveyard trigger).
+    let checkpoint = runner
+        .state_mut()
+        .payment_transaction
+        .as_deref_mut()
+        .and_then(|transaction| transaction.recovered.as_deref_mut())
+        .expect("staged payment checkpoint");
+    let checkpoint_command = create_object(
+        &mut checkpoint.state,
+        CardId(9_999),
+        P0,
+        "Command the Stage".to_owned(),
+        Zone::Graveyard,
+    );
+    let printed_ref = command_the_stage_printed_ref();
+    {
+        let object = checkpoint
+            .state
+            .objects
+            .get_mut(&checkpoint_command)
+            .expect("checkpoint Command the Stage object");
+        object.printed_ref = Some(printed_ref.clone());
+        object.base_printed_ref = Some(printed_ref);
+        assert!(
+            object.trigger_definitions.iter_all().next().is_none(),
+            "REACH: the checkpoint object starts with no saved trigger definitions"
+        );
+    }
+
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("staged payment save serializes")
+}
+
+/// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 (F1-E): a missing
+/// prior-turn damage ledger refuses the save when the only LastTurn reader is a
+/// rehydrated Command the Stage face in the recovery checkpoint, even though the
+/// main state has no reader; a paired explicit-`[]` payload restores normally.
+#[test]
+fn legacy_save_with_reader_only_in_recovery_checkpoint_is_refused() {
+    let saved = staged_payment_checkpoint_save();
+    assert!(
+        saved["state"].get("damage_dealt_last_turn").is_some()
+            && saved["state"]["payment_transaction"]["recovered"]["state"]
+                .get("damage_dealt_last_turn")
+                .is_some(),
+        "REACH: the current writer emitted explicit ledgers in both payloads"
+    );
+
+    let db = command_the_stage_restore_db();
+    let restore = |value: serde_json::Value| restore_through_production(value, &db);
+
+    // Paired control: explicit recorded quiet turns in both payloads restore.
+    restore(saved.clone()).expect("a staged payment with recorded history restores");
+
+    for (label, outer_present, checkpoint_present) in [
+        ("both missing", false, false),
+        ("outer missing, checkpoint recorded", false, true),
+        ("outer recorded, checkpoint missing", true, false),
+    ] {
+        let mut value = saved.clone();
+        if !outer_present {
+            assert!(
+                value["state"]
+                    .as_object_mut()
+                    .expect("outer state object")
+                    .remove("damage_dealt_last_turn")
+                    .is_some(),
+                "{label}: outer ledger present before removal"
+            );
+        }
+        if !checkpoint_present {
+            assert!(
+                value["state"]["payment_transaction"]["recovered"]["state"]
+                    .as_object_mut()
+                    .expect("checkpoint state object")
+                    .remove("damage_dealt_last_turn")
+                    .is_some(),
+                "{label}: checkpoint ledger present before removal"
+            );
+        }
+        let error = restore(value)
+            .expect_err("a missing ledger with a checkpoint LastTurn reader must refuse");
+        assert!(
+            matches!(
+                &error,
+                PersistedRestoreError::LegacyLastTurnDamageHistoryNotRestorable
+            ),
+            "{label}: expected LegacyLastTurnDamageHistoryNotRestorable, got {error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_LAST_TURN_DAMAGE_HISTORY:"),
+            "{label}: {error}"
+        );
+    }
 }

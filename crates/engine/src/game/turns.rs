@@ -14,8 +14,8 @@ use crate::types::format::GameFormat;
 use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
     PendingBatchZoneChangeCause, PendingCleanupDiscards, PendingCounterAddition,
-    PendingEffectResolved, PendingEmptyPoolLifeLoss, StagedMemberOperation, StepEntryResume,
-    TurnBoundary, UntapStepProgress, WaitingFor,
+    PendingEffectResolved, PendingEmptyPoolLifeLoss, PersistedRestoreError, StagedMemberOperation,
+    StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
@@ -4875,6 +4875,24 @@ pub(crate) fn validate_legacy_hand_size_order(
             },
         ),
         None => Ok(()),
+    }
+}
+
+/// CR 120.1 + CR 120.2b + CR 500.1 + CR 603.4 + CR 514.2 + CR 113.6m: refuse a
+/// save whose prior-turn damage ledger was never persisted when the restored
+/// game can read last-turn damage. Unavailable history is never invented as a
+/// quiet turn; a recorded quiet turn (`[]`) never reaches this refusal.
+pub(crate) fn validate_legacy_damage_history(
+    state: &GameState,
+    legacy_unrecorded_damage_history: bool,
+) -> Result<(), PersistedRestoreError> {
+    if !legacy_unrecorded_damage_history {
+        return Ok(());
+    }
+    if crate::game::restore_history_scan::state_has_last_turn_damage_history_reader(state) {
+        Err(PersistedRestoreError::LegacyLastTurnDamageHistoryNotRestorable)
+    } else {
+        Ok(())
     }
 }
 

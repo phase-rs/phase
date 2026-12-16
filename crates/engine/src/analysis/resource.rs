@@ -6098,24 +6098,56 @@ fn equalize_field<T: Clone + PartialEq>(into: &mut T, from: &T) -> bool {
     grew
 }
 
-/// A set of [`HistoryMember`]s.
+/// A set of [`HistoryMember`]s, plus a restore-time diagnostic bit for a typed
+/// AST reader of last-turn damage history (`GameState::damage_dealt_last_turn`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct HistoryReads(u64);
+pub(crate) struct HistoryReads {
+    members: u64,
+    last_turn_damage_history: bool,
+}
 
 impl HistoryReads {
-    pub(crate) const NONE: HistoryReads = HistoryReads(0);
-    pub(crate) const ALL: HistoryReads = HistoryReads(u64::MAX);
+    pub(crate) const NONE: HistoryReads = HistoryReads {
+        members: 0,
+        last_turn_damage_history: false,
+    };
+    /// Every member bit, with the diagnostic clear: the member enumerator is not
+    /// a last-turn damage-history reader.
+    pub(crate) const ALL: HistoryReads = HistoryReads {
+        members: u64::MAX,
+        last_turn_damage_history: false,
+    };
 
     pub(crate) const fn of(member: HistoryMember) -> HistoryReads {
-        HistoryReads(1 << member as u32)
+        HistoryReads {
+            members: 1 << member as u32,
+            last_turn_damage_history: false,
+        }
+    }
+
+    /// The diagnostic bit alone: the scanned AST reads
+    /// `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`.
+    pub(crate) const fn last_turn_damage_history() -> HistoryReads {
+        HistoryReads {
+            members: 0,
+            last_turn_damage_history: true,
+        }
     }
 
     pub(crate) const fn or(self, other: HistoryReads) -> HistoryReads {
-        HistoryReads(self.0 | other.0)
+        HistoryReads {
+            members: self.members | other.members,
+            last_turn_damage_history: self.last_turn_damage_history
+                || other.last_turn_damage_history,
+        }
     }
 
     pub(crate) const fn reads(self, member: HistoryMember) -> bool {
-        self.0 & HistoryReads::of(member).0 != 0
+        self.members & HistoryReads::of(member).members != 0
+    }
+
+    pub(crate) const fn reads_last_turn_damage_history(self) -> bool {
+        self.last_turn_damage_history
     }
 }
 
@@ -10416,6 +10448,52 @@ mod tests {
     use crate::types::ability::TurnWindow;
     use crate::types::events::GameEvent;
     use crate::types::proposed_event::CounterCause;
+
+    /// CR 732.2a: the member bit set and the last-turn damage-history
+    /// diagnostic share one carrier but stay independent: `ALL` keeps every
+    /// member bit and leaves the diagnostic clear, the diagnostic constructor
+    /// sets no member bits, and `or` propagates both.
+    #[test]
+    fn history_reads_diagnostic_bit_ors_without_changing_member_semantics() {
+        use super::{HistoryMember, HistoryReads};
+        use strum::IntoEnumIterator;
+
+        let diagnostic = HistoryReads::last_turn_damage_history();
+        assert!(diagnostic.reads_last_turn_damage_history());
+        assert!(!HistoryReads::ALL.reads_last_turn_damage_history());
+        assert!(!HistoryReads::NONE.reads_last_turn_damage_history());
+        assert_eq!(diagnostic.or(HistoryReads::NONE), diagnostic);
+        assert_eq!(
+            diagnostic.or(HistoryReads::ALL),
+            HistoryReads::ALL.or(diagnostic)
+        );
+        assert!(diagnostic
+            .or(HistoryReads::NONE)
+            .reads_last_turn_damage_history());
+        for member in HistoryMember::iter() {
+            assert!(
+                HistoryReads::ALL.reads(member),
+                "ALL must keep every member bit: {member:?}"
+            );
+            assert!(
+                !diagnostic.reads(member),
+                "the diagnostic constructor sets no member bits: {member:?}"
+            );
+            let both = HistoryReads::of(member).or(diagnostic);
+            assert!(both.reads(member));
+            assert!(both.reads_last_turn_damage_history());
+            assert!(HistoryReads::ALL.or(diagnostic).reads(member));
+            assert_eq!(
+                HistoryReads::of(member).or(HistoryReads::of(member)),
+                HistoryReads::of(member)
+            );
+        }
+        let member = HistoryMember::iter().next().expect("at least one member");
+        let combined = HistoryReads::of(member).or(HistoryReads::last_turn_damage_history());
+        assert_ne!(combined, HistoryReads::of(member));
+        assert_ne!(combined, HistoryReads::last_turn_damage_history());
+        assert!(combined.reads(member) && combined.reads_last_turn_damage_history());
+    }
 
     /// The window enumerator over `state.stack` alone.
     fn stack_pin_slots(
