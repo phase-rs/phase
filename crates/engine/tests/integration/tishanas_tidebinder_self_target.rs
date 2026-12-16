@@ -35,6 +35,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -129,60 +130,67 @@ fn cast(runner: &mut GameRunner, spell: ObjectId) {
         .expect("the cast must be accepted");
 }
 
-fn pass(runner: &mut GameRunner) {
+fn pass(runner: &mut GameRunner) -> Vec<GameEvent> {
     runner
         .act(GameAction::PassPriority)
-        .expect("passing priority must be accepted");
+        .expect("passing priority must be accepted")
+        .events
 }
 
 /// Pass priority until a prompt other than priority opens. Panics if the stack
 /// empties first, so a test that expects a prompt can never skip it.
 fn pass_until_prompt(runner: &mut GameRunner) {
     for _ in 0..40 {
-        match runner.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                assert!(
-                    !runner.state().stack.is_empty(),
-                    "the stack emptied before the expected prompt opened"
-                );
-                pass(runner);
-            }
-            _ => return,
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            return;
         }
+        assert!(
+            !runner.state().stack.is_empty(),
+            "the stack emptied before the expected prompt opened"
+        );
+        pass(runner);
     }
     panic!("no prompt opened");
 }
 
 /// Pass priority until the stack is empty, panicking at any prompt. Returns
 /// whether a triggered ability from `trigger_source` was ever on the stack at a
-/// priority window.
-fn pass_until_empty_without_prompt(runner: &mut GameRunner, trigger_source: ObjectId) -> bool {
+/// priority window, and the events the passes produced.
+fn pass_until_empty_without_prompt(
+    runner: &mut GameRunner,
+    trigger_source: ObjectId,
+) -> (bool, Vec<GameEvent>) {
     let mut trigger_seen = false;
+    let mut events = Vec::new();
     for _ in 0..40 {
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                trigger_seen |= runner.state().stack.iter().any(|entry| {
-                    matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
-                        && entry.source_id == trigger_source
-                });
-                if runner.state().stack.is_empty() {
-                    return trigger_seen;
-                }
-                pass(runner);
-            }
-            other => panic!("no prompt may open here, got {other:?}"),
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "no prompt may open here, got {:?}",
+            runner.state().waiting_for
+        );
+        trigger_seen |= runner.state().stack.iter().any(|entry| {
+            matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                && entry.source_id == trigger_source
+        });
+        if runner.state().stack.is_empty() {
+            return (trigger_seen, events);
         }
+        events.extend(pass(runner));
     }
     panic!("the stack never emptied");
 }
 
 /// The open target prompt's offer for the current slot.
 fn offer(runner: &GameRunner) -> Vec<TargetRef> {
-    match &runner.state().waiting_for {
-        WaitingFor::TriggerTargetSelection { selection, .. }
-        | WaitingFor::TargetSelection { selection, .. } => selection.current_legal_targets.clone(),
-        other => panic!("expected a target prompt, got {other:?}"),
-    }
+    let (WaitingFor::TriggerTargetSelection { selection, .. }
+    | WaitingFor::TargetSelection { selection, .. }) = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    selection.current_legal_targets.clone()
 }
 
 /// Asserts the trigger target prompt is open for `player`, that the entry under
@@ -241,6 +249,8 @@ fn stack_ids(runner: &GameRunner) -> Vec<ObjectId> {
     runner.state().stack.iter().map(|entry| entry.id).collect()
 }
 
+/// The targets of the ability `entry_id` on the stack. Panics if the entry is
+/// not on the stack, so an empty result always means "no targets".
 fn targets_of(runner: &GameRunner, entry_id: ObjectId) -> Vec<TargetRef> {
     runner
         .state()
@@ -249,7 +259,33 @@ fn targets_of(runner: &GameRunner, entry_id: ObjectId) -> Vec<TargetRef> {
         .find(|entry| entry.id == entry_id)
         .and_then(|entry| entry.ability())
         .map(|ability| ability.targets.clone())
-        .unwrap_or_default()
+        .unwrap_or_else(|| panic!("ability {entry_id:?} must be on the stack"))
+}
+
+/// Pass priority until the stack is empty, panicking at any prompt, and
+/// return the events the passes produced.
+fn resolve_stack(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..40 {
+        if runner.state().stack.is_empty() {
+            return events;
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "no prompt may open here, got {:?}",
+            runner.state().waiting_for
+        );
+        events.extend(pass(runner));
+    }
+    panic!("the stack never emptied");
+}
+
+/// The terminal outcome published for stack object `id`.
+fn outcome_of(events: &[GameEvent], id: ObjectId) -> Option<StackResolutionOutcome> {
+    events.iter().find_map(|event| match event {
+        GameEvent::StackResolved { object_id, outcome } if *object_id == id => Some(*outcome),
+        _ => None,
+    })
 }
 
 /// The completion boundary: every pending object resolved, priority returned.
@@ -363,6 +399,17 @@ fn tidebinder_trigger_may_decline_and_the_ability_resolves() {
         targets_of(&runner, pending).is_empty(),
         "CR 601.2c: \"up to one\" — the trigger went on the stack with no target"
     );
+    let events = resolve_stack(&mut runner);
+    assert_eq!(
+        outcome_of(&events, pending),
+        Some(StackResolutionOutcome::Resolved),
+        "CR 608.2b: with zero targets chosen the trigger resolves (it is not removed)"
+    );
+    assert_eq!(
+        outcome_of(&events, g),
+        Some(StackResolutionOutcome::Resolved),
+        "G resolved"
+    );
     finish(&mut runner);
     assert_eq!(runner.life(P0), life + 3, "G resolved: P0 gained 3 life");
 }
@@ -377,7 +424,7 @@ fn tidebinder_alone_opens_no_prompt() {
     let mut runner = scenario.build();
 
     cast(&mut runner, tidebinder);
-    let trigger_seen = pass_until_empty_without_prompt(&mut runner, tidebinder);
+    let (trigger_seen, _) = pass_until_empty_without_prompt(&mut runner, tidebinder);
     assert!(
         trigger_seen,
         "reach-guard: the trigger was put on the stack with no target"
@@ -445,7 +492,7 @@ fn sister_of_silence_single_candidate_is_assigned_without_a_prompt() {
 
     activate_gnomes(&mut runner, gnomes);
     cast(&mut runner, sister);
-    let trigger_seen = pass_until_empty_without_prompt(&mut runner, sister);
+    let (trigger_seen, _) = pass_until_empty_without_prompt(&mut runner, sister);
     assert!(
         trigger_seen,
         "reach-guard: Sister's trigger went on the stack"
@@ -478,10 +525,39 @@ fn sister_of_silence_alone_is_removed_for_lack_of_a_target() {
     );
 
     cast(&mut runner, sister);
-    let trigger_seen = pass_until_empty_without_prompt(&mut runner, sister);
+    let (trigger_seen, events) = pass_until_empty_without_prompt(&mut runner, sister);
     assert!(
         !trigger_seen,
         "CR 603.3d: with no legal target the trigger is removed from the stack"
+    );
+    // The trigger did fire: right after Sister of Silence resolves, the only
+    // trigger in this game (hers) gets its CR 603.3d terminal report, removal
+    // for lack of a legal target. A trigger that never fired publishes nothing.
+    let entered = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                GameEvent::StackResolved {
+                    object_id,
+                    outcome: StackResolutionOutcome::Resolved,
+                } if *object_id == sister
+            )
+        })
+        .unwrap_or_else(|| panic!("reach-guard: Sister of Silence resolved: {events:?}"));
+    let removed: Vec<_> = events[entered..]
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id != sister => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        removed,
+        vec![StackResolutionOutcome::NoLegalTarget],
+        "CR 603.3d: her trigger fired and was removed for lack of a legal target: {events:?}"
     );
     assert!(
         runner.state().battlefield.contains(&sister),
@@ -1024,13 +1100,12 @@ fn strionic_resonator_copy_is_not_offered_itself() {
     assert_eq!(runner.life(P0), life, "G was countered");
 }
 
-/// V9 (preservation smoke pin): T targets G; Stifle counters G first, so as T
-/// resolves its only target is illegal (CR 608.2b) and it does nothing. With G
-/// gone from the stack there is nothing left to counter, so this pins only that
-/// T resolves cleanly with an illegal target; the legal-target direction of the
-/// recheck is pinned by V1 (T counters G).
+/// V9 (preservation pin): T targets G; Stifle counters G first, so when T
+/// would resolve its only target is illegal and T doesn't resolve (CR 608.2b):
+/// its terminal outcome is `AllTargetsIllegal`, not `Resolved`. The
+/// legal-target direction of the recheck is pinned by V1 (T counters G).
 #[test]
-fn tidebinder_trigger_with_an_illegal_target_does_nothing() {
+fn tidebinder_trigger_with_an_illegal_target_does_not_resolve() {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = main_phase();
     let gnomes = add_bottle_gnomes(&mut scenario);
@@ -1057,11 +1132,22 @@ fn tidebinder_trigger_with_an_illegal_target_does_nothing() {
         WaitingFor::TargetSelection { player: P0, .. }
     ));
     choose(&mut runner, Some(g));
-    finish(&mut runner);
+    let events = resolve_stack(&mut runner);
     assert_eq!(
         runner.state().objects[&stifle].zone,
         Zone::Graveyard,
         "reach-guard: Stifle resolved"
     );
+    assert_eq!(
+        outcome_of(&events, g),
+        Some(StackResolutionOutcome::Countered),
+        "reach-guard: Stifle countered G"
+    );
+    assert_eq!(
+        outcome_of(&events, t),
+        Some(StackResolutionOutcome::AllTargetsIllegal),
+        "CR 608.2b: T's only target is gone, so T doesn't resolve"
+    );
+    finish(&mut runner);
     assert_eq!(runner.life(P0), life, "G was countered by Stifle");
 }
