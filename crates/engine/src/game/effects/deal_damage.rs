@@ -7501,7 +7501,7 @@ fn single_damage_source(
 
 /// Candidate generation and resolution-time ranking each own one prompt
 /// scope. Bound distinct probes independently of the pool and recipient count.
-pub(crate) const MAX_DIVISION_PROBES: usize = 32;
+pub const MAX_DIVISION_PROBES: usize = 32;
 
 /// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
 /// division. Bind once per prompt, using the same live or last-known source
@@ -7509,7 +7509,6 @@ pub(crate) const MAX_DIVISION_PROBES: usize = 32;
 pub struct DivisionDamage<'a> {
     source: Option<DamageContext>,
     replacements: replacement::PreparedDamageReplacements<'a>,
-    probe_limit: Option<usize>,
     // The board and dealer are fixed for this scope. Cache even unresolved
     // hits so a follow-up certainty check never replays replacements.
     forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
@@ -7542,19 +7541,13 @@ impl<'a> DivisionDamage<'a> {
         Self {
             source,
             replacements: replacement::PreparedDamageReplacements::new(state),
-            probe_limit: Some(MAX_DIVISION_PROBES),
             forecasts: HashMap::new(),
         }
     }
 
     /// Bind a live dealer while its spell or ability is selecting targets.
     pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
-        // Target selection prices already committed reserves as well as a
-        // prospective hit. It is separate from the server's division prompt.
-        Self {
-            probe_limit: None,
-            ..Self::new(state, DamageContext::from_source(state, source_id))
-        }
+        Self::new(state, DamageContext::from_source(state, source_id))
     }
 
     pub fn pending(state: &'a GameState, scope: &DistributionScope) -> Self {
@@ -7602,8 +7595,7 @@ impl<'a> DivisionDamage<'a> {
     }
 
     pub(crate) fn probe_budget_spent(&self) -> bool {
-        self.probe_limit
-            .is_some_and(|limit| self.forecasts.len() >= limit)
+        self.forecasts.len() >= MAX_DIVISION_PROBES
     }
 
     /// A memo hit is free. A missing result after exhaustion must not be

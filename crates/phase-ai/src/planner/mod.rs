@@ -27,7 +27,7 @@ use crate::eval::{
 };
 use crate::policies::activation_patience::{root_held_line, HeldLine};
 use crate::policies::context::{PolicyContext, PriorsEnv, SearchDepth};
-use crate::policies::registry::PolicyScore;
+use crate::policies::registry::PolicySweep;
 use crate::policies::{PolicyId, PolicyRegistry};
 
 /// The policy whose root verdict the search root applies unweighted. Its hold on an activation
@@ -1901,7 +1901,22 @@ impl<'a> PlannerServices<'a> {
         scoring_player: PlayerId,
         search_depth: SearchDepth,
     ) -> f64 {
-        self.tactical_score_parts(state, ctx, candidate, scoring_player, search_depth, None)
+        self.tactical_score_in_sweep(
+            &mut PolicySweep::new(state, ctx),
+            candidate,
+            scoring_player,
+            search_depth,
+        )
+    }
+
+    pub(crate) fn tactical_score_in_sweep(
+        &self,
+        sweep: &mut PolicySweep<'_>,
+        candidate: &CandidateAction,
+        scoring_player: PlayerId,
+        search_depth: SearchDepth,
+    ) -> f64 {
+        self.tactical_score_parts(sweep, candidate, scoring_player, search_depth, None)
             .0
     }
 
@@ -1909,14 +1924,12 @@ impl<'a> PlannerServices<'a> {
     /// unweighted `deferral` (`RankedCandidate::deferral`).
     pub(crate) fn root_tactical_score(
         &self,
-        state: &GameState,
-        ctx: &AiDecisionContext,
+        sweep: &mut PolicySweep<'_>,
         candidate: &CandidateAction,
         scoring_player: PlayerId,
     ) -> RootTacticalScore {
         let (weighted, held) = self.tactical_score_parts(
-            state,
-            ctx,
+            sweep,
             candidate,
             scoring_player,
             SearchDepth::Root,
@@ -1926,7 +1939,7 @@ impl<'a> PlannerServices<'a> {
             weighted,
             deferral: (held != 0.0).then(|| Deferral {
                 penalty: held,
-                line: root_held_line(state, scoring_player, &ctx.candidates),
+                line: root_held_line(sweep.state, scoring_player, &sweep.decision.candidates),
             }),
         }
     }
@@ -1935,13 +1948,13 @@ impl<'a> PlannerServices<'a> {
     /// second element (0.0 when `held` is `None`).
     fn tactical_score_parts(
         &self,
-        state: &GameState,
-        ctx: &AiDecisionContext,
+        sweep: &mut PolicySweep<'_>,
         candidate: &CandidateAction,
         scoring_player: PlayerId,
         search_depth: SearchDepth,
         held: Option<PolicyId>,
     ) -> (f64, f64) {
+        let state = sweep.state;
         let cast_facts = cast_facts_for_action(state, &candidate.action, scoring_player);
         let mut score = should_play_now_with_facts(
             state,
@@ -1952,7 +1965,7 @@ impl<'a> PlannerServices<'a> {
         let intent = strategic_intent(state, scoring_player);
         let policy_ctx = PolicyContext {
             state,
-            decision: ctx,
+            decision: sweep.decision,
             candidate,
             ai_player: scoring_player,
             config: self.config,
@@ -1960,13 +1973,7 @@ impl<'a> PlannerServices<'a> {
             cast_facts,
             search_depth,
         };
-        let policy_score = match held {
-            Some(held) => self.policies.score_holding_out(&policy_ctx, held),
-            None => PolicyScore {
-                rest: self.policies.score(&policy_ctx),
-                held: 0.0,
-            },
-        };
+        let policy_score = self.policies.fold_scores(&policy_ctx, held, sweep);
         score += policy_score.rest;
 
         match candidate.metadata.tactical_class {
@@ -2374,14 +2381,14 @@ impl BeamContinuationPlanner {
             | PaymentContinuationState::UnsupportedAffiliated(_) => false,
         };
         let child_depth = if free_payment_step { depth } else { depth - 1 };
+        let mut sweep = PolicySweep::new(state, &ctx);
         let mut ranked = rank_prepared_candidates(
             candidates,
             // Interior beam node: `search_value` is always entered ≥1 ply below
             // the decision root, so move-ordering scoring runs in lookahead.
             |candidate| {
-                services.tactical_score(
-                    state,
-                    &ctx,
+                services.tactical_score_in_sweep(
+                    &mut sweep,
                     candidate,
                     scoring_player,
                     SearchDepth::Lookahead,
@@ -7145,9 +7152,17 @@ pub(crate) mod tests {
             .waiting_for
             .acting_player()
             .unwrap_or(services.ai_player);
+        let mut sweep = PolicySweep::new(&state, &ctx);
         let expected_ranked = rank_candidates(
             ctx.candidates.clone(),
-            |c| services.tactical_score(&state, &ctx, c, scoring_player, SearchDepth::Lookahead),
+            |c| {
+                services.tactical_score_in_sweep(
+                    &mut sweep,
+                    c,
+                    scoring_player,
+                    SearchDepth::Lookahead,
+                )
+            },
             config.search.max_branching as usize,
         );
         let cutting = expected_ranked

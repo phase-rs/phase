@@ -59,7 +59,7 @@ use engine::types::game_state::{DistributionUnit, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 
-use super::context::PolicyContext;
+use super::context::{PolicyContext, PolicySweep};
 use super::effect_classify::{
     effect_polarity, effect_targets_object, extract_target_filter, targets_creatures_only,
     EffectPolarity,
@@ -233,7 +233,7 @@ pub(crate) enum PendingDamage {
 /// value.
 ///
 /// The single authority for "how many points does this effect deal", shared by
-/// the per-target [`pending_damage_to_object`] and the divided-damage pool in
+/// the per-target [`pending_damage_to_object_in_sweep`] and the divided-damage pool in
 /// [`divided_damage_facts`] so the two can never disagree about an amount.
 fn resolve_damage_amount(
     ctx: &PolicyContext<'_>,
@@ -260,11 +260,11 @@ fn resolve_damage_amount(
 ///
 /// CR 120.3d / CR 120.3e: each effect's amount is routed to -1/-1 counters or
 /// to marked damage according to the source and recipient of each hit.
-pub(crate) fn pending_damage_to_object(
+pub(crate) fn pending_damage_to_object_in_sweep(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
 ) -> PendingDamage {
-    let mut dealers = std::collections::HashMap::new();
     let mut outcome = DamageOutcome::default();
     let mut found = false;
     let mut uncertain_counters = false;
@@ -292,9 +292,8 @@ pub(crate) fn pending_damage_to_object(
                 }
                 // CR 120.4b + CR 120.4c: aggregate only results the engine
                 // forecasts at this recipient after replacements.
-                let Some(hit) = dealers
-                    .entry(source_id)
-                    .or_insert_with(|| DivisionDamage::from_source(ctx.state, source_id))
+                let Some(hit) = sweep
+                    .damage(source_id)
                     .forecast(&TargetRef::Object(target_id), amount)
                     .creature_damage
                 else {
@@ -391,12 +390,14 @@ fn reduced_toughness(target: &GameObject, outcome: &DamageOutcome) -> i32 {
 /// * No modelled damage reaches the target, or the damage source is not
 ///   resolvable during target selection → `0.0`, leaving that targeting
 ///   decision exactly as it was.
-pub(crate) fn lethality_bonus(
+pub(crate) fn lethality_bonus_in_sweep(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
     target: &GameObject,
 ) -> f64 {
-    let PendingDamage::Dealt(outcome) = pending_damage_to_object(ctx, target_id) else {
+    let PendingDamage::Dealt(outcome) = pending_damage_to_object_in_sweep(ctx, sweep, target_id)
+    else {
         return 0.0;
     };
     let has_damage_or_counters = outcome.marked > 0 || outcome.minus_counters > 0;
@@ -424,7 +425,7 @@ pub(crate) fn lethality_bonus(
 /// per slot, so there is no already-declared prefix to price a remaining budget
 /// against. Only the step-wise `TargetSelection` / `TriggerTargetSelection`
 /// arms are covered.
-fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
+pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
     let unit = match &ctx.decision.waiting_for {
         WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.distribute.as_ref(),
         WaitingFor::TriggerTargetSelection { .. } => ctx
@@ -440,10 +441,10 @@ fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths
 /// needs from the damage SOURCE, hoisted ONCE per candidate so the per-share
 /// scans below never repeat a keyword lookup.
-struct DividedDamageFacts<'a> {
+struct DividedDamageFacts<'s, 'a> {
     /// CR 601.2d: the WHOLE pool being divided, not a per-target share.
     total: u32,
-    damage: DivisionDamage<'a>,
+    damage: &'s mut DivisionDamage<'a>,
 }
 
 /// CR 601.2d: the divided-damage pool and its source facts for the effect that
@@ -451,41 +452,48 @@ struct DividedDamageFacts<'a> {
 /// itself — a player candidate has no object to match). `None` when no modelled
 /// damage effect applies or the source is unresolvable (CR 120.3) —
 /// the caller then stays neutral rather than scoring a guess.
-fn divided_damage_facts<'a>(
-    ctx: &PolicyContext<'a>,
+fn divided_damage_facts<'s, 'a>(
+    ctx: &PolicyContext<'_>,
+    sweep: &'s mut PolicySweep<'a>,
     target_id: Option<ObjectId>,
-) -> Option<DividedDamageFacts<'a>> {
-    ctx.effects().into_iter().find_map(|effect| {
-        let Effect::DealDamage {
-            amount,
-            damage_source,
-            ..
-        } = effect
-        else {
-            return None;
-        };
-        // A player candidate has no object to match against the filter; the
-        // pool and its source facts are properties of the effect either way.
-        if target_id.is_some_and(|id| !effect_targets_object(ctx, effect, id)) {
-            return None;
-        }
-        let EffectDamageSource::Object(source_id) =
-            effect_damage_source(ctx, damage_source.as_ref())
-        else {
-            return None;
-        };
-        Some(DividedDamageFacts {
-            total: resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
-            damage: DivisionDamage::from_source(ctx.state, source_id),
+) -> Option<DividedDamageFacts<'s, 'a>> {
+    ctx.effects()
+        .into_iter()
+        .find_map(|effect| {
+            let Effect::DealDamage {
+                amount,
+                damage_source,
+                ..
+            } = effect
+            else {
+                return None;
+            };
+            // A player candidate has no object to match against the filter; the
+            // pool and its source facts are properties of the effect either way.
+            if target_id.is_some_and(|id| !effect_targets_object(ctx, effect, id)) {
+                return None;
+            }
+            let EffectDamageSource::Object(source_id) =
+                effect_damage_source(ctx, damage_source.as_ref())
+            else {
+                return None;
+            };
+            Some((
+                resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
+                source_id,
+            ))
         })
-    })
+        .map(|(total, source_id)| DividedDamageFacts {
+            total,
+            damage: sweep.damage(source_id),
+        })
 }
 
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
 /// `target`, or `Ok(None)` when no share within `budget` does.
 /// Uncertain damage delivery or counter placement makes the requirement unknown.
 fn divided_lethal_requirement(
-    facts: &mut DividedDamageFacts<'_>,
+    facts: &mut DividedDamageFacts<'_, '_>,
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
@@ -497,7 +505,11 @@ fn divided_lethal_requirement(
         return Ok(Some(share));
     }
     // Do not veto a target or commit its reserve on an unresolved result.
-    let hit = facts.damage.forecast(&recipient, budget);
+    let hit = facts.damage.try_forecast(&recipient, budget).ok_or(())?;
+    // A lethal upper bound without a minimum means the search ran out of probes.
+    if hit.kills_creature {
+        return Err(());
+    }
     hit.creature_damage
         .and_then(|hit| hit.minus_counters)
         .ok_or(())?;
@@ -519,7 +531,7 @@ fn divided_lethal_requirement(
 fn declared_targets_reserve(
     ctx: &PolicyContext<'_>,
     declared: &[TargetRef],
-    facts: &mut DividedDamageFacts<'_>,
+    facts: &mut DividedDamageFacts<'_, '_>,
 ) -> Option<u32> {
     declared.iter().try_fold(0u32, |total, target| {
         let creature = match target {
@@ -563,7 +575,10 @@ pub(crate) enum DividedDamage {
 /// the share that kills it, so any further target — a player or planeswalker
 /// just as much as a creature — must be given its mandatory one point
 /// (CR 601.2d) out of a reserve that was killing something.
-pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option<u32> {
+pub(crate) fn divided_damage_remaining_budget_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+) -> Option<u32> {
     if !pending_ability_distributes_damage(ctx) {
         return None;
     }
@@ -571,7 +586,7 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
     if declared.is_empty() {
         return None;
     }
-    let mut facts = divided_damage_facts(ctx, None)?;
+    let mut facts = divided_damage_facts(ctx, sweep, None)?;
     Some(
         facts
             .total
@@ -592,15 +607,16 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
 /// toughness ≤ the pool looks killable, and CR 601.2d then forces a
 /// one-point-each split that kills nothing. Covers every "divided as you
 /// choose" damage source, not one card.
-pub(crate) fn divided_damage_verdict(
+pub(crate) fn divided_damage_verdict_in_sweep(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
     target: &GameObject,
 ) -> Option<DividedDamage> {
     if !pending_ability_distributes_damage(ctx) {
         return None;
     }
-    let mut facts = divided_damage_facts(ctx, Some(target_id))?;
+    let mut facts = divided_damage_facts(ctx, sweep, Some(target_id))?;
     let declared = bound_target_slice(ctx);
     let remaining = facts
         .total
@@ -620,7 +636,7 @@ pub(crate) fn divided_damage_verdict(
 /// Cast-commit lethality guard: does the pending spell's targeted creature
 /// damage have ANY legal target it can actually kill?
 ///
-/// The cast-commit dual of [`lethality_bonus`] (which ranks targets during
+/// The cast-commit dual of [`lethality_bonus_in_sweep`] (which ranks targets during
 /// selection). Prevents cases where a burn spell whose damage is provably
 /// non-lethal against every legal target gets cast and pointed at the biggest
 /// body, wasting the card. This gate tells the cast-commit whiff check
@@ -700,6 +716,7 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
         return true;
     }
 
+    let mut sweep = PolicySweep::new(ctx.state, ctx.decision);
     let mut modelled_any_target = false;
 
     for effect in effects.iter().copied().filter(|effect| {
@@ -725,7 +742,7 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
             }) else {
                 continue;
             };
-            match pending_damage_to_object(ctx, object_id) {
+            match pending_damage_to_object_in_sweep(ctx, &mut sweep, object_id) {
                 // CR 120.3: source not resolvable at cast-commit, or this is
                 // non-damage removal — inconclusive, no veto.
                 PendingDamage::Unresolved | PendingDamage::None => return true,
@@ -919,6 +936,51 @@ fn filter_has_unbound_player_controller(filter: &TargetFilter) -> bool {
         TargetFilter::Not { filter: inner } => filter_has_unbound_player_controller(inner),
         _ => false,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn pending_damage_to_object(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+) -> PendingDamage {
+    pending_damage_to_object_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn lethality_bonus(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    target: &GameObject,
+) -> f64 {
+    lethality_bonus_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+        target,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn divided_damage_verdict(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    target: &GameObject,
+) -> Option<DividedDamage> {
+    divided_damage_verdict_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+        target,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option<u32> {
+    divided_damage_remaining_budget_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
 }
 
 #[cfg(test)]
@@ -2443,6 +2505,47 @@ mod tests {
         (runner, target)
     }
 
+    #[test]
+    fn target_selection_shares_bounded_furnace_forecasts() {
+        use crate::policies::context::{PriorsEnv, SearchDepth};
+        use crate::policies::registry::PolicyRegistry;
+        use engine::game::effects::deal_damage::MAX_DIVISION_PROBES;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::{P0, P1};
+
+        let registry = PolicyRegistry::for_tests(vec![Box::new(EvasionRemovalPriorityPolicy)]);
+        let config = AiConfig::default();
+        let mut context = crate::context::AiContext::empty(&config.weights);
+        // Exclude unrelated opponent-turn projections from the work count.
+        context.deadline = engine::util::Deadline::after(0);
+        for (name, instant, oracle, cost, probes_per_kill) in [
+            ("Shock", true, "Shock deals 2 damage to any target.", "{R}", 1),
+            ("Arc Lightning", false, "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3),
+        ] {
+            let (runner, _) = furnace_cast(name, instant, oracle, cost, |scenario| {
+                for _ in 1..40 {
+                    scenario.add_creature(P1, "Watchwolf", 3, 3);
+                }
+                scenario.add_creature(P1, "Watchwolf", 3, 3).id()
+            });
+            let state = runner.state();
+            let decision = engine::ai_support::build_decision_context(state);
+            let targets: Vec<_> = decision.candidates.iter().filter(|candidate| matches!(
+                candidate.action, GameAction::ChooseTarget { target: Some(TargetRef::Object(_)) }
+            )).cloned().collect();
+            assert_eq!(targets.len(), 40);
+            let env = PriorsEnv { state, decision: &decision, ai_player: P0, config: &config, context: &context, search_depth: SearchDepth::Root };
+            let (priors, work) = measure_replacement_work(|| registry.priors(&env, &targets));
+            assert_eq!(work.index_rebuilds, 1, "{name}: {work:?}");
+            assert_eq!(work.pipeline_entries, MAX_DIVISION_PROBES as u64, "{name}: {work:?}");
+            assert_eq!(priors.len(), targets.len());
+            assert!(priors.iter().all(|p| p.prior.is_finite() && p.prior > 0.0));
+            let (credited, unknown) = priors.split_at(MAX_DIVISION_PROBES / probes_per_kill);
+            assert!(credited.iter().all(|p| p.prior > unknown[0].prior), "{name}");
+            assert!(unknown.iter().all(|p| p.prior == unknown[0].prior), "{name}");
+        }
+    }
+
     /// CR 120.4b + CR 704.5g + CR 101.1: Shock marks four damage, short
     /// of Zilortha's power-based lethal threshold.
     #[test]
@@ -2642,7 +2745,7 @@ mod tests {
         let state = runner.state();
         let mut facts = DividedDamageFacts {
             total: 5,
-            damage: DivisionDamage::from_source(state, hellkite),
+            damage: &mut DivisionDamage::from_source(state, hellkite),
         };
         assert!(engine::game::keywords::object_has_effective_keyword_kind(
             state,

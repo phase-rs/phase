@@ -47,7 +47,7 @@ use crate::planner::{
     SearchBudget,
 };
 use crate::policies::activation_patience::HeldLine;
-use crate::policies::context::{PolicyContext, SearchDepth};
+use crate::policies::context::{PolicyContext, PolicySweep, SearchDepth};
 use crate::policies::copy_value::score_legend_rule_keep;
 use crate::policies::effect_classify::{
     ability_is_temporary_combat_modifier, aura_polarity, EffectPolarity,
@@ -3663,10 +3663,11 @@ fn rank_root_payment_candidates(
     services: &PlannerServices<'_>,
     max_branching: usize,
 ) -> Vec<RankedCandidate> {
+    let mut sweep = PolicySweep::new(state, decision);
     let mut ranked: Vec<RankedCandidate> = gated
         .iter()
         .map(|gated_candidate| {
-            let direct = score_existing_root_candidate(state, decision, gated_candidate, services);
+            let direct = score_existing_root_candidate(&mut sweep, gated_candidate, services);
             let ranked = prepared
                 .iter()
                 .find(|prepared_candidate| {
@@ -3710,13 +3711,11 @@ fn rank_root_payment_candidates(
 /// the root candidate pipeline again, which would recursively certify fetch
 /// routes from a simulated terminal.
 fn score_existing_root_candidate(
-    state: &GameState,
-    decision: &engine::ai_support::AiDecisionContext,
+    sweep: &mut PolicySweep<'_>,
     candidate: &crate::tactical_gate::GatedCandidate,
     services: &PlannerServices<'_>,
 ) -> RootTacticalScore {
-    let score =
-        services.root_tactical_score(state, decision, &candidate.candidate, services.ai_player);
+    let score = services.root_tactical_score(sweep, &candidate.candidate, services.ai_player);
     RootTacticalScore {
         weighted: score.weighted + candidate.penalty,
         deferral: score.deferral,
@@ -4283,12 +4282,12 @@ fn score_candidates_core_for_root(
         }
     } else {
         // Heuristic-only scoring
+        let mut sweep = PolicySweep::new(state, &ctx);
         let mut out: Vec<_> = gated
             .into_iter()
             .map(|candidate| {
-                let score = services.tactical_score(
-                    state,
-                    &ctx,
+                let score = services.tactical_score_in_sweep(
+                    &mut sweep,
                     &candidate.candidate,
                     ai_player,
                     SearchDepth::Root,
