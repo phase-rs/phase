@@ -4743,13 +4743,13 @@ impl Clone for CounterAddedRecord {
             subtypes: subtypes.clone(),
             supertypes: supertypes.clone(),
             keywords: keywords.clone(),
-            power: (*power).into(),
-            toughness: (*toughness).into(),
+            power: *power,
+            toughness: *toughness,
             colors: colors.clone(),
             mana_value: *mana_value,
             controller: *controller,
             owner: *owner,
-            counters: (counters.clone()).into(),
+            counters: counters.clone(),
         }
     }
 }
