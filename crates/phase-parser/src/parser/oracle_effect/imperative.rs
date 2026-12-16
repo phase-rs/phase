@@ -30154,6 +30154,49 @@ mod tests {
         assert_graveyard_target_excludes_basic_lands(&parsed);
     }
 
+    /// CR 115.1 + CR 205.4c: a restriction longer than the excluded card class
+    /// stays visible to fallback diagnostics. Synthetic: no printed card has a
+    /// restriction after "in a graveyard other than a <type> card" (MTGJSON
+    /// 5.3.0+20261215: only Surgical Extraction and Extirpate print "in a
+    /// graveyard other than", both ending at "basic land card"); the nearest
+    /// printed card is Surgical Extraction, whose verbatim text this differs from
+    /// only by " with flying". The behavior is needed because the maintainer's
+    /// F2 closing condition requires a longer restriction to stay visible to
+    /// fallback diagnostics.
+    #[test]
+    fn choose_target_only_fallback_reports_a_longer_graveyard_exclusion() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Choose target card in a graveyard other than a basic land card with flying. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+            "Surgical Extraction",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            target_fallback_texts(&parsed).contains(&"other than a basic land card with flying"),
+            "the unconsumed restriction must be reported: {:?}",
+            parsed.parse_warnings
+        );
+        // Reach guard: the head keeps its base graveyard slot, without the
+        // exclusion, and no clause fails closed.
+        let mut base = TypedFilter::new(TypeFilter::Card);
+        base.properties.push(FilterProp::InZone {
+            zone: Zone::Graveyard,
+        });
+        assert_eq!(
+            parsed.abilities[0].effect.as_ref(),
+            &Effect::TargetOnly {
+                target: TargetFilter::Typed(base),
+            }
+        );
+        assert!(
+            parsed_chain_nodes(&parsed)
+                .iter()
+                .all(|node| node.effect.unimplemented_description().is_none()),
+            "{parsed:#?}"
+        );
+    }
+
     /// CR 115.1: remainders another consumer reads stay `TargetOnly` and are
     /// not reported. Run Away Together's "controlled by different players" is
     /// the target-set constraint clause assembly stores; The Doctor's Childhood

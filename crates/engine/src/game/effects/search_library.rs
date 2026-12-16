@@ -863,6 +863,7 @@ pub fn resolve(
     {
         return Err(EffectError::SearchAlreadyActive);
     }
+    state.last_searched_zone_owner = None;
     let Some(prepared) = prepare_effective_search(state, ability)? else {
         // CR 101.2 + CR 608.2b + CR 608.2c: a search that can't happen supplies no card either.
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::SearchLibrary);
@@ -873,6 +874,10 @@ pub fn resolve(
         });
         return Ok(());
     };
+    // CR 701.23a + CR 608.2c: hand the prepared searched-zone owner to the
+    // tail; one binding serves the no-candidate return and the SearchChoice
+    // return.
+    state.last_searched_zone_owner = Some(prepared.decision.searched_zone_owner);
     if prepared.effective_library_owner.is_some() {
         events.push(GameEvent::PlayerPerformedAction {
             player_id: prepared.searcher,

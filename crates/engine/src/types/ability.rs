@@ -3387,8 +3387,10 @@ mod parent_target_missing_reason_tests {
             let mut state = GameState::new_two_player(7);
             state.park_ability_continuation(PendingContinuation::new(Box::new(ability), &state));
             state.last_parent_target_missing_reason = Some(reason);
+            state.last_searched_zone_owner = Some(PlayerId(1));
             let json = serde_json::to_value(&state).unwrap();
             assert!(json.get("last_parent_target_missing_reason").is_none());
+            assert!(json.get("last_searched_zone_owner").is_none());
             let restored: GameState = serde_json::from_value(json).unwrap();
             assert_eq!(
                 restored
@@ -3399,6 +3401,7 @@ mod parent_target_missing_reason_tests {
                 Some(reason)
             );
             assert_eq!(restored.last_parent_target_missing_reason, None);
+            assert_eq!(restored.last_searched_zone_owner, None);
         }
     }
 }

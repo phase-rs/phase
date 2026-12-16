@@ -1,7 +1,12 @@
 //! Surgical Extraction casts and resolves through public actions in Two-Headed
 //! Giant. The synthetic mandatory-search case preserves the partial #3280 route.
+//! Four-seat free-for-all tests (Surgical Extraction, Deadly Cover-Up, The End)
+//! separate the active player, the caster and the searched player, so "that
+//! player" must be the player whose zones the search examined.
 //!
 //! https://github.com/phase-rs/phase/issues/3280
+
+use std::collections::BTreeSet;
 
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::engine::{apply, EngineError};
@@ -514,6 +519,98 @@ fn surgical_extraction_allows_zero_cards_and_still_shuffles_the_owner() {
     search.select_and_assert_resolution(&[]);
 }
 
+/// Announce Deadly Cover-Up with its optional collect-evidence cost paid by
+/// exiling `evidence` (CR 601.2b + CR 701.59a), leaving it on the stack.
+/// `exiled` is the opponent-graveyard card P0 picks and the set offered; with
+/// a single opponent-graveyard card (`None`) the engine asks nothing.
+fn cast_deadly_cover_up_with_evidence(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    evidence: ObjectId,
+    exiled: Option<(ObjectId, BTreeSet<ObjectId>)>,
+) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    if let Some((choice, offered)) = exiled {
+        // The engine asks for the opponent-graveyard card while announcing.
+        let WaitingFor::TargetSelection {
+            player: P0,
+            target_slots,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected P0 to choose the exiled card: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        let [slot] = target_slots.as_slice() else {
+            panic!("expected one slot: {target_slots:?}")
+        };
+        let legal: BTreeSet<_> = slot
+            .legal_targets
+            .iter()
+            .filter_map(|target| match target {
+                TargetRef::Object(id) => Some(*id),
+                TargetRef::Player(_) => None,
+            })
+            .collect();
+        assert_eq!(legal, offered);
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(choice)),
+            })
+            .unwrap();
+    }
+    // CR 601.2b + CR 701.59a: Elect the additional cost and exile six mana value.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .unwrap();
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CollectEvidenceChoice { player: P0, minimum_mana_value: 6, cards, .. }
+                if cards.as_slice() == [evidence]
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![evidence],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&evidence].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+}
+
+/// The ids of `player`'s hand and library cards — the hidden cards a search
+/// of that player's zones looks at (CR 701.23a).
+fn hidden_zone_cards(runner: &GameRunner, player: PlayerId) -> BTreeSet<ObjectId> {
+    let player = &runner.state().players[player.0 as usize];
+    player
+        .hand
+        .iter()
+        .chain(player.library.iter())
+        .copied()
+        .collect()
+}
+
 #[test]
 fn deadly_cover_up_shuffles_the_owner_when_no_copies_remain_to_find() {
     let mut scenario = GameScenario::new();
@@ -529,59 +626,62 @@ fn deadly_cover_up_shuffles_the_owner_when_no_copies_remain_to_find() {
     let seed = scenario
         .add_spell_to_graveyard(P1, "Lightning Bolt", true)
         .id();
+    scenario.add_spell_to_hand(P1, "Shock", true);
     scenario.add_spell_to_library_top(P1, "Counterspell", true);
     scenario.add_spell_to_library_top(P1, "Opt", true);
+    // The caster's own library: a search of the wrong player's zones would
+    // look at these instead.
+    let caster_decoys = [
+        scenario.add_spell_to_library_top(P0, "Shock", true).id(),
+        scenario.add_spell_to_library_top(P0, "Opt", true).id(),
+    ];
     let mut runner = scenario.build();
-    let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .unwrap();
-    // CR 601.2b + CR 701.59a: Elect the additional cost and exile six mana value.
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::OptionalCostChoice { player: P0, .. }
-    ));
-    runner
-        .act(GameAction::DecideOptionalCost { index: 0 })
-        .unwrap();
-    assert!(matches!(
-        &runner.state().waiting_for,
-        WaitingFor::CollectEvidenceChoice { player: P0, minimum_mana_value: 6, cards, .. }
-            if cards.as_slice() == [evidence]
-    ));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![evidence],
-        })
-        .unwrap();
-    assert_eq!(runner.state().objects[&evidence].zone, Zone::Exile);
-    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    // The only opponent-graveyard card is exiled without a prompt.
+    cast_deadly_cover_up_with_evidence(&mut runner, spell, evidence, None);
+    let owner_hidden = hidden_zone_cards(&runner, P1);
+    assert_eq!(owner_hidden.len(), 3);
 
     let mut events = runner.pass_holding_team().unwrap();
     events.extend(runner.pass_holding_team().unwrap());
-    if let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for {
-        assert_eq!(*player, P0);
-        assert_eq!(cards.as_slice(), [seed]);
-        events.extend(
-            runner
-                .act(GameAction::SelectCards { cards: vec![seed] })
-                .unwrap()
-                .events,
-        );
-    }
 
     // CR 108.3 + CR 608.2c + CR 701.23a + CR 701.24a: Exile removes the only
     // match before the search starts, but its owner still shuffles once.
     assert_eq!(runner.state().objects[&seed].zone, Zone::Exile);
-    assert!(events.iter().any(|event| matches!(event,
-        GameEvent::EffectResolved { source_id, kind: EffectKind::SearchLibrary, .. } if *source_id == spell
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerPerformedAction {
+            player_id: P0,
+            action: PlayerActionKind::SearchedLibrary,
+            ..
+        }
     )));
-    assert!(matches!(shuffle_events(&events).as_slice(), [(_, P1)]));
+    // CR 701.23a: "To search for a card in a zone, look at all cards in that
+    // zone" — the caster looked at exactly the owner's hidden cards, before
+    // the owner shuffled.
+    let views: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, event)| match event {
+            GameEvent::HiddenSearchViewed {
+                searcher: P0,
+                cards,
+                ..
+            } => Some((idx, cards)),
+            _ => None,
+        })
+        .collect();
+    let [(view_idx, viewed)] = views.as_slice() else {
+        panic!("expected exactly one hidden search view by P0: {events:?}")
+    };
+    assert!(viewed.iter().all(|view| view.owner == P1), "{viewed:?}");
+    let viewed_ids: BTreeSet<_> = viewed.iter().map(|view| view.identity.object_id).collect();
+    assert_eq!(viewed_ids, owner_hidden);
+    assert!(caster_decoys.iter().all(|id| !viewed_ids.contains(id)));
+    let shuffles = shuffle_events(&events);
+    let [(shuffle_idx, P1)] = shuffles.as_slice() else {
+        panic!("expected exactly one shuffle, by P1: {shuffles:?}")
+    };
+    assert!(view_idx < shuffle_idx);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().resolution_stack.is_empty());
@@ -669,4 +769,457 @@ fn surgical_extraction_cannot_resolve_after_its_only_target_leaves_the_graveyard
     assert!(state.resolution_stack.is_empty());
     assert!(state.active_library_searches.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+/// A four-seat free-for-all in P0's precombat main phase, so the active
+/// player, the caster and the searched player can all differ.
+fn four_seat_scenario(seed: u64) -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, seed);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// Pass priority around the table until the top spell's resolution stops at a
+/// prompt or the stack empties, collecting the events.
+fn pass_until_resolution_stops(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..16 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            return events;
+        }
+        events.extend(runner.pass_holding_team().unwrap());
+    }
+    panic!("resolution never stopped: {:?}", runner.state().waiting_for);
+}
+
+/// CR 117.3d + CR 117.1a: The active player P0 passes, P1 casts `spell` at
+/// `target` with priority, and every seat passes until it resolves.
+fn cast_by_p1_on_p0s_turn(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    target: ObjectId,
+) -> Vec<GameEvent> {
+    runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner.cast(spell).target_object(target).commit();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    pass_until_resolution_stops(runner)
+}
+
+/// The spell finished resolving: it is in its owner's graveyard and nothing is
+/// pending (CR 608.2n).
+fn assert_resolution_finished(runner: &GameRunner, spell: ObjectId, owner: PlayerId) {
+    let state = runner.state();
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.players[owner.0 as usize].graveyard.contains(&spell));
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.active_library_searches.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+fn hand_sizes(runner: &GameRunner) -> Vec<usize> {
+    runner
+        .state()
+        .players
+        .iter()
+        .map(|player| player.hand.len())
+        .collect()
+}
+
+/// Surgical Extraction cast by P1 on P0's turn at P2's graveyard Lightning
+/// Bolt; P2 also has Bolts in hand and library, P3 and P0 hold Bolt decoys.
+struct FourSeatExtraction {
+    runner: GameRunner,
+    spell: ObjectId,
+    owner_bolts: BTreeSet<ObjectId>,
+    decoys: Vec<(ObjectId, Zone)>,
+}
+
+impl FourSeatExtraction {
+    fn cast_to_search_choice() -> Self {
+        let mut scenario = four_seat_scenario(3280);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P1, "Surgical Extraction", true, SURGICAL_EXTRACTION)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let target = scenario
+            .add_spell_to_graveyard(P2, "Lightning Bolt", true)
+            .id();
+        scenario.add_spell_to_hand(P2, "Lightning Bolt", true);
+        scenario.add_spell_to_library_top(P2, "Lightning Bolt", true);
+        scenario.add_spell_to_library_top(P2, "Counterspell", true);
+        let mut decoys = Vec::new();
+        for owner in [P3, P0] {
+            decoys.push((
+                scenario
+                    .add_spell_to_graveyard(owner, "Lightning Bolt", true)
+                    .id(),
+                Zone::Graveyard,
+            ));
+            decoys.push((
+                scenario
+                    .add_spell_to_hand(owner, "Lightning Bolt", true)
+                    .id(),
+                Zone::Hand,
+            ));
+            decoys.push((
+                scenario
+                    .add_spell_to_library_top(owner, "Lightning Bolt", true)
+                    .id(),
+                Zone::Library,
+            ));
+        }
+        scenario.add_spell_to_library_top(P1, "Counterspell", true);
+        let mut runner = scenario.build();
+        let owner_bolts: BTreeSet<_> = runner
+            .state()
+            .objects
+            .values()
+            .filter(|obj| {
+                obj.owner == P2
+                    && obj.name == "Lightning Bolt"
+                    && matches!(obj.zone, Zone::Graveyard | Zone::Hand | Zone::Library)
+            })
+            .map(|obj| obj.id)
+            .collect();
+        assert_eq!(owner_bolts.len(), 3);
+        assert!(owner_bolts.contains(&target));
+
+        cast_by_p1_on_p0s_turn(&mut runner, spell, target);
+        // CR 108.3 + CR 608.2c + CR 701.23a: P1 searches the owner P2's zones —
+        // not its own, the active player's, or P3's — for every P2 Bolt.
+        let WaitingFor::SearchChoice {
+            player: P1,
+            library_owner: Some(P2),
+            cards,
+            up_to: true,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected P1 to search P2's zones: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        let offered: BTreeSet<_> = cards.iter().copied().collect();
+        assert_eq!(offered, owner_bolts);
+        assert_eq!(cards.len(), owner_bolts.len());
+        Self {
+            runner,
+            spell,
+            owner_bolts,
+            decoys,
+        }
+    }
+
+    fn assert_nothing_moved(&self) {
+        for &(id, zone) in &self.decoys {
+            assert_eq!(self.runner.state().objects[&id].zone, zone, "{id:?}");
+        }
+    }
+}
+
+#[test]
+fn surgical_extraction_zero_card_choice_shuffles_the_searched_owner_in_four_seats() {
+    let mut search = FourSeatExtraction::cast_to_search_choice();
+    // CR 107.1c + CR 608.2c + CR 701.24a: An "any number" choice of zero
+    // still ends with "that player" — the searched owner P2 — shuffling.
+    let events = search
+        .runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("P1 submits an empty selection")
+        .events;
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                to: Zone::Exile,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    let shuffles = shuffle_events(&events);
+    assert!(
+        matches!(shuffles.as_slice(), [(_, P2)]),
+        "expected exactly one shuffle, by P2: {shuffles:?}"
+    );
+    for id in &search.owner_bolts {
+        assert_ne!(search.runner.state().objects[id].zone, Zone::Exile);
+    }
+    search.assert_nothing_moved();
+    assert_resolution_finished(&search.runner, search.spell, P1);
+}
+
+#[test]
+fn surgical_extraction_owner_concession_during_choice_shuffles_no_one() {
+    let mut search = FourSeatExtraction::cast_to_search_choice();
+    // CR 800.4a: The searched owner leaves the game during the choice; "that
+    // player" no longer exists, so no one — not the caster or the active
+    // player — shuffles.
+    let events = search
+        .runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes")
+        .events;
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P2 })));
+    assert!(
+        shuffle_events(&events).is_empty(),
+        "no living player stands in for the departed owner: {events:?}"
+    );
+    assert!(!search.runner.state().players[0].library.is_empty());
+    assert!(!search.runner.state().players[1].library.is_empty());
+    search.assert_nothing_moved();
+    assert_resolution_finished(&search.runner, search.spell, P1);
+}
+
+#[test]
+fn deadly_cover_up_no_candidate_search_shuffles_the_searched_owner_in_four_seats() {
+    let mut scenario = four_seat_scenario(3281);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Deadly Cover-Up", false, DEADLY_COVER_UP)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let evidence = scenario
+        .add_spell_to_graveyard(P0, "Farewell", false)
+        .with_mana_cost(ManaCost::generic(6))
+        .id();
+    let p1_card = scenario
+        .add_spell_to_graveyard(P1, "Counterspell", true)
+        .id();
+    let seed = scenario
+        .add_spell_to_graveyard(P2, "Lightning Bolt", true)
+        .id();
+    let p3_card = scenario.add_spell_to_graveyard(P3, "Opt", true).id();
+    for player in [P0, P1, P2, P3] {
+        scenario.add_spell_to_hand(player, "Shock", true);
+        scenario.add_spell_to_library_top(player, "Counterspell", true);
+    }
+    let mut runner = scenario.build();
+    // P0 picks P2's Lightning Bolt among all three opponents' graveyard cards.
+    cast_deadly_cover_up_with_evidence(
+        &mut runner,
+        spell,
+        evidence,
+        Some((seed, BTreeSet::from([p1_card, seed, p3_card]))),
+    );
+    let hands_before = hand_sizes(&runner);
+    let events = pass_until_resolution_stops(&mut runner);
+    // CR 701.23b: The search finds nothing, so no choice is offered.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+
+    // CR 108.3 + CR 608.2c + CR 701.23a + CR 701.24a: the search of the owner
+    // P2's zones finds nothing, and "that player" is still P2, not the first
+    // opponent in seat order.
+    assert_eq!(runner.state().objects[&seed].zone, Zone::Exile);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerPerformedAction {
+            player_id: P0,
+            action: PlayerActionKind::SearchedLibrary,
+            ..
+        }
+    )));
+    let shuffles = shuffle_events(&events);
+    assert!(
+        matches!(shuffles.as_slice(), [(_, P2)]),
+        "expected exactly one shuffle, by P2: {shuffles:?}"
+    );
+    // No card was exiled from P2's hand, so P2 draws none.
+    assert_eq!(hand_sizes(&runner), hands_before);
+    assert_resolution_finished(&runner, spell, P0);
+}
+
+const THE_END: &str = "This spell costs {2} less to cast if your life total is 5 or less.\nExile target creature or planeswalker. Search its controller's graveyard, hand, and library for any number of cards with the same name as that permanent and exile them. That player shuffles, then draws a card for each card exiled from their hand this way.";
+
+/// The End cast by P1 on P0's turn at a Grizzly Bears owned by P3 and
+/// controlled by P2. `controller_copies` adds Grizzly Bears to P2's hand and
+/// library; P3's library always holds one.
+struct FourSeatTheEnd {
+    runner: GameRunner,
+    spell: ObjectId,
+    creature: ObjectId,
+    owner_copy: ObjectId,
+    controller_hand_copy: Option<ObjectId>,
+}
+
+impl FourSeatTheEnd {
+    fn build(controller_copies: bool) -> Self {
+        let mut scenario = four_seat_scenario(3282);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P1, "The End", true, THE_END)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let creature = scenario
+            .add_creature(P3, "Grizzly Bears", 2, 2)
+            .controlled_by(P2)
+            .id();
+        let owner_copy = scenario
+            .add_creature_to_library_top(P3, "Grizzly Bears", 2, 2)
+            .id();
+        scenario.add_spell_to_hand(P2, "Shock", true);
+        scenario.add_spell_to_library_top(P2, "Counterspell", true);
+        scenario.add_spell_to_library_top(P2, "Opt", true);
+        let controller_hand_copy = controller_copies.then(|| {
+            scenario.add_creature_to_library_top(P2, "Grizzly Bears", 2, 2);
+            scenario
+                .add_creature_to_hand(P2, "Grizzly Bears", 2, 2)
+                .id()
+        });
+        for player in [P0, P1] {
+            scenario.add_spell_to_library_top(player, "Counterspell", true);
+        }
+        let runner = scenario.build();
+        let state = runner.state();
+        assert_eq!(
+            (
+                state.objects[&creature].owner,
+                state.objects[&creature].controller
+            ),
+            (P3, P2)
+        );
+        Self {
+            runner,
+            spell,
+            creature,
+            owner_copy,
+            controller_hand_copy,
+        }
+    }
+
+    fn cast(&mut self) -> Vec<GameEvent> {
+        cast_by_p1_on_p0s_turn(&mut self.runner, self.spell, self.creature)
+    }
+}
+
+#[test]
+fn the_end_no_candidate_search_shuffles_the_exiled_permanents_controller() {
+    let mut the_end = FourSeatTheEnd::build(false);
+    let controller_hidden = hidden_zone_cards(&the_end.runner, P2);
+    let events = the_end.cast();
+
+    // CR 701.23a + CR 608.2h: The End searches the zones of the exiled
+    // permanent's last controller P2 — not its owner P3 (CR 108.3) — and
+    // "that player" who shuffles is the same P2.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, .. }
+            if *object_id == the_end.creature
+    )));
+    let views: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::HiddenSearchViewed {
+                searcher: P1,
+                cards,
+                ..
+            } => Some(cards),
+            _ => None,
+        })
+        .collect();
+    let [viewed] = views.as_slice() else {
+        panic!("expected exactly one hidden search view by P1: {events:?}")
+    };
+    assert!(!viewed.is_empty());
+    assert!(viewed.iter().all(|view| view.owner == P2), "{viewed:?}");
+    let viewed_ids: BTreeSet<_> = viewed.iter().map(|view| view.identity.object_id).collect();
+    assert_eq!(viewed_ids, controller_hidden);
+    let shuffles = shuffle_events(&events);
+    assert!(
+        matches!(shuffles.as_slice(), [(_, P2)]),
+        "expected exactly one shuffle, by P2: {shuffles:?}"
+    );
+    assert_eq!(
+        the_end.runner.state().objects[&the_end.owner_copy].zone,
+        Zone::Library
+    );
+    assert_resolution_finished(&the_end.runner, the_end.spell, P1);
+}
+
+#[test]
+fn the_end_choice_binds_that_player_for_shuffle_and_draw() {
+    for exile_hand_copy in [false, true] {
+        let mut the_end = FourSeatTheEnd::build(true);
+        the_end.cast();
+        // CR 701.23a + CR 608.2h: P1 searches the controller P2's zones.
+        assert!(
+            matches!(
+                the_end.runner.state().waiting_for,
+                WaitingFor::SearchChoice {
+                    player: P1,
+                    library_owner: Some(P2),
+                    ..
+                }
+            ),
+            "{:?}",
+            the_end.runner.state().waiting_for
+        );
+        let hand_copy = the_end.controller_hand_copy.expect("P2 holds a copy");
+        let selected = if exile_hand_copy {
+            vec![hand_copy]
+        } else {
+            vec![]
+        };
+        let hands_before = hand_sizes(&the_end.runner);
+        let controller_library: BTreeSet<_> = the_end.runner.state().players[2]
+            .library
+            .iter()
+            .copied()
+            .collect();
+        let events = the_end
+            .runner
+            .act(GameAction::SelectCards { cards: selected })
+            .expect("P1 submits the search selection")
+            .events;
+
+        // CR 608.2c + CR 701.24a + CR 121.1: "That player" — P2 — shuffles,
+        // then draws one card for each card exiled from P2's hand.
+        let shuffles = shuffle_events(&events);
+        assert!(
+            matches!(shuffles.as_slice(), [(_, P2)]),
+            "expected exactly one shuffle, by P2: {shuffles:?}"
+        );
+        let draws: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardDrawn {
+                    player_id,
+                    object_id,
+                    ..
+                } => Some((*player_id, *object_id)),
+                _ => None,
+            })
+            .collect();
+        if exile_hand_copy {
+            assert_eq!(the_end.runner.state().objects[&hand_copy].zone, Zone::Exile);
+            let [(P2, drawn)] = draws.as_slice() else {
+                panic!("expected P2 to draw exactly one card: {draws:?}")
+            };
+            assert!(controller_library.contains(drawn));
+            assert_eq!(the_end.runner.state().objects[drawn].zone, Zone::Hand);
+        } else {
+            assert!(draws.is_empty(), "{draws:?}");
+            assert_eq!(the_end.runner.state().objects[&hand_copy].zone, Zone::Hand);
+        }
+        // P2 lost the exiled copy and drew its replacement; no one else's
+        // hand changed.
+        assert_eq!(hand_sizes(&the_end.runner), hands_before);
+        assert_eq!(
+            the_end.runner.state().objects[&the_end.owner_copy].zone,
+            Zone::Library
+        );
+        assert_resolution_finished(&the_end.runner, the_end.spell, P1);
+    }
 }

@@ -979,6 +979,8 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
 
 /// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
 /// compound card class. A basic land has both the Land type and the Basic supertype.
+/// The noun phrase is read by the shared strict type-phrase reader
+/// (`oracle_nom::target::parse_type_phrase`).
 fn fold_graveyard_target_card_class_exclusion(
     filter: TargetFilter,
     rest: &str,
@@ -995,40 +997,50 @@ fn fold_graveyard_target_card_class_exclusion(
     }
 
     let lower = rest.to_lowercase();
-    let Some(((supertype, card_type), after)) = nom_on_lower(rest, &lower, |input| {
+    let Some((excluded, after)) = nom_on_lower(rest, &lower, |input| {
         let (rest, _) = preceded(space0, tag("other than ")).parse(input)?;
         let (rest, _) = alt((tag("an "), tag("a "))).parse(rest)?;
-        let (rest, supertype) = nom_target::parse_supertype_prefix(rest)?;
-        let (rest, card_type) = verify(nom_target::parse_type_filter_word, |ty| {
-            is_relative_core_type_filter(ty)
-                && !matches!(ty, TypeFilter::Card | TypeFilter::Permanent)
-        })
-        .parse(rest)?;
+        let (rest, excluded) =
+            verify(nom_target::parse_type_phrase, is_excludable_card_class).parse(rest)?;
         let (rest, _) = preceded(space1, tag("card")).parse(rest)?;
         let (rest, _) = peek(alt((
             value((), (space0, eof)),
             value((), (space0, tag("."))),
         )))
         .parse(rest)?;
-        Ok((rest, (supertype, card_type)))
+        Ok((rest, excluded))
     }) else {
         return (filter, rest);
     };
 
-    let mut excluded = TypedFilter::new(card_type);
-    excluded
-        .properties
-        .push(FilterProp::HasSupertype { value: supertype });
     (
         TargetFilter::And {
             filters: vec![
                 filter,
                 TargetFilter::Not {
-                    filter: Box::new(TargetFilter::Typed(excluded)),
+                    filter: Box::new(excluded),
                 },
             ],
         },
         after,
+    )
+}
+
+/// A card class an "other than a <type phrase> card" exclusion can name: an
+/// unqualified-controller conjunction of specific core card types (CR 205.2a),
+/// never the bare `card` / `permanent` nouns or a negated or alternative type.
+fn is_excludable_card_class(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            ..
+        }) if !type_filters.is_empty()
+            && type_filters.iter().all(|ty| {
+                is_relative_core_type_filter(ty)
+                    && !matches!(ty, TypeFilter::Card | TypeFilter::Permanent)
+            })
     )
 }
 
@@ -14246,6 +14258,8 @@ mod tests {
         for suffix in [
             "other than a basic land cardboard",
             "other than a basic land card with flying",
+            "other than a nonland card",
+            "other than a land or creature card",
         ] {
             let text = format!("target card in a graveyard {suffix}. Search");
             let (filter, rest) = parse_target(&text);
