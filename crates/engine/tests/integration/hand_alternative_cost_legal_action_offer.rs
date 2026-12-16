@@ -868,7 +868,7 @@ fn mulldrifter_evoke_stays_offered_with_only_the_evoke_cost() {
 /// creature in hand (like Tannuk, Steadfast Second or Sliver Weftwinder) must
 /// make the Warp cast offer visible AND payable.
 ///
-/// The granted Warp cost must be concretized to the spell's mana value and
+/// The Warp alternative uses the cost specified by the grant and is
 /// offered when affordable. The printed mana cost may be unaffordable.
 ///
 /// Revert-failing: before the fix, `effective_spell_keywords` was not consulted
