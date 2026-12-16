@@ -185,6 +185,46 @@ describe("CardPreview touch hold", () => {
     row.remove();
   });
 
+  it.each(["Hand", "Exile"] as const)("refits a held %s card when the log opens and closes without a resize", (zone) => {
+    setViewport(1024, 2160);
+    previewArt.rotated = true;
+    const object = cardIn(zone);
+    loadCard(object);
+    useUiStore.getState().setLogPanelOpen(false);
+    useUiStore.getState().beginTouchHold(object.id);
+    const row = document.createElement("div");
+    row.dataset.playerHand = "";
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.getBoundingClientRect = () => new DOMRect(450, 1900, 100, 140);
+    row.appendChild(source);
+    document.body.appendChild(row);
+    try {
+      const { container } = render(
+        <CardPreview cardName={object.name} objectId={object.id} handSourceObjectId={zone === "Hand" ? object.id : undefined} />,
+      );
+      const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      const original = faceBox(container).width;
+      expect(original).toBeGreaterThan(704);
+      const dock = (open: boolean) => {
+        row.style.setProperty("--game-log-width", open ? "320px" : "0px");
+        source.style.setProperty("--game-log-width", open ? "320px" : "0px");
+        act(() => useUiStore.getState().setLogPanelOpen(open));
+      };
+      dock(true);
+      const left = Number.parseFloat(preview.style.left);
+      expect(left).toBeGreaterThanOrEqual(16);
+      expect(left + faceBox(container).width + 2).toBeLessThanOrEqual(688);
+      expect(useUiStore.getState().touchHoldObjectId).toBe(object.id);
+      dock(false);
+      expect(faceBox(container).width).toBeCloseTo(original, 4);
+    } finally {
+      row.remove();
+      useUiStore.getState().setLogPanelOpen(false);
+    }
+  });
+
   it("centres the hold even when the preview-mode preference docks the mouse preview", () => {
     setViewport(1180, 820);
     const object = cardIn("Hand");
