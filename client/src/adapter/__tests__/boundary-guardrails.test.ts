@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
@@ -162,7 +162,7 @@ describe("adapter boundary guardrails", () => {
     // `readdirSync` yields the platform separator (`\` on Windows); every
     // comparison below uses `/`.
     const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
-      .map((file) => file.replaceAll("\\", "/"))
+      .map((file) => file.split(sep).join("/"))
       .filter((file) => /\.tsx?$/.test(file) && !/(^|\/)__tests__\//.test(file) && !file.startsWith("wasm/"));
     expect(sources.length).toBeGreaterThan(100);
 
