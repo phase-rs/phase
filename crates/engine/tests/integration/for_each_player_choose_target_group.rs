@@ -5,16 +5,17 @@ use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::token_presets::known_token_preset_by_id;
+use engine::game::visibility::HIDDEN_CARD_NAME;
 use engine::types::ability::{
     AbilityCost, AbilityProvenance, Effect, EffectKind, ManaProduction, ResolvedAbility,
     SacrificeCost, TargetFilter, TargetRef,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, ConvokeMode, GameState, ManaChoice, ShardChoice, TargetSelectionSlot,
-    WaitingFor,
+    CastPaymentMode, CastingVariant, ConvokeMode, GameState, ManaChoice, ShardChoice,
+    TargetSelectionSlot, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -578,6 +579,45 @@ fn activation_preview_explains_only_the_chosen_doll_while_kitesail_remains() {
         printed
     );
     assert!(mana_preview(runner.state(), chosen).is_null());
+}
+
+#[test]
+fn activation_preview_shows_only_the_public_grant_on_a_face_down_permanent() {
+    let mut scenario = table(2, Phase::PreCombatMain);
+    let kitesail = printed(&mut scenario, P0, KITESAIL, Zone::Hand);
+    let machine = printed(&mut scenario, P0, "Proteus Machine", Zone::Hand);
+    let mut runner = scenario.build();
+    let db = shared_card_db().unwrap();
+    let faces =
+        [KITESAIL, "Proteus Machine"].map(|name| db.get_face_by_name(name).unwrap().clone());
+    install_synthetic_card_db(runner.state_mut(), &faces);
+
+    // CR 702.37c: morph resolves as a face-down creature with no text.
+    runner
+        .cast(machine)
+        .casting_variant(CastingVariant::FaceDown)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .resolve();
+    assert!(runner.state().objects[&machine].face_down);
+    let before = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P1))).unwrap();
+    assert!(before["derived"]["activation_preview_text"][machine.0.to_string()].is_null());
+
+    resolve_kitesail(&mut runner, kitesail, &[machine], machine);
+    let state = runner.state();
+    let preview = mana_preview(state, machine);
+    // CR 708.5 + CR 613.1f: the opponent sees the granted ability while the card stays hidden.
+    let opponent = ClientGameStateRef::wrap(state, Some(P1));
+    let hidden = &opponent.state().objects[&machine];
+    assert!(hidden.face_down);
+    assert_eq!(hidden.name, HIDDEN_CARD_NAME);
+    assert!(hidden.printed_ref.is_none());
+    assert!(hidden.back_face.is_none());
+    let wire = serde_json::to_value(opponent).unwrap();
+    assert_eq!(preview, serde_json::json!({"0": TREASURE_TEXT}));
+    assert_eq!(
+        wire["derived"]["activation_preview_text"][machine.0.to_string()],
+        preview
+    );
 }
 
 #[test]

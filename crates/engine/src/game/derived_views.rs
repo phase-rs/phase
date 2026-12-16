@@ -2124,6 +2124,10 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
     // Resolve art only for objects with a description to compare. A known
     // textless image is distinct from an image we could not look up.
     let image = LazyCell::new(|| {
+        // CR 708.5: a controller may see the underlying card, but its text is private.
+        if obj.face_down {
+            return None;
+        }
         let identity = obj.display_identity();
         match identity.display_source {
             DisplaySource::Card => db?
@@ -2150,7 +2154,8 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
                 AbilityProvenance::Granted => true,
                 AbilityProvenance::Characteristic(CharacteristicSetRef::Own) => false,
                 AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(_)) => {
-                    definition_retains_activated_this_ability(definition)
+                    // CR 708.10 + CR 613.1f: face-down status masks copies, not later grants.
+                    !obj.face_down && definition_retains_activated_this_ability(definition)
                 }
             },
         };
@@ -2296,12 +2301,9 @@ fn derive_views_with_authority(
         if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
             views.temporary_cant_be_blocked.insert(obj_id, source_id);
         }
-        // CR 708.2: never consult a face-down permanent's hidden printed text.
-        if !obj.face_down {
-            let text = activation_preview_text(obj, authority.card_db.as_ref());
-            if !text.is_empty() {
-                views.activation_preview_text.insert(obj_id, text);
-            }
+        let text = activation_preview_text(obj, authority.card_db.as_ref());
+        if !text.is_empty() {
+            views.activation_preview_text.insert(obj_id, text);
         }
         // CR 709.5b + CR 708.2a: publish a Room's two halves for the unlock
         // offer. Room-ness is this caller's gate — `effective_room_halves` is a
