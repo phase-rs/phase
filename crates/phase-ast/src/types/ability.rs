@@ -12045,6 +12045,245 @@ pub fn filter_reads_declared_slot(filter: &TargetFilter) -> bool {
     )
 }
 
+/// Returns true if any `TypedFilter` in the filter has `ControllerRef::TargetPlayer` or `ControllerRef::TargetOpponent` as its controller.
+/// Such filters read the first declared player target of the ability, so during retargeting their legality
+/// must be evaluated against the proposed new player target, not the original one.
+pub fn filter_controller_is_target_player(filter: &TargetFilter) -> bool {
+    filter_contains(filter, &|inner| match inner {
+        TargetFilter::Typed(typed) => {
+            matches!(
+                typed.controller,
+                Some(ControllerRef::TargetPlayer | ControllerRef::TargetOpponent)
+            )
+        }
+        _ => false,
+    })
+}
+
+/// Returns the first `TargetPlayer` or `TargetOpponent` controller found in the filter, if any.
+pub fn filter_target_player_controller(filter: &TargetFilter) -> Option<ControllerRef> {
+    fn find_controller(filter: &TargetFilter) -> Option<ControllerRef> {
+        match filter {
+            TargetFilter::Typed(typed) => {
+                if let Some(ref ctrl) = typed.controller {
+                    if matches!(
+                        *ctrl,
+                        ControllerRef::TargetPlayer | ControllerRef::TargetOpponent
+                    ) {
+                        return Some(ctrl.clone());
+                    }
+                }
+                for prop in &typed.properties {
+                    if let Some(ctrl) = filter_prop_find_controller(prop) {
+                        return Some(ctrl);
+                    }
+                }
+                None
+            }
+            TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+                for inner in filters {
+                    if let Some(ctrl) = find_controller(inner) {
+                        return Some(ctrl);
+                    }
+                }
+                None
+            }
+            TargetFilter::Not { filter } => find_controller(filter),
+            TargetFilter::PlayerMatching { player } => player_filter_find_controller(player),
+            TargetFilter::TrackedSetFiltered { filter, .. } => find_controller(filter),
+            TargetFilter::ChosenDamageSource { filter } => {
+                filter.as_ref().and_then(|f| find_controller(f))
+            }
+            _ => None,
+        }
+    }
+
+    fn filter_prop_find_controller(prop: &FilterProp) -> Option<ControllerRef> {
+        match prop {
+            FilterProp::CanEnchant { target } => find_controller(target),
+            FilterProp::DifferentNameFrom { filter } => find_controller(filter),
+            FilterProp::DistinctFrom { reference } => find_controller(reference),
+            FilterProp::SharesQuality { reference, .. } => {
+                reference.as_ref().and_then(|f| find_controller(f))
+            }
+            FilterProp::Targets { filter } => find_controller(filter),
+            FilterProp::TargetsOnly { filter } => find_controller(filter),
+            FilterProp::AnyOf { props } => {
+                for prop in props {
+                    if let Some(ctrl) = filter_prop_find_controller(prop) {
+                        return Some(ctrl);
+                    }
+                }
+                None
+            }
+            FilterProp::ControllerMatches { player } => player_filter_find_controller(player),
+            FilterProp::Not { prop } => filter_prop_find_controller(prop),
+            _ => None,
+        }
+    }
+
+    fn player_filter_find_controller(player: &PlayerFilter) -> Option<ControllerRef> {
+        match player {
+            PlayerFilter::ControlsCount { filter, .. } => find_controller(filter),
+            PlayerFilter::TrackedSetPossessor { filter, .. } => find_controller(filter),
+            PlayerFilter::OpponentDealtDamage { source, .. } => {
+                source.as_ref().and_then(|f| find_controller(f))
+            }
+            _ => None,
+        }
+    }
+
+    find_controller(filter)
+}
+
+/// Replaces all `ControllerRef::TargetPlayer` and `ControllerRef::TargetOpponent` in the filter
+/// with `ControllerRef::SpecificPlayer { id: player }`. Used during retargeting to evaluate
+/// a filter's legality against a specific player target instead of the ability's first player target.
+pub fn filter_replace_target_player(filter: &TargetFilter, player: PlayerId) -> TargetFilter {
+    fn replace_controller(filter: &TargetFilter, player: PlayerId) -> TargetFilter {
+        match filter {
+            TargetFilter::Typed(typed) => {
+                let mut new_typed = typed.clone();
+                if matches!(
+                    new_typed.controller,
+                    Some(ControllerRef::TargetPlayer | ControllerRef::TargetOpponent)
+                ) {
+                    new_typed.controller = Some(ControllerRef::SpecificPlayer { id: player });
+                }
+                for prop in &mut new_typed.properties {
+                    *prop = replace_controller_in_prop(prop, player);
+                }
+                TargetFilter::Typed(new_typed)
+            }
+            TargetFilter::And { filters } => TargetFilter::And {
+                filters: filters
+                    .iter()
+                    .map(|f| replace_controller(f, player))
+                    .collect(),
+            },
+            TargetFilter::Or { filters } => TargetFilter::Or {
+                filters: filters
+                    .iter()
+                    .map(|f| replace_controller(f, player))
+                    .collect(),
+            },
+            TargetFilter::Not { filter } => TargetFilter::Not {
+                filter: Box::new(replace_controller(filter, player)),
+            },
+            TargetFilter::PlayerMatching { player: pfilter } => TargetFilter::PlayerMatching {
+                player: Box::new(replace_controller_in_player_filter(pfilter, player)),
+            },
+            TargetFilter::TrackedSetFiltered {
+                filter,
+                id,
+                caused_by,
+            } => TargetFilter::TrackedSetFiltered {
+                filter: Box::new(replace_controller(filter, player)),
+                id: *id,
+                caused_by: *caused_by,
+            },
+            TargetFilter::ChosenDamageSource { filter } => TargetFilter::ChosenDamageSource {
+                filter: filter
+                    .as_ref()
+                    .map(|f| Box::new(replace_controller(f, player))),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn replace_controller_in_prop(prop: &FilterProp, player: PlayerId) -> FilterProp {
+        match prop {
+            FilterProp::CanEnchant { target } => FilterProp::CanEnchant {
+                target: Box::new(replace_controller(target, player)),
+            },
+            FilterProp::DifferentNameFrom { filter } => FilterProp::DifferentNameFrom {
+                filter: Box::new(replace_controller(filter, player)),
+            },
+            FilterProp::DistinctFrom { reference } => FilterProp::DistinctFrom {
+                reference: Box::new(replace_controller(reference, player)),
+            },
+            FilterProp::SharesQuality {
+                reference,
+                quality,
+                relation,
+            } => FilterProp::SharesQuality {
+                reference: reference
+                    .as_ref()
+                    .map(|f| Box::new(replace_controller(f, player))),
+                quality: quality.clone(),
+                relation: *relation,
+            },
+            FilterProp::Targets { filter } => FilterProp::Targets {
+                filter: Box::new(replace_controller(filter, player)),
+            },
+            FilterProp::TargetsOnly { filter } => FilterProp::TargetsOnly {
+                filter: Box::new(replace_controller(filter, player)),
+            },
+            FilterProp::AnyOf { props } => FilterProp::AnyOf {
+                props: props
+                    .iter()
+                    .map(|p| replace_controller_in_prop(p, player))
+                    .collect(),
+            },
+            FilterProp::ControllerMatches { player: pfilter } => FilterProp::ControllerMatches {
+                player: Box::new(replace_controller_in_player_filter(pfilter, player)),
+            },
+            FilterProp::Not { prop } => FilterProp::Not {
+                prop: Box::new(replace_controller_in_prop(prop, player)),
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn replace_controller_in_player_filter(
+        pfilter: &PlayerFilter,
+        player: PlayerId,
+    ) -> PlayerFilter {
+        match pfilter {
+            PlayerFilter::ControlsCount {
+                filter,
+                comparator,
+                count,
+                relation,
+            } => PlayerFilter::ControlsCount {
+                filter: replace_controller(filter, player),
+                comparator: *comparator,
+                count: count.clone(),
+                relation: *relation,
+            },
+            PlayerFilter::TrackedSetPossessor {
+                filter,
+                relation,
+                possession,
+                caused_by,
+            } => PlayerFilter::TrackedSetPossessor {
+                filter: replace_controller(filter, player),
+                relation: *relation,
+                possession: *possession,
+                caused_by: *caused_by,
+            },
+            PlayerFilter::OpponentDealtDamage {
+                source,
+                relation,
+                kind,
+                window,
+                min_sources,
+            } => PlayerFilter::OpponentDealtDamage {
+                source: source
+                    .as_ref()
+                    .map(|f| Box::new(replace_controller(f, player))),
+                relation: *relation,
+                kind: *kind,
+                window: *window,
+                min_sources: *min_sources,
+            },
+            other => other.clone(),
+        }
+    }
+
+    replace_controller(filter, player)
+}
+
 /// CR 403.3 + CR 608.2h: can `battlefield_entry_matches_filter` actually answer this filter
 /// against a `BattlefieldEntryRecord`?
 ///

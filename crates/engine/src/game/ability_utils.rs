@@ -15377,7 +15377,8 @@ pub(crate) fn unchanged_targets_stay_legal(
                          node: &ResolvedAbility,
                          filter: &TargetFilter,
                          binding_index: usize,
-                         current: &TargetRef| {
+                         current: &TargetRef|
+     -> Result<bool, EngineError> {
         let address = &bindings[binding_index].address;
         // CR 400.7 + CR 608.2b: an unchanged target whose announced
         // incarnation is gone names a new object — it is already illegal, so
@@ -15386,7 +15387,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         if !target_is_current_at(node, address.slot, state)
             || retarget_slot_repeats_earlier_target(chain, bindings, binding_index)
         {
-            return false;
+            return Ok(false);
         }
         // CR 115.7d + CR 601.2c: a slot that reads an earlier object a
         // declaring ancestor holds is judged against that ancestor's target in
@@ -15396,24 +15397,51 @@ pub(crate) fn unchanged_targets_stay_legal(
         let judged = bound.as_ref().unwrap_or(node);
         if crate::types::ability::filter_reads_declared_slot(filter) {
             let view = retarget_declared_view(pre, chain);
-            targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                &view,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_view_and_trigger_context(
+                    state,
+                    filter,
+                    judged,
+                    pool_controller,
+                    &view,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
+        } else if let Some(_ctrl) = crate::types::ability::filter_target_player_controller(filter) {
+            // CR 115.7d + CR 109.4: filter reads the first declared player target
+            // (TargetPlayer or TargetOpponent). During retargeting, evaluate against
+            // the player target in `chain` (the root ability with the proposed targets).
+            let target_player =
+                crate::game::filter::target_player_from_ability_or_root(state, Some(chain))
+                    .ok_or_else(|| {
+                        EngineError::InvalidAction(
+                            "Retarget: no player target for TargetPlayer reference".to_string(),
+                        )
+                    })?;
+            let modified_filter =
+                crate::types::ability::filter_replace_target_player(filter, target_player);
+            Ok(
+                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                    state,
+                    &modified_filter,
+                    judged,
+                    pool_controller,
+                    trigger_context,
+                )
+                .contains(current),
+            )
         } else {
-            targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                state,
-                filter,
-                judged,
-                pool_controller,
-                trigger_context,
+            Ok(
+                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                    state,
+                    filter,
+                    judged,
+                    pool_controller,
+                    trigger_context,
+                )
+                .contains(current),
             )
-            .contains(current)
         }
     };
     for (i, binding) in bindings.iter().enumerate() {
@@ -15433,7 +15461,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(pre_current) = pre_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(pre, pre_node, filter, i, pre_current) {
+        if !slot_is_legal(pre, pre_node, filter, i, pre_current)? {
             // CR 115.7d FIRST clause: an already-illegal unchanged target
             // stays accepted.
             continue;
@@ -15444,7 +15472,7 @@ pub(crate) fn unchanged_targets_stay_legal(
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
         };
-        if !slot_is_legal(post, post_node, filter, i, post_current) {
+        if !slot_is_legal(post, post_node, filter, i, post_current)? {
             return Err(EngineError::InvalidAction(
                 "Retarget: the change would make an unchanged target illegal".to_string(),
             ));
@@ -15490,7 +15518,10 @@ pub(crate) fn changed_dependent_targets_are_legal(
             retarget_node_bound_to_prior_object(post, &binding.address.path, post_node, filter);
         let reads_declared_slot = crate::types::ability::filter_reads_declared_slot(filter);
         if !reads_declared_slot && bound.is_none() {
-            continue;
+            // Check if filter has TargetPlayer/TargetOpponent controller
+            if crate::types::ability::filter_target_player_controller(filter).is_none() {
+                continue;
+            }
         }
         let Some(post_current) = post_node.targets.get(binding.address.slot) else {
             continue;
@@ -15503,6 +15534,26 @@ pub(crate) fn changed_dependent_targets_are_legal(
                 judged,
                 pool_controller,
                 &view,
+                trigger_context,
+            )
+        } else if let Some(_ctrl) = crate::types::ability::filter_target_player_controller(filter) {
+            // CR 115.7d + CR 109.4: filter reads the first declared player target
+            // (TargetPlayer or TargetOpponent). During retargeting, evaluate against
+            // the player target in `post` (the root ability with the proposed targets).
+            let target_player =
+                crate::game::filter::target_player_from_ability_or_root(state, Some(post))
+                    .ok_or_else(|| {
+                        EngineError::InvalidAction(
+                            "Retarget: no player target for TargetPlayer reference".to_string(),
+                        )
+                    })?;
+            let modified_filter =
+                crate::types::ability::filter_replace_target_player(filter, target_player);
+            targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+                state,
+                &modified_filter,
+                judged,
+                pool_controller,
                 trigger_context,
             )
         } else {
