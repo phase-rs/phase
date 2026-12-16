@@ -1185,12 +1185,12 @@ fn strip_first_time_each_turn_qualifier(condition: &str) -> (String, Option<Firs
         preceded(
             tag::<_, _, OracleError<'_>>("for the first time "),
             alt((
-                value(FirstTimeLimit::EachTurn, tag("each turn")),
+                value(FirstTimeLimit::Turn, tag("each turn")),
                 preceded(
                     tag("during each of "),
                     alt((
-                        value(FirstTimeLimit::EachOpponentTurn, tag("their turns")),
-                        value(FirstTimeLimit::EachOwnTurn, tag("your turns")),
+                        value(FirstTimeLimit::OpponentTurn, tag("their turns")),
+                        value(FirstTimeLimit::OwnTurn, tag("your turns")),
                     )),
                 ),
             )),
@@ -5598,7 +5598,7 @@ fn conjoin_valid_card(def: &mut TriggerDefinition, filter: TargetFilter) {
 /// incarnation this turn, independently of which abilities triggered.
 fn attack_declaration_ordinal(modifiers: &TriggerModifiers, mode: &TriggerMode) -> Option<u32> {
     (*mode == TriggerMode::Attacks
-        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::EachTurn)))
+        && matches!(modifiers.first_time_limit, Some(FirstTimeLimit::Turn)))
     .then_some(1)
 }
 
@@ -5620,7 +5620,7 @@ fn lower_first_time_own_turn(
     modifiers: &TriggerModifiers,
     def: &mut TriggerDefinition,
 ) -> Result<(), ()> {
-    if modifiers.first_time_limit != Some(FirstTimeLimit::EachOwnTurn) {
+    if modifiers.first_time_limit != Some(FirstTimeLimit::OwnTurn) {
         return Ok(());
     }
     let first_occurrence = match def.mode {
@@ -5665,12 +5665,12 @@ fn lowered_trigger_constraint(
             modifiers.first_time_limit.and_then(|limit| match limit {
                 // A firing count. It is not claimed for event history: no printed
                 // card says "becomes tapped for the first time each turn".
-                FirstTimeLimit::EachTurn => Some(TriggerConstraint::OncePerTurn {
+                FirstTimeLimit::Turn => Some(TriggerConstraint::OncePerTurn {
                     spent_by: TriggerLimitSpend::Triggering,
                 }),
-                FirstTimeLimit::EachOpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
+                FirstTimeLimit::OpponentTurn => Some(TriggerConstraint::OncePerOpponentPerTurn),
                 // Lowered by `lower_first_time_own_turn`, which owns this limit.
-                FirstTimeLimit::EachOwnTurn => None,
+                FirstTimeLimit::OwnTurn => None,
             })
         })
 }
