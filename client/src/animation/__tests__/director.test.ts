@@ -7,6 +7,7 @@ import { buildGameState, buildStackEntry } from "../../test/factories/gameStateF
 import { resetStackThroughput } from "../../utils/stackThroughput";
 import { abandonPendingDispatches } from "../../game/dispatch";
 import { director, PRESENT_GRACE_MS } from "../director";
+import { stepLandings } from "../stepLandings";
 import type { AnimationStep } from "../types";
 
 /** One presentation step as `normalizeEvents` produces it: a life change, 1 SFX. */
@@ -197,6 +198,7 @@ describe("director", () => {
     setTimeout(() => {
       activeAtCue = useAnimationStore.getState().activeStep;
     }, 300);
+    stepLandings(active.effects).presentLife(active.effects[0], () => {});
     director.presented(active);
 
     await vi.advanceTimersByTimeAsync(300);

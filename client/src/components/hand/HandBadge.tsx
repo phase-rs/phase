@@ -23,7 +23,9 @@ export function HandBadge({
   return (
     <button
       aria-label={t("hand.viewFullHand", { count: handSize })}
-      className={`flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 lg:px-3.5 lg:py-1.5 lg:text-[11px] ${compact ? "px-2" : "px-3"} ${className ?? ""}`}
+      // On a phone on its side the status controls sit 6px under this one, so its
+      // tap area reaches mostly upward and leaves them their own taps.
+      className={`phone-hit touch-phone:landscape:before:!-top-[16px] touch-phone:landscape:before:!-bottom-[6px] touch-phone:relative flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 lg:px-3.5 lg:py-1.5 lg:text-[11px] touch-tablet:min-h-11 ${compact ? "px-2" : "px-3"} ${className ?? ""}`}
       onClick={() => setMobileHandOpen(true)}
     >
       <svg

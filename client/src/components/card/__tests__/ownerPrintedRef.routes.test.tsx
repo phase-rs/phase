@@ -4,6 +4,7 @@ import type { CardPrinting, GameObject, GameState, WaitingFor } from "../../../a
 import type * as Platform from "../../../services/platform.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 
 // Only metadata I/O and action transport are doubled; image resolution and every
 // mounted surface use their production implementations.
@@ -44,9 +45,10 @@ async function setup() {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost/");
     if (url.pathname === "/scryfall-data.json") return json({ twin: entry, [A]: entry, [B]: { ...entry, oracle_id: B } });
-    if (url.pathname === "/scryfall-printings.json") return json({
+    const printings = printingsFixtureResponse({
       [A]: [printing(PA, aPrinting, ownerA)], [B]: [printing(PB, bPrinting, ownerB)],
-    });
+    }, url.href);
+    if (printings) return printings;
     throw new Error(`Unexpected metadata request ${String(input)}`);
   }));
   vi.doMock("../../../services/platform.ts", async (original) => ({

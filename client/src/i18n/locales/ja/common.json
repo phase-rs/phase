@@ -307,6 +307,8 @@
     "skip": "タップしてスキップ",
     "ignoredDie": "無視",
     "continue": "タップして続行",
+    "skipClick": "クリックしてスキップ",
+    "continueClick": "クリックして続行",
     "you": "あなた",
     "youWonRoll": "あなたがダイスロールに勝利",
     "playerWonRoll": "{{name}}がダイスロールに勝利",

@@ -170,10 +170,47 @@ pub(crate) struct AnimationSpec {
     pub(crate) dynamic_power: Option<crate::types::ability::QuantityExpr>,
     pub(crate) dynamic_toughness: Option<crate::types::ability::QuantityExpr>,
     pub(crate) colors: Option<Vec<ManaColor>>,
-    pub(crate) keywords: Vec<Keyword>,
+    /// The members of the "with …" / "and has …" grant list, each classified
+    /// once where the list is split (`classify_animation_grant`).
+    pub(crate) grants: Vec<AnimationGrant>,
     pub(crate) types: Vec<String>,
     pub(crate) supertypes: Vec<crate::types::card_type::Supertype>,
     pub(crate) remove_all_abilities: bool,
+}
+
+/// One member of an animation's grant list ("with vigilance and all creature
+/// types"). The members of one list belong to different layers, so each is
+/// classified when the list is split and lowered by
+/// `AnimationGrant::modification`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) enum AnimationGrant {
+    /// CR 613.1f: a keyword ability, added in layer 6.
+    Keyword(Keyword),
+    /// CR 205.3m + CR 613.1d: every creature type, a layer-4 type change. It
+    /// is not the Changeling keyword (CR 702.73a), so removing abilities
+    /// leaves the types in place.
+    AllCreatureTypes,
+}
+
+impl AnimationGrant {
+    /// The continuous modification this grant member applies.
+    pub(crate) fn modification(&self) -> ContinuousModification {
+        match self {
+            AnimationGrant::Keyword(keyword) => ContinuousModification::AddKeyword {
+                keyword: keyword.clone(),
+            },
+            AnimationGrant::AllCreatureTypes => ContinuousModification::AddAllCreatureTypes,
+        }
+    }
+
+    /// CR 613.1d: whether this member is a type change (layer 4) rather than
+    /// an ability (layer 6).
+    pub(crate) fn is_type_change(&self) -> bool {
+        match self {
+            AnimationGrant::Keyword(_) => false,
+            AnimationGrant::AllCreatureTypes => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -560,6 +597,7 @@ pub(crate) enum ContinuationAst {
     ChoicePartitionDestinations {
         chosen_destination: Zone,
         rest_destination: Zone,
+        rest_enter_tapped: crate::types::zones::EtbTapState,
     },
     /// "Put those cards/the chosen cards on top ..." after a search/dig/choice
     /// producer.
@@ -616,6 +654,18 @@ pub(crate) enum ContinuationAst {
         /// randomizes the unchosen library remainder.
         #[serde(default, skip_serializing_if = "DigRestOrder::is_preserve")]
         rest_order: DigRestOrder,
+        /// CR 608.2c + CR 701.20a: `Some(zone)` when the clause names this pile as
+        /// "all cards revealed this way that weren't put <zone>" (Genesis Wave,
+        /// Genesis Storm) instead of "the rest". The clause that puts cards into
+        /// `zone` is absorbed into the antecedent and patches it only at lowering,
+        /// so detection cannot compare zones; lowering binds the antecedent and
+        /// fails closed unless its put partition went to `zone`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        complement_of_put: Option<Zone>,
+        /// CR 401.4: the library position the rest clause names; Top lowers to
+        /// the Dig's all-top remainder split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_library_position: Option<Box<LibraryPosition>>,
     },
     /// CR 701.20e + CR 608.2c: "Put up to N [filter] from among them onto the battlefield/into
     /// your hand" after Dig — patches the Dig's keep_count, filter, destination, and rest_destination.
@@ -707,6 +757,10 @@ pub(crate) enum ContinuationAst {
         /// keep) or the second keep's, matching the clause that carried it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 608.2d + CR 202.3: a whole-set budget on the kept cards ("with total
+        /// mana value 4 or less"), bound to the first-keep Dig by the patch arm.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
     /// A bounded selection filter could not be read completely.
     DigFromAmongFilterUnreadable { fragment: String },
@@ -2522,7 +2576,7 @@ pub(crate) enum ZoneCounterImperativeAst {
         /// permanents", "from each creature you control"); see
         /// `Effect::RemoveCounter::scope`. Always `Single` when
         /// `exact_selection` or `multi_target` is set.
-        scope: EffectScope,
+        scope: crate::types::ability::CounterRemovalScope,
         /// CR 115.1d + CR 122.1: A fixed `each of N <permanents>` phrase is
         /// an untargeted resolution-time selection, not N target slots.
         exact_selection: Option<u32>,
@@ -4089,17 +4143,20 @@ mod duration_distribution_tests_7923 {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
             single_use_group: None,
             single_use: false,
+            graveyard_replacement: None,
             cast_cost_modifier: None,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             // #7948: a self-standing play permission with full cast authority,
             // which is what this duration fixture models — NOT the
             // `LandLookCompanion` half of an alternative-cost grant.
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            play_window: None,
         }
     }
 
@@ -4186,6 +4243,7 @@ mod duration_distribution_tests_7923 {
             target: TargetFilter::Any,
             recipient: TargetFilter::SelfRef,
             scope: GrantedAbilityScope::ActivatedOnly,
+            mana_spend_concession: None,
             duration,
         }
     }

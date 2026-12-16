@@ -357,7 +357,10 @@ expression: "&ir"
                       "PutRest": {
                         "destination": "Library",
                         "reorder_all": false,
-                        "rest_order": "random"
+                        "rest_order": "random",
+                        "rest_library_position": {
+                          "type": "Bottom"
+                        }
                       }
                     }
                   }

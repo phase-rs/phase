@@ -8,13 +8,13 @@
  * against its own when no worker could start. UI code reaches these only
  * through `WasmAdapter.query`, so every answer comes from the one engine the
  * tab already owns. A second instance costs a 40 MB module compile and, once it
- * loads the card database, about 540 MB of WASM memory — enough on its own to
- * get the tab killed on iOS.
+ * loads the card database, a second resident copy of it in WASM memory — enough
+ * to risk the tab being killed on iOS.
  */
 import type * as EngineWasm from "@wasm/engine";
 
 import type { DeckEntry, ExpandedDeck } from "../services/deckParser";
-import type { ChallengeDeck, FormatConfig, GameFormat } from "./types";
+import type { AmountAssignmentControls, ChallengeDeck, FormatConfig, GameFormat } from "./types";
 
 /**
  * CR 903.5a: does a request's main deck already CONTAIN the designated
@@ -52,6 +52,14 @@ interface EngineQuery {
 }
 
 export const ENGINE_QUERIES = {
+  amountAssignmentControls: {
+    needsCardDb: false,
+    run: (
+      engine: EngineModule,
+      rows: [max: number, amount: number][],
+      maxTotal?: number,
+    ): AmountAssignmentControls => engine.amountAssignmentControls(rows, maxTotal),
+  },
   searchCards: {
     needsCardDb: true,
     run: (engine: EngineModule, query: unknown) => engine.search_cards_js(query),

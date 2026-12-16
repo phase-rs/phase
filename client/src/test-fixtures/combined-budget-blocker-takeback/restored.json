@@ -1,0 +1,28 @@
+{
+  "scenario": "the same prompt restored by an approved takeback under a fresh session",
+  "viewer": 1,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      1
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "reason": "payloadTooLarge"
+      },
+      "type": "unsupported"
+    },
+    "canSubmit": true,
+    "interactionIds": [
+      "rewind-0000000000000001.0.1"
+    ],
+    "opportunities": [],
+    "waitingForKind": {
+      "code": "relations",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

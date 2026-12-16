@@ -1704,9 +1704,11 @@ export class ScryfallBrowserVisualPackBackend implements VisualPackBackend, Deck
    *
    * Decided HERE and not in the panel: which data files are resident is engine
    * knowledge, and a display layer that reasoned about it would be deriving
-   * state. Once anything has loaded them — a rendered card image, or the user
-   * choosing the curated option, which resolves a selector through this same
-   * planner — the next call measures for free.
+   * state. Only the visual-pack planners make the printings catalog resident
+   * (see `isCardDataResident`): once the user chooses the curated option,
+   * which resolves a selector through this same planner, or a deck-library
+   * pack is planned, the next call measures for free. Rendering a card or
+   * opening a deck surface never makes it resident.
    */
   async curatedDrift(): Promise<CuratedDrift | null> {
     try {

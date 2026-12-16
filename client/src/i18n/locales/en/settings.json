@@ -33,7 +33,7 @@
     "commandZone": "Command Zone",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Skip low-use priority windows (Experimental)",
-    "skipLowUsePriorityWindowsDescription": "Automatically pass your own empty-stack upkeep, draw, and end-step priority windows. Phase stops and Full Control still pause.",
+    "skipLowUsePriorityWindowsDescription": "Pass empty-stack upkeep, draw and end steps on every turn, even if you could cast an instant or use an ability. Phase stops and Full Control still pause.",
     "priorityAlerts": "Priority alerts",
     "priorityAlertVisual": "Glow",
     "priorityAlertSound": "Sound",

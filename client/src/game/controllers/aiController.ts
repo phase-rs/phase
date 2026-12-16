@@ -477,6 +477,18 @@ export function createAIController(config: AIControllerConfig): AIController {
         );
       }
     }
+    // CR 805.10b: the combined attack declaration is team-owned like
+    // priority — drive the first non-local authorized actor among the
+    // engine-authored attack bindings so an AI teammate stays eligible
+    // while the window sits on its representative.
+    if (waitingFor.type === "DeclareAttackers") {
+      const bindings = state.derived?.declare_attackers_decision_bindings;
+      if (bindings?.length) {
+        return (
+          bindings.find((b) => b.authorized_actor !== PLAYER_ID)?.authorized_actor ?? null
+        );
+      }
+    }
     if (
       !("data" in waitingFor) ||
       !waitingFor.data ||

@@ -4,7 +4,7 @@ use super::actions::GameAction;
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
-use crate::game::deck_loading::DeckList;
+use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 
 /// Version 3 adds atomic Resolve All boundaries and verified AI pass markers.
 /// Version 2 recordings remain readable because they contain neither feature.
@@ -22,7 +22,27 @@ use crate::game::deck_loading::DeckList;
 /// and Contraption decks when starting the next game of a match.
 /// Version 7 preserves the remainder in fresh fixed-team starting-life deals.
 /// Versions 2–6 reconstruct the floor shares their writers actually dealt.
-pub const REPLAY_FORMAT_VERSION: u32 = 7;
+/// Version 8 makes `PriorityPassingMode::AutoPass` pass over new opposing stack
+/// objects. Versions 2–7 stopped there, so `ReplayPlayer` rejects an older
+/// recording that selects Auto-pass instead of replaying it into other windows.
+/// Version 9 records the seat named by an interaction or ordinary AI priority
+/// pass. Older untyped passes are rejected when they could replay with different
+/// attribution. Verified AI passes already carried their owner.
+/// Version 10 preserves the exact seat registrations used to load Limited decks.
+/// Version 11 ends Auto-pass when its owner's next turn begins, and resumes the
+/// beginning-of-game queue when the player an opening-hand exile choice waits on
+/// concedes (CR 103.6 + CR 103.8). Versions 2–10 did neither, so `ReplayPlayer`
+/// rejects an older recording that selects Auto-pass, or that holds such a
+/// concession while the game continues; a concession that ends the game replays
+/// as before (CR 104.1). A concession at the opt-in prompt is not covered.
+pub const REPLAY_FORMAT_VERSION: u32 = 11;
+
+/// First format version that records the named owner of a priority pass.
+pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
+
+/// First format version with Auto-pass ending at its owner's next turn, and with
+/// the beginning-of-game queue resumed after its chooser concedes.
+pub const AUTO_PASS_EXPIRY_FORMAT_VERSION: u32 = 11;
 
 pub const STICKER_SELECTION_FORMAT_VERSION: u32 = 6;
 
@@ -55,6 +75,8 @@ pub struct ReplayHeader {
     /// `None` when the game was started with empty libraries (no deck data
     /// supplied), mirroring `initialize_game`'s `deck_data: null` path.
     pub deck_data: Option<DeckList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
 }
 
 /// One submitted-and-accepted action, in submission order.
@@ -67,10 +89,9 @@ pub struct RecordedAction {
     pub seq: u32,
     pub actor: PlayerId,
     pub action: GameAction,
-    /// Distinguishes an ordinary submitted action from an AI pass that was
-    /// admitted through the current decision contract and therefore starts or
-    /// continues the engine-owned stack recheck session. Missing means the
-    /// legacy ordinary-action spelling.
+    /// Distinguishes a bare submission from a named pass or a verified AI
+    /// pass that carries stack continuation authority. Missing means the
+    /// ordinary-action spelling.
     #[serde(default, skip_serializing_if = "RecordedActionKind::is_submitted")]
     pub kind: RecordedActionKind,
 }
@@ -85,6 +106,11 @@ pub enum RecordedActionKind {
     #[default]
     Submitted,
     VerifiedAiPriorityPass {
+        semantic_owner: PlayerId,
+    },
+    /// An interaction slot or AI proposal named this seat. Playback re-enters
+    /// `apply_interaction` with that owner (CR 723.5 + CR 805.5b).
+    OwnedPriorityPass {
         semantic_owner: PlayerId,
     },
 }
@@ -160,6 +186,17 @@ impl ReplayLog {
         });
     }
 
+    /// Records a named pass without the verified-AI stack continuation.
+    pub fn push_owned_priority_pass(&mut self, actor: PlayerId, semantic_owner: PlayerId) {
+        let seq = self.actions.len() as u32;
+        self.actions.push(RecordedAction {
+            seq,
+            actor,
+            action: GameAction::PassPriority,
+            kind: RecordedActionKind::OwnedPriorityPass { semantic_owner },
+        });
+    }
+
     /// Records the transport-owned consumption of an already-ready Resolve All
     /// latch. Playback runs the same engine consumer after this many ordinary
     /// actions, preserving automatic follow-up without replaying its internal
@@ -180,6 +217,7 @@ mod tests {
 
     fn header() -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,
@@ -209,5 +247,24 @@ mod tests {
                 semantic_owner: PlayerId(0)
             }
         ));
+    }
+
+    #[test]
+    fn owned_pass_round_trips_and_bare_pass_omits_kind() {
+        let mut log = ReplayLog::new(header());
+        log.push_owned_priority_pass(PlayerId(0), PlayerId(1));
+        log.push_action(PlayerId(0), GameAction::PassPriority);
+
+        let json = serde_json::to_value(&log).expect("replay serializes");
+        assert_eq!(json["actions"][0]["kind"]["type"], "OwnedPriorityPass");
+        assert!(json["actions"][1].get("kind").is_none());
+        let restored: ReplayLog = serde_json::from_value(json).expect("replay deserializes");
+        assert_eq!(
+            restored.actions[0].kind,
+            RecordedActionKind::OwnedPriorityPass {
+                semantic_owner: PlayerId(1),
+            }
+        );
+        assert_eq!(restored.actions[1].kind, RecordedActionKind::Submitted);
     }
 }

@@ -552,7 +552,7 @@ fn twilights_call_two_devourers_under_censor_each_order_then_devour() {
     let f1 = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let f2 = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let mut runner = cast_reanimation(scenario, "Twilight's Call", TWILIGHTS_CALL);
-    order_entry_decisions(&mut runner, [b, a]);
+    order_entry_decisions(&mut runner, [a, b]);
     apply_censor_first(&mut runner);
     apply_censor_first(&mut runner);
     assert_eq!(devour_pool(&runner, P0), vec![f1, f2]);
@@ -664,7 +664,7 @@ fn rise_two_devourers_under_censor() {
     let f1 = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let f2 = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
     let mut runner = cast_reanimation(scenario, "Rise of the Dark Realms", RISE_OF_THE_DARK_REALMS);
-    order_entry_decisions(&mut runner, [b, a]);
+    order_entry_decisions(&mut runner, [a, b]);
     apply_censor_first(&mut runner);
     apply_censor_first(&mut runner);
     assert_eq!(devour_pool(&runner, P0), vec![f1, f2]);
@@ -1101,7 +1101,10 @@ fn gishath_v20_entry_prefix_survives_a_second_devour_pause() {
         assert!(pool.contains(&EGG) && ENTRANTS.iter().all(|id| !pool.contains(id)));
         let archive =
             serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-        assert_eq!(archive["state"]["resolution_state_version"], 23);
+        assert_eq!(
+            archive["state"]["resolution_state_version"],
+            engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION
+        );
         let reloaded = restore(serde_json::from_value(archive).unwrap());
         for mut runner in [runner, reloaded] {
             let state = runner.state();

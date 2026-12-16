@@ -239,6 +239,7 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -396,6 +397,7 @@ fn held_decisions_whose_replacements_are_gone_are_not_asked_when_selected() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -491,6 +493,7 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -617,6 +620,7 @@ fn dig_mass_put_all_nonbattlefield_redirect_publishes_only_delivered_set() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -781,6 +785,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         dig_source,
@@ -843,6 +848,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         mass_source,
@@ -934,6 +940,7 @@ fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -5070,6 +5077,9 @@ fn repeated_discard_activation_witness(
         .id();
     let first = scenario.add_card_to_hand(P0, "First Repeated Discard Witness");
     let second = scenario.add_card_to_hand(P0, "Second Repeated Discard Witness");
+    // A third card keeps the second leg a real choice (CR 701.9b), so each
+    // repeated leg still surfaces its own prompt.
+    scenario.add_card_to_hand(P0, "Spare Repeated Discard Witness");
     (scenario.build(), source, [first, second])
 }
 
@@ -8069,7 +8079,7 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors a ManaSourceSelection for L at the payment prompt");
@@ -8081,7 +8091,10 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
     );
 
     let tapped = runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine-authored land tap is submitted as its own action");
 
     assert!(runner.state().objects[&land_l].tapped, "L is tapped");
@@ -11425,6 +11438,9 @@ impl DelveWitness {
                 || path.starts_with("/resolved_rules_journal/")
                 // Monotone mana-unit id counter, never rewound.
                 || path == "/next_pip_id"
+                // CR 104.4b: monotone loop-decision tally; only a difference between reads counts.
+                || path == "/loop_decision_tally"
+                || path.starts_with("/loop_decision_tally/")
                 // CR 601.2a + CR 733.1: monotone spell-announcement counter; an
                 // undone announcement's id is never reminted.
                 || path == "/next_spell_announcement"
@@ -13681,6 +13697,7 @@ fn dig_kept_nonbattlefield_redirect_pauses_before_tail() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -13835,6 +13852,7 @@ fn r2_effect_zone_moves_stay_synchronous_without_redirects() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         dig_source,
@@ -14979,6 +14997,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
     ] {
         let mut runner = GameRunner::from_state(base_state.clone());
         runner.state_mut().waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: P0,
             cards: vec![hand_first, library_first, hand_second, library_second],

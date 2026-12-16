@@ -5,6 +5,7 @@ import type {
   InteractionSubmission,
 } from "../adapter/generated/interaction";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
+import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHold";
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
@@ -14,8 +15,7 @@ import { getPlayerId } from "../hooks/usePlayerId";
 import { audioManager } from "../audio/AudioManager";
 import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
-import { flashCompletedScry, flashInGameRolls } from "./diceContest";
-import { flashUnActionEvents } from "./unActions";
+import { presentBatchOnce } from "./batchPresentation";
 import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
@@ -54,11 +54,12 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
+import { autoPassBoundaryCrossed, effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
-import { useUiStore } from "../stores/uiStore";
+import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
-import { currentPass, needsBoundPass } from "../viewmodel/passAdmission";
+import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
 
 /** Localized, upper-cased turn-banner headline. The whole template goes
  *  through i18n so a translated player name never lands inside an English
@@ -84,6 +85,8 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  * - `queue-dropped`: refused before it reached the engine because the prompt it
  *   answered had moved on (at dequeue, at the pre-send revalidation, or because
  *   the engine reported the proposal's capability stale).
+ * - `card-gesture-held`: an automated pass gave way to a lifted card before
+ *   reaching the engine.
  * - `abandoned`: a game-session or snapshot boundary discarded the work.
  * - `undo`: an undo discarded the work.
  * - `recovery`: an engine recovery (lost state, panic) discarded the work or
@@ -103,6 +106,7 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
 export type DispatchSupersededCause =
   | "duplicate"
   | "queue-dropped"
+  | "card-gesture-held"
   | "abandoned"
   | "undo"
   | "recovery"
@@ -131,11 +135,18 @@ type OutcomeObserver = (outcome: DispatchOutcome) => void;
  * A pass whose binding no longer matches the live offer is dropped, never
  * replayed against a newer prompt (CR 117.4).
  */
-type PassBinding = InteractionSubmission | { seq: number; prompt: WaitingFor };
+type PassBinding =
+  | InteractionSubmission
+  | { seq: number; prompt: WaitingFor };
+
+type QueueDropCause = "queue-dropped" | "card-gesture-held";
+
+/** An opaque Pass turn response shares action sequencing, never action reconstruction. */
+type DispatchCommand = GameAction | { type: "PassTurnInteraction"; submission: InteractionSubmission };
 
 interface PendingLocalAction {
   kind: "local";
-  action: GameAction;
+  action: DispatchCommand;
   actor: number;
   session: BoundGameSession | null;
   /** WaitingFor object that prompted this local action. */
@@ -151,6 +162,13 @@ interface PendingLocalAction {
   observer?: OutcomeObserver;
   /** The submitting gesture owns its refusal feedback: no generic toast. */
   quiet: boolean;
+  /**
+   * The submitter's own check that this command is still the one it wants sent,
+   * asked when the queue reaches it: the request it was made for may have been
+   * replaced while it waited behind other work. A command that is no longer
+   * wanted is dropped, never sent.
+   */
+  stillWanted?: () => boolean;
   /** The one settlement of this action. Called exactly once, by the queue. */
   settle: (outcome: DispatchOutcome) => void;
   reject: (err: unknown) => void;
@@ -294,7 +312,7 @@ let refusedQueuedPosition: LocalGamePosition | undefined;
  * responses to different engine prompts.
  */
 let inFlightLocalAction: {
-  action: GameAction;
+  action: DispatchCommand;
   actor: number;
   session: BoundGameSession | null;
   waitingFor: WaitingFor | null;
@@ -418,6 +436,7 @@ export function abandonPendingDispatches({
     else discarded.resolve();
   }
   // Queued callers settled above, in order, ahead of the active one.
+  clearAutomaticPassHolds();
   for (const observer of replaced.observers ?? []) observer({ status: "superseded", cause });
 }
 
@@ -449,12 +468,12 @@ function releaseDispatchMutex(generation: DispatchGeneration): void {
 
 /** Actions that report a physical event (an Un-card touch) rather than answer
  *  a prompt: every submission is a separate instance. */
-function isRepeatableEvent(action: GameAction): boolean {
+function isRepeatableEvent(action: DispatchCommand): boolean {
   return action.type === "UnAction" && action.data.action.type === "TouchObject";
 }
 
 /** Structural equality for GameAction — action objects are small plain JSON. */
-export function actionsEqual(a: GameAction, b: GameAction): boolean {
+export function actionsEqual(a: DispatchCommand, b: DispatchCommand): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -498,32 +517,58 @@ function waitingForActorMatches(
   );
 }
 
-function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
+function passDropCause(pass: PassBinding | undefined, actor: number, automated: boolean): QueueDropCause | null {
   const store = useGameStore.getState();
+  if (!pass || store.waitingFor?.type !== "Priority" || store.gameState?.derived?.pass_destination === null) {
+    return "queue-dropped";
+  }
+  // A press deciding this window may be queued behind an older automatic pass:
+  // the pass gives way, or it would take the press's decision first.
   if (
     automated &&
-    (!store.autoPassRecommended ||
+    (isAutomaticPassHeld() ||
+      !store.autoPassRecommended ||
       actor !== getPlayerId() ||
-      holdsFullControl(usePreferencesStore.getState()))
+      holdsFullControl(effectivePriorityPassingMode()))
   ) {
-    return false;
-  }
-  if (store.waitingFor?.type !== "Priority" || store.gameState?.derived?.pass_destination === null) {
-    return false;
+    return "queue-dropped";
   }
   if ("seq" in pass) {
-    return !needsBoundPass(store) && store.lastCommittedSeq === pass.seq && store.waitingFor === pass.prompt;
+    if (needsBoundPass(store) || store.lastCommittedSeq !== pass.seq || store.waitingFor !== pass.prompt) {
+      return "queue-dropped";
+    }
+  } else {
+    const live = currentPass(store, actor);
+    if (!live || live.interactionId !== pass.interactionId ||
+      live.response.type !== "choose" ||
+      pass.response.type !== "choose" ||
+      live.response.data.choiceId !== pass.response.data.choiceId) {
+      return "queue-dropped";
+    }
   }
-  const live = currentPass(store, actor);
-  return (
-    live?.interactionId === pass.interactionId &&
-    live.response.type === "choose" &&
-    pass.response.type === "choose" &&
-    live.response.data.choiceId === pass.response.data.choiceId
-  );
+  // A lifted card defers an otherwise-live pass without using a send attempt.
+  return automated && isCardGestureHeld(useUiStore.getState()) ? "card-gesture-held" : null;
 }
 
-function isStandingLocalAction(action: GameAction): boolean {
+function passTurnStillApplies(submission: InteractionSubmission): boolean {
+  const live = currentPassTurn(useGameStore.getState());
+  return live?.interactionId === submission.interactionId
+    && live.response.type === "choose" && submission.response.type === "choose"
+    && live.response.data.choiceId === submission.response.data.choiceId;
+}
+
+/**
+ * Whether an action whose send was lost to an engine failure is sent again on the
+ * board the recovery restored. A one-shot priority-mode pick never is: the player
+ * may have chosen again while the recovery ran, and an older Auto-pass the engine
+ * then holds would outrank the newer pick. The preference sync sends the current
+ * choice on the restored board, and the tile shows the mode the engine really holds.
+ */
+export function replaysAfterRecovery(action: DispatchCommand): boolean {
+  return action.type !== "PassTurnInteraction" && action.type !== "SetPriorityPassingMode";
+}
+
+function isStandingLocalAction(action: DispatchCommand): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
     || action.type === "SetReplacementAutoChoice";
@@ -536,10 +581,21 @@ function selectedPositionRefused(next: PendingLocalAction): boolean {
     && refusedQueuedPosition.position === selected.position;
 }
 
-function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
-  if (!isBoundGameSessionCurrent(next.session)) return false;
-  if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
-  if (isStandingLocalAction(next.action)) return true;
+function queuedLocalActionDropCause(next: PendingLocalAction): QueueDropCause | null {
+  if (!isBoundGameSessionCurrent(next.session)) return "queue-dropped";
+  if (next.action.type === "PassTurnInteraction") {
+    return !selectedPositionRefused(next) && passTurnStillApplies(next.action.submission) ? null : "queue-dropped";
+  }
+  if (next.pass) {
+    return selectedPositionRefused(next) ? "queue-dropped" : passDropCause(next.pass, next.actor, next.automated);
+  }
+  // An Auto-pass pick lasts until its owner's next expiry boundary. One queued
+  // behind work that crossed that boundary, or whose request was replaced while
+  // it waited, would otherwise start the mode on the very windows its player
+  // was due back at: it is dropped, and the engine checks the boundary again.
+  if (next.action.type === "SetPriorityPassingMode" && next.action.data.mode === "AutoPass"
+    && (next.stillWanted?.() === false || autoPassBoundaryCrossed(next.action.data.boundary))) return "queue-dropped";
+  if (isStandingLocalAction(next.action)) return null;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.
     // A delayed touch queued across a prompt change (such as during Cloudshift)
@@ -550,25 +606,39 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
       const touchable = gameState?.un_actions?.touchable;
       return touchable?.some(
         (t) => t.object_id === target.object_id && t.incarnation === target.incarnation,
-      ) ?? false;
+      ) ? null : "queue-dropped";
     }
-    return true;
+    return null;
   }
   const { gameState, legalActions, waitingFor, localPosition } = useGameStore.getState();
-  if (selectedPositionRefused(next)) return false;
+  if (selectedPositionRefused(next)) return "queue-dropped";
   const selected = next.selection?.position;
   const positionChanged = selected && (selected.installation !== localPosition?.installation
     || selected.position !== localPosition.position);
-  if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return true;
-  if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return false;
-  if (legalActions.some((action) => actionsEqual(action, next.action))) return true;
+  if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return null;
+  if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return "queue-dropped";
+  // A spoken-payment observation is a host-stamped decision the engine
+  // validates itself: payment identity, monotonic sequence and the pace
+  // deadline. A first click's reply can advance the prompt (fewer sayings
+  // owed) while a second rapid click is still queued; that advance does not
+  // make the second observation stale. `SayPhrase` is never a legal action the
+  // engine mints (it carries host stamps the engine cannot produce), so it
+  // cannot rely on the legal-action match below.
+  if (
+    next.action.type === "SayPhrase" &&
+    waitingFor?.type === "UnlessPayment" &&
+    waitingFor.data.cost.type === "SayPhrase"
+  ) {
+    return null;
+  }
+  if (legalActions.some((action) => actionsEqual(action, next.action))) return null;
   // Resolve All begins from Priority but is deliberately absent from normal
   // legal actions: it opens its own engine-authored consent protocol.
   return (
     next.action.type === "BeginResolveAll" &&
     waitingFor?.type === "Priority" &&
     gameState != null
-  );
+  ) ? null : "queue-dropped";
 }
 
 function isStateLost(err: unknown): boolean {
@@ -633,7 +703,7 @@ export function reportActionError(err: unknown, action?: GameAction): void {
  * a later reaction cannot leave a decided refusal outstanding.
  */
 async function processAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   generation: DispatchGeneration,
   session: BoundGameSession | null,
@@ -660,7 +730,7 @@ async function processAction(
 }
 
 async function runAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   generation: DispatchGeneration,
   session: BoundGameSession | null,
@@ -683,8 +753,8 @@ async function runAction(
   };
   // The work's context (generation, bound session, recovery) is gone.
   const lost = () => decide({ status: "superseded", cause: lostContextCause() });
-  // Refused before anything reached the engine: the prompt had moved on.
-  const dropped = () => decide({ status: "superseded", cause: "queue-dropped" });
+  // Refused before anything reached the engine.
+  const dropped = (cause: QueueDropCause = "queue-dropped") => decide({ status: "superseded", cause });
   // A failure the caller must see rejected. Publish the refusal here, where it
   // is decided: the rejection reaches this function's caller a few promise
   // hops later, and a boundary that runs in between must not rewrite it.
@@ -773,14 +843,19 @@ async function runAction(
   if (queuedPosition && (binding !== selection?.binding || binding?.position?.position !== queuedPosition)) return dropped();
   // CR 117.4: a pass is revalidated against the live offer immediately before
   // it is sent; one whose offer has moved on is dropped.
-  if (pass && !passStillApplies(pass, actor, automated)) return dropped();
-  const interactionPass = pass && "interactionId" in pass ? pass : undefined;
+  if (pass) {
+    const cause = passDropCause(pass, actor, automated);
+    if (cause) return dropped(cause);
+  }
+  if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) return dropped();
+  const interactionPass = action.type === "PassTurnInteraction"
+    ? action.submission : pass && "interactionId" in pass ? pass : undefined;
   if (binding) {
     const before = binding.position ?? undefined;
     let trusted: LocalGameBinding["trusted"];
     const witness: LocalMutationWitness = { onPost: () => {
       const current = useGameStore.getState();
-      if (proposal || retry || selection?.binding !== binding || selection.claim !== currentEngineClaim()
+      if (action.type === "PassTurnInteraction" || proposal || retry || selection?.binding !== binding || selection.claim !== currentEngineClaim()
         || selection.actor !== actor || selection.position.position !== binding.position?.position
         || selection.position.position !== current.localPosition?.position
         || selection.prompt !== JSON.stringify(current.waitingFor)
@@ -790,11 +865,13 @@ async function runAction(
     } };
     let localResult: LocalMutationResult;
     try {
-      localResult = await submitLocalMutation(binding, proposal
-        ? { kind: "proposal", proposal }
-        : interactionPass
-          ? { kind: "interaction", actor, submission: interactionPass }
-          : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
+      localResult = await submitLocalMutation(binding, action.type === "PassTurnInteraction"
+        ? { kind: "interaction", actor, submission: action.submission }
+        : proposal
+          ? { kind: "proposal", proposal }
+          : interactionPass
+            ? { kind: "interaction", actor, submission: interactionPass }
+            : { kind: "action", actor, action }, shouldSaveHistory, retry?.position ?? queuedPosition, witness);
     } catch (error) {
       if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLost(error))) {
         await handleOwnedLocalEngineFailure(error, binding, "submitAction", false, witness.sentClaim, abandonForRecovery);
@@ -809,7 +886,8 @@ async function runAction(
     if (localResult.kind === "notApplied" && localResult.disposition === "lost" && witness.sentClaim !== undefined) {
       const recovery = await attemptOwnedStateRehydrate(binding, abandonForRecovery, witness.sentClaim, "submitAction");
       const proof = recovery.kind === "installed" ? recovery.retryProof : undefined;
-      if (recovery.kind === "installed" && trusted && selection && proof?.source === trusted
+      if (replaysAfterRecovery(action)
+        && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
         && proof.oldPosition.installation === selection.position.installation
         && proof.oldPosition.position === selection.position.position
         && proof.oldPosition.gameNumber === proof.newPosition.gameNumber
@@ -893,6 +971,7 @@ async function runAction(
         if (!adapter.submitInteraction) return dropped();
         result = await adapter.submitInteraction(interactionPass, actor);
       } else if (!proposal) {
+        if (action.type === "PassTurnInteraction") return dropped();
         result = await adapter.submitAction(action, actor);
       } else {
         if (!adapter.submitAiActionProposal) {
@@ -972,22 +1051,26 @@ async function runAction(
     // CR 500: per-player turn count (skipped turns excluded). Engine increments
     // turns_taken before TurnStarted fires, so newState already has the value.
     const turnNumber = newState.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
+    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
+      const gs = useGameStore.getState().gameState;
+      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
+    });
   }
 
   // A hidden tab (e.g. a P2P host whose AI keeps acting in the background)
   // skips presentation entirely: queued animation steps, notices and SFX would
   // only pile up behind throttled timers and replay stale on return.
-  const skipPresentation = isDocumentHidden();
+  // SayPhrase actions are real-time spoken observations: skip presentation and animation
+  // delays so subsequent sayings are not blocked behind earlier acknowledgements.
+  const skipPresentation = isDocumentHidden() || action.type === "SayPhrase";
 
   // 5b. Surface in-game dice/coin rolls out-of-band (DiceRollOverlay), the same
   // way the turn banner bypasses the animation queue. These events are marked
   // NON_VISUAL so normalizeEvents skips them below.
-  if (!skipPresentation) {
-    flashInGameRolls(events);
-    flashCompletedScry(events);
-    flashUnActionEvents(events);
-  }
+  // The same presentation runs when the store commits a delivered receipt
+  // (a modal's answer, a publication this dispatch did not make), once per batch.
+  // A stale correlated reply carries an older board's events, so it shows none.
+  if (!result.stale) presentBatchOnce(receipt ?? events, events);
 
   // 6. Normalize events into animation steps
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
@@ -1085,9 +1168,10 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
     const next = pendingQueue.shift()!;
     try {
       if (next.kind === "local") {
-        if (!queuedLocalActionStillApplies(next)) {
-          debugLog(`dropping stale queued action ${next.action.type}: waitingFor changed`);
-          next.settle({ status: "superseded", cause: "queue-dropped" });
+        const cause = queuedLocalActionDropCause(next);
+        if (cause) {
+          debugLog(`dropping queued action ${next.action.type}: ${cause}`);
+          next.settle({ status: "superseded", cause });
           continue;
         }
         // An action chosen on the board an undo is taking back, queued before
@@ -1095,7 +1179,8 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         // already be ahead of it, so it would land on the restored game. This is
         // the refusal `dispatchAction` makes on entry (see `undoLastAction`),
         // made again here, since the queue drains while the engine answers.
-        if (useGameStore.getState().pendingUndoId !== null && next.session === null) {
+        if (useGameStore.getState().pendingUndoId !== null
+          && (next.session === null || next.action.type === "PassTurnInteraction")) {
           debugLog(`queued action refused during an undo: ${next.action.type}`, "info");
           next.settle({ status: "superseded", cause: "undo" });
           continue;
@@ -1150,7 +1235,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
       }
       debugLog(`processQueue error (${next.kind}): ${err instanceof Error ? err.message : String(err)}`);
       if (next.kind === "local" && !next.quiet) {
-        reportActionError(err, next.action);
+        reportActionError(err, next.action.type === "PassTurnInteraction" ? undefined : next.action);
       }
       next.reject(err);
       // If processAction escalated to Layer 3 (notifyEngineLost already
@@ -1204,7 +1289,7 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
  * re-apply the restored state one beat later) but are otherwise identical.
  */
 async function dispatchActionInternal(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   session: BoundGameSession | null,
   proposal?: AiActionProposal,
@@ -1213,9 +1298,10 @@ async function dispatchActionInternal(
   retry?: DispatchRetry,
   quiet = false,
   observer?: OutcomeObserver,
+  stillWanted?: () => boolean,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer);
+    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted);
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
@@ -1224,7 +1310,7 @@ async function dispatchActionInternal(
 }
 
 async function admitAction(
-  action: GameAction,
+  action: DispatchCommand,
   actor: number,
   session: BoundGameSession | null,
   proposal: AiActionProposal | undefined,
@@ -1233,6 +1319,7 @@ async function admitAction(
   retry: DispatchRetry | undefined,
   quiet: boolean,
   observer: OutcomeObserver | undefined,
+  stillWanted: (() => boolean) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
   if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
@@ -1245,18 +1332,19 @@ async function admitAction(
   // engine, which may already hold the restored game (see `undoLastAction`).
   // Session-bound preferences on legacy adapters still go through. The local
   // adapter admits them after release of the owned Undo fence.
-  if (pendingUndoId !== null && session === null) {
+  if (pendingUndoId !== null && (session === null || action.type === "PassTurnInteraction")) {
     debugLog(`dispatch refused during an undo: ${action.type}`, "info");
     return decide({ status: "superseded", cause: "undo" });
   }
   // The same holds while recovery restores a save: the engine already holds
   // the restored game and a click on the old board would be dropped with it.
-  if (engineRecovering && session === null) {
+  if (engineRecovering && (session === null || action.type === "PassTurnInteraction")) {
     debugLog(`dispatch refused during engine recovery: ${action.type}`, "info");
     return decide({ status: "superseded", cause: "recovery" });
   }
 
-  const submittedAction = actor === getPlayerId() ? applySpellPaymentPreference(action) : action;
+  const submittedAction = action.type !== "PassTurnInteraction" && actor === getPlayerId()
+    ? applySpellPaymentPreference(action) : action;
   // Snapshot the prompt object that caused this action. The same action from
   // the same actor is a duplicate only while it answers the same prompt.
   const currentDecision = useGameStore.getState();
@@ -1274,13 +1362,28 @@ async function admitAction(
     pass = needsBoundPass(currentDecision)
       ? currentPass(currentDecision, actor)
       : { seq: currentDecision.lastCommittedSeq, prompt: currentWaitingFor };
-    if (!pass || !passStillApplies(pass, actor, automated)) {
-      debugLog("dropping PassPriority: no live engine pass offer for this actor", "info");
-      return decide({ status: "superseded", cause: "queue-dropped" });
+    const cause = passDropCause(pass, actor, automated);
+    if (cause) {
+      debugLog(`dropping PassPriority: ${cause}`, "info");
+      return decide({ status: "superseded", cause });
     }
+  }
+  if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) {
+    return decide({ status: "superseded", cause: "queue-dropped" });
   }
 
   if (isAnimating) {
+    if (submittedAction.type === "SayPhrase") {
+      return processAction(
+        submittedAction,
+        actor,
+        dispatchGeneration,
+        session,
+        proposal,
+        proposalOutcome,
+        automated,
+      );
+    }
     // Same action + same actor + same prompt is a duplicate. A changed prompt
     // is a new decision even when the payload is structurally identical. An
     // Un-card touch is an event, not a decision: each one is its own instance,
@@ -1322,6 +1425,7 @@ async function admitAction(
         pass,
         observer,
         quiet,
+        stillWanted,
         // The decision reaches an outcome caller before the promise settles.
         settle: (outcome) => {
           observer?.(outcome);
@@ -1351,7 +1455,7 @@ async function admitAction(
   } catch (e) {
     if (!isDispatchContextCurrent(generation, session)) return decide({ status: "superseded", cause: lostContextCause() });
     debugLog(`dispatch error for ${submittedAction.type}: ${e instanceof Error ? e.message : String(e)}`);
-    if (!quiet) reportActionError(e, submittedAction);
+    if (!quiet) reportActionError(e, submittedAction.type === "PassTurnInteraction" ? undefined : submittedAction);
     throw e;
   } finally {
     if (isCurrentDispatchGeneration(generation)) inFlightLocalAction = null;
@@ -1362,11 +1466,12 @@ async function admitAction(
 export async function dispatchAction(
   action: GameAction,
   actor: number = getPlayerId(),
-  opts?: { automated?: boolean },
+  opts?: { automated?: boolean; onCardGestureDrop?: () => void },
 ): Promise<void> {
   // The void signature keeps its meaning: a benign refusal (a stale click, a
   // lost-state recovery) and every supersession resolve; only a thrown failure rejects.
-  await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
+  const outcome = await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
+  if (outcome.status === "superseded" && outcome.cause === "card-gesture-held") opts?.onCardGestureDrop?.();
 }
 
 /**
@@ -1408,6 +1513,21 @@ export async function dispatchAiActionProposal(
     outcome = submitted;
   });
   return { status: outcome };
+}
+
+/**
+ * Queue the captured Pass turn behind actions and remote presentation. Unlike
+ * ordinary actions, an interaction is never replayed after recovery or rebound
+ * to a replacement offer. Other interaction surfaces retain their existing path.
+ */
+export async function dispatchPassTurnInteraction(
+  submission: InteractionSubmission,
+  actor: number = getPlayerId(),
+): Promise<void> {
+  const { adapter, gameState, gameSessionGeneration } = useGameStore.getState();
+  if (!adapter || !gameState) return;
+  await dispatchActionInternal({ type: "PassTurnInteraction", submission }, actor,
+    { adapter, generation: gameSessionGeneration });
 }
 
 /**
@@ -1497,6 +1617,9 @@ export async function dispatchInteraction(
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
+    // The same presentation as the action route's non-local commit: a reply
+    // that settles this submission reaches no remote-update listener.
+    if (committed && !result.stale) presentBatchOnce(result.events, result.events);
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
     if (isEnginePanic(err)) {
@@ -1545,8 +1668,15 @@ export async function dispatchActionForGameSession(
   adapter: EngineAdapter,
   generation: number,
   actor: number = getPlayerId(),
+  stillWanted?: () => boolean,
 ): Promise<boolean> {
-  const outcome = await dispatchActionInternal(action, actor, { adapter, generation });
+  return reachedEngine(await dispatchActionInternal(
+    action, actor, { adapter, generation }, undefined, undefined, false, undefined, false, undefined, stillWanted,
+  ));
+}
+
+/** Whether the engine took the command, whether or not this client shows its board. */
+export function reachedEngine(outcome: DispatchOutcome): boolean {
   return outcome.status === "applied"
     || (outcome.status === "superseded"
       && (outcome.cause === "stale-commit" || outcome.cause === "state-withheld" || outcome.cause === "no-op"
@@ -1581,15 +1711,14 @@ async function processRemoteUpdateInner(
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
     // CR 500: per-player turn count from the post-update state.
     const turnNumber = state.players[turnPlayerId]?.turns_taken ?? 1;
-    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn);
+    useUiStore.getState().flashTurnBanner(bannerText, turnNumber, isYourTurn, () => {
+      const gs = useGameStore.getState().gameState;
+      return gs?.turn_number === turnEvent.data.turn_number && gs.active_player === turnPlayerId;
+    });
   }
 
   // A catch-up or stale batch queues no per-event notices; history is retained.
-  if (!skipAnimation) {
-    flashInGameRolls(events);
-    flashCompletedScry(events);
-    flashUnActionEvents(events);
-  }
+  if (!skipAnimation) presentBatchOnce(events, events);
 
   // 3. Normalize events into animation steps
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
@@ -1618,6 +1747,7 @@ async function processRemoteUpdateInner(
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
+    presentEvents: !skipAnimation,
     logEntries,
     extraState: { restoredStackAutomation: null },
   });

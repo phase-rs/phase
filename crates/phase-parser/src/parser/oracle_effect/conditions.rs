@@ -1,5 +1,7 @@
 use std::str::FromStr;
+use std::sync::LazyLock;
 
+use crate::parser::oracle_ir::effect_chain::TokenCreationResultGuard;
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while};
@@ -7,7 +9,7 @@ use nom::character::complete::{char, multispace0, satisfy};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, map_res, opt, peek, recognize, value, verify,
 };
-use nom::sequence::{delimited, preceded, terminated};
+use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use super::super::oracle_nom::bridge::{nom_on_lower, nom_parse_lower};
@@ -219,9 +221,12 @@ pub(crate) fn parse_leading_conditional_prefix(lower: &str) -> Option<&str> {
         tag::<_, _, OracleError<'_>>("then, if "),
         tag("then if "),
         tag("if "),
-        // CR 508.6 + CR 608.2c: temporal "during any turn <cond>, <body>" gate
-        // (Neyali, Neriv, Boros Strike-Captain) — the head names a turn-scoped
-        // condition rather than "if", but splits and gates identically.
+        // CR 508.6 + CR 601.3: "during any turn <cond>, <body>". The
+        // attack-history window class (Neyali, Neriv, Boros Strike-Captain) is
+        // intercepted earlier by `try_parse_turn_window_play_grant`, which
+        // lowers it to a play window. This prefix remains only as the base
+        // route for window conditions the condition authority does not
+        // recognize (Summon: Brynhildr), whose gate is not a window.
         tag("during any turn "),
         tag("during a turn "),
     ))
@@ -446,6 +451,46 @@ pub(crate) fn strip_routed_leading_general_conditional(
     text: &str,
     ctx: &mut ParseContext,
 ) -> (Option<(AbilityCondition, LeadingConditionRoute)>, String) {
+    let (leading, body) =
+        strip_routed_leading_conditional(text, ctx, ConditionScope::LeadingWithoutBinding);
+    (leading.and_then(LeadingCondition::ordinary), body)
+}
+
+pub(super) enum LeadingCondition {
+    Ordinary(AbilityCondition, LeadingConditionRoute),
+    TokenCreationResult(TokenCreationResultGuard),
+}
+
+impl LeadingCondition {
+    fn ordinary(self) -> Option<(AbilityCondition, LeadingConditionRoute)> {
+        match self {
+            Self::Ordinary(condition, route) => Some((condition, route)),
+            Self::TokenCreationResult(_) => None,
+        }
+    }
+}
+
+/// The ordinary effect-chain parser sends this guard to the flat clause binder.
+pub(super) fn strip_routed_chain_leading_conditional(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> (Option<LeadingCondition>, String) {
+    strip_routed_leading_conditional(text, ctx, ConditionScope::EffectChain)
+}
+
+#[derive(Clone, Copy)]
+enum ConditionScope {
+    General,
+    LeadingWithoutBinding,
+    EffectChain,
+}
+
+fn strip_routed_leading_conditional(
+    text: &str,
+    ctx: &mut ParseContext,
+    scope: ConditionScope,
+) -> (Option<LeadingCondition>, String) {
+    let general = |condition| LeadingCondition::Ordinary(condition, LeadingConditionRoute::General);
     // CR 508.4 + CR 608.2c + CR 701.42: this condition contains an internal
     // comma before its second conjunct ("are attacking, and you both own and
     // control them"). Peel it through the shared condition production before
@@ -453,7 +498,7 @@ pub(crate) fn strip_routed_leading_general_conditional(
     // normal effect-chain parser.
     if let Some((condition, _, _, partner, body)) = super::meld::strip_live_pair_conditional(text) {
         ctx.pending_meld_partner = Some(partner);
-        return (Some((condition, LeadingConditionRoute::General)), body);
+        return (Some(general(condition)), body);
     }
     // CR 603.4: an inline `If` in an activated ability has its normal English
     // meaning. Parse the shared own/control pair grammar as an AbilityCondition;
@@ -462,7 +507,7 @@ pub(crate) fn strip_routed_leading_general_conditional(
     if let Some((condition, _, _, partner, body)) = super::meld::strip_owned_pair_conditional(text)
     {
         ctx.pending_meld_partner = Some(partner);
-        return (Some((condition, LeadingConditionRoute::General)), body);
+        return (Some(general(condition)), body);
     }
     if let Some((condition_fragment, body)) = split_leading_conditional(text) {
         // CR 608.2c + CR 109.4 (R2 object-controller binding): seed BEFORE
@@ -488,6 +533,12 @@ pub(crate) fn strip_routed_leading_general_conditional(
         .unwrap_or(&condition_fragment)
         .trim();
 
+        if matches!(scope, ConditionScope::EffectChain) {
+            if let Some(guard) = token_creation_result_guard(cond_text) {
+                return (Some(LeadingCondition::TokenCreationResult(guard)), body);
+            }
+        }
+
         let body_lower = body.to_lowercase();
         let player_damage_scry = tag::<_, _, OracleError<'_>>("scry ")
             .parse(body_lower.as_str())
@@ -504,12 +555,12 @@ pub(crate) fn strip_routed_leading_general_conditional(
         if let Some(routed) = player_damage_scry
             .or(effect_discard_drain)
             .map(general)
-            .or_else(|| try_routed_nom_condition_as_ability_condition(cond_text, ctx))
+            .or_else(|| try_routed_nom_condition_in_scope(cond_text, ctx, scope))
             .or_else(|| parse_condition_text_in(cond_text, ctx).map(general))
             .or_else(|| parse_control_count_as_ability_condition(cond_text).map(general))
-            .or_else(|| parse_and_conjunction_condition(cond_text, ctx))
+            .or_else(|| parse_and_conjunction_condition(cond_text, ctx, scope))
         {
-            return (Some(routed), body);
+            return (Some(LeadingCondition::Ordinary(routed.0, routed.1)), body);
         }
     }
     (None, text.to_string())
@@ -527,10 +578,11 @@ pub(crate) fn strip_routed_leading_general_conditional(
 fn parse_and_conjunction_condition(
     cond_text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     // structural top-level conjunction decomposition (each conjunct is parsed by
     // nom-backed dispatchers below), not parsing dispatch.
-    let parts: Vec<&str> = cond_text.split(" and ").collect(); // allow-noncombinator: structural conjunction split, conjuncts parsed by nom dispatchers
+    let parts: Vec<&str> = condition_conjuncts(cond_text).collect();
     if parts.len() < 2 {
         return None;
     }
@@ -538,8 +590,8 @@ fn parse_and_conjunction_condition(
     let mut route = LeadingConditionRoute::General;
     for part in parts {
         let part = part.trim();
-        let (condition, part_route) = try_routed_nom_condition_as_ability_condition(part, ctx)
-            .or_else(|| {
+        let (condition, part_route) =
+            try_routed_nom_condition_in_scope(part, ctx, scope).or_else(|| {
                 parse_condition_text_in(part, ctx)
                     .or_else(|| parse_control_count_as_ability_condition(part))
                     .map(|condition| (condition, LeadingConditionRoute::General))
@@ -741,7 +793,7 @@ pub(super) fn strip_target_declaring_chosen_type_conditional(
     let rewritten_body = super::replace_first_object_pronoun(body, target_phrase)?;
     // CR 205.3e + CR 205.3m + CR 702.73a: gate the declared target on the
     // source's chosen creature type.
-    typed.properties.push(FilterProp::IsChosenCreatureType);
+    typed.properties.push(FilterProp::CHOSEN_CREATURE_TYPE);
     Some((
         referent_condition(
             TargetFilter::Typed(typed),
@@ -846,7 +898,7 @@ pub(super) fn strip_additional_cost_conditional(text: &str) -> (Option<AbilityCo
                     AbilityCondition::additional_cost_paid_any(),
                     referent_condition(
                         TypedFilter::creature()
-                            .properties(vec![FilterProp::IsChosenCreatureType])
+                            .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
                             .into(),
                         ReferentTense::Present,
                         ObjectScope::Target,
@@ -1116,17 +1168,19 @@ pub(super) fn strip_guess_outcome_conditional(text: &str) -> (Option<AbilityCond
 }
 
 pub(super) fn strip_if_you_do_conditional(text: &str) -> (Option<AbilityCondition>, String) {
-    let (condition, _head, remainder) = strip_if_you_do_conditional_with_head(text);
+    let (condition, _, _, remainder) = strip_if_you_do_conditional_with_head(text);
     (condition, remainder)
 }
 
 /// [`strip_if_you_do_conditional`] plus the typed "… this way" head metadata
-/// (verb and occurrence) when the condition came from a zone-change head.
+/// (verb and occurrence) when the condition came from a zone-change head,
+/// or the shared affirmative connector form when it came from that grammar.
 pub(super) fn strip_if_you_do_conditional_with_head(
     text: &str,
 ) -> (
     Option<AbilityCondition>,
     Option<nom_condition::ThisWayHead>,
+    Option<nom_condition::AffirmativeReflexiveConnector>,
     String,
 ) {
     let lower = text.to_lowercase();
@@ -1138,19 +1192,18 @@ pub(super) fn strip_if_you_do_conditional_with_head(
     // directive's own chunk.
     let (milled, milled_rest) = strip_milled_shared_quality_conditional(text);
     if milled.is_some() {
-        return (milled, None, milled_rest);
+        return (milled, None, None, milled_rest);
     }
 
     // CR 603.12 + CR 608.2c: strip a leading reflexive-conditional connector
     // ("if you do, ", "when you do, ", "if that player doesn't, ", ...) and
-    // return the corresponding AbilityCondition. Delegates to the shared
-    // `parse_reflexive_conditional_connector` combinator in `oracle_nom::condition`
-    // so the connector set stays in lockstep with the sequence-splitter's
-    // sticky-detection consumer.
-    if let Some((condition, rest)) = nom_on_lower(text, &lower, |input| {
-        crate::parser::oracle_nom::condition::parse_reflexive_conditional_connector(input)
-    }) {
-        return (Some(condition), None, rest.to_string());
+    // return the shared condition and its parser-local connector form.
+    if let Some(((condition, connector), rest)) = nom_on_lower(
+        text,
+        &lower,
+        nom_condition::parse_reflexive_conditional_connector_with_form,
+    ) {
+        return (Some(condition), None, connector, rest.to_string());
     }
 
     // CR 400.7 + CR 608.2c + CR 303.4f + CR 301.5b: "if a[n] [type] (is|was)
@@ -1169,10 +1222,10 @@ pub(super) fn strip_if_you_do_conditional_with_head(
     .parse(lower.as_str())
     {
         if let (Some(condition), head, body) = strip_this_way_head(text, rest) {
-            return (Some(connector.gate(condition)), head, body);
+            return (Some(connector.gate(condition)), head, None, body);
         }
     }
-    (None, None, text.to_string())
+    (None, None, None, text.to_string())
 }
 
 /// The connector word in front of a "… this way" head.
@@ -1374,6 +1427,7 @@ fn strip_this_way_head(
 pub(super) enum ReflexiveConditionalStrip {
     Parsed {
         condition: Option<AbilityCondition>,
+        affirmative_connector: Option<nom_condition::AffirmativeReflexiveConnector>,
         /// The recognizer family of the `When you do, if <guard>` guard folded
         /// into `condition`; `None` when no guard was stripped. Lets the chain
         /// parser apply the same route-specific binding guard it applies to a
@@ -1395,10 +1449,12 @@ pub(super) fn strip_if_you_do_conditional_with_context(
     text: &str,
     ctx: &mut ParseContext,
 ) -> ReflexiveConditionalStrip {
-    let (condition, zone_change_head, remainder) = strip_if_you_do_conditional_with_head(text);
+    let (condition, zone_change_head, affirmative_connector, remainder) =
+        strip_if_you_do_conditional_with_head(text);
     let Some(condition) = condition else {
         return ReflexiveConditionalStrip::Parsed {
             condition: None,
+            affirmative_connector,
             guard_route: None,
             zone_change_head,
             remainder,
@@ -1407,6 +1463,7 @@ pub(super) fn strip_if_you_do_conditional_with_context(
     if !condition.has_when_you_do_marker() {
         return ReflexiveConditionalStrip::Parsed {
             condition: Some(condition),
+            affirmative_connector,
             guard_route: None,
             zone_change_head,
             remainder,
@@ -1430,6 +1487,7 @@ pub(super) fn strip_if_you_do_conditional_with_context(
         }
         Some((guard, route)) => ReflexiveConditionalStrip::Parsed {
             condition: Some(condition.with_when_you_do_guard(guard)),
+            affirmative_connector,
             guard_route: Some(route),
             zone_change_head,
             remainder: body,
@@ -1447,6 +1505,7 @@ pub(super) fn strip_if_you_do_conditional_with_context(
         }
         None => ReflexiveConditionalStrip::Parsed {
             condition: Some(condition),
+            affirmative_connector,
             guard_route: None,
             zone_change_head,
             remainder,
@@ -2089,6 +2148,7 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2246,7 +2306,7 @@ fn parse_revealed_card_gate_suffix<'a>(
     if let Ok((rest_after_chosen, _)) =
         tag::<_, _, OracleError<'_>>(" of the chosen type").parse(after_type)
     {
-        return (rest_after_chosen, Some(FilterProp::IsChosenCreatureType));
+        return (rest_after_chosen, Some(FilterProp::CHOSEN_CREATURE_TYPE));
     }
     if let Some((prop, consumed)) =
         crate::parser::oracle_target::parse_mana_value_suffix(after_type.trim_start(), ctx)
@@ -2319,7 +2379,7 @@ fn parse_its_a_card_type_gate_body<'a>(
             maybe_negate(
                 AbilityCondition::RevealedHasCardType {
                     card_types: vec![],
-                    additional_filter: Some(FilterProp::IsChosenCreatureType),
+                    additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
                     subtype_filter: None,
                 },
                 negated,
@@ -2402,7 +2462,7 @@ fn parse_its_a_card_type_gate_body<'a>(
                 let TargetFilter::Typed(typed) = &mut filter else {
                     return None;
                 };
-                typed.properties.push(FilterProp::IsChosenCreatureType);
+                typed.properties.push(FilterProp::CHOSEN_CREATURE_TYPE);
             }
             return Some((
                 maybe_negate(
@@ -3837,6 +3897,7 @@ fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferen
                 | TargetFilter::ChosenCard
                 | TargetFilter::TrackedSet { .. }
                 | TargetFilter::TrackedSetFiltered { .. }
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 | TargetFilter::ExiledBySource
                 | TargetFilter::ExiledCardByIndex { .. }
@@ -6615,6 +6676,13 @@ fn bind_target_controller_condition(
 /// trigger the condition is therefore declined rather than published as a gate
 /// that can never open.
 pub(super) fn parse_condition_text_in(text: &str, ctx: &ParseContext) -> Option<AbilityCondition> {
+    if !ctx.in_trigger {
+        if let Some(filter) = &ctx.printed_optional_behold_filter {
+            if let Some(condition) = parse_revealed_or_chose_as_cast_condition(text, filter) {
+                return Some(condition);
+            }
+        }
+    }
     parse_condition_text(text)
         .filter(|condition| !(ctx.in_trigger && reads_cast_time_snapshot(condition)))
 }
@@ -7012,6 +7080,41 @@ fn parse_revealed_or_controlled_as_cast_condition(
             conditions: vec![AbilityCondition::additional_cost_paid_any(), controlled],
         },
     ))
+}
+
+/// CR 601.2b + CR 608.2c: both descriptions refer to one printed optional
+/// payment. Use its identity so another additional cost cannot open the rider.
+fn parse_revealed_or_chose_as_cast_condition(
+    text: &str,
+    cost_filter: &TargetFilter,
+) -> Option<AbilityCondition> {
+    let lower = text.trim().trim_end_matches('.').to_ascii_lowercase();
+    let (_, (revealed, chosen)) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("you revealed "),
+        separated_pair(
+            take_until(" card or "),
+            (tag(" card or "), opt(tag("you ")), tag("chose ")),
+            take_until(" as you cast this spell"),
+        ),
+        tag(" as you cast this spell"),
+    ))
+    .parse(lower.as_str())
+    .ok()?;
+    for quality in [revealed, chosen] {
+        let (filter, remainder) = parse_type_phrase_folding(quality);
+        if &filter != cost_filter || !remainder.trim().is_empty() {
+            return None;
+        }
+    }
+    Some(AbilityCondition::AdditionalCostPaid {
+        subject: ObjectScope::Source,
+        source: Default::default(),
+        origin: Some(AdditionalCostOrigin::Printed),
+        origin_ordinal: Some(0),
+        variant: None,
+        kicker_cost: None,
+        min_count: 1,
+    })
 }
 
 fn parse_cast_during_phase_condition_text(text: &str) -> Option<AbilityCondition> {
@@ -7728,6 +7831,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_library_position: alt_rest_library_position,
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
+        constraint: alt_constraint,
         ..
     } = alt_continuation
     else {
@@ -7795,6 +7899,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
     // continuation does (`unsupported_rest_split`).
     let alt_effective_rest_order = alt_rest.map_or(*prev_rest_order, |_| alt_rest_order);
     if super::sequence::unsupported_rest_split(
+        prev_player,
         alt_rest_split_top_count.is_some(),
         alt_effective_rest_order,
         alt_keep_count,
@@ -7838,6 +7943,14 @@ pub(crate) fn try_parse_dig_instead_alternative(
         // from the base branch it replaces.
         enter_with_counters: prev_enter_with_counters.clone(),
         second_keep: prev_second_keep.clone(),
+        constraint: None,
+    };
+    // CR 608.2d: no printed "instead" alternative carries a budget; fail
+    // closed rather than accept a shape no card exercises.
+    let alt_effect = if alt_constraint.is_some() {
+        super::sequence::unsupported_budgeted_keep_effect()
+    } else {
+        alt_effect
     };
 
     Some(AbilityIr {
@@ -9230,14 +9343,29 @@ fn parse_target_cast_variant_paid_condition_text(text: &str) -> Option<AbilityCo
     parsed
 }
 
+fn condition_conjuncts(text: &str) -> impl Iterator<Item = &str> {
+    text.split(" and ") // allow-noncombinator: structural conjunction split, conjuncts parsed by nom dispatchers
+}
+
+fn split_on_or_if(input: &str) -> Option<(&str, &str)> {
+    terminated(
+        take_until::<_, _, OracleError<'_>>(" or if "),
+        tag::<_, _, OracleError<'_>>(" or if "),
+    )
+    .parse(input)
+    .ok()
+    .map(|(rest, disjunct)| (disjunct, rest))
+}
+
 /// One disjunct of an " or if " chain. Beyond the shared dispatcher it accepts
 /// the target-anaphoric "it's a <type>" gate and the symbolic "{G}{W} was spent
 /// to cast this spell" gate, which the effect-suffix path owns.
 fn parse_or_if_disjunct(
     text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
-    try_routed_nom_condition_as_ability_condition(text, ctx).or_else(|| {
+    try_routed_nom_condition_in_scope(text, ctx, scope).or_else(|| {
         parse_its_a_type_condition(text, ctx)
             .or_else(|| parse_condition_text(text))
             .map(|condition| (condition, LeadingConditionRoute::General))
@@ -9258,28 +9386,20 @@ fn parse_or_if_disjunct(
 fn parse_or_if_disjunction(
     text: &str,
     ctx: &mut ParseContext,
+    scope: ConditionScope,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.to_lowercase();
-    fn split_on_or_if(input: &str) -> Option<(&str, &str)> {
-        terminated(
-            take_until::<_, _, OracleError<'_>>(" or if "),
-            tag::<_, _, OracleError<'_>>(" or if "),
-        )
-        .parse(input)
-        .ok()
-        .map(|(rest, disjunct)| (disjunct, rest))
-    }
     // The first split doubles as the guard: no " or if " connective means this is
     // not a disjunction, so the single-arm dispatchers should handle the clause.
     let (first_disjunct, mut remaining) = split_on_or_if(lower.as_str())?;
-    let (first, mut route) = parse_or_if_disjunct(first_disjunct.trim(), ctx)?;
+    let (first, mut route) = parse_or_if_disjunct(first_disjunct.trim(), ctx, scope)?;
     let mut conditions = vec![first];
     loop {
         let (disjunct, rest) = match split_on_or_if(remaining) {
             Some((disjunct, rest)) => (disjunct, Some(rest)),
             None => (remaining, None),
         };
-        let (condition, disjunct_route) = parse_or_if_disjunct(disjunct.trim(), ctx)?;
+        let (condition, disjunct_route) = parse_or_if_disjunct(disjunct.trim(), ctx, scope)?;
         route = route.merge(disjunct_route);
         conditions.push(condition);
         match rest {
@@ -9331,6 +9451,46 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     text: &str,
     ctx: &mut ParseContext,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
+    try_routed_nom_condition_in_scope(text, ctx, ConditionScope::General)
+}
+
+/// The result of lowering a "during any turn <condition>" play-window
+/// condition ([`parse_turn_window_condition`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TurnWindowCondition {
+    /// The condition's play-time form.
+    Static(StaticCondition),
+    /// The condition authority recognized the text, but on a binding route
+    /// or with no `StaticCondition` form, so it cannot be evaluated per play
+    /// attempt.
+    Unbridgeable,
+}
+
+/// CR 508.6 + CR 601.3: lower a 'during any turn' window condition through the
+/// single condition authority. `None` means the condition is not recognized.
+/// The authority runs on a scratch context so its binding side effects stay
+/// off the caller's context.
+pub(super) fn parse_turn_window_condition(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<TurnWindowCondition> {
+    let mut scratch = ctx.clone();
+    let (condition, LeadingConditionRoute::General) =
+        try_routed_nom_condition_in_scope(text, &mut scratch, ConditionScope::General)?
+    else {
+        return Some(TurnWindowCondition::Unbridgeable);
+    };
+    Some(ability_condition_to_static_condition(&condition).map_or(
+        TurnWindowCondition::Unbridgeable,
+        TurnWindowCondition::Static,
+    ))
+}
+
+fn try_routed_nom_condition_in_scope(
+    text: &str,
+    ctx: &mut ParseContext,
+    scope: ConditionScope,
+) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     let lower = text.to_lowercase();
 
     // CR 508.4 + CR 608.2c + CR 701.42: attacking meld-pair conditions are
@@ -9347,8 +9507,16 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     // re-introduces "if"), so peel on " or if " and recurse every disjunct through
     // this dispatcher; bind `Or` only when EVERY disjunct parses. Tried first so a
     // disjunction wins over any single-arm match on its leading disjunct.
-    if let Some(routed) = parse_or_if_disjunction(text, ctx) {
+    if let Some(routed) = parse_or_if_disjunction(text, ctx, scope) {
         return Some(routed);
+    }
+
+    // A leading token-result guard outside the ordinary chain registration
+    // must stop before the generic "you didn't" fallback can claim it.
+    if !matches!(scope, ConditionScope::General)
+        && parse_no_token_created_this_way(&lower).is_some()
+    {
+        return None;
     }
 
     // CR 505.1 + CR 102.1 + CR 608.2c: resolution-time "it is[n't] your [phase]"
@@ -10614,6 +10782,14 @@ fn parse_cost_paid_object_predicate(rest: &str) -> Option<CostPaidPredicate> {
     if let Some(prop) = parse_status_property_predicate(rest) {
         return Some(CostPaidPredicate::Property(prop));
     }
+    // CR 205.4a + CR 608.2i: test the supertype the object had when paid.
+    if let Ok((_, value)) = all_consuming(nom_target::parse_supertype_word)
+        .parse(rest.trim().trim_end_matches('.').trim_end())
+    {
+        return Some(CostPaidPredicate::Property(FilterProp::HasSupertype {
+            value,
+        }));
+    }
     parse_article_type_predicate(rest).map(CostPaidPredicate::TypeMatch)
 }
 
@@ -11249,6 +11425,93 @@ fn parse_outcome_this_way_condition(lower: &str) -> Option<AbilityCondition> {
     ))
 }
 
+// CR 111.2 + CR 608.2c: The created token's owner identifies its creator.
+// CR 111.7 + CR 704.4: A token created off the battlefield still counts during resolution.
+static OWN_TOKENS_CREATED_THIS_WAY: LazyLock<QuantityExpr> = LazyLock::new(|| QuantityExpr::Ref {
+    qty: QuantityRef::ObjectCount {
+        filter: TargetFilter::And {
+            filters: vec![
+                TargetFilter::LastCreated,
+                TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::You,
+                    },
+                    FilterProp::Token,
+                    FilterProp::InAnyZone {
+                        zones: Zone::ALL.to_vec(),
+                    },
+                ])),
+            ],
+        },
+    },
+});
+
+pub(super) fn no_token_created_this_way() -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
+        lhs: (*OWN_TOKENS_CREATED_THIS_WAY).clone(),
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 0 },
+    }
+}
+
+/// Retain the result read independently of which ordinary recognizer would
+/// win the compound route. Only a standalone guard can name one creation.
+fn token_creation_result_guard(text: &str) -> Option<TokenCreationResultGuard> {
+    let lower = text.to_lowercase();
+    if parse_no_token_created_this_way(&lower).is_some() {
+        return Some(TokenCreationResultGuard::Standalone);
+    }
+    let mut remaining = lower.as_str();
+    while let Some((disjunct, rest)) = split_on_or_if(remaining) {
+        if condition_conjuncts(disjunct).any(|part| parse_no_token_created_this_way(part).is_some())
+        {
+            return Some(TokenCreationResultGuard::Unproved);
+        }
+        remaining = rest;
+    }
+    let compound =
+        condition_conjuncts(remaining).any(|part| parse_no_token_created_this_way(part).is_some());
+    compound.then_some(TokenCreationResultGuard::Unproved)
+}
+
+fn parse_no_token_created_this_way(lower: &str) -> Option<()> {
+    nom_parse_lower(lower.trim(), |input| {
+        all_consuming(value(
+            (),
+            (
+                tag("you "),
+                alt((nom_condition::parse_didnt, tag("did not"))),
+                tag(" create "),
+                tag("a "),
+                tag("token"),
+                tag(" this way"),
+                opt(char('.')),
+            ),
+        ))
+        .parse(input)
+    })
+}
+
+#[test]
+fn token_creation_result_condition_consumes_only_the_complete_clause() {
+    for text in [
+        "you didn't create a token this way",
+        "you didn’t create a token this way.",
+        "you did not create a token this way",
+    ] {
+        assert_eq!(parse_no_token_created_this_way(text), Some(()), "{text}");
+    }
+    for text in [
+        "you didn't create a creature this way",
+        "you didn't create a token this turn",
+        "you don't create a token this way",
+        "you didn't create a token this way under your control",
+        "you created fewer than two tokens this way",
+    ] {
+        assert_eq!(parse_no_token_created_this_way(text), None, "{text}");
+    }
+}
+
 /// CR 608.2c + CR 400.7: which anaphor route may claim a demonstrative noun.
 ///
 /// The routing decision used to be an EMERGENT property of dispatcher line
@@ -11739,6 +12002,28 @@ mod tests {
     };
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::player::PlayerCounterKind;
+
+    /// CR 205.4a: a cost-paid supertype predicate consumes the whole property.
+    #[test]
+    fn additional_cost_instead_supertype_predicate_consumes_the_whole_property() {
+        // Synthetic: no printed card checks a snow cost object (nearest: Splitting
+        // the Powerstone's legendary check). Snow and snowy test that the
+        // predicate consumes the whole supertype word, not a prefix of another.
+        let Some(AbilityCondition::CostPaidObjectMatchesFilter {
+            filter: TargetFilter::Typed(filter),
+        }) = parse_cost_paid_object_matches_filter_condition("the sacrificed land was snow")
+        else {
+            panic!("expected a snow land predicate");
+        };
+        assert!(filter.type_filters.contains(&TypeFilter::Land));
+        assert!(filter.properties.contains(&FilterProp::HasSupertype {
+            value: Supertype::Snow
+        }));
+        assert!(
+            parse_cost_paid_object_matches_filter_condition("the sacrificed land was snowy")
+                .is_none()
+        );
+    }
 
     /// SHAPE (CR 702.41a): an unmodeled Affinity qualifier declines here instead of
     /// becoming a subtype. No printed card uses Affinity in a zone-change object
@@ -14591,24 +14876,28 @@ mod tests {
         }
     }
 
-    /// CR 608.2c: the engine wraps a gift card's first spell or activated
-    /// ability under a `GiftDelivery` root (`synthesize_gift`, an engine behaviour; for
-    /// a spell the gift effect happens first, CR 702.174j; Starforged Sword's
-    /// synthesized Equip sits under it), so an activated ability's effect on a
-    /// gift card is no resolved root and its suffix is an explicit gap. The
-    /// engine keys on the MTGJSON gift keyword, and the keyword router cannot
-    /// type every printed gift line, so the rows pass the MTGJSON keyword with
-    /// one printed line: Long River's Pull's (typed), Archival Whorl's "Gift a
-    /// Rhystic Study" and Octomancer's "Gift an Octopus" (both untyped); one
-    /// more row passes the typed line with no MTGJSON keyword (a multi-face
-    /// card gets the sentinel instead), which only the printed-line read
-    /// declines. Synthetic
-    /// text: those lines with `target_controller_suffix_on_an_activated_ability_binds`'s
-    /// activated ability. The reach guards parse the same activated line without
-    /// a gift line and assert it binds, and assert whether the router types
-    /// each gift line.
+    /// CR 608.2c: the engine handles gift cards differently for permanents vs spells.
+    /// For instants/sorceries, it wraps the first spell ability under a `GiftDelivery`
+    /// root (`synthesize_gift`; the gift effect happens first, CR 702.174j).
+    /// For permanents, it creates an ETB trigger with an intervening-if checking if
+    /// the gift cost was paid (CR 702.174b), so the permanent's activated abilities
+    /// (like Equip) remain separate resolved roots. The engine keys on the
+    /// router-typed gift keyword, and the parser also reads an untyped printed gift
+    /// line as a gift card from its MTGJSON name, so the rows pass the MTGJSON
+    /// keyword with one printed line: Long River's Pull's
+    /// (typed), Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
+    /// Octopus" (both untyped); one more row passes the typed line with no MTGJSON
+    /// keyword (a multi-face card gets the sentinel instead), which only the
+    /// printed-line read declines. Synthetic text: those lines with
+    /// `target_controller_suffix_on_an_activated_ability_binds`'s activated ability.
+    /// The reach guards parse the same activated line without a gift line and assert
+    /// it binds, and assert whether the router types each gift line. On a Creature
+    /// the suffix binds exactly as it does without the gift line; on an Instant
+    /// it stays an explicit gap: a typed gift line gets the engine's
+    /// `GiftDelivery` wrapper, which leaves no proven root, and an untyped one
+    /// stays a gap through the parser's conservative read.
     #[test]
-    fn target_controller_suffix_on_a_gift_cards_activated_ability_is_an_explicit_gap() {
+    fn target_controller_suffix_on_a_gift_cards_activated_ability_binds_on_a_permanent_only() {
         let condition = "its controller controls no creatures";
         let activated = format!("{{T}}: Destroy target artifact if {condition}.");
         let (plain, warnings) = parse_single_ability(&activated, "Synthetic", &["Creature"], &[]);
@@ -14653,16 +14942,41 @@ mod tests {
                 "reach guard: {gift}: whether the router types the gift line"
             );
             let text = format!("{gift}\n{activated}");
-            let parsed =
+
+            // A permanent's gift is delivered by an ETB trigger (CR 702.174b), so
+            // its activated ability stays a resolved root and the suffix binds.
+            let permanent =
                 parse_oracle_text(&text, "Synthetic", &keywords, &["Creature".to_owned()], &[]);
+            let definitions = all_chain_definitions(&permanent);
+            let [root] = definitions
+                .iter()
+                .filter(|def| def.kind == AbilityKind::Activated)
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("{gift}: expected one activated ability: {definitions:?}");
+            };
+            assert_eq!(
+                root.condition, plain.condition,
+                "{gift}: the suffix binds as it does without gift"
+            );
             assert!(
-                all_chain_definitions(&parsed)
+                root.effect.unimplemented_description().is_none(),
+                "{gift}: no gap on a gift permanent's activated ability: {root:?}"
+            );
+
+            // An instant or sorcery's first ability is wrapped under `GiftDelivery`
+            // (`synthesize_gift`, an engine implementation choice), so the activated
+            // ability is no resolved root.
+            let spell =
+                parse_oracle_text(&text, "Synthetic", &keywords, &["Instant".to_owned()], &[]);
+            assert!(
+                all_chain_definitions(&spell)
                     .iter()
                     .any(|def| def.kind == AbilityKind::Activated
                         && def.effect.unimplemented_description().is_some()),
-                "{gift}: the activated ability is the gap"
+                "{gift}: the activated ability is the gap on a gift instant"
             );
-            assert_suffix_is_explicit_gap(&parsed, condition);
+            assert_suffix_is_explicit_gap(&spell, condition);
         }
     }
 
@@ -17365,7 +17679,7 @@ mod tests {
             panic!("expected RevealedHasCardType, got {cond:?}");
         };
         assert_eq!(card_types, vec![CoreType::Creature]);
-        assert_eq!(additional_filter, Some(FilterProp::IsChosenCreatureType));
+        assert_eq!(additional_filter, Some(FilterProp::CHOSEN_CREATURE_TYPE));
     }
 
     /// CR 701.20a: HOSTILE FIXTURE for the mandatory `" is revealed this way"`
@@ -18192,34 +18506,170 @@ mod tests {
                 reveal.condition,
                 Some(AbilityCondition::RevealedHasCardType {
                     card_types: vec![],
-                    additional_filter: Some(FilterProp::IsChosenCreatureType),
+                    additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
                     subtype_filter: None,
                 }),
             );
         }
     }
 
+    /// Walks `root` and its `sub_ability` chain to the first node whose effect
+    /// satisfies `is_match`.
+    fn find_chain_node(
+        root: &AbilityDefinition,
+        is_match: impl Fn(&Effect) -> bool,
+    ) -> Option<&AbilityDefinition> {
+        std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .find(|node| is_match(node.effect.as_ref()))
+    }
+
+    /// Asserts `condition` is the converted parent-target check for exactly
+    /// `types`, read with last-known information.
+    fn assert_lki_target_type_gate(condition: &Option<AbilityCondition>, types: &[TypeFilter]) {
+        assert!(
+            matches!(
+                condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    subject_slot: None,
+                    use_lki: true,
+                    filter: TargetFilter::Typed(typed),
+                }) if typed.type_filters == types
+            ),
+            "{condition:?}"
+        );
+    }
+
     #[test]
-    fn mid_ability_triggered_disjunction_preserves_flood_of_mars() {
+    fn mid_ability_triggered_disjunction_converts_flood_of_mars_copy_guard() {
         let parsed = printed_condition_card(
             "The Flood of Mars",
             "Creature",
-            "Water Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
+            "Islandwalk (This creature can't be blocked as long as defending player controls an Island.)\nWater Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
         );
         let root = parsed.triggers[0].execute.as_ref().expect("attack trigger");
         let copy = root.sub_ability.as_ref().expect("copy rider");
-        assert!(matches!(
-            copy.condition,
-            Some(AbilityCondition::RevealedHasCardType { ref card_types, .. }) if card_types == &[CoreType::Creature]
-        ));
-        assert!(matches!(
-            copy.sub_ability.as_ref().expect("Island rider").condition,
-            Some(AbilityCondition::TargetMatchesFilter { use_lki: true, .. })
-        ));
+        // Reach guard: the gate sits on the copy whose recipient is the target.
+        assert!(
+            matches!(
+                copy.effect.as_ref(),
+                Effect::BecomeCopy {
+                    target: TargetFilter::SelfRef,
+                    recipient: crate::types::ability::CopyRecipient::Untargeted(
+                        TargetFilter::ParentTarget
+                    ),
+                    ..
+                }
+            ),
+            "{copy:?}"
+        );
+        // CR 608.2c + CR 707.2: "If it's a creature" checks the target that
+        // becomes the copy, not a revealed card.
+        assert_lki_target_type_gate(&copy.condition, &[TypeFilter::Creature]);
+        assert_lki_target_type_gate(
+            &copy.sub_ability.as_ref().expect("Island rider").condition,
+            &[TypeFilter::Land],
+        );
         assert!(
             crate::types::confirmed_misparse::ConfirmedMisparses::committed()
                 .get("the flood of mars")
-                .is_some()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mid_ability_core_type_guard_converts_on_hidden_attachment_slot() {
+        // No printed card gates an attachment on a core type; nearest printed
+        // card is Join the Winning Team (subtype gate). This pins the slot
+        // class beyond the copy recipient.
+        let parsed = printed_condition_card(
+            "Synthetic Hidden Attachment Probe",
+            "Sorcery",
+            "Gain control of target artifact or creature until end of turn. If it's an artifact, attach it to a creature you control.",
+        );
+        let attach = find_chain_node(&parsed.abilities[0], |effect| {
+            matches!(effect, Effect::Attach { .. })
+        })
+        .expect("attach rider");
+        assert!(
+            matches!(
+                attach.effect.as_ref(),
+                Effect::Attach {
+                    attachment: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "{attach:?}"
+        );
+        assert_lki_target_type_gate(&attach.condition, &[TypeFilter::Artifact]);
+    }
+
+    #[test]
+    fn mid_ability_revealed_copy_preserves_deceiver_of_form() {
+        let parsed = printed_condition_card(
+            "Deceiver of Form",
+            "Creature",
+            "({C} represents colorless mana.)\nAt the beginning of combat on your turn, reveal the top card of your library. If a creature card is revealed this way, you may have creatures you control other than this creature become copies of that card until end of turn. You may put that card on the bottom of your library.",
+        );
+        let root = parsed.triggers[0].execute.as_ref().expect("combat trigger");
+        assert!(
+            matches!(root.effect.as_ref(), Effect::RevealTop { .. }),
+            "{root:?}"
+        );
+        let copy = find_chain_node(root, |effect| {
+            matches!(
+                effect,
+                Effect::BecomeCopy {
+                    target: TargetFilter::ParentTarget,
+                    recipient: crate::types::ability::CopyRecipient::Untargeted(
+                        TargetFilter::Typed(_)
+                    ),
+                    ..
+                }
+            )
+        })
+        .expect("mass copy rider");
+        assert!(
+            matches!(
+                copy.condition,
+                Some(AbilityCondition::RevealedHasCardType { ref card_types, .. })
+                    if card_types == &[CoreType::Creature]
+            ),
+            "{copy:?}"
+        );
+    }
+
+    #[test]
+    fn mid_ability_subtype_attach_guard_preserves_join_the_winning_team() {
+        let parsed = printed_condition_card(
+            "Join the Winning Team",
+            "Sorcery",
+            "Gain control of target creature, planeswalker, or equipment until end of turn. Untap that permanent. It gains haste until end of turn. If it's an equipment, attach it to a creature you control. Score one point for your team.\nExile Join the Winning Team.",
+        );
+        let attach = find_chain_node(&parsed.abilities[0], |effect| {
+            matches!(effect, Effect::Attach { .. })
+        })
+        .expect("attach rider");
+        assert!(
+            matches!(
+                attach.effect.as_ref(),
+                Effect::Attach {
+                    attachment: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "{attach:?}"
+        );
+        assert!(
+            matches!(
+                &attach.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    filter: TargetFilter::Typed(typed),
+                    ..
+                }) if typed.type_filters == [TypeFilter::Subtype("Equipment".into())]
+            ),
+            "{attach:?}"
         );
     }
 
@@ -18780,7 +19230,7 @@ mod tests {
             tf.type_filters
         );
         assert!(
-            tf.properties.contains(&FilterProp::IsChosenCreatureType),
+            tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE),
             "expected chosen-type property, got {:?}",
             tf.properties
         );
@@ -18997,7 +19447,7 @@ mod tests {
             cond,
             Some(AbilityCondition::RevealedHasCardType {
                 card_types: vec![],
-                additional_filter: Some(FilterProp::IsChosenCreatureType),
+                additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
                 subtype_filter: None,
             })
         );
@@ -20297,6 +20747,7 @@ mod referent_owner_tests {
     //! source-level single-writer guard.
 
     use super::*;
+    use crate::types::ability::{extract_target_filter_from_effect, SacrificeSelection};
 
     /// Real printed clauses (Oracle text verbatim from MTGJSON), lowercase, without the leading
     /// "if": (card, clause, surface the owner must accept it on).
@@ -20812,6 +21263,33 @@ mod referent_owner_tests {
                 }),
                 "{name}: follow-up gate"
             );
+            if name == "Feast of Worms" {
+                // CR 608.2c + CR 701.21a: The target's controller sacrifices one other land.
+                let Effect::Sacrifice {
+                    target: TargetFilter::Typed(land),
+                    count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                    ..
+                } = gated.effect.as_ref()
+                else {
+                    panic!(
+                        "{name}: expected one sacrifice from a typed pool, got {:?}",
+                        gated.effect
+                    );
+                };
+                assert!(land.type_filters.contains(&TypeFilter::Land));
+                assert_eq!(land.controller, Some(ControllerRef::ParentTargetController));
+                assert!(
+                    land.properties.iter().any(|prop| matches!(
+                        prop,
+                        FilterProp::DistinctFrom { reference }
+                            if reference.as_ref() == &TargetFilter::ParentTarget
+                    )),
+                    "{name}: the sacrifice pool must exclude the announced land, got {land:?}"
+                );
+                // CR 608.2d + CR 115.10a: This is a choice made during resolution.
+                assert!(extract_target_filter_from_effect(&gated.effect).is_none());
+                assert!(gated.multi_target.is_none());
+            }
         }
     }
 

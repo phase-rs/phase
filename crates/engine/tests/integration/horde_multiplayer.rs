@@ -201,7 +201,7 @@ fn damaging_one_survivor_reduces_shared_team_total() {
     );
 
     let mut events = Vec::new();
-    apply_damage_life_loss(&mut state, survivor_b, 4, &mut events).unwrap();
+    apply_damage_life_loss(&mut state, survivor_b, ObjectId(100), 4, &mut events).unwrap();
 
     assert_eq!(
         team_life_total(&state, survivor_a),

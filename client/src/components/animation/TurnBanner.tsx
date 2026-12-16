@@ -1,11 +1,17 @@
+import { useCallback, useLayoutEffect, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { usePlayerId } from "../../hooks/usePlayerId";
+import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
-import { BANNER_TITLE_GUTTERS, useBannerTitleFit } from "./bannerTitle";
+import { BANNER_TITLE_GUTTERS, fitScaleFor, useBannerTitleFit } from "./bannerTitle";
 
 /** The smallest the 48px (`text-5xl`) title shrinks to before it wraps instead. */
 const TITLE_MINIMUM_REM = 1.75;
+
+/** The scale the headline punches in from, at most: a name that would outgrow the board at it starts smaller. */
+const PUNCH_IN_SCALE = 1.6;
 
 /**
  * Cinematic turn banner — dramatic horizontal sweep with glowing text,
@@ -16,12 +22,34 @@ const TITLE_MINIMUM_REM = 1.75;
  */
 export function TurnBanner() {
   const { t } = useTranslation();
+  const playerId = usePlayerId();
   const showTurnBanner = useUiStore((s) => s.showTurnBanner);
   const turnBannerText = useUiStore((s) => s.turnBannerText);
   const turnBannerNumber = useUiStore((s) => s.turnBannerNumber);
   const isYourTurn = useUiStore((s) => s.turnBannerIsYours);
+  const startingRoll = useUiStore((s) => s.diceRoll?.context === "startingPlayer");
+  const choosingHand = useGameStore(
+    (s) => s.waitingFor?.type === "MulliganDecision" || s.waitingFor?.type === "OpeningHandBottomCards"
+      || (s.waitingFor?.type === "CompanionReveal" && s.waitingFor.data.player === playerId),
+  );
   const shouldReduceMotion = useReducedMotion();
-  const titleRef = useBannerTitleFit(turnBannerText, TITLE_MINIMUM_REM);
+  const fitTitle = useBannerTitleFit(turnBannerText, TITLE_MINIMUM_REM);
+
+  // The headline's punch-in starts at the largest scale, up to PUNCH_IN_SCALE, at which it still fits the board's
+  // line, so a long name's punch-in starts smaller and the headline never leaves the board. Measured once the
+  // title is mounted and fitted (the fit hook above runs first), before it paints; 1 until then and with no title.
+  const [titleElement, setTitleElement] = useState<HTMLElement | null>(null);
+  const titleRef = useCallback((element: HTMLElement | null) => {
+    fitTitle(element);
+    setTitleElement(element);
+  }, [fitTitle]);
+  const [punchInScale, setPunchInScale] = useState(1);
+  useLayoutEffect(() => {
+    setPunchInScale(titleElement ? fitScaleFor(titleElement, PUNCH_IN_SCALE) : 1);
+  }, [titleElement, turnBannerText]);
+
+  // Opening screens own the centre, including while an old banner would exit.
+  if (startingRoll || choosingHand) return null;
 
   const colors = isYourTurn
     ? {
@@ -48,7 +76,7 @@ export function TurnBanner() {
       <AnimatePresence>
         {showTurnBanner && (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
             role="status"
             aria-live="polite"
             initial={{ opacity: 0 }}
@@ -84,7 +112,7 @@ export function TurnBanner() {
     <AnimatePresence>
       {showTurnBanner && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}
@@ -101,19 +129,24 @@ export function TurnBanner() {
             transition={{ duration: 0.2 }}
           />
 
-          {/* Horizontal light ray burst from center */}
-          <motion.div
-            className="absolute inset-0"
-            style={{
-              background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
-            }}
-            initial={{ opacity: 0, scaleX: 0.3 }}
-            animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.6, ease: "easeOut" }}
-          />
+          {/* Horizontal light ray burst from center. The burst scales past its
+              resting width, so it is clipped to the board column (the log docked
+              beside it sits under this layer); the dimming above still covers
+              the whole window. */}
+          <div className="game-board-x pointer-events-none absolute inset-y-0 overflow-hidden">
+            <motion.div
+              className="absolute inset-0"
+              style={{
+                background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
+              }}
+              initial={{ opacity: 0, scaleX: 0.3 }}
+              animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.6, ease: "easeOut" }}
+            />
+          </div>
 
-          {/* Banner band: spans the screen and is as tall as the title, so the
+          {/* Banner band: spans the board column (the whole window with no log docked) and is as tall as the title, so the
               strip, lines and subtitle frame a long name that wraps instead of
               cutting through it. One line keeps the original geometry: 12px of
               padding around the 48px title puts each line 36px from the centre,
@@ -214,16 +247,19 @@ export function TurnBanner() {
               </motion.span>
             )}
 
-            {/* Banner text — scales in with punch */}
+            {/* Banner text — scales in with punch. Keyed by its text: a turn that replaces a banner still on screen
+                enters afresh, scale and fade together, from the scale measured for the new text (the fade's
+                keyframes are the same for every text, so without the key only the scale would replay). */}
             <motion.span
+              key={turnBannerText}
               ref={titleRef}
               className="relative block text-center text-balance text-5xl font-extrabold tracking-[0.2em] uppercase select-none"
               style={{
                 color: colors.primary,
                 textShadow: `0 0 20px ${colors.glow}, 0 0 40px ${colors.glow}, 0 0 60px ${colors.glowStrong}, 0 2px 4px rgba(0,0,0,0.5)`,
               }}
-              initial={{ opacity: 0, scale: 1.6, y: 0 }}
-              animate={{ opacity: [0, 1, 1], scale: [1.6, 0.95, 1], y: 0 }}
+              initial={{ opacity: 0, scale: 1, y: 0 }}
+              animate={{ opacity: [0, 1, 1], scale: [punchInScale, 0.95, 1], y: 0 }}
               exit={{ opacity: 0, scale: 0.9, y: 10 }}
               transition={{
                 duration: 0.45,

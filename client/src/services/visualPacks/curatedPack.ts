@@ -5,7 +5,7 @@ import type { CuratedDeckPrinting, CuratedMembership } from "./curatedMembership
 import type { ScryfallAssetDescriptor } from "./browser/descriptors.ts";
 import { packId } from "./types.ts";
 import type { CatalogRoot } from "./types.ts";
-import { loadPrintingsData, loadScryfallData, resolveOracleIdSync } from "../scryfall.ts";
+import { loadPrintingsData, loadScryfallData, resolveOracleIdSync, warmPrintingsShards } from "../scryfall.ts";
 import { listSavedDeckNames, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage.ts";
 import {
   usePreferencesStore,
@@ -201,11 +201,19 @@ async function planMembership(
   key: CuratedPlanKey,
 ): Promise<CuratedMembership> {
   try {
-    const [cards, printings] = await Promise.all([loadScryfallData(), loadPrintingsData()]);
+    // Planning is where an installed pack's printings reach the service-worker
+    // cache for offline play; `getCardPrintings` reads per-oracle shards, so
+    // warm the whole family beside the full catalog. Only a transient failure
+    // fails the plan: a family the server does not serve reads `[]` online too.
+    const [cards, printings, shardsWarm] = await Promise.all([
+      loadScryfallData(),
+      loadPrintingsData(),
+      warmPrintingsShards(),
+    ]);
     // No detail: `network` is already a complete sentence in all seven
     // locales, and any prose composed here would render verbatim, in English,
     // underneath the translated one.
-    if (!cards || !printings) throw new VisualPackBackendError("network");
+    if (!cards || !printings || shardsWarm === "failed") throw new VisualPackBackendError("network");
     // The decks are read HERE, after the await, because `resolveOracleIdSync`
     // needs the loader to have resolved — and the await is a real one: a cold
     // start fetches ~76 MB, so seconds can pass, not a microtask.

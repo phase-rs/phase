@@ -280,6 +280,7 @@ pub fn resolve(
                 duration_subject: matches!(duration, Duration::ForAsLongAs { .. })
                     .then_some(recipient),
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
         if installed.is_none() {
@@ -1347,6 +1348,7 @@ mod tests {
         );
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, event_context_target)],
+            blocker_incarnations: Vec::new(),
         });
         let ability = ResolvedAbility::new(
             Effect::GiveControl {

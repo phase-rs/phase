@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VisualPackManager } from "../../../../components/settings/visual-packs/VisualPackManager.tsx";
 import { useVisualPackManager } from "../../../../components/settings/visual-packs/useVisualPackManager.ts";
 import { usePreferencesStore, type ArtChainEntry } from "../../../../stores/preferencesStore.ts";
-import { MANA_SYMBOL_SHARDS, type PrintingEntry } from "../../../scryfall.ts";
+import { MANA_SYMBOL_SHARDS, printingsShardUrl, type PrintingEntry } from "../../../scryfall.ts";
+import { printingsFixtureResponse } from "../../../__tests__/printingsFixture.ts";
 import { packId } from "../../types.ts";
 import type { CatalogRoot, InstallSelector, OperationId, ProgressEvent, ResolutionResponse } from "../../types.ts";
 import type { ScryfallAssetDescriptor } from "../descriptors.ts";
@@ -152,7 +153,8 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
   requested.push(source);
   if (source === BULK_INDEX_URL) return jsonResponse({ data: [BULK_RECORD] });
   if (source === "/scryfall-data.json") return jsonResponse(CARDS);
-  if (source === "/scryfall-printings.json") return jsonResponse(PRINTINGS);
+  const printings = printingsFixtureResponse(PRINTINGS, source);
+  if (printings) return printings;
   if (source.startsWith("https://svgs.scryfall.io/card-symbols/")) {
     if (holdLaterImages && imageRequests().length > 1) await heldImages;
     return failImages ? new Response("", { status: 503 }) : svgResponse(source);
@@ -272,6 +274,11 @@ describe("curated install selector", () => {
 
     expect(requested).not.toContain(BULK_DOWNLOAD_URL);
     expect(imageRequests()).toHaveLength(descriptors.length);
+    // The first plan in this file, so the per-tab warm-up runs here: a curated
+    // install fetches every printings shard for offline use (warmPrintingsShards).
+    for (const shard of Array.from({ length: 16 }, (_, i) => i.toString(16))) {
+      expect(requested).toContain(printingsShardUrl(shard));
+    }
     // Two rungs from Bolt's chain-selected printing plus its art crop, and the
     // same three for Giant Growth's canonical form. The token key contributes
     // nothing.

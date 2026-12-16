@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 /**
  * Engine Web Worker — owns a dedicated WASM instance and handles all engine operations.
  *
@@ -81,6 +82,7 @@ import * as engineWasm from "@wasm/engine";
 import {
   appliedSubmitResult,
   clearLocalInstallationInline,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   type ActionRejection,
   type AiActionProposal,
@@ -122,7 +124,7 @@ function readLocalSnapshot(viewerId: number, position?: LocalGamePosition): Loca
 
 type EngineRequest =
   | { type: "init"; id: number }
-  | { type: "loadCardDb"; id: number; cardDataText: string }
+  | { type: "loadCardDb"; id: number; cardData: Uint8Array }
   | {
       type: "initializeGame";
       id: number;
@@ -134,6 +136,7 @@ type EngineRequest =
       firstPlayer?: number;
       /** Present only for an accepted draft's match: selects the draft-match initializer. */
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
     }
   | {
       type: "initializeMultiplayerHostGame";
@@ -145,6 +148,7 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
       retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
@@ -160,7 +164,7 @@ type EngineRequest =
   | { type: "respondTakeback"; id: number; actor: number; approve: boolean; aiPlayers: number[] }
   | { type: "cancelTakeback"; id: number; actor: number }
   | { type: "pendingTakeback"; id: number }
-  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission }
+  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission; atMs?: number }
   | { type: "previewManaPayment"; id: number; actor: number; action: GameAction }
   | { type: "previewInteraction"; id: number; actor: number; request: InteractionPreviewRequest }
   | { type: "getState"; id: number }
@@ -361,7 +365,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "loadCardDb": {
-        const count = load_card_database(msg.cardDataText);
+        const count = load_card_database(msg.cardData);
         cardDbLoaded = true;
         result(msg.id, count);
         break;
@@ -373,8 +377,9 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           throw new Error(
             `Failed to load card-data.json (${resp.status})`,
           );
-        const text = await resp.text();
-        const count = load_card_database(text);
+        // Bytes, never text: the bridge copies them into WASM memory, where they become the
+        // database's backing text, and nothing here keeps the buffer past the call.
+        const count = load_card_database(new Uint8Array(await resp.arrayBuffer()));
         if (count <= 0) throw new Error("Failed to load card-data.json (no cards loaded)");
         cardDbLoaded = true;
         result(msg.id, count);
@@ -495,7 +500,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         await ensureComboTable();
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_game(
             msg.deckData ?? null,
             msg.seed,
@@ -511,7 +516,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -540,7 +548,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         // one synchronous handler, so no other posted message can interleave.
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_multiplayer_host_game(
             msg.deckData ?? null,
             msg.seed,
@@ -557,7 +565,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -631,7 +642,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "submitInteraction": {
-        const outcome = submit_interaction_js(msg.actor, msg.submission);
+        const outcome = submit_interaction_js(msg.actor, msg.submission, msg.atMs);
         if (typeof outcome === "string") {
           error(msg.id, outcome);
           break;
@@ -644,11 +655,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           rejectionError(msg.id, outcome.rejection);
           break;
         }
-        const actionResult = outcome.result as { events?: unknown[]; log_entries?: unknown[] };
-        result(msg.id, {
-          events: actionResult.events ?? [],
-          log_entries: actionResult.log_entries ?? [],
-        });
+        // The same unwrap the main-thread fallback uses, so both browser routes
+        // publish one contract: the choice's events and the engine's saying
+        // classification.
+        result(msg.id, appliedSubmitResult(outcome));
         break;
       }
 
@@ -876,7 +886,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "captureLocalCheckpoint": {
-        result(msg.id, capture_local_checkpoint(msg.expectedPosition));
+        const capture = capture_local_checkpoint(msg.expectedPosition) as LocalCaptureWire;
+        // Recovery can use the capture before (or without) an authorized write.
+        if (capture.kind === "captured") decodeTrustedCheckpoint(capture.json);
+        result(msg.id, capture);
         break;
       }
 

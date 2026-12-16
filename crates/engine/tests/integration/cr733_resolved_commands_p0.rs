@@ -32,9 +32,10 @@ fn authority_matrix() -> Value {
             "reason": "Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     // The compressed P0 snapshot also predates the AutoPass interruption latch.
-    // A stack push journals the actors it latches (`interrupted_actors`) and replay
-    // only extends the set; the other writers are a player's own action, a mode
-    // change and elimination, none of which is a rules-resolution effect.
+    // A record written under the previous reading journals the actors it latched
+    // (`interrupted_actors`; new pushes journal none) and replay only extends the
+    // set; the other writers are a player's own action, a mode change and
+    // elimination, none of which is a rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -96,6 +97,33 @@ fn authority_matrix() -> Value {
                 "crates/engine/src/types/game_state.rs:49942:_loop_incarnation_carriers_are_classified:destructure",
                 "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
             ]
+        }));
+    // The compressed P0 snapshot also predates the reaction-aware Pass turn
+    // record. Its writers are the direct auto-pass install (a player's own
+    // action) and the scrubs that end the request with it (cancel, finish, turn
+    // start, elimination, a deliberate action, a probe clear); the step and stop
+    // edits clear a consumed-stop marker. A player's pass, a new step and a
+    // land play maintain the kept window and the passed triggers. None is a
+    // rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "pass_turn_shortcuts",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution."
+        }));
+    // The compressed P0 snapshot also predates the AutoPass return memory. It is
+    // a seat's own preference state: written by that seat's mode selection,
+    // consumed when the mode ends at a turn start or between games, replaced by
+    // a rewind's preference carry and cleared by a probe.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "priority_passing_returns",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     matrix
 }
@@ -166,6 +194,25 @@ fn non_write_site_identity(site: &Value) -> String {
             .as_bool()
             .expect("CR733 side-effect site must name its reachability"),
     )
+}
+
+/// The function names a `final_authority` path names: its last segment, or each member of a
+/// trailing `{a, b}` group; a parenthesised status suffix is dropped.
+fn authority_fns(path: &str) -> BTreeSet<String> {
+    let path = path.split(" (").next().unwrap_or(path);
+    match path.split_once('{') {
+        Some((_, group)) => group
+            .trim_end_matches('}')
+            .split(',')
+            .map(|function| function.trim().to_owned())
+            .collect(),
+        None => path
+            .rsplit("::")
+            .next()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    }
 }
 
 #[test]
@@ -411,6 +458,96 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
             "new reachable CR733 write-family field {field:?} is unmapped"
         );
     }
+
+    // A `landed` row's field is written, at every reachable site, only inside its final
+    // authority or at one of its excluded clone sites, and the authority itself writes it.
+    let mut landed_rows = 0;
+    for entry in matrix["fields"]
+        .as_array()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter()
+        .filter(|entry| entry["authority_status"].as_str() == Some("landed"))
+    {
+        landed_rows += 1;
+        let field = entry["field"].as_str().expect("landed row names its field");
+        let authority = authority_fns(
+            entry["final_authority"]
+                .as_str()
+                .expect("landed row names its final authority"),
+        );
+        let excluded: BTreeSet<(String, String)> = entry["excluded_clone_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(4, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                (file, function)
+            })
+            .collect();
+        // A row whose exclusions name receivers (`file:line:fn:receiver:pattern`) is checked at
+        // every census site, keyed by `(file, fn, receiver)`; the rest at reachable `(file, fn)`.
+        let receiver_excluded: BTreeSet<(String, String, String)> = entry
+            ["excluded_non_gamestate_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(5, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                let receiver = parts.next().unwrap_or_default().to_owned();
+                (file, function, receiver)
+            })
+            .collect();
+        let every_site = !receiver_excluded.is_empty();
+        let sites: Vec<(String, String, String, bool)> = census["sites"]
+            .as_array()
+            .expect("fresh CR733 census must contain a sites array")
+            .iter()
+            .filter(|site| {
+                site["family"].as_str() == Some("write")
+                    && site["field"].as_str() == Some(field)
+                    && (every_site || site["reachable"].as_bool() == Some(true))
+            })
+            .map(|site| {
+                (
+                    site["file"].as_str().unwrap_or_default().to_owned(),
+                    site["fn"].as_str().unwrap_or_default().to_owned(),
+                    site["receiver"].as_str().unwrap_or_default().to_owned(),
+                    site["reachable"].as_bool() == Some(true),
+                )
+            })
+            .collect();
+        let stray: Vec<_> = sites
+            .iter()
+            .filter(|(file, function, receiver, _)| {
+                !authority.contains(function)
+                    && if every_site {
+                        !receiver_excluded.contains(&(
+                            file.clone(),
+                            function.clone(),
+                            receiver.clone(),
+                        ))
+                    } else {
+                        !excluded.contains(&(file.clone(), function.clone()))
+                    }
+            })
+            .map(|(file, function, receiver, _)| (file, function, receiver))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "landed field {field:?} is written outside its authority {authority:?}: {stray:?}"
+        );
+        assert!(
+            sites
+                .iter()
+                .any(|(_, function, _, reachable)| *reachable && authority.contains(function)),
+            "landed field {field:?} has no reachable write inside its authority {authority:?}"
+        );
+    }
+    assert!(landed_rows > 0, "at least one CR733 matrix row is landed");
 
     // Everything below pins exact census counts and site identities (including
     // line numbers) for every scanned engine file. Running those pins

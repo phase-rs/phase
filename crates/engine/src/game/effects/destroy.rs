@@ -65,7 +65,9 @@ pub(crate) fn destroy_approved_outer(
                             source_id: source,
                         });
                     }
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return false;
                 }
             }
@@ -222,7 +224,7 @@ fn destroy_single_object_known_no_pause(
         }
         ReplacementResult::Prevented => DestroyOutcome::Completed,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             DestroyOutcome::NeedsChoice
         }
     }
@@ -544,8 +546,8 @@ pub fn resolve_all(
     // CR 400.7j + CR 608.2c: a result reader sees this instruction's exact
     // arrivals. A singleton uses the same settlement as a larger population;
     // with no eligible subjects, the instruction explicitly publishes empty.
-    if let Some(result_id) = ability.declares_return_result {
-        super::publish_empty_return_result_for_active(state, result_id)?;
+    if let Some(declaration) = ability.declares_return_result {
+        super::publish_empty_return_result_for_active(state, declaration)?;
     }
 
     let instruction_start = destroy_group_start(state, ability, events.len());
@@ -1777,7 +1779,9 @@ mod tests {
                 PlayerId(0),
             );
             ability.instruction_join = None;
-            ability.declares_return_result = declared.then_some(result_id);
+            ability.declares_return_result = declared.then_some(
+                crate::types::ability::InstructionResultDeclaration::ZoneChanges(result_id),
+            );
             let mut events = Vec::new();
             let (result, work) = replacement::measure_replacement_work(|| {
                 resolve_all(&mut state, &ability, &mut events)
@@ -1805,7 +1809,9 @@ mod tests {
                 assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::CreatureDestroyed { object_id, .. } if *object_id == victim)).count(), 1);
             }
             if declared {
-                let records = &state.return_result_frames[&occurrence][&result_id];
+                let records = state.return_result_frames[&occurrence][&result_id]
+                    .zone_changes()
+                    .unwrap();
                 assert_eq!(records.len(), usize::from(populated));
                 if let Some(victim) = victim {
                     assert_eq!(records[0].object_id, victim);

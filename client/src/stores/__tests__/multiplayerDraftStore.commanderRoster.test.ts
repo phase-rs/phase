@@ -190,7 +190,7 @@ describe("Commander roster finalization through the real store and host", () => 
     probe.installGate = null;
     probe.kinds.clear();
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, text: async () => "{}" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   });
   afterEach(async () => {
     releases.splice(0).forEach((release) => release());

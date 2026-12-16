@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { renderDescription } from "../../utils/description.ts";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
 type OptionalEffectWaitingFor = Extract<
@@ -33,13 +34,24 @@ export function OptionalEffectModalContent({
   }, [waitingFor]);
 
   const sourceObj = objects?.[waitingFor.data.source_id];
-  const sourceName = sourceObj?.name ?? t("optionalEffect.sourceFallback");
+  // Use the source name recorded by the engine. The copied dies trigger is
+  // detected using the source's characteristics before it left the battlefield
+  // (CR 603.10a). The recorded name survives the card returning to its printed name.
+  const sourceName =
+    waitingFor.data.source_display_name ??
+    sourceObj?.name ??
+    t("optionalEffect.sourceFallback");
   const decisionSubjectObj =
     waitingFor.data.decision_subject_id == null
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
   const previewObj = decisionSubjectObj ?? sourceObj;
-  const description = waitingFor.data.description as string | undefined;
+  const rawDescription = waitingFor.data.description;
+  const descriptionSourceName =
+    waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
+  const description = rawDescription
+    ? renderDescription(rawDescription, descriptionSourceName)
+    : undefined;
   const canRemember =
     waitingFor.type === "OptionalEffectChoice" && waitingFor.data.may_trigger_key != null;
   const sameCardAvailable =

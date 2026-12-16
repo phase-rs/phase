@@ -27,6 +27,7 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -35,6 +36,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { CastArcAnimation } from "./CastArcAnimation.tsx";
+import { CommanderCastBurstLayer } from "./CommanderCastAffordance.tsx";
 import { DamageVignette } from "./DamageVignette.tsx";
 import { DeathShatter } from "./DeathShatter.tsx";
 import { FloatingNumber } from "./FloatingNumber.tsx";
@@ -258,6 +260,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   // Explicit invalidation is independent of natural step promotion/drain.
   useLayoutEffect(() => {
     const cancel = () => {
+      const step = useAnimationStore.getState().activeStep;
+      if (step) stepLandings(step.effects).cancel();
       presentationLifetimeRef.current?.abort();
       presentationLifetimeRef.current = null;
     };
@@ -299,6 +303,9 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     if (!activeStep) return;
     const { context, classicPresenter } = latestPresentation.current;
     presentationLifetimeRef.current ??= new AbortController();
+    const landings = stepLandings(activeStep.effects);
+    const cancelLandings = () => landings.cancel();
+    presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
     const capturedContext = {
       ...context,
       presentationLifetime: presentationLifetimeRef.current.signal,
@@ -310,6 +317,8 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     director.presented(activeStep);
 
     return () => {
+      presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
+      landings.cancel();
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);
       stepTimeoutsRef.current = [];
       classicPresenter.clearVignette();
@@ -350,6 +359,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
 
   return (
     <>
+      <CommanderCastBurstLayer />
       {/* Death clones overlay (z-45) */}
       <div
         style={{

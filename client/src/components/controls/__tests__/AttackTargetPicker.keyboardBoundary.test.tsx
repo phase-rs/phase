@@ -126,8 +126,8 @@ describe("AttackTargetPicker global activation boundary", () => {
     expect(dispatchActionMock.mock.calls).toEqual([[CANCEL_AUTO_PASS]]);
   });
 
-  // The picker never takes focus, so a key pressed with focus outside it still
-  // reaches the game's shortcuts.
+  // The picker does not trap focus, so a key pressed with focus moved outside it
+  // still reaches the game's shortcuts.
   it("keeps Enter's auto-pass toggle for focus outside the picker", () => {
     mountPicker();
     const outside = screen.getByRole("button", { name: "Outside shortcuts" });

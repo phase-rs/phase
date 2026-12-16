@@ -89,6 +89,7 @@ pub(crate) fn target_filter_has_x_mana_value_constraint(filter: &TargetFilter) -
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::TriggeringSpellController
@@ -296,6 +297,7 @@ pub(crate) fn relax_x_mana_value_constraint(filter: &TargetFilter) -> TargetFilt
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::TriggeringSpellController
@@ -2283,7 +2285,7 @@ pub(crate) fn largest_shared_quality_group(
             *tally.entry(value).or_default() += 1;
         }
     }
-    tally.into_values().max().unwrap_or(0)
+    super::extremum::greatest(tally.into_values()).unwrap_or(0)
 }
 
 /// CR 601.2b + CR 701.20a: Whether a reveal cost has a legal selection —
@@ -2744,6 +2746,7 @@ fn counter_on_object_for_selection(
     selection: CounterCostSelection,
 ) -> u32 {
     match (kind, selection) {
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
         (crate::types::counter::CounterMatch::Any, CounterCostSelection::SingleObject) => state
             .objects
             .get(&id)

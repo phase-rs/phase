@@ -272,7 +272,7 @@ fn resolve_reveal(
             source_id: ability.source_id,
             subject: hit_snapshot.map(Box::new),
         });
-        state.waiting_for = WaitingFor::RevealUntilKeptChoice {
+        state.set_waiting_for(WaitingFor::RevealUntilKeptChoice {
             player: revealing_player,
             hit_card: *hit,
             source_id: ability.source_id,
@@ -283,7 +283,7 @@ fn resolve_reveal(
             revealed_misses,
             rest_destination,
             rest_order,
-        };
+        });
         return Ok(());
     }
 
@@ -312,14 +312,14 @@ fn resolve_reveal(
             && rest_order == DigRestOrder::PlayerChoice
             && all_revealed.len() >= 2
         {
-            state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+            state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
                 player: revealing_player,
                 source_id: ability.source_id,
                 cards: all_revealed,
                 clear_markers,
                 emit_reveal_until_resolved: Some(ability.source_id),
                 reveal_until_hit_snapshot: hit_snapshot.map(Box::new),
-            };
+            });
             return Ok(());
         }
         match move_rest_then(
@@ -513,14 +513,14 @@ fn resolve_reveal(
         && rest_order == DigRestOrder::PlayerChoice
         && revealed_misses.len() >= 2
     {
-        state.waiting_for = WaitingFor::RevealUntilBottomOrder {
+        state.set_waiting_for(WaitingFor::RevealUntilBottomOrder {
             player: revealing_player,
             source_id: ability.source_id,
             cards: revealed_misses,
             clear_markers,
             emit_reveal_until_resolved: Some(ability.source_id),
             reveal_until_hit_snapshot: hit_snapshot.map(Box::new),
-        };
+        });
         return Ok(());
     }
     match move_rest_then(
@@ -681,7 +681,8 @@ fn resolve_choose_any_number(
     // `up_to` lets the controller keep zero. The reveal markers on every card are
     // cleared automatically when each card changes zone during the choice's
     // resolution (CR 400.7, `zones::move_*` clears `revealed_cards`).
-    state.waiting_for = WaitingFor::DigChoice {
+    state.set_waiting_for(WaitingFor::DigChoice {
+        mode: crate::types::game_state::DigChoiceMode::Select,
         player: ability.controller,
         library_owner: revealing_player,
         cards: revealed,
@@ -702,7 +703,8 @@ fn resolve_choose_any_number(
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
-    };
+        constraint: None,
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::RevealUntil,
@@ -2141,8 +2143,8 @@ mod tests {
     /// the top of your library until you reveal a nonland permanent card. You may
     /// put that card onto the battlefield."); the runner is at the kept choice.
     /// The ability is built by hand (creature filter, preserved rest order; neither
-    /// changes the route) because the parsed Genesis Storm carries a stray
-    /// bottom-placement sub-ability, a known parser defect.
+    /// changes the route) so the test pins the kept-choice route independently of
+    /// Genesis Storm's parse.
     fn accepted_jammer_board(seed: u64) -> (crate::game::scenario::GameRunner, ObjectId) {
         const HAMMER_JAMMER: &str = "As this creature enters, roll a six-sided die. This creature enters with a number of +1/+1 counters on it equal to the result.\nWhenever you roll a die, remove all +1/+1 counters from this creature, then put a number of +1/+1 counters on it equal to the result.";
         const BARBARIAN_CLASS_L1: &str = "If you would roll one or more dice, instead roll that many dice plus one and ignore the lowest roll.";

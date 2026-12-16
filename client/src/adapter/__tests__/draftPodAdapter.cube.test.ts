@@ -12,15 +12,20 @@
  * identity (CR 903.5c).
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+
+import type * as DraftWasm from "@wasm/draft";
 
 import { DraftPodHostAdapter } from "../draftPodHostAdapter";
 import type { DraftPodHostEvent } from "../draftPodHostAdapter";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 
+/** True when some overload of `F` accepts the card data as a string. */
+type AcceptsString<F> = F extends (cardData: string) => unknown ? true : false;
+
 // ── Mocks ──────────────────────────────────────────────────────────────
 
-const mockLoadCardDatabase = vi.fn(async () => 0);
+const mockLoadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
 const mockHostInitialize = vi.fn(async () => {});
 const mockHostUpdateWorkspace = vi.fn(async (_state: DraftWorkspaceState) => {});
 
@@ -113,9 +118,15 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
 
     expect(globalThis.fetch).toHaveBeenCalledOnce();
     expect(mockLoadCardDatabase).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(mockLoadCardDatabase.mock.calls[0]![0])).toBe("{}");
     expect(mockLoadCardDatabase.mock.invocationCallOrder[0])
       .toBeLessThan(mockHostInitialize.mock.invocationCallOrder[0]);
     expect(adapter.status).toBe("lobby");
+  });
+
+  it("types the draft card-database export as bytes only", () => {
+    expectTypeOf<Parameters<typeof DraftWasm.load_card_database>[0]>().toEqualTypeOf<Uint8Array>();
+    expectTypeOf<AcceptsString<typeof DraftWasm.load_card_database>>().toEqualTypeOf<false>();
   });
 
   it("delegates Cube workspace updates after database load and host initialization", async () => {

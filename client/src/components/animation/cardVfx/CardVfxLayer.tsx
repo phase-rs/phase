@@ -116,6 +116,9 @@ interface PendingStart {
   presentedMs: number;
   spec: CardFlightSpec;
   from: CardPose | null;
+  /** The surface `from` was measured on. A joined resolution replaces `spec`,
+   *  so the departure surface is kept here. */
+  source: HTMLElement | null;
   face: AnimationImageSnapshot;
   classics: (() => void)[];
   /** The board surface the card rests as while it waits to leave the
@@ -284,7 +287,7 @@ class CardVfxController {
             this.presentDamage(this.scene, spec, classic, onImpact);
             return;
           case "blow":
-            this.presentBlow(this.scene, spec, classic);
+            this.presentBlow(this.scene, spec, classic, onImpact);
             return;
           case "knockback":
             this.presentKnockback(spec, classic);
@@ -442,6 +445,7 @@ class CardVfxController {
       presentedMs,
       spec,
       from,
+      source: sourceElement(spec.route, spec.sourceId),
       face,
       classics: [classic],
       rest: tile ? undefined : null,
@@ -575,6 +579,7 @@ class CardVfxController {
       amount: spec.amount,
       tier: this.tier,
       pace: spec.pace,
+      awaited: spec.awaited,
     };
     if (target.kind === "player") {
       scene.startDamageStrike({ ...strike, hit: null, onImpact });
@@ -612,7 +617,7 @@ class CardVfxController {
   }
 
   // Both surfaces are measured now, before the slam moves its creature.
-  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void) {
+  private presentBlow(scene: CardVfxScene, spec: DamageBlowSpec, classic: () => void, onImpact: () => void) {
     const { target, sourceId } = spec;
     const targetEl = "Player" in target ? playerHudSurface(target.Player) : permanentSurface(target.Object);
     if (!targetEl || !this.canvas || spec.pace <= 0) {
@@ -629,6 +634,8 @@ class CardVfxController {
       pace: spec.pace,
       startMs: spec.startMs,
       impactS: spec.impactDelayMs / 1000 / spec.pace,
+      onImpact,
+      awaited: spec.awaited,
     });
   }
 
@@ -798,7 +805,14 @@ class CardVfxController {
       runAll(pending.classics);
       return;
     }
-    const { spec, presentedMs, from, rest, classics } = pending;
+    const { spec, presentedMs, source, rest, classics } = pending;
+    // A released card is still settling while its face loads, so take over from
+    // where that same hand or wing card is now. Everything else (a gone card, a
+    // collapsing stack, a tile frozen where it rests) keeps the offered pose.
+    const carried = !rest && source?.matches("[data-hand-card], [data-zone-fan-card]");
+    const from = carried && source?.isConnected && source.offsetWidth > 0 && this.canvas
+      ? measureCardPose(source, this.canvas.getBoundingClientRect())
+      : pending.from;
     this.start(this.scene, spec, presentedMs, from, this.scene.uploadFace(image), rest ?? null, classics);
   }
 

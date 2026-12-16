@@ -267,7 +267,9 @@ impl Proj {
     }
     /// CR 111.1: tokens created (controller-implicit production).
     fn add_tokens(&mut self, amount: i64, mag: AxisMagnitude) {
-        self.vector.tokens_created += amount;
+        if amount != 0 {
+            *self.vector.tokens_created.entry(CONTROLLER).or_insert(0) += amount;
+        }
         if amount > 0 {
             self.mark(AxisKey::Tokens, mag);
         }
@@ -622,8 +624,7 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
         }
         ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count, .. }
-        | ManaProduction::OpponentLandColors { count, .. }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. } => {
@@ -1983,11 +1984,9 @@ fn fold_one_of(acc: &mut NodeAcc, costs: &[AbilityCost]) {
     max_map_envelope(&mut net_env.generic_triggers, &branches, |b| {
         &b.net.generic_triggers
     });
-    net_env.tokens_created = branches
-        .iter()
-        .map(|b| b.net.tokens_created)
-        .max()
-        .unwrap_or(0);
+    max_map_envelope(&mut net_env.tokens_created, &branches, |b| {
+        &b.net.tokens_created
+    });
     net_env.cards_drawn = branches
         .iter()
         .map(|b| b.net.cards_drawn)
@@ -2078,7 +2077,10 @@ fn net_axis_components(net: &ResourceVector) -> Vec<(ResourceAxis, i64)> {
         }
     }
     for (axis, n) in [
-        (ResourceAxis::TokensCreated, net.tokens_created),
+        (
+            ResourceAxis::TokensCreated,
+            net.tokens_created_by_any_controller(),
+        ),
         (ResourceAxis::CardsDrawn, net.cards_drawn),
         (ResourceAxis::Casts, net.casts_this_step),
         (ResourceAxis::LandfallTriggers, net.landfall_triggers),
@@ -2116,7 +2118,9 @@ fn add_into(acc: &mut ResourceVector, v: &ResourceVector) {
     for (k, n) in &v.generic_triggers {
         *acc.generic_triggers.entry(*k).or_insert(0) += n;
     }
-    acc.tokens_created += v.tokens_created;
+    for (k, n) in &v.tokens_created {
+        *acc.tokens_created.entry(*k).or_insert(0) += n;
+    }
     acc.cards_drawn += v.cards_drawn;
     acc.casts_this_step += v.casts_this_step;
     acc.landfall_triggers += v.landfall_triggers;
@@ -2777,7 +2781,7 @@ mod tests {
             counter_type: Some(CounterType::Plus1Plus1),
             count: fixed(3),
             target: default_target_filter_any(),
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let Projection::Modeled { vector, .. } = effect_projection(&remove) else {
             panic!("modeled")
@@ -2791,21 +2795,22 @@ mod tests {
     /// negative amount, and a dynamic count stays one unit of consumption.
     #[test]
     fn remove_all_counters_sentinel_is_consumption() {
-        use crate::types::ability::EffectScope;
+        use crate::types::ability::CounterRemovalScope;
         let fate = CounterType::Generic("fate".to_string());
-        let removal = |counter_type: CounterType, count: QuantityExpr, scope: EffectScope| {
-            Effect::RemoveCounter {
-                counter_type: Some(counter_type),
-                count,
-                target: default_target_filter_any(),
-                scope,
-            }
-        };
+        let removal =
+            |counter_type: CounterType, count: QuantityExpr, scope: CounterRemovalScope| {
+                Effect::RemoveCounter {
+                    counter_type: Some(counter_type),
+                    count,
+                    target: default_target_filter_any(),
+                    scope,
+                }
+            };
         let fate_key = (
             CounterClass::from_counter_type(&fate),
             default_object_class(CounterClass::from_counter_type(&fate)),
         );
-        for scope in [EffectScope::All, EffectScope::Single] {
+        for scope in [CounterRemovalScope::All, CounterRemovalScope::Single] {
             let Projection::Modeled {
                 vector, produces, ..
             } = effect_projection(&removal(fate.clone(), fixed(-1), scope))
@@ -2820,9 +2825,11 @@ mod tests {
         }
 
         // "Remove two loyalty counters from each planeswalker" (Pestilent Haze).
-        let Projection::Modeled { vector, .. } =
-            effect_projection(&removal(CounterType::Loyalty, fixed(2), EffectScope::All))
-        else {
+        let Projection::Modeled { vector, .. } = effect_projection(&removal(
+            CounterType::Loyalty,
+            fixed(2),
+            CounterRemovalScope::All,
+        )) else {
             panic!("modeled")
         };
         let loyalty_key = (CounterClass::Loyalty, ObjectClass::Planeswalker);
@@ -2845,7 +2852,7 @@ mod tests {
             let Projection::Modeled { vector, .. } = effect_projection(&removal(
                 CounterType::Plus1Plus1,
                 count.clone(),
-                EffectScope::Single,
+                CounterRemovalScope::Single,
             )) else {
                 panic!("modeled")
             };
@@ -3398,7 +3405,7 @@ mod tests {
         // CR 603.6a: a token entry IS an ETB — this is the producer half of the
         // aristocrats edge. REVERT PROBE: drop `b.add_etb` ⇒ no Etb ⇒ no A→B edge.
         let np = build_node(ORIGIN, &activated(token(fixed(2))), None);
-        assert_eq!(np.net.tokens_created, 2);
+        assert_eq!(np.net.tokens_created, BTreeMap::from([(CONTROLLER, 2)]));
         assert_eq!(np.net.etb_triggers, 2);
         assert!(np.produces.contains(&AxisKey::Tokens));
         assert!(np.produces.contains(&AxisKey::Etb));
@@ -3408,7 +3415,7 @@ mod tests {
     fn token_family_readers(effect: &Effect) -> [bool; 2] {
         let projection_seeds_tokens = matches!(
             effect_projection(effect),
-            Projection::Modeled { ref vector, .. } if vector.tokens_created > 0
+            Projection::Modeled { ref vector, .. } if vector.tokens_created_by_any_controller() > 0
         );
         [
             resolution_token_mint(effect).is_some(),
@@ -3456,7 +3463,10 @@ mod tests {
             };
             // CR 111.1 + CR 603.6a: the token axis and the entry axis carry the authority's count.
             assert_eq!(
-                (vector.tokens_created, vector.etb_triggers),
+                (
+                    vector.tokens_created.get(&CONTROLLER).copied().unwrap_or(0),
+                    vector.etb_triggers
+                ),
                 (amount, amount),
                 "{name}"
             );
@@ -4054,7 +4064,7 @@ mod tests {
     #[test]
     fn a_mint_produces_the_mana_its_tokens_add() {
         let fae = first_trigger_node("Fae Offering");
-        assert_eq!(fae.net.tokens_created, 3);
+        assert_eq!(fae.net.tokens_created, BTreeMap::from([(CONTROLLER, 3)]));
         assert_eq!(fae.net.etb_triggers, 3);
         assert_eq!(fae.net.mana.iter().sum::<i64>(), 1);
         assert!(fae.produces.contains(&AxisKey::Mana));

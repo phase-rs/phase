@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameState, WaitingFor } from "../../../adapter/types";
+import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
+import { canSubmitBlockDraft } from "../../../game/choiceDraft";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -16,11 +17,21 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
   dispatchResolveAll: vi.fn(),
+}));
+
+// The rooms ride in the prompt (`block_draft_rooms`), so the shared browser
+// adapter is never asked for them: a query that never answers stands for the
+// second runtime being cold, wedged or absent (an online or native game), and no
+// real engine loads.
+const queryMock = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})));
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ query: queryMock }),
 }));
 
 function blockerPrompt(): WaitingFor {
@@ -30,6 +41,8 @@ function blockerPrompt(): WaitingFor {
       player: 0,
       valid_blocker_ids: [100],
       valid_block_targets: { "100": [200] },
+      block_capacities: { "100": 1 },
+      block_draft_rooms: { "100": [1] },
     },
   };
 }
@@ -43,6 +56,20 @@ function attackerPrompt(): WaitingFor {
       valid_attacker_ids: [100],
       valid_attack_targets: [target],
       valid_attack_targets_by_attacker: { "100": [target] },
+    },
+  };
+}
+
+function multiTargetAttackerPrompt(): WaitingFor {
+  const one = { type: "Player", data: 1 } as const;
+  const two = { type: "Player", data: 2 } as const;
+  return {
+    type: "DeclareAttackers",
+    data: {
+      player: 0,
+      valid_attacker_ids: [100],
+      valid_attack_targets: [one, two],
+      valid_attack_targets_by_attacker: { "100": [one, two] },
     },
   };
 }
@@ -90,19 +117,23 @@ const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisu
 
 describe("ActionButton", () => {
   beforeEach(() => {
+    queryMock.mockClear();
     const waitingFor = blockerPrompt();
     useGameStore.setState({
       gameState: createGameState(waitingFor),
       waitingFor,
       legalActions: [],
+      viewerInteraction: null,
     });
     useUiStore.setState({
       combatMode: null,
       selectedAttackers: [],
       pendingBlocker: null,
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
     });
+    seedBlockRooms({ 100: [1] });
     useMultiplayerStore.setState({ actionPending: false });
     useMultiplayerDraftStore.setState({ matchPairing: null });
   });
@@ -116,6 +147,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
     expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("keeps attacker controls available while pass-until-end-of-turn is armed", () => {
@@ -134,6 +166,7 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Attack with All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Attack with None" })).toBeInTheDocument();
     expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -173,7 +206,7 @@ describe("ActionButton", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "PassPriority" });
-    expect(screen.getByRole("button", { name: "Auto-Passing to End Step..." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeInTheDocument();
   });
 
   it("does not block Resolve All behind client-side drain state", () => {
@@ -338,6 +371,108 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Resolve All" })).not.toBeInTheDocument();
   });
 
+  // The viewer's own Resolve All overlay with priority on `priorityHolder`.
+  // `stack_run_pause` and `pass_destination` are the engine's projection.
+  function ownStackRunState(
+    priorityHolder: number,
+    passDestination: PassDestination | null,
+    stackRunPause?: StackRunPause,
+  ) {
+    const gameState = createGameState(priorityPrompt(priorityHolder));
+    return {
+      gameMode: "online" as const,
+      gameState: {
+        ...gameState,
+        phase: "PostCombatMain",
+        active_player: 0,
+        auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 3, policy: "Committed" } },
+        stack: [spellStackEntry()],
+        derived: {
+          ...gameState.derived,
+          pass_destination: passDestination,
+          ...(stackRunPause ? { stack_run_pause: stackRunPause } : {}),
+        },
+      } as GameState,
+      waitingFor: priorityPrompt(priorityHolder),
+      legalActions: [],
+    };
+  }
+
+  it("renders Resolve beside the cancel when the engine publishes the viewer's own run pause", () => {
+    useGameStore.setState(ownStackRunState(0, { type: "Resolve" }, "FullControl"));
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+
+    render(<ActionButton />);
+
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).not.toBeNull();
+    expect(resolve).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Resolve All/ })).toBeNull();
+    fireEvent.click(resolve as HTMLElement);
+    expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
+  });
+
+  it("keeps the run-pause Resolve disabled when the engine withholds the pass", () => {
+    useGameStore.setState(ownStackRunState(0, null, "FullControl"));
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+
+    render(<ActionButton />);
+
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).not.toBeNull();
+    expect(resolve).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+  });
+
+  it("does not infer a run pause from the viewer's Full Control preference", () => {
+    const state = ownStackRunState(0, { type: "Resolve" });
+    useGameStore.setState({
+      ...state,
+      gameState: { ...state.gameState, priority_passing_modes: { 0: "FullControl" } } as GameState,
+    });
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+  });
+
+  it("shows only Resolving Stack... while the viewer's run waits on another seat", () => {
+    useGameStore.setState(ownStackRunState(1, null));
+    useMultiplayerStore.setState({ activePlayerId: 0, actionPending: false });
+
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+  });
+
+  // CR 723.5: the viewer (seat 1) controls seat 0's turn, and its own run waits
+  // at seat 0's window, which the viewer answers for seat 0.
+  it("renders the run-pause Resolve at a controlled seat's window inside the controller's own run", () => {
+    const state = ownStackRunState(0, { type: "Resolve" }, "FullControl");
+    useGameStore.setState({
+      ...state,
+      gameState: {
+        ...state.gameState,
+        turn_decision_controller: 1,
+        auto_pass: { 1: { type: "UntilStackEmpty", initial_stack_len: 2, policy: "Committed" } },
+      } as GameState,
+    });
+    useMultiplayerStore.setState({ activePlayerId: 1, actionPending: false });
+
+    render(<ActionButton />);
+
+    const resolve = screen.queryByRole("button", { name: "Resolve" });
+    expect(resolve).not.toBeNull();
+    expect(resolve).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    fireEvent.click(resolve as HTMLElement);
+    expect(vi.mocked(dispatchAction)).toHaveBeenLastCalledWith({ type: "PassPriority" });
+  });
+
   it("does not surface an AI recheck session as a human Resolving Stack control", () => {
     useGameStore.setState({
       gameMode: "ai",
@@ -402,6 +537,92 @@ describe("ActionButton", () => {
     });
   });
 
+  it("keeps Confirm Attackers away from the spot Attack with All was in, so a double click cannot submit", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const all = screen.getByRole("button", { name: "Attack with All" });
+    // Attack with All is a secondary control; Attack with None keeps the primary place.
+    expect(all.closest(".corner-action-secondary")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Attack with None" }).closest(".corner-action-secondary")).toBeNull();
+    fireEvent.click(all, { detail: 1 });
+    // The same spot now holds Clear Attackers; a second click there cannot declare.
+    const clear = screen.getByRole("button", { name: "Clear Attackers" });
+    expect(clear.closest(".corner-action-secondary")).not.toBeNull();
+    fireEvent.click(clear, { detail: 2 });
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
+  });
+
+  it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    // The panel draws the primary left of (or below) the secondary lane with flex direction,
+    // so the DOM order is what keyboard and screen-reader users get: primary first, as on main.
+    const names = () => screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+    expect(names()).toEqual(["Attack with None", "Attack with All"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }), { detail: 1 });
+    expect(names()).toEqual([expect.stringMatching(/^Confirm Attackers/), "Clear Attackers"]);
+  });
+
+  it("Cancel returns focus to a Confirm Attackers opener its activation never focused", () => {
+    const wf = multiTargetAttackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [100], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
+    screen.getByRole("button", { name: "Clear Attackers" }).focus();
+    expect(confirm).not.toHaveFocus();
+
+    // fireEvent moves no focus, so this is Safari's unfocused pointer activation
+    // (the button opens the picker but activeElement never reaches it).
+    fireEvent.click(confirm);
+    const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    expect(dialog).toHaveFocus();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Choose Attack Target" })).not.toBeInTheDocument();
+    expect(confirm).toHaveFocus();
+  });
+
+  it("Cancel keeps focus where the player moved it", () => {
+    const wf = multiTargetAttackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [100], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    expect(dialog).toHaveFocus();
+
+    const elsewhere = screen.getByRole("button", { name: "Clear Attackers" });
+    elsewhere.focus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(elsewhere).toHaveFocus();
+  });
+
   it("keeps a selected attacker with empty engine support unsubmitted", () => {
     const target = { type: "Player", data: 1 } as const;
     const wf: WaitingFor = {
@@ -454,6 +675,7 @@ describe("ActionButton", () => {
         player: 0,
         valid_blocker_ids: [100],
         valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 2 },
         blocker_constraints: { "100": { kind: "MustBlock" } },
       },
     };
@@ -462,6 +684,7 @@ describe("ActionButton", () => {
       selectedAttackers: [],
       blockerAssignments: new Map([[100, new Set([200, 201])]]),
     });
+    seedBlockRooms({ 100: [2, 1] });
 
     render(<ActionButton />);
     const confirm = screen.getByRole("button", { name: "Confirm Blockers (2)" });
@@ -473,14 +696,138 @@ describe("ActionButton", () => {
     });
   });
 
-  it("clears a pending blocker when the engine supplies a new declaration prompt", () => {
+  // The engine's own identity for a blocker decision is its interaction id, bound
+  // in the same snapshot as the prompt (the server rotates it on an approved
+  // takeback). Two byte-equal prompts with different ids are different decisions.
+  function viewAt(interactionId: string) {
+    return {
+      canSubmit: true,
+      authorizedSubmitters: [0],
+      opportunities: [],
+      interactionIds: [interactionId],
+    } as never;
+  }
+
+  function installPrompt(interactionId: string) {
+    const next = blockerPrompt();
+    act(() => {
+      useGameStore.setState({
+        gameState: createGameState(next),
+        waitingFor: next,
+        viewerInteraction: viewAt(interactionId),
+      });
+    });
+  }
+
+  it("keeps the picked blocker and every staged edge across an equal re-issue of the same decision", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
     render(<ActionButton />);
 
     act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    // A new, equal prompt object with the same engine interaction id: the same
+    // decision, so nothing the player picked is lost.
+    installPrompt("s.1.1");
+
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
     expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("drops the old draft and refuses its Confirm the moment an equal restored decision arrives, before any takeback notice", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    const oldOffer = seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    const staged = useUiStore.getState().blockerAssignments;
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(true);
+
+    // The restored StateUpdate: byte-equal prompt, a rotated interaction id, and
+    // the takeback notice (which bumps `rewindCount`) still withheld.
+    const rewindBefore = useGameStore.getState().rewindCount;
+    installPrompt("t.9.1");
+    expect(useGameStore.getState().rewindCount).toBe(rewindBefore);
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(false);
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+  });
+
+  // The engine's own decision identity decides what is "the same decision"
+  // (`rebind_interaction_slots_after_action`). A 3+-seat concede keeps the prompt byte-equal but
+  // is a new decision to the engine, so its ids rotate (a hand reorder and arming Pass turn do
+  // not at a declaration: the engine's
+  // `a_hand_reorder_at_the_blocker_prompt_keeps_the_decision_id_for_either_seat` and
+  // `arming_pass_turn_at_the_blocker_prompt_keeps_the_decision_id`). This pins that the draft
+  // restarts under a rotated id and that the restarted draft works.
+  it("restarts the draft, and the new draft works, when the engine rotates the id over an equal prompt", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    installPrompt("s.1.2");
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+
+    // The same blocker can be picked and staged again under the new id.
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("does not carry an armed Block with None across to the restored decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    // First tap arms the skip on the old decision.
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+
+    // An equal restored decision under a new id replaces it: the arm is dropped, so the first tap
+    // on the restored board arms again instead of sending an empty declaration.
+    installPrompt("t.9.1");
+    expect(screen.queryByRole("button", { name: "Block with None" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+  });
+
+  it("clears a pending blocker when the engine supplies a different declaration prompt", () => {
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
     expect(useUiStore.getState().pendingBlocker).toBe(100);
 
-    const nextPrompt = blockerPrompt();
+    const nextPrompt: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [2, 1] },
+      },
+    };
     act(() => {
       useGameStore.setState({
         gameState: createGameState(nextPrompt),
@@ -505,6 +852,111 @@ describe("ActionButton", () => {
     expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+  });
+
+  it("stages a second block only where the engine's rooms allow it, by click", () => {
+    // Grizzly Bears (100) blocks one creature; Foriysian Brigade (101) blocks two.
+    // Three Grizzly Bears (200-202) attack.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100, 101],
+        valid_block_targets: { "100": [200, 201, 202], "101": [200, 201, 202] },
+        block_capacities: { "100": 1, "101": 2 },
+      },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1], 101: [2, 1] });
+    render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
+    const staged = () => [...useUiStore.getState().blockerAssignments.entries()]
+      .map(([blocker, attackers]) => [blocker, [...attackers].sort()]);
+
+    click(100);
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [200]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeInTheDocument();
+
+    // Removing the held edge frees the slot for another attacker.
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [201]]]);
+
+    click(101);
+    click(200);
+    click(202);
+    click(201);
+    expect(staged()).toEqual([[100, [201]], [101, [200, 202]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (3)" })).toBeInTheDocument();
+  });
+
+  it("stages and completes the required Taunting Elf block from the prompt's own rooms while the second engine never answers", () => {
+    // Taunting Elf (200: "All creatures able to block this creature do so.") and Savannah Lions (201)
+    // attack; the only blocker is Grizzly Bears (100), who may block one creature.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [1] },
+        must_be_blocked_targets: { "100": [200] },
+      },
+    };
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
+
+    // The very first click lands: there is nothing to wait for.
+    click(100);
+    click(200);
+    click(201);
+
+    expect(queryMock).not.toHaveBeenCalled();
+    expect([...(useUiStore.getState().blockerAssignments.get(100) ?? [])]).toEqual([200]);
+    vi.mocked(dispatchAction).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("never submits a staged set that exceeds the engine's rooms, whoever wrote it", () => {
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: { player: 0, valid_blocker_ids: [100], valid_block_targets: { "100": [200, 201] }, block_capacities: { "100": 1 } },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1] });
+    // A writer that bypasses the guarded mutators: Grizzly Bears (100) can block one creature.
+    useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200, 201])]]) });
+    render(<ActionButton />);
+    vi.mocked(dispatchAction).mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" }));
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    act(() => useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200])]]) }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("opens no draft for a prompt that publishes no rooms, and Block with None still submits", () => {
+    const wf = blockerPrompt();
+    delete (wf as { data: { block_draft_rooms?: unknown } }).data.block_draft_rooms;
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Block with None" })).toBeEnabled();
   });
 
   it("shows blocker controls when turn decision controller differs from blocking player (issue #1199)", () => {
@@ -571,8 +1023,8 @@ describe("ActionButton", () => {
         }));
       }
       render(<ActionButton />);
-      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "To Begin Combat" });
-      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass" });
+      const primary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve" : "Begin Combat" });
+      const secondary = screen.getByRole("button", { name: stackMode === "stack" ? "Resolve All" : "Pass turn" });
       expect(primary).not.toHaveClass("priority-attention-glow");
 
       act(() => usePriorityAttentionStore.getState().publish({ cue: "announced", chimeCount: 1 }));

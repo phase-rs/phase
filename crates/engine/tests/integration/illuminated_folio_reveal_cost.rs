@@ -879,6 +879,7 @@ fn turn_face_up_reveal_shared_color_constraint_enforced() {
             card_id,
         })
         .expect("cast face down");
+    runner.advance_until_stack_empty();
     assert!(runner.state().objects[&ambusher].face_down);
 
     // Manually replace the back face's Morph cost with one that requires
@@ -908,7 +909,7 @@ fn turn_face_up_reveal_shared_color_constraint_enforced() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ambusher,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 
@@ -1050,6 +1051,7 @@ fn turn_face_up_reveal_shared_color_rejects_different_colors() {
             card_id,
         })
         .expect("cast face down");
+    runner.advance_until_stack_empty();
     assert!(runner.state().objects[&ambusher].face_down);
 
     // Manually replace the back face's Morph cost with one that requires
@@ -1079,7 +1081,7 @@ fn turn_face_up_reveal_shared_color_rejects_different_colors() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ambusher,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
 

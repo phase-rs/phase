@@ -1757,8 +1757,8 @@ fn try_parse_subject_base_pt_set_clause_ast(
         })?
     };
 
-    // Parse the optional trailing keyword-grant conjunct ("and they gain trample").
-    let keywords = parse_base_pt_set_trailing_keywords(after_pt);
+    // Parse the optional trailing grant conjunct ("and they gain trample").
+    let grants = parse_base_pt_set_trailing_grants(after_pt);
 
     let application = target_application
         .or_else(|| parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject))?;
@@ -1796,11 +1796,7 @@ fn try_parse_subject_base_pt_set_clause_ast(
     if modifications.is_empty() {
         return None;
     }
-    modifications.extend(
-        keywords
-            .into_iter()
-            .map(|keyword| ContinuousModification::AddKeyword { keyword }),
-    );
+    modifications.extend(grants.iter().map(AnimationGrant::modification));
 
     // CR 611.2a: no stated duration means this base-P/T set lasts indefinitely.
     // Permanent remains the unset sentinel for an enclosing clause duration.
@@ -1900,10 +1896,12 @@ fn strip_leading_duration(text: &str) -> (&str, Option<Duration>) {
     (body, Some(duration))
 }
 
-/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <keyword list>"
+/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <grant list>"
 /// conjunct after a "base power and toughness become N/M" clause. Returns the
-/// recognized keywords (empty when no trailing conjunct or no keywords parse).
-fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
+/// recognized members (empty when no trailing conjunct or no member parses),
+/// classified by the shared animation grant classifier so "all creature types"
+/// is the layer-4 type grant (CR 613.1d), not a keyword.
+fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
     type VE<'a> = OracleError<'a>;
 
     let lower = after_pt.to_lowercase();
@@ -1921,7 +1919,7 @@ fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
     let raw = rest.trim().trim_end_matches('.');
     super::token::split_token_keyword_list(raw)
         .into_iter()
-        .filter_map(super::token::map_token_keyword)
+        .filter_map(super::animation::classify_animation_grant)
         .collect()
 }
 
@@ -6051,7 +6049,7 @@ fn try_split_pump_compound(
     // collapse into a single `ContinuousModification` the way a fixed "and gains
     // trample" does (which the guard above routes to `build_continuous_clause`'s
     // coalescing path). Route the choice through the same
-    // `parse_keyword_choice_grant` / `keyword_choice_branch` builders the
+    // `parse_keyword_choice` / `keyword_choice_branch` builders the
     // standalone modal grant uses (`build_keyword_choice_clause`), riding the
     // pump as a `ChooseOneOf` sub_ability keyed to the pumped creature
     // (`ParentTarget`). Non-modal remainders ("you gain 1 life") fall back to
@@ -6097,7 +6095,7 @@ fn try_split_pump_compound(
 
 /// CR 608.2d: build the modal keyword-grant half of a pump
 /// compound ("gets +1/+1 AND gains your choice of X, Y, or Z") as a `ChooseOneOf`
-/// sub_ability. Reuses the same `parse_keyword_choice_grant` /
+/// sub_ability. Reuses the same `parse_keyword_choice` /
 /// `keyword_choice_branch` builders as the standalone `build_keyword_choice_clause`,
 /// keyed to the pumped creature via `static_affected_for_application`
 /// (`ParentTarget` for a targeted application). Returns `None` for a non-modal
@@ -6111,17 +6109,17 @@ fn build_keyword_choice_sub_ability(
     // The split remainder keeps its conjugated verb ("gains ..."):
     // `deconjugate_verb` in `build_continuous_clause` only normalizes the
     // compound's leading verb ("gets"), so the second clause arrives as
-    // "gains your choice of ...". `parse_keyword_choice_grant` anchors on the
+    // "gains your choice of ...". `parse_keyword_choice` anchors on the
     // bare "gain ..." form, so deconjugate the remainder here first.
     let normalized = deconjugate_verb(remainder);
-    let (keywords, inline) = parse_keyword_choice_grant(&normalized)?;
+    let (operation, keywords, inline) = parse_keyword_choice(&normalized)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let choice_duration = duration.clone();
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
     Some((
         AbilityDefinition::new(
@@ -6214,16 +6212,34 @@ fn resolve_choice_grant_duration(
     Some(Duration::Permanent)
 }
 
-fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<Duration>)> {
+#[derive(Clone, Copy)]
+enum KeywordChoiceOperation {
+    Add,
+    Remove,
+}
+
+/// CR 608.2d + CR 613.1f: parse a resolving choice between keyword
+/// modifications. Both "gains your choice of ..." and "loses your choice of
+/// ..." offer the choice as the effect resolves; the latter is a removal in
+/// layer 6, not a read-back of a previously persisted choice.
+fn parse_keyword_choice(
+    predicate: &str,
+) -> Option<(KeywordChoiceOperation, Vec<Keyword>, Option<Duration>)> {
     let lower = predicate.to_lowercase();
 
-    // Shape 1: "gain your choice of X, Y, or Z" — an explicit keyword-grant menu
-    // of two OR MORE options (Golem Artisan: "flying, trample, or haste"). Reuse
-    // the nom-based `split_choice_list_items` splitter (shared with the counter-
-    // choice and "from among" paths) so an Oxford-comma N-ary list parses without
-    // manual byte slicing.
-    if let Ok((choice_text, _)) =
-        tag::<_, _, OracleError<'_>>("gain your choice of ").parse(lower.as_str())
+    // Shape 1: "gain/lose your choice of X, Y, or Z" — an explicit
+    // keyword-modification menu of two OR MORE options. Reuse the nom-based
+    // `split_choice_list_items` splitter (shared with the counter-choice and
+    // "from among" paths) so an Oxford-comma N-ary list parses without manual
+    // byte slicing.
+    if let Ok((choice_text, operation)) = alt((
+        value(
+            KeywordChoiceOperation::Add,
+            tag::<_, _, OracleError<'_>>("gain your choice of "),
+        ),
+        value(KeywordChoiceOperation::Remove, tag("lose your choice of ")),
+    ))
+    .parse(lower.as_str())
     {
         let (keyword_text, duration) = super::strip_trailing_duration(choice_text);
         let items = super::split_choice_list_items(keyword_text.trim())?;
@@ -6239,7 +6255,7 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         // The inline duration is returned raw; the caller resolves the
         // inline → outer → Permanent precedence via
         // `resolve_choice_grant_duration`.
-        return Some((keywords, duration));
+        return Some((operation, keywords, duration));
     }
 
     // Shape 2: "gain/have protection from X or from the color of your choice"
@@ -6272,22 +6288,30 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         right.trim(),
     ));
     // Raw inline duration; precedence resolved by the caller (see above).
-    Some((vec![first, second], duration))
+    Some((KeywordChoiceOperation::Add, vec![first, second], duration))
 }
 
 fn keyword_choice_branch(
     keyword: Keyword,
+    operation: KeywordChoiceOperation,
     affected: TargetFilter,
     target: Option<TargetFilter>,
     duration: Option<Duration>,
 ) -> AbilityDefinition {
-    let description = format!("gain {keyword}");
+    let description = match operation {
+        KeywordChoiceOperation::Add => format!("gain {keyword}"),
+        KeywordChoiceOperation::Remove => format!("lose {keyword}"),
+    };
+    let modification = match operation {
+        KeywordChoiceOperation::Add => ContinuousModification::AddKeyword { keyword },
+        KeywordChoiceOperation::Remove => ContinuousModification::RemoveKeyword { keyword },
+    };
     let mut branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::GenericEffect {
             static_abilities: vec![StaticDefinition::continuous()
                 .affected(affected)
-                .modifications(vec![ContinuousModification::AddKeyword { keyword }])
+                .modifications(vec![modification])
                 .description(description.clone())],
             duration: duration.clone(),
             target,
@@ -6305,13 +6329,13 @@ fn build_keyword_choice_clause(
     ctx: &ParseContext,
     names_deferred: bool,
 ) -> Option<ParsedEffectClause> {
-    let (keywords, inline) = parse_keyword_choice_grant(predicate)?;
+    let (operation, keywords, inline) = parse_keyword_choice(predicate)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
 
     let choose_effect = Effect::ChooseOneOf {
@@ -7513,6 +7537,24 @@ fn build_become_clause(
         });
     }
 
+    // CR 611.2a + CR 611.2c + CR 509.1b: the animation and the restriction
+    // share a subject, but each continuous effect takes its own duration.
+    let restriction = split_become_restriction(&normalized).and_then(|(head, tail)| {
+        let rider = build_restriction_remainder_sub_ability(&application, tail, ctx)?;
+        Some((head, Box::new(rider)))
+    });
+    let (predicate, become_text, duration, sub_ability) = match restriction {
+        Some((head, rider)) => {
+            let (head, duration) = super::strip_trailing_duration(head);
+            (
+                head,
+                head[consumed..].trim(),
+                duration.or(Some(Duration::Permanent)),
+                Some(rider),
+            )
+        }
+        None => (predicate, become_text, duration, None),
+    };
     let (become_text, name_override) = strip_become_name_override(become_text);
     let animation = parse_animation_spec(&become_text, ctx)?;
     // CR 205.1a vs CR 205.1b: a "becomes a [type]" effect REPLACES the creature's
@@ -7576,7 +7618,7 @@ fn build_become_clause(
             end_cost: None,
         },
         duration,
-        sub_ability: None,
+        sub_ability,
         distribute: None,
         multi_target: None,
         condition: None,
@@ -7584,6 +7626,30 @@ fn build_become_clause(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// Split only a complete, unqualified restriction tail. A closing quote
+/// leaves unconsumed input, so a restriction inside a quoted grant fails.
+fn split_become_restriction(text: &str) -> Option<(&str, &str)> {
+    let lower = text.to_ascii_lowercase();
+    let (head, tail_len, _) = nom_primitives::scan_preceded(&lower, |input| {
+        let (tail, _) = tag("and ").parse(input)?;
+        // A "by <source>" qualifier ("can't be enchanted by other auras")
+        // narrows the prohibition, which the bare mode drops; such tails keep
+        // the existing path.
+        let (rest, _) = all_consuming(terminated(
+            verify(parse_bare_restriction_modes, |_: &Vec<StaticMode>| {
+                !nom_primitives::scan_contains(tail, "by ")
+            }),
+            opt(tag(".")),
+        ))
+        .parse(tail)?;
+        Ok((rest, tail.len()))
+    })?;
+    Some((
+        text[..head.len()].trim_end(),
+        &text[text.len() - tail_len..],
+    ))
 }
 
 /// Capture a card name following `" named "`, terminating at a trailing
@@ -8436,6 +8502,7 @@ fn build_restriction_clause(
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -8938,36 +9005,29 @@ fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilt
     .parse(input)
 }
 
-/// Parse restriction predicates into one or more `StaticMode` variants.
-/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
-pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
-    // Negation prefix × verb-phrase-list grammar (CLAUDE.md "Compose nom
-    // combinators, don't enumerate permutations"): "can't"/"cannot" applies
-    // once and distributes over a comma/or-separated list of
-    // [`parse_restriction_list_atom`]s, covering every compound wording
-    // without enumerating the cross-product. Parameterized forms that carry
-    // a trailing filter ("… except by <filter>", "… by <filter>") fail the
-    // all_consuming list and fall through to their dedicated arms below.
-    if let Ok((_, atom_modes)) = all_consuming(preceded(
-        (
-            alt((tag::<_, _, OracleError<'_>>("can't"), tag("cannot"))),
-            tag(" "),
-        ),
-        // A static line's terminal period can reach here (the predicate keeps it
-        // when no trailing duration strips it), so absorb an optional trailing
-        // "." in the combinator before `all_consuming`'s eof rather than trimming
-        // the input — mirroring the dedicated `can't be regenerated` arm below.
-        terminated(
+/// The negation applies to the entire comma/or-separated list.
+fn parse_bare_restriction_modes(input: &str) -> OracleResult<'_, Vec<StaticMode>> {
+    map(
+        preceded(
+            alt((tag("can't "), tag("cannot "))),
             separated_list1(
                 alt((tag(", or "), tag(", "), tag(" or "))),
                 parse_restriction_list_atom,
             ),
-            opt(tag(".")),
         ),
-    ))
-    .parse(lower)
+        |modes| modes.concat(),
+    )
+    .parse(input)
+}
+
+/// Parse restriction predicates into one or more `StaticMode` variants.
+/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
+pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
+    // Qualified predicates leave a remainder and reach their dedicated arms.
+    if let Ok((_, modes)) =
+        all_consuming(terminated(parse_bare_restriction_modes, opt(tag(".")))).parse(lower)
     {
-        return Some(atom_modes.concat());
+        return Some(modes);
     }
     // CR 701.19c: "~ can't be regenerated" — marks the subject so regeneration
     // shields are not applied. Backstop for the "cannot" phrasing and any caller
@@ -10421,6 +10481,82 @@ pub(super) fn find_predicate_start(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn become_restriction_requires_a_complete_unqualified_tail() {
+        // Dimir Keyrune's printed animation effect.
+        assert_eq!(
+            split_become_restriction(
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn."
+            ),
+            Some((
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn",
+                "can't be blocked this turn.",
+            ))
+        );
+        for text in [
+            // Rhonas's Stalwart and Consecrate Land, respectively. The split
+            // helper validates the tail independently of the preceding effect.
+            "it gets +1/+1 until end of turn and can't be blocked by creatures with power 2 or less this turn.",
+            "Enchanted land has indestructible and can't be enchanted by other Auras.",
+            // Incite's conjoined attack instruction is a different grammar.
+            "Target creature becomes red until end of turn and attacks this turn if able.",
+            // Dimir Keyrune ends at the restriction and cannot exercise a
+            // recognized restriction followed by another instruction.
+            "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn and gains flying.",
+        ] {
+            assert_eq!(split_become_restriction(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn become_restriction_rejects_unconsumed_closing_quote() {
+        // Vronos, Masked Inquisitor grants "This creature can't be blocked."
+        // Its quoted ability has no inner "and" to present the scanner with a
+        // valid restriction prefix followed by a closing quote.
+        let text = r#"This artifact becomes a 2/2 artifact creature with "This creature attacks each combat if able and can't be blocked this turn.""#;
+        assert_eq!(split_become_restriction(text), None);
+    }
+
+    /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
+    /// toughness set classifies each member with the shared animation grant
+    /// classifier: "all creature types" is the type grant, not Changeling.
+    #[test]
+    fn base_pt_set_trailing_list_classifies_the_type_grant() {
+        // Each tail is the printed text after "base power and toughness N/N".
+        for (source, tail, expected) in [
+            // "Until end of turn, that creature has base power and toughness
+            // 4/4 and gains all creature types."
+            (
+                "Glamer Gifter",
+                " and gains all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "{X}: Until end of turn, creatures you control have base power and
+            // toughness X/X and gain all creature types."
+            (
+                "Mirror Entity",
+                " and gain all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "As long as there are no cards in your library, this creature has
+            // base power and toughness 10/10 and has flying and vigilance."
+            (
+                "Living Conundrum",
+                " and has flying and vigilance.",
+                vec![
+                    AnimationGrant::Keyword(Keyword::Flying),
+                    AnimationGrant::Keyword(Keyword::Vigilance),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                parse_base_pt_set_trailing_grants(tail),
+                expected,
+                "{source}: {tail}"
+            );
+        }
+    }
 
     #[test]
     fn plural_arrival_replacement_type_grants_ability_with_entry() {
@@ -15595,8 +15731,8 @@ mod tests {
                         TypedFilter::default()
                             .with_type(TypeFilter::Creature)
                             .controller(ControllerRef::Opponent)
-                            .properties(vec![FilterProp::WithKeyword {
-                                value: crate::types::keywords::Keyword::Hexproof,
+                            .properties(vec![FilterProp::HasKeywordKind {
+                                value: crate::types::keywords::KeywordKind::Hexproof,
                             }]),
                     ),
                 ],

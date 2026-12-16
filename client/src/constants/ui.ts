@@ -17,7 +17,32 @@ export const GAME_Z = {
   combatArrow: 30,
   hudRail: 30,
   boardChoiceGrid: 35,
+  /**
+   * A full-window overlay portaled into the board column (the attack-target
+   * picker's backdrop). It must cover the `hudRail`/action rail whatever the
+   * DOM paint order, while staying below `dialogHost` and the z-40 reconnect
+   * banners, whose Return to Menu action must remain reachable.
+   */
+  boardOverlay: 38,
   dialogHost: 40,
+  /** The game log panel: above the board, which stays on its own layer while a card is carried. */
+  gameLog: 40,
+  /** The docked desktop slim bar. Resting hand cards run on behind it. */
+  slimBar: 40,
+  /** A returning card: above the resting fan, behind the slim bar. */
+  handReturn: 39,
+  /** A hovered or selected hand card: above the bar, below a carried one. */
+  handActive: 41,
+  /**
+   * First layer of a resting hand card while the hand is deliberately expanded:
+   * above the battlefield row (`hudRail`) and still below the docked slim bar.
+   * An expanded hand owns these per-card layers instead of raising its
+   * container, so a hovered, selected or carried card can still rise above the
+   * bar and a drag changes no resting card's paint.
+   */
+  handLifted: 31,
+  /** A carried hand card, above the docked slim bar and below modals. */
+  handDrag: 45,
   modal: 50,
   floatingOverlay: 60,
   nestedDialog: 70,
@@ -29,9 +54,12 @@ export const GAME_Z_LAYER = {
   combatArrow: "z-30",
   hudRail: "z-30",
   boardChoiceGrid: "z-[35]",
+  boardOverlay: "z-[38]",
   dialogHost: "z-40",
+  handDrag: "z-[45]",
   modal: "z-50",
   floatingOverlay: "z-[60]",
+  mobileHeldCard: "z-[180]",
   nestedDialog: "z-[70]",
   debugPanel: "z-[9999]",
 } as const;

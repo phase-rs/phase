@@ -14,8 +14,22 @@ impl PublicZoneChoices {
         self.0.is_empty()
     }
 
+    pub(crate) fn contains_object(&self, id: ObjectId) -> bool {
+        self.0
+            .iter()
+            .any(|answer| answer.chosen.as_ref().is_some_and(|chosen| chosen.id == id))
+    }
+
+    pub(crate) fn answering_players(&self) -> impl Iterator<Item = PlayerId> + '_ {
+        self.0.iter().map(|answer| answer.player)
+    }
+
     pub(crate) fn push(&mut self, answer: PublicZoneChoice) {
         self.0.push(answer);
+    }
+
+    pub(crate) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
     }
 }
 

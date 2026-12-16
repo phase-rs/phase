@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -21,7 +22,7 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastOfferKind, CompanionDeclaration, CostResume, DistributionScope, DistributionUnit,
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
-    PendingMulliganAction, StackEntryKind, WaitingFor,
+    PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -33,8 +34,8 @@ use engine::types::zones::Zone;
 use crate::card_value::{cmp_keep, intrinsic_value, keep_key};
 use crate::cast_facts::cast_facts_for_action;
 use crate::combat_ai::{
-    choose_attackers_with_targets_with_profile_and_deadline_and_threat,
-    choose_blockers_with_profile, AttackTargetingContext, CombatLookahead,
+    choose_attackers_with_targets_with_profile_and_deadline_and_threat, choose_blocker_declaration,
+    AttackTargetingContext, CombatLookahead,
 };
 use crate::config::{AiConfig, PlannerMode, ThreatAwareness};
 use crate::context::AiContext;
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -728,6 +730,9 @@ fn random_card_predicate_guess(
     use rand::seq::IndexedRandom;
 
     let WaitingFor::NamedChoice {
+        substituted_quality: _,
+        purpose: _,
+        prior_quality_choices: _,
         decision_subject_id: _,
         free_entry: _,
         player,
@@ -1594,17 +1599,25 @@ pub fn emit_trace_for_candidate(
 /// exactly `count`) leaves this arm byte-identical to its previous behaviour
 /// rather than making it worse.
 fn issued_selection(contract: &AiDecisionContract) -> Option<GameAction> {
-    contract
-        .candidates
-        .iter()
-        .filter_map(|candidate| match &candidate.action {
-            GameAction::SelectCards { cards } => Some((cards.len(), &candidate.action)),
+    smallest_selection(
+        contract
+            .candidates
+            .iter()
+            .map(|candidate| &candidate.action),
+    )
+    .cloned()
+}
+
+fn smallest_selection<'a>(actions: impl Iterator<Item = &'a GameAction>) -> Option<&'a GameAction> {
+    actions
+        .filter_map(|action| match action {
+            GameAction::SelectCards { cards } => Some((cards.len(), action)),
             _ => None,
         })
         .min_by(|(left_len, left), (right_len, right)| {
             left_len.cmp(right_len).then_with(|| left.cmp_stable(right))
         })
-        .map(|(_, action)| action.clone())
+        .map(|(_, action)| action)
 }
 
 /// CR 118.5 + CR 118.12a: a payable zero Mana cost protecting a spell from
@@ -1732,6 +1745,28 @@ pub fn fallback_action(
         return gate(issued(|action| matches!(action, GameAction::CancelCast)));
     }
 
+    // CR 614.9 + CR 616.1: only a current, issued answer can bind the
+    // affected occurrences. An enclosing cast cannot cancel the decision.
+    match &state.waiting_for {
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { .. },
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::DistributeAmong { .. })
+            }))
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            ..
+        } => {
+            return gate(issued(|action| {
+                matches!(action, GameAction::ChooseReplacement { .. })
+            }))
+        }
+        _ => {}
+    }
+
     // Pending-cast states can always be escaped with CancelCast (CR 601.2).
     // Check this before the exhaustive match so every pending-cast variant
     // is covered without repeating CancelCast per-arm.
@@ -1742,8 +1777,13 @@ pub fn fallback_action(
     // keeps the gap-error signal pure for genuine castability dead-ends.
     if state.waiting_for.has_pending_cast()
         || state.has_pending_cast
-        || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
-            && state.pending_cast.is_some())
+        || (matches!(
+            state.waiting_for,
+            WaitingFor::DistributeAmong {
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            }
+        ) && state.pending_cast.is_some())
     {
         // The internal discriminant tag is niche-optimized (non-sequential), so
         // print the variant *name* (the Debug prefix before its first field) and
@@ -2115,10 +2155,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -2902,7 +2942,10 @@ pub fn fallback_action(
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
         WaitingFor::RemoveCountersChoice { .. } => {
-            issued(|action| matches!(action, GameAction::ChooseCountersToRemove { .. }))
+            use engine::types::game_state::CounterRemovalResponse;
+            issued(|action| matches!(action, GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Decline | CounterRemovalResponse::Remove(_),
+            }))
         }
 
         // Remaining pending-cast states are caught by the has_pending_cast
@@ -2963,6 +3006,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2984,7 +3028,10 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
-    if has_certified_pact_root(state, ai_player) {
+    let state = &*ai_decision_state(state);
+    // This prompt issues only selections, so Pact preflight would just apply
+    // them all ahead of the deadline-bounded scorer.
+    if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }
 
@@ -3221,6 +3268,19 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
+            root_deadline,
+            root,
+            prompt_answers,
+        );
+    }
+    // Battlefield-entry outcomes are scored on the live resolution prompt.
+    // One pass keeps the evaluation cap and deadline decision-wide.
+    if chooses_battlefield_entries(state) {
+        return score_candidates_core_for_root(
+            root_domain,
+            config,
+            session,
+            (config.search.determinization_samples > 0).then_some(deadline),
             root_deadline,
             root,
             prompt_answers,
@@ -4122,6 +4182,10 @@ fn score_candidates_core_for_root(
         }
     }
 
+    if chooses_battlefield_entries(state) {
+        return score_battlefield_entries(state, ctx.candidates, &mut services);
+    }
+
     let prepared = prepare_payment_candidates(state, ctx.candidates.clone());
     if let Some(seeds) = crate::policies::payment_surplus_seeds(state, &prepared) {
         services.context.payment_surplus.seed(seeds);
@@ -4631,6 +4695,84 @@ fn build_ai_context(state: &GameState, player: PlayerId, config: &AiConfig) -> A
     build_ai_context_with_session(state, player, config, AiSession::arc_from_game(state))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Lets a chooser test expire the scoring budget between settled outcomes.
+    static ENTRY_OUTCOMES_BEFORE_EXPIRY: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn score_battlefield_entries(
+    state: &GameState,
+    mut candidates: Vec<engine::ai_support::CandidateAction>,
+    services: &mut PlannerServices<'_>,
+) -> Vec<(GameAction, f64)> {
+    // Keep the floor finite for consumers that serialize scores as JSON.
+    const UNEVALUATED_SCORE: f64 = eval::LOSS_SCORE * 2.0;
+
+    candidates.sort_by(|a, b| a.action.cmp_stable(&b.action));
+    let mut scored = Vec::with_capacity(candidates.len());
+    let mut settled = false;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        #[cfg(test)]
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| {
+            if left.get() == Some(0) {
+                services.deadline = engine::util::Deadline::after(0);
+            }
+        });
+        let score = if index < engine::ai_support::DISTINCT_NAME_CANDIDATE_CAP
+            && !services.deadline.expired()
+        {
+            // This application validates the issued selection and gives us its successor.
+            let Some(successor) = services.apply_candidate(state, &candidate) else {
+                continue;
+            };
+            let score = services.evaluate_entry_outcome(&successor);
+            if services.deadline.expired() {
+                UNEVALUATED_SCORE
+            } else {
+                #[cfg(test)]
+                ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(left.get().map(|n| n - 1)));
+                settled = true;
+                score
+            }
+        } else {
+            UNEVALUATED_SCORE
+        };
+        scored.push((candidate.action, score));
+    }
+    if !settled {
+        // When no outcome settled, prefer the same smallest issued selection
+        // as the chooser fallback. An unevaluated choice cannot outrank a
+        // settled outcome when we have one.
+        let fallback = smallest_selection(scored.iter().map(|(action, _)| action));
+        if let Some(index) = scored
+            .iter()
+            .position(|(action, _)| fallback.is_some_and(|pick| pick.cmp_stable(action).is_eq()))
+        {
+            scored[index].1 = eval::LOSS_SCORE - 1.0;
+        }
+    }
+    scored
+}
+
+fn chooses_battlefield_entries(state: &GameState) -> bool {
+    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+        return false;
+    };
+    state.active_ability_continuation().is_some_and(|pending| {
+        pending.chain.source_id == *source_id
+            && matches!(
+                pending.chain.effect,
+                engine::types::ability::Effect::ChangeZone {
+                    destination: engine::types::zones::Zone::Battlefield,
+                    target: engine::types::ability::TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+    })
+}
+
 /// Handle deterministic decisions that don't benefit from search or parallelism.
 /// Returns `Some(action)` for special cases, `None` to proceed to scoring.
 ///
@@ -4683,7 +4825,7 @@ pub(crate) fn deterministic_choice(
     }
 
     // CR 601.2d + CR 608.2d + CR 704.5g: divided-damage split.
-    // `WaitingFor::DistributeAmong` is either the tail of a target-selection
+    // An offensive division is either the tail of a target-selection
     // sequence the AI has already committed to (CR 601.2d) or a choice made
     // while an effect resolves (CR 608.2d), and the engine offers a bounded
     // family of legal alternatives for it (`ai_support`'s even, lethal-first,
@@ -4839,9 +4981,31 @@ pub(crate) fn deterministic_choice(
         selectable_cards,
         keep_count,
         up_to,
+        constraint,
         ..
     } = &state.waiting_for
     {
+        // CR 608.2d: a whole-set constraint (a total mana value budget) makes a
+        // top-N pick illegal in general. Rank the engine-issued selections, which
+        // already satisfy it, by total intrinsic value; stable sort keeps engine
+        // order on ties, so an all-worthless pool still answers the empty set.
+        if constraint.is_some() {
+            let mut scored: Vec<_> = issued_selections(actions)
+                .map(|cards| {
+                    (
+                        cards,
+                        cards
+                            .iter()
+                            .map(|id| intrinsic_value(state, *id))
+                            .sum::<f64>(),
+                    )
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            return scored.first().map(|(cards, _)| GameAction::SelectCards {
+                cards: cards.to_vec(),
+            });
+        }
         if selectable_cards.is_empty() {
             return Some(GameAction::SelectCards { cards: Vec::new() });
         }
@@ -5055,6 +5219,10 @@ pub(crate) fn deterministic_choice(
 
     // CR 608.2d: ChooseFromZoneChoice — select cards from a tracked set.
     if let WaitingFor::ChooseFromZoneChoice { player, .. } = &state.waiting_for {
+        if chooses_battlefield_entries(state) {
+            return None;
+        }
+
         // The search optimizes for `ai_player`, so a choice made by any other
         // player is an opponent's (they pick the highest-value cards for
         // themselves; the AI picks the lowest when choosing for itself).
@@ -5398,44 +5566,18 @@ pub(crate) fn deterministic_choice(
         ..
     } = &state.waiting_for
     {
-        if let Some(combat) = &state.combat {
-            // CR 509.1: Blockers may only be declared against attackers attacking
-            // the defending player or a planeswalker/battle they control. In a
-            // multi-defender pod, `combat.attackers` carries attackers heading to
-            // every defender — filter to those targeting the AI before evaluating
-            // block objective and assignments.
-            let attacker_ids: Vec<_> = combat
-                .attackers
-                .iter()
-                .filter(|a| a.defending_player == ai_player)
-                .map(|a| a.object_id)
-                .collect();
-            let assignments = choose_blockers_with_profile(
-                state,
-                ai_player,
-                &attacker_ids,
-                &config.profile,
-                Some(valid_block_targets),
-            );
-            // CR 509.1c: a block tax is an offer the defender may
-            // take. Accepting keeps the taxed blockers; refusing lets the engine
-            // substitute its tax-free witness, which drops every one of them.
-            let default_features = crate::features::DeckFeatures::default();
-            let features = context
-                .and_then(|context| context.session.features.get(&ai_player))
-                .unwrap_or(&default_features);
-            let posture =
-                crate::combat_tax::plan_block_tax(state, ai_player, features, &assignments);
-            return Some(engine::game::combat::complete_blocker_proposal(
-                state,
-                ai_player,
-                &assignments,
-                posture,
-            ));
-        }
-        return Some(GameAction::DeclareBlockers {
-            assignments: Vec::new(),
-        });
+        let default_features = DeckFeatures::default();
+        let features = context
+            .map(|context| context.session.as_ref())
+            .and_then(|session| session.features.get(&ai_player))
+            .unwrap_or(&default_features);
+        return Some(choose_blocker_declaration(
+            state,
+            ai_player,
+            &config.profile,
+            valid_block_targets,
+            features,
+        ));
     }
 
     None
@@ -5453,11 +5595,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
@@ -5495,40 +5638,17 @@ fn deterministic_combat_choice(
         ..
     } = &state.waiting_for
     {
-        if let Some(combat) = &state.combat {
-            // CR 509.1: Filter to attackers targeting the AI; see deterministic_choice.
-            let attacker_ids: Vec<_> = combat
-                .attackers
-                .iter()
-                .filter(|a| a.defending_player == ai_player)
-                .map(|a| a.object_id)
-                .collect();
-            let assignments = choose_blockers_with_profile(
-                state,
-                ai_player,
-                &attacker_ids,
-                profile,
-                Some(valid_block_targets),
-            );
-            // CR 509.1c: a block tax is an offer the defender may
-            // take. Accepting keeps the taxed blockers; refusing lets the engine
-            // substitute its tax-free witness, which drops every one of them.
-            let default_features = crate::features::DeckFeatures::default();
-            let features = session
-                .and_then(|session| session.features.get(&ai_player))
-                .unwrap_or(&default_features);
-            let posture =
-                crate::combat_tax::plan_block_tax(state, ai_player, features, &assignments);
-            return Some(engine::game::combat::complete_blocker_proposal(
-                state,
-                ai_player,
-                &assignments,
-                posture,
-            ));
-        }
-        return Some(GameAction::DeclareBlockers {
-            assignments: Vec::new(),
-        });
+        let default_features = DeckFeatures::default();
+        let features = session
+            .and_then(|session| session.features.get(&ai_player))
+            .unwrap_or(&default_features);
+        return Some(choose_blocker_declaration(
+            state,
+            ai_player,
+            profile,
+            valid_block_targets,
+            features,
+        ));
     }
 
     None
@@ -5627,6 +5747,12 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     else {
         return None;
     };
+    let value_for = match scope {
+        // CR 614.9: shares protect these recipients from incoming damage.
+        DistributionScope::DamageReplacement { .. } => return None,
+        DistributionScope::AnnouncedTargets => None,
+        DistributionScope::ResolutionCandidates { .. } => Some(*chooser),
+    };
     let divisions: Vec<&GameAction> = actions
         .iter()
         .filter(|action| matches!(action, GameAction::DistributeAmong { .. }))
@@ -5642,9 +5768,9 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
     let source_has_deathtouch =
         engine::game::effects::deal_damage::division_source_has_deathtouch(state, scope);
     let kill_score = |target: &TargetRef| -> f64 {
-        match scope {
-            DistributionScope::AnnouncedTargets => 1.0,
-            DistributionScope::ResolutionCandidates { .. } => {
+        match value_for {
+            None => 1.0,
+            Some(player) => {
                 let TargetRef::Object(id) = target else {
                     return 0.0;
                 };
@@ -5652,7 +5778,7 @@ fn most_lethal_distribution(state: &GameState, actions: &[GameAction]) -> Option
                     return 0.0;
                 };
                 let value = crate::eval::evaluate_creature_intrinsic(state, *id);
-                if engine::game::players::is_opponent(state, *chooser, object.controller) {
+                if engine::game::players::is_opponent(state, player, object.controller) {
                     value
                 } else {
                     -value
@@ -5744,9 +5870,19 @@ fn plan_aware_bottom_cards(
         .count();
     let mut surplus_lands = land_count.saturating_sub(land_target);
     let mut scored = Vec::with_capacity(hand.len());
+    // The keep policy justified this hand by its mana sources; bottoming must
+    // leave the floor intact rather than discard the source that met it.
+    let source_floor =
+        crate::policies::mulligan::keepables_by_land_count::open_hand_land_floor(hand.len())
+            as usize;
+    let all_sources =
+        crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(&hand, state);
+    let is_source = |id: ObjectId| Some(id) != exclude && all_sources.contains(&id);
+    let available_sources = hand.iter().copied().filter(|id| is_source(*id)).count();
+    let sources_to_keep = source_floor.min(available_sources);
 
     // Only the candidate selection POOL excludes the earmarked object.
-    for id in hand.into_iter().filter(|id| Some(*id) != exclude) {
+    for id in hand.iter().copied().filter(|id| Some(*id) != exclude) {
         let score = state.objects.get(&id).map_or(0.0, |obj| {
             if is_plan_payoff_name(features, &obj.name) {
                 25.0 + intrinsic_value(state, id)
@@ -5765,7 +5901,72 @@ fn plan_aware_bottom_cards(
     }
 
     scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-    scored.into_iter().take(count).map(|(id, _)| id).collect()
+    let split = count.min(scored.len());
+    let mut bottomed: Vec<(ObjectId, f64)> = scored.drain(..split).collect();
+    let mut kept: Vec<(ObjectId, f64)> = scored;
+    while kept.iter().filter(|(id, _)| is_source(*id)).count() < sources_to_keep {
+        let Some(source_index) = bottomed.iter().position(|(id, _)| is_source(*id)) else {
+            break;
+        };
+        let Some(non_source_index) = kept.iter().position(|(id, _)| !is_source(*id)) else {
+            break;
+        };
+        std::mem::swap(&mut bottomed[source_index].0, &mut kept[non_source_index].0);
+    }
+    // The retained hand must still be able to meet the floor through a legal
+    // development line: preserving a source ID alone is not enough when that
+    // source needs another kept card (Drum needs its untapped creature fuel).
+    // Only nonland renewable sources have that cross-card dependency, so the
+    // ordinary all-land case pays no extra payment probes.
+    let has_dependent_source = all_sources.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| !crate::policies::mulligan::is_land_source(object))
+    });
+    if has_dependent_source {
+        let mut kept_ids: Vec<ObjectId> = kept.iter().map(|(id, _)| *id).collect();
+        loop {
+            let current = crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                &kept_ids, state,
+            )
+            .len();
+            if current >= sources_to_keep {
+                break;
+            }
+            let mut best = None;
+            let mut best_count = current;
+            let mut satisfied = None;
+            for (bottom_index, (bottom_id, _)) in bottomed.iter().enumerate() {
+                for kept_index in 0..kept_ids.len() {
+                    let mut trial = kept_ids.clone();
+                    trial[kept_index] = *bottom_id;
+                    let count =
+                        crate::policies::mulligan::keepables_by_land_count::hand_mana_source_ids(
+                            &trial, state,
+                        )
+                        .len();
+                    if count >= sources_to_keep {
+                        satisfied = Some((bottom_index, kept_index));
+                        break;
+                    }
+                    if count > best_count {
+                        best_count = count;
+                        best = Some((bottom_index, kept_index));
+                    }
+                }
+                if satisfied.is_some() {
+                    break;
+                }
+            }
+            let Some((bottom_index, kept_index)) = satisfied.or(best) else {
+                break;
+            };
+            std::mem::swap(&mut bottomed[bottom_index].0, &mut kept[kept_index].0);
+            kept_ids[kept_index] = kept[kept_index].0;
+        }
+    }
+    bottomed.into_iter().map(|(id, _)| id).collect()
 }
 
 fn plan_bottoming_land_target(plan: &PlanSnapshot, final_hand_size: usize) -> usize {
@@ -5958,6 +6159,7 @@ mod tests {
     };
     use engine::types::ability::{ChoiceType, ChosenAttribute};
     use engine::types::card::LayoutKind;
+    use engine::types::card_type::CardType;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::custom_format::CustomFormatDef;
@@ -5985,6 +6187,64 @@ mod tests {
     use crate::policies::{DecisionKind, PolicyReason, TacticalPolicy};
     use crate::session::SessionCache;
     use crate::test_support::{context_with_plans, default_deck_plan, ramp_deck_plan};
+
+    #[test]
+    fn noncaster_ai_answers_its_own_table_creature_type_choice() {
+        let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut face = fixture.get_face_by_name("Harsh Mercy").unwrap().clone();
+        face.abilities = engine::parser::oracle::parse_oracle_text(
+            face.oracle_text.as_deref().unwrap(),
+            &face.name,
+            &[],
+            &["Sorcery".into()],
+            &[],
+        )
+        .abilities;
+        let spell_db =
+            CardDatabase::from_json_str(&serde_json::json!({ "harsh mercy": face }).to_string())
+                .unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..3)
+                .map(|_| ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let spell = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, &spell_db);
+        let goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Battlefield, &fixture);
+        let elf = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, &fixture);
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Goblin".into(),
+            })
+            .unwrap();
+        assert!(
+            matches!(&runner.state().waiting_for, WaitingFor::NamedChoice {
+            player: P1, prior_quality_choices, ..
+        } if prior_quality_choices == &[(P0, String::from("Goblin"))])
+        );
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(326);
+        let action =
+            choose_action(runner.state(), P1, &config, &mut rng).expect("AI seat must act");
+        assert_eq!(
+            action,
+            GameAction::ChooseOption {
+                choice: "Elf".into()
+            }
+        );
+        runner.act(action).unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&goblin].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&elf].zone, Zone::Battlefield);
+    }
 
     const PACT_OF_NEGATION_ORACLE: &str =
         "Counter target spell.\nAt the beginning of your next upkeep, pay {3}{U}{U}. If you don't, you lose the game.";
@@ -10407,6 +10667,91 @@ mod tests {
     }
 
     #[test]
+    fn battlefield_entry_chooser_settles_once_when_deadline_expires_mid_scoring() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        let mana = [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana.to_vec());
+        scenario.with_library_top(P0, &["Plains"]);
+        scenario.with_library_top(P1, &["Plains"]);
+        let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, db);
+        let plains = scenario.add_real_card(P0, "Plains", Zone::Graveyard, db);
+        scenario.add_real_card(P0, "Phage the Untouchable", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: eerie,
+                card_id: runner.state().objects[&eerie].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Eerie");
+        runner.resolve_top();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.len() > 2);
+
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.determinization_samples = 3;
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        ROOT_SEARCH_DEADLINES.with_borrow_mut(Vec::clear);
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(Some(2)));
+        let before = engine::game::perf_counters::zone_selection_simulations();
+        let chosen = choose_action(
+            runner.state(),
+            P0,
+            &config,
+            &mut SmallRng::seed_from_u64(42),
+        );
+        let applications = engine::game::perf_counters::zone_selection_simulations() - before;
+        let remaining = ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.replace(None));
+        assert_eq!(
+            remaining,
+            Some(0),
+            "the deadline must expire after two outcomes"
+        );
+        assert_eq!(ROOT_SEARCH_DEADLINES.with_borrow(Vec::len), 1);
+        assert_eq!(applications, 2);
+        let action = chosen.expect("the chooser must answer after partial scoring");
+        assert!(contract.contains_action(runner.state(), &action));
+        assert_eq!(
+            action,
+            GameAction::SelectCards {
+                cards: vec![plains]
+            }
+        );
+        runner
+            .act(action)
+            .expect("the selected outcome must be legal");
+        runner.advance_until_stack_empty();
+        assert!(runner
+            .state()
+            .battlefield
+            .iter()
+            .any(|id| { runner.state().objects[id].name == "Plains" }));
+        assert!(engine::game::players::is_alive(runner.state(), P0));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+
+    #[test]
     fn determinized_search_ignores_real_opponent_hand() {
         // D (the crux): the opponent's REAL hand holds Negate — "Counter target
         // noncreature spell." — whose castability the perfect-information eval
@@ -14672,6 +15017,7 @@ mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         for difficulty in [
@@ -14963,6 +15309,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15064,6 +15413,9 @@ mod tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -15103,6 +15455,9 @@ mod tests {
         );
         state.all_card_names = vec!["Forest".to_string(), "Island".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -15124,6 +15479,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = vec!["Forest".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: P0,
@@ -15158,6 +15516,9 @@ mod tests {
         let mut state = make_state();
         state.all_card_names = Vec::new().into();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -17804,6 +18165,7 @@ mod tests {
         state.waiting_for = WaitingFor::EffectZoneChoice {
             performed_by: None,
             privacy_zones: None,
+            prior_choices: Default::default(),
             player: ai,
             cards,
             count,
@@ -18277,6 +18639,62 @@ mod tests {
         );
     }
 
+    /// CR 614.9: nine one-point hits give 36 ways to redirect two. Even
+    /// when bounded, the issued choices must protect the incoming rows.
+    #[test]
+    fn redirect_fallback_uses_bounded_issued_shares_without_lethal_scoring() {
+        let mut state = GameState::new_two_player(42);
+        let source = add_creature(&mut state, P1, 0, 3);
+        let rows: Vec<_> = (0..9)
+            .map(|occurrence| {
+                let recipient = TargetRef::Object(add_creature(&mut state, P0, 2, 2));
+                engine::types::game_state::DamageRow {
+                    occurrence,
+                    source: Some(source),
+                    origin: recipient.clone(),
+                    additional_origins: vec![],
+                    recipient,
+                    via: vec![],
+                    incoming: 1,
+                    max: 1,
+                }
+            })
+            .collect();
+        let targets: Vec<_> = rows.iter().map(|row| row.recipient.clone()).collect();
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: targets.clone(),
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows,
+            },
+        };
+        let contract = test_contract(&state);
+        let actions: Vec<_> = contract
+            .candidates
+            .iter()
+            .map(|c| c.action.clone())
+            .collect();
+        assert_eq!(actions.len(), 32);
+        assert!(actions.windows(2).all(|pair| pair[0] != pair[1]));
+        for action in &actions {
+            let GameAction::DistributeAmong { distribution } = action else {
+                panic!("unexpected redirection candidate {action:?}");
+            };
+            assert!(distribution.iter().map(|(target, _)| target).eq(&targets));
+            assert!(distribution.iter().all(|(_, amount)| *amount <= 1));
+            assert_eq!(
+                distribution.iter().map(|(_, amount)| *amount).sum::<u32>(),
+                2
+            );
+        }
+        assert_eq!(most_lethal_distribution(&state, &actions), None);
+        let fallback = fallback_action(&state, &AiConfig::default(), &contract).unwrap();
+        assert!(contract.permits(&state, P0, &fallback));
+    }
+
     /// Park `state` at a CR 608.2d resolution-time damage division of `total`
     /// among `targets`, chosen by `chooser`, whose paused node's damage source
     /// is `source` (`damage_source: None` reads the ability's own source).
@@ -18659,6 +19077,7 @@ mod tests {
             );
         }
         state.waiting_for = WaitingFor::DigChoice {
+            mode: engine::types::game_state::DigChoiceMode::Select,
             player: ai,
             library_owner: ai,
             cards: pool.clone(),
@@ -18677,6 +19096,7 @@ mod tests {
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18685,6 +19105,150 @@ mod tests {
                 cards.is_empty(),
                 "up_to Dig over a worthless pool must take nothing, got {cards:?}"
             ),
+            other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
+        }
+    }
+
+    /// A library card for the budgeted dig below: `power` is `Some` for a
+    /// creature (positive `intrinsic_value`), `None` for an artifact.
+    fn budget_library_card(state: &mut GameState, mana_value: u32, power: Option<i32>) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            P0,
+            "Library card".to_string(),
+            Zone::Library,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.mana_cost = ManaCost::generic(mana_value);
+        match power {
+            Some(power) => {
+                obj.card_types.core_types.push(CoreType::Creature);
+                obj.power = Some(power);
+                obj.toughness = Some(power);
+            }
+            None => obj.card_types.core_types.push(CoreType::Artifact),
+        }
+        id
+    }
+
+    /// Resolves a look-at-three, put-any-number-onto-the-battlefield dig over
+    /// two 3-mana-value creatures and a 1-mana-value artifact, with an optional
+    /// whole-set constraint.
+    fn budget_dig_state(
+        constraint: Option<engine::types::ability::ChooseFromZoneConstraint>,
+    ) -> (GameState, Vec<ObjectId>) {
+        let mut state = make_state();
+        let source_card = CardId(state.next_object_id);
+        let source = create_object(
+            &mut state,
+            source_card,
+            P0,
+            "Dig source".to_string(),
+            Zone::Battlefield,
+        );
+        let pool = vec![
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 1, None),
+        ];
+        let dig = ResolvedAbility::new(
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 3 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(u32::MAX),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Any,
+                rest_destination: Some(Zone::Library),
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Random,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: engine::types::ability::DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint,
+            },
+            Vec::new(),
+            source,
+            P0,
+        );
+        engine::game::effects::resolve_ability_chain(&mut state, &dig, &mut Vec::new(), 0)
+            .expect("the resolver must park the dig keep");
+        assert!(matches!(state.waiting_for, WaitingFor::DigChoice { .. }));
+        (state, pool)
+    }
+
+    /// CR 608.2d + CR 202.3: a dig keep under a total mana value budget is
+    /// answered from the engine-issued domain. The top-N heuristic would keep
+    /// all three cards (total 7), which the decision contract refuses.
+    #[test]
+    fn dig_choice_under_a_budget_answers_from_the_issued_domain() {
+        let budget = engine::types::ability::ChooseFromZoneConstraint::TotalManaValue {
+            comparator: engine::types::ability::Comparator::LE,
+            value: 4,
+        };
+        let (mut state, pool) = budget_dig_state(Some(budget));
+        for &id in &pool[..2] {
+            assert!(
+                crate::card_value::intrinsic_value(&state, id) > 0.1,
+                "fixture premise: the creatures are worth keeping"
+            );
+        }
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        )
+        .expect("the AI must answer the budgeted keep");
+        let GameAction::SelectCards { cards } = &action else {
+            panic!("expected SelectCards, got {action:?}");
+        };
+        assert!(!cards.is_empty(), "a worthwhile legal set exists");
+        let total: u32 = cards
+            .iter()
+            .map(|id| state.objects[id].effective_mana_value())
+            .sum();
+        assert!(total <= 4, "kept {cards:?} with total mana value {total}");
+        assert!(AiDecisionContract::issue(&state, P0).contains_action(&state, &action));
+        let kept = cards.clone();
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the engine must accept the budgeted keep");
+        assert!(kept
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Battlefield));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    /// Sibling: without a budget the top-N heuristic is unchanged and keeps
+    /// every card.
+    #[test]
+    fn dig_choice_without_a_budget_still_keeps_the_top_cards() {
+        let (state, pool) = budget_dig_state(None);
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        match deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        ) {
+            Some(GameAction::SelectCards { mut cards }) => {
+                cards.sort();
+                let mut pool = pool;
+                pool.sort();
+                assert_eq!(cards, pool);
+            }
             other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
         }
     }
@@ -18789,6 +19353,7 @@ mod tests {
         push("DigChoice", &|state| {
             let pool = hand_pool(state, PlayerId(0), 3);
             WaitingFor::DigChoice {
+                mode: engine::types::game_state::DigChoiceMode::Select,
                 player: PlayerId(0),
                 library_owner: PlayerId(0),
                 cards: pool.clone(),
@@ -18809,6 +19374,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -18893,6 +19459,9 @@ mod tests {
                 up_to: false,
                 unless_filter: None,
                 discard_frame: None,
+                occurrence_owner: Some(
+                    engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                ),
             }
         });
         push("EffectZoneChoice", &|state| {
@@ -18900,6 +19469,7 @@ mod tests {
             WaitingFor::EffectZoneChoice {
                 performed_by: None,
                 privacy_zones: None,
+                prior_choices: Default::default(),
                 player: PlayerId(0),
                 cards: hand_pool(state, PlayerId(0), 3),
                 count: 1,
@@ -19080,6 +19650,9 @@ mod tests {
             Zone::Battlefield,
         );
         guess.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -19887,6 +20460,7 @@ mod tests {
                     ability_index: Some(0),
                     rules_execution_node: None,
                     ability_snapshot: Some(ability),
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -20054,6 +20628,1283 @@ mod tests {
         );
     }
 
+    /// A live `MulliganDecision` at the Declare phase for P0, with `lands` basic
+    /// Plains, `cheap` one-drop creatures, and three-drops filling the hand.
+    fn live_mulligan_state(lands: usize, cheap: usize, free_first: bool) -> GameState {
+        fn push_hand_card(
+            state: &mut GameState,
+            serial: &mut u64,
+            name: String,
+            core: Vec<CoreType>,
+            subtypes: Vec<String>,
+            cost: ManaCost,
+        ) {
+            let id = create_object(state, CardId(*serial), PlayerId(0), name, Zone::Hand);
+            *serial += 1;
+            let object = state.objects.get_mut(&id).expect("hand card");
+            object.card_types = CardType {
+                supertypes: Vec::new(),
+                core_types: core,
+                subtypes,
+            };
+            object.mana_cost = cost;
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let mut serial = 6_000;
+        state.players[0].hand.clear();
+        for i in 0..lands {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Plains {i}"),
+                vec![CoreType::Land],
+                vec!["Plains".to_string()],
+                ManaCost::NoCost,
+            );
+        }
+        for i in 0..cheap {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Cheap {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 0,
+                },
+            );
+        }
+        while state.players[0].hand.len() < 7 {
+            let i = state.players[0].hand.len();
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Three Drop {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 2,
+                },
+            );
+        }
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                free_reveals_taken: 0,
+                player: PlayerId(0),
+                mulligan_count: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: free_first,
+            declared: Vec::new(),
+        };
+        state
+    }
+
+    /// The live AI chooser answers the free-first Declare through the registry:
+    /// a two-lander with a bridge keeps, the same hand without one mulligans,
+    /// and a one-lander mulligans. Reverting the land floor or the two-lander
+    /// check flips the corresponding assertion.
+    #[test]
+    fn live_mulligan_chooser_answers_the_free_first_declare() {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let answer = |state: &GameState| {
+            deterministic_choice(state, PlayerId(0), &config, &[], None)
+                .expect("the live chooser answers a pending Declare")
+        };
+        for (lands, cheap, expected_keep, label) in [
+            (2, 2, true, "two lands with a bridge"),
+            (2, 0, false, "two lands without a bridge"),
+            (1, 3, false, "one land"),
+        ] {
+            let state = live_mulligan_state(lands, cheap, true);
+            match answer(&state) {
+                GameAction::MulliganDecision { choice } => {
+                    let keeps = matches!(choice, MulliganChoice::Keep);
+                    assert_eq!(keeps, expected_keep, "{label}: got {choice:?}");
+                }
+                other => panic!("{label}: expected a MulliganDecision, got {other:?}"),
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Live printed-card mulligan regressions for F2-F8.
+    // -----------------------------------------------------------------------
+
+    fn live_scenario(format: FormatConfig) -> GameScenario {
+        GameScenario::new_with_format(format, 2, 42)
+    }
+
+    fn live_declare_state(
+        scenario: GameScenario,
+        mulligan_count: u8,
+        on_draw: bool,
+        configure: impl FnOnce(&mut GameState),
+    ) -> GameState {
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        state.current_starting_player = if on_draw { P1 } else { P0 };
+        configure(state);
+        let free_first =
+            state.seat_order.len() > 2 || state.format_config.format.grants_free_first_mulligan();
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                free_reveals_taken: 0,
+                player: P0,
+                mulligan_count,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: free_first,
+            declared: Vec::new(),
+        };
+        state.clone()
+    }
+
+    fn add_real_hand(scenario: &mut GameScenario, name: &str) -> ObjectId {
+        scenario.add_real_card(
+            P0,
+            name,
+            Zone::Hand,
+            crate::test_support::shared_integration_card_db(),
+        )
+    }
+
+    fn add_real_library(scenario: &mut GameScenario, name: &str) -> ObjectId {
+        scenario.add_real_card(
+            P0,
+            name,
+            Zone::Library,
+            crate::test_support::shared_integration_card_db(),
+        )
+    }
+
+    fn live_choice(state: &GameState) -> engine::types::actions::MulliganChoice {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        match deterministic_choice(state, P0, &config, &[], None)
+            .expect("the live chooser answers a pending Declare")
+        {
+            GameAction::MulliganDecision { choice } => choice,
+            other => panic!("expected a MulliganDecision, got {other:?}"),
+        }
+    }
+
+    fn live_keeps(state: &GameState) -> bool {
+        matches!(
+            live_choice(state),
+            engine::types::actions::MulliganChoice::Keep
+        )
+    }
+
+    /// F2: a live printed-card chooser rejects the Strix hand its dual land
+    /// alone cannot pay, accepts separate blue/black sources, and recognizes
+    /// printed Dwarven Ruins paying for Ash Zealot on the draw.
+    #[test]
+    fn live_chooser_answers_printed_land_payment_examples() {
+        // Underground Sea supplies one unit; Mountain cannot pay {U}{B}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Underground Sea");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "Underground Sea + Mountain cannot pay Baleful Strix"
+        );
+
+        // Separate Island and Swamp pay the same cost.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Swamp");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(live_keeps(&state), "Island + Swamp pay Baleful Strix");
+
+        // Printed Dwarven Ruins has both its ordinary red mode and its tapped
+        // entry; on the draw its {T}, Sacrifice mode pays Ash Zealot's {R}{R}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&state),
+            "printed Dwarven Ruins pays Ash Zealot on the draw"
+        );
+    }
+
+    /// F3: Springleaf Drum is a bridge only with deployable creature fuel. A
+    /// printed Bayou Groff whose sacrifice-or-{3} additional cost is unpayable
+    /// is neither a cheap play nor Drum fuel (on the play it would supply the
+    /// second cheap play). The depth-two rows keep printed Drum in both hands
+    /// and vary only the available creature fuel.
+    #[test]
+    fn live_chooser_rejects_drum_without_deployable_fuel() {
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Springleaf Drum");
+        add_real_hand(&mut scenario, "Bayou Groff");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            state
+                .objects
+                .values()
+                .any(|object| object.name == "Bayou Groff" && object.additional_cost.is_some()),
+            "the fixture Groff must carry its parsed additional cost"
+        );
+        assert!(
+            !live_keeps(&state),
+            "Drum + unpayable Groff must mulligan on the play"
+        );
+
+        // Depth-two lenient route: one Mountain needs Drum as the second
+        // source, which requires a deployable creature such as printed Goblin
+        // Fireslinger. Both rows keep printed Springleaf Drum; only fuel differs.
+        let depth_two = |fuel: bool| {
+            let mut scenario = live_scenario(FormatConfig::pauper());
+            add_real_hand(&mut scenario, "Mountain");
+            add_real_hand(&mut scenario, "Springleaf Drum");
+            if fuel {
+                add_real_hand(&mut scenario, "Goblin Fireslinger");
+            } else {
+                add_real_hand(&mut scenario, "Divination");
+            }
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Llanowar Visionary");
+            }
+            live_declare_state(scenario, 2, false, |_| {})
+        };
+        assert!(
+            live_keeps(&depth_two(true)),
+            "depth-two Mountain + Drum + castable one-drop keeps"
+        );
+        assert!(
+            !live_keeps(&depth_two(false)),
+            "the same printed Drum without deployable fuel rejects"
+        );
+    }
+
+    /// F4: submit a real engine mulligan so the redrawn hand carries the live
+    /// depth-one Declare and free-first flag. One cheap play with two lands
+    /// distinguishes play (needs two) from draw (needs one), and free-first
+    /// (keeps seven) from paid (keeps six).
+    #[test]
+    fn live_mulligan_chooser_after_real_redraw_distinguishes_turn_order_and_free_first() {
+        use engine::game::engine::apply_as_current;
+        use engine::types::actions::MulliganChoice;
+
+        fn redrawn_state(format: FormatConfig) -> GameState {
+            for seed in 0..1024u64 {
+                let mut state = GameState::new(format.clone(), 2, seed);
+                state.players[0].hand.clear();
+                state.players[0].library.clear();
+                let mut serial = 7_000;
+                let make = |state: &mut GameState,
+                            serial: &mut u64,
+                            name: String,
+                            core: Vec<CoreType>,
+                            cost: ManaCost,
+                            zone: Zone| {
+                    let id = create_object(state, CardId(*serial), P0, name, zone);
+                    *serial += 1;
+                    let obj = state.objects.get_mut(&id).unwrap();
+                    let is_land = core.contains(&CoreType::Land);
+                    obj.card_types = CardType {
+                        supertypes: Vec::new(),
+                        core_types: core,
+                        subtypes: if is_land {
+                            vec!["Plains".to_string()]
+                        } else {
+                            Vec::new()
+                        },
+                    };
+                    obj.base_card_types = obj.card_types.clone();
+                    obj.mana_cost = cost.clone();
+                    obj.base_mana_cost = cost;
+                    id
+                };
+                let mut pool = Vec::new();
+                for i in 0..4 {
+                    pool.push((
+                        format!("Plains {i}"),
+                        vec![CoreType::Land],
+                        ManaCost::NoCost,
+                    ));
+                }
+                for i in 0..2 {
+                    pool.push((
+                        format!("Cheap {i}"),
+                        vec![CoreType::Creature],
+                        ManaCost::Cost {
+                            shards: vec![ManaCostShard::White],
+                            generic: 0,
+                        },
+                    ));
+                }
+                for i in 0..8 {
+                    pool.push((
+                        format!("Three Drop {i}"),
+                        vec![CoreType::Creature],
+                        ManaCost::Cost {
+                            shards: vec![ManaCostShard::White],
+                            generic: 2,
+                        },
+                    ));
+                }
+                // Split the pool into the opening hand and library, then let
+                // the engine's real Mulligan action shuffle and redraw seven.
+                for (index, (name, core, cost)) in pool.into_iter().enumerate() {
+                    let zone = if index % 2 == 0 {
+                        Zone::Hand
+                    } else {
+                        Zone::Library
+                    };
+                    make(&mut state, &mut serial, name, core, cost, zone);
+                }
+                state.current_starting_player = P0;
+                state.waiting_for = WaitingFor::MulliganDecision {
+                    pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                        free_reveals_taken: 0,
+                        player: P0,
+                        mulligan_count: 0,
+                        phase: MulliganDecisionPhase::Declare,
+                    }],
+                    free_first_mulligan: state.seat_order.len() > 2
+                        || state.format_config.format.grants_free_first_mulligan(),
+                    declared: Vec::new(),
+                };
+                apply_as_current(
+                    &mut state,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Mulligan,
+                    },
+                )
+                .expect("the engine accepts the real Mulligan");
+                let WaitingFor::MulliganDecision {
+                    pending,
+                    free_first_mulligan,
+                    ..
+                } = &state.waiting_for
+                else {
+                    panic!("the redraw must stay in Declare");
+                };
+                let entry = pending
+                    .iter()
+                    .find(|entry| entry.player == P0)
+                    .expect("P0 remains pending");
+                assert_eq!(entry.mulligan_count, 1);
+                assert!(matches!(entry.phase, MulliganDecisionPhase::Declare));
+                assert_eq!(
+                    *free_first_mulligan,
+                    format.format.grants_free_first_mulligan()
+                );
+                let hand = &state.players[0].hand;
+                let lands = hand
+                    .iter()
+                    .filter(|id| {
+                        state.objects[id]
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Land)
+                    })
+                    .count();
+                let cheap = hand
+                    .iter()
+                    .filter(|id| state.objects[id].name.starts_with("Cheap "))
+                    .count();
+                if hand.len() == 7 && lands == 2 && cheap == 1 {
+                    return state;
+                }
+            }
+            panic!("no seed produced the 2-land, 1-cheap depth-one redraw");
+        }
+
+        let free_first = redrawn_state(FormatConfig::commander());
+        let mut free_on_play = free_first.clone();
+        free_on_play.current_starting_player = P0;
+        assert!(
+            !live_keeps(&free_on_play),
+            "free-first depth-one keeps seven, so one cheap play is short on the play"
+        );
+        let mut free_on_draw = free_first;
+        free_on_draw.current_starting_player = P1;
+        assert!(
+            live_keeps(&free_on_draw),
+            "one cheap play suffices on the draw"
+        );
+
+        let paid = redrawn_state(FormatConfig::standard());
+        let mut paid_on_play = paid;
+        paid_on_play.current_starting_player = P0;
+        assert!(
+            live_keeps(&paid_on_play),
+            "a paid first mulligan keeps six, so the two-lander cheap-play check does not apply"
+        );
+    }
+
+    /// F5: a resolved activation that yields zero mana (unkicked Everflowing
+    /// Chalice) is not a second source; a positive source such as Llanowar
+    /// Elves is. An affordably kicked Chalice on two Forests does supply mana.
+    #[test]
+    fn live_chooser_credits_only_usable_chalice_output() {
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Everflowing Chalice");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        add_real_hand(&mut scenario, "Yavimaya Elder");
+        let chalice_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&chalice_state),
+            "one Forest plus a zero-counter Chalice is not two sources"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Llanowar Elves");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let elves_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&elves_state),
+            "Llanowar Elves is a real positive source control"
+        );
+
+        // F4: on the play with two Forests, Chalice can be kicked once and is
+        // the hand's renewable mana source.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Everflowing Chalice");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let kicked_state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&kicked_state),
+            "two Forests can kick the Chalice once on turn two"
+        );
+    }
+
+    /// F5/F6: a lone Pathway cannot bank both faces across two cheap plays,
+    /// one assignment supplying both colours keeps, and creature-only mana
+    /// cannot pay for an artifact back face.
+    #[test]
+    fn live_chooser_uses_the_selected_modal_face() {
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            state.objects.values().any(|object| {
+                object.name == "Clearwater Pathway"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "Murkwater Pathway")
+            }),
+            "the fixture Pathway must carry its Murkwater back face"
+        );
+        assert!(
+            live_keeps(&state),
+            "the back face supplies black for Duress"
+        );
+
+        // One Pathway cannot pay both a blue and a black cheap play on the
+        // play; Mountain helps neither.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "one Pathway cannot supply both Ponder's {{U}} and Duress's {{B}} before a third land"
+        );
+
+        // A single assignment (Pathway as black, Island as blue) supports both.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Duress");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&state),
+            "Murkwater Pathway plus Island supplies both cheap plays"
+        );
+
+        // One Pathway cannot supply both faces to pay {U}{B} for Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&state),
+            "one Pathway cannot be both faces in one payment"
+        );
+
+        // A separate Island plus the Pathway's black face pays Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Clearwater Pathway");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&state),
+            "separate Island plus the Pathway's black face pays Strix"
+        );
+
+        // CR 712.11c: creature-only mana from Lilypad Village cannot pay for
+        // The Omenkeel (artifact back face) even though Cosima is a creature.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Lilypad Village");
+        add_real_hand(&mut scenario, "Cosima, God of the Voyage");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let omenkeel_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            omenkeel_state.objects.values().any(|object| {
+                object.name == "Cosima, God of the Voyage"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "The Omenkeel")
+            }),
+            "the fixture Cosima must carry The Omenkeel back face"
+        );
+        assert!(
+            !live_keeps(&omenkeel_state),
+            "creature-only blue mana cannot pay for The Omenkeel artifact"
+        );
+
+        // F6: The Ringhart Crest is the selected back face of Kolvori; its
+        // renewable {G} ability is what bridges this on-play two-lander.
+        let kolvori_state = || {
+            let mut scenario = live_scenario(FormatConfig::pioneer());
+            add_real_hand(&mut scenario, "Forest");
+            add_real_hand(&mut scenario, "Forest");
+            add_real_hand(&mut scenario, "Kolvori, God of Kinship");
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Llanowar Visionary");
+            }
+            live_declare_state(scenario, 0, false, |_| {})
+        };
+        let crest_state = kolvori_state();
+        assert!(
+            crest_state.objects.values().any(|object| {
+                object.name == "Kolvori, God of Kinship"
+                    && object
+                        .back_face
+                        .as_ref()
+                        .is_some_and(|face| face.name == "The Ringhart Crest")
+            }),
+            "the fixture Kolvori must carry The Ringhart Crest back face"
+        );
+        assert!(
+            live_keeps(&crest_state),
+            "printed The Ringhart Crest's {{G}} ability bridges the two-lander"
+        );
+        let mut scenario = live_scenario(FormatConfig::pioneer());
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Forest");
+        add_real_hand(&mut scenario, "Kolvori, God of Kinship");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Llanowar Visionary");
+        }
+        let control = live_declare_state(scenario, 0, false, |state| {
+            let kolvori_id = state
+                .objects
+                .keys()
+                .copied()
+                .find(|id| state.objects[id].name == "Kolvori, God of Kinship")
+                .expect("Kolvori is in hand");
+            let crest = state.objects[&kolvori_id]
+                .back_face
+                .as_ref()
+                .expect("Kolvori has The Ringhart Crest back face")
+                .name
+                .clone();
+            assert_eq!(crest, "The Ringhart Crest");
+            state
+                .objects
+                .get_mut(&kolvori_id)
+                .unwrap()
+                .back_face
+                .as_mut()
+                .unwrap()
+                .abilities
+                .clear();
+        });
+        assert!(
+            !live_keeps(&control),
+            "removing The Ringhart Crest's mana ability makes this hand mulligan"
+        );
+    }
+
+    /// F7: the forecast models destructive land entry and follows engine
+    /// search semantics for entry/activated fetches; a fetch with no legal
+    /// library target supplies nothing.
+    #[test]
+    fn live_chooser_handles_land_entry_and_fetch_development() {
+        let mut scenario = live_scenario(FormatConfig::pioneer());
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Lotus Field");
+        add_real_hand(&mut scenario, "Chart a Course");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Divination");
+        }
+        let lotus_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&lotus_state),
+            "Lotus Field enters tapped and sacrifices both lands, so Chart is uncastable"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let wilds_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&wilds_state),
+            "Evolving Wilds fetches the library Island and pays Ponder on turn two"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let hideout_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&hideout_state),
+            "Brokers Hideout's entry trigger fetches the library Island for Ponder"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let no_target_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&no_target_state),
+            "a fetch with no legal basic in the library cannot enable Ponder"
+        );
+
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let no_floor_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&no_floor_state),
+            "a depth-two fetch with no legal target cannot meet the source floor"
+        );
+    }
+
+    /// Round-5 regressions: empty fetches do not meet the floor, unaffordable
+    /// fetch activations do not materialize results, library order cannot hide
+    /// a legal fetch target, and one sacrificed land cannot pay two cheap plays.
+    #[test]
+    fn live_chooser_closes_fetch_and_consumed_source_cases() {
+        // F2: depth-two Mountain + empty Brokers Hideout is only one usable source.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let empty_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            !live_keeps(&empty_hideout),
+            "an empty Brokers Hideout cannot supply the second source"
+        );
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let live_hideout = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&live_hideout),
+            "a Hideout with a legal Island target supplies the second source"
+        );
+
+        // F3: Urza's Cave cannot pay its {3} fetch activation with only two
+        // lands, so the library Island must not cast Ponder.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "an unaffordable Urza's Cave fetch activation grants no blue mana"
+        );
+
+        // F4: eight Forests before the only Island must not hide the Island.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for _ in 0..8 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_state),
+            "a legal Island target after eight Forest copies is still found"
+        );
+
+        // F5: two Ash Zealots cannot both spend the single Dwarven Ruins
+        // sacrifice on the play; one on the draw still keeps.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_zealots = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            !live_keeps(&two_zealots),
+            "one Dwarven Ruins sacrifice cannot fund both Ash Zealots on the play"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Dwarven Ruins");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Ash Zealot");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let one_zealot = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&one_zealot),
+            "a single Ash Zealot on the draw still keeps"
+        );
+    }
+
+    /// Round-6 regressions: tap-cost fetch exclusion, color-relevant fetch
+    /// target ordering, entry-counter lands, competing fetches, and carried
+    /// mana from a sacrificed land.
+    #[test]
+    fn live_chooser_closes_round_six_fetch_and_line_cases() {
+        // F1: Urza's Cave cannot pay its {3} fetch activation by tapping itself
+        // together with Ancient Tomb's {C}{C}.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let cave_tomb = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_tomb),
+            "Urza's Cave cannot exclude its own tap cost with Ancient Tomb"
+        );
+
+        // F2: snow and ordinary nonblue basics before the only Island must not
+        // hide the Island from Evolving Wilds.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        for name in [
+            "Snow-Covered Plains",
+            "Snow-Covered Swamp",
+            "Snow-Covered Mountain",
+            "Snow-Covered Forest",
+            "Plains",
+            "Swamp",
+            "Mountain",
+            "Forest",
+        ] {
+            add_real_library(&mut scenario, name);
+        }
+        add_real_library(&mut scenario, "Island");
+        let ordered_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&ordered_snow),
+            "the blue Island target after eight distinct nonblue basics is still found"
+        );
+
+        // F3: Gemstone Mine's enters-with mining counters make it a usable
+        // second source in a depth-two redraw.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Gemstone Mine");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let mine_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&mine_state),
+            "Mountain plus Gemstone Mine with its entry counters is a keep"
+        );
+
+        // F4: two competing Brokers Hideouts with one library Island still form
+        // a viable two-source assignment when one declines the used search.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let competing_fetches = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&competing_fetches),
+            "one Hideout fetches Island while the second declines the used target"
+        );
+
+        // F5: Tinder Farm's sacrificed {R}{W} funds Bolt and Inspector in one
+        // main phase, with the unused white mana carried forward.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Tinder Farm");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Lightning Bolt");
+        add_real_hand(&mut scenario, "Thraben Inspector");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Divination");
+        }
+        let farm_state = live_declare_state(scenario, 0, false, |_| {});
+        assert!(
+            live_keeps(&farm_state),
+            "Tinder Farm funds Lightning Bolt and Thraben Inspector from one activation"
+        );
+
+        // F6: Urza's Saga's chapter I grants its mana ability as it enters, so
+        // it meets the land floor; its chapter III artifact search is not a
+        // land fetch and must not drop the Saga from the viable sources.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Island");
+        add_real_hand(&mut scenario, "Divination");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Ornithopter");
+        let saga_state = live_declare_state(scenario, 2, false, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Urza's Saga gains {{T}}: Add {{C}} from its first chapter and meets the floor"
+        );
+    }
+
+    /// Round 7: snow provenance survives fetch grouping, Saga pays from its
+    /// post-entry mana ability, and an entry-sacrifice land cannot enter
+    /// without paying its lands.
+    #[test]
+    fn live_chooser_closes_round_seven_fetch_source_and_entry_cases() {
+        // F1: Evolving Wilds must keep Snow-Covered Forest as a distinct fetch
+        // outcome behind five ordinary Forests, on either side of the cut.
+        for snow_last in [true, false] {
+            let mut scenario = live_scenario(FormatConfig::modern());
+            add_real_hand(&mut scenario, "Evolving Wilds");
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Mountain");
+            }
+            add_real_hand(&mut scenario, "Icehide Golem");
+            add_real_hand(&mut scenario, "Icehide Golem");
+            if snow_last {
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+            } else {
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+            }
+            let state = live_declare_state(scenario, 0, true, |_| {});
+            assert!(
+                live_keeps(&state),
+                "Evolving Wilds fetches Snow-Covered Forest (snow_last={snow_last})"
+            );
+        }
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Icehide Golem");
+        add_real_hand(&mut scenario, "Icehide Golem");
+        for _ in 0..5 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        let no_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&no_snow),
+            "ordinary Forests cannot pay Icehide Golem's {{S}}"
+        );
+
+        // F2: after Urza's Saga's first chapter resolves, the Saga has
+        // {T}: Add {C}, so Mountain plus Saga pays Warping Wail's {1}{C}; two
+        // Mountains cannot.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let saga_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Mountain plus Urza's Saga's granted colorless mana pays Warping Wail"
+        );
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_mountains = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&two_mountains),
+            "two Mountains cannot pay Warping Wail's {{C}}"
+        );
+
+        // F3: Scorched Ruins requires sacrificing two untapped lands as it
+        // enters; it cannot be projected beside all four Mountains.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Scorched Ruins");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let ruins_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&ruins_state),
+            "Scorched Ruins cannot pay for Spectral Procession after sacrificing two lands"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        for _ in 0..5 {
+            add_real_hand(&mut scenario, "Plains");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let plains_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&plains_state),
+            "five Plains still keep Spectral Procession"
+        );
+    }
+
+    /// Round 8: an entry-sacrifice land still supports a legal turn-three
+    /// line, while a fetched entry-sacrifice land cannot bypass its own entry
+    /// cost or the land-drop limit.
+    #[test]
+    fn live_chooser_keeps_lotus_vale_and_rejects_fetched_entry_cost() {
+        // F1: two Mountains, then Lotus Vale sacrificing both, leaves Vale's
+        // {W}{W}{W} to pay Spectral Procession's three {2/W} symbols.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let vale_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&vale_state),
+            "Lotus Vale sacrifices two Mountains and pays Spectral Procession"
+        );
+
+        // A fourth land drop cannot fund Day of Judgment after Vale has
+        // consumed the third land drop and sacrificed the first two lands.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Lotus Vale");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Day of Judgment");
+        add_real_hand(&mut scenario, "Day of Judgment");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Mountain");
+        }
+        let judgment_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&judgment_state),
+            "Lotus Vale's three mana cannot pay Day of Judgment without a fourth land drop"
+        );
+
+        // F2: Tomb plus an Island can pay Cave's {3}, but both are tapped by
+        // that payment, so fetched Lotus Vale cannot sacrifice two untapped
+        // lands and cannot supply black for Baleful Strix.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        let lotus_vale = add_real_library(&mut scenario, "Lotus Vale");
+        let cave_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&cave_state),
+            "Urza's Cave cannot fetch Lotus Vale without paying its entry cost"
+        );
+        let hand: Vec<ObjectId> = cave_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            !crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &cave_state,
+                &hand,
+                lotus_vale,
+            ),
+            "the production forecast must reject Lotus Vale's unpayable entry cost"
+        );
+
+        // A Swamp fetched by Urza's Cave on turn three enters tapped and
+        // cannot supply black for Baleful Strix until turn four.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Island");
+        }
+        let swamp = add_real_library(&mut scenario, "Swamp");
+        let swamp_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&swamp_state),
+            "a Swamp fetched by Urza's Cave on turn three is tapped for the Strix cutoff"
+        );
+        let hand: Vec<ObjectId> = swamp_state.players[P0.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect();
+        assert!(
+            crate::policies::mulligan::keepables_by_land_count::forecast_includes_fetched(
+                &swamp_state,
+                &hand,
+                swamp,
+            ),
+            "the payable Swamp fetch must be admitted by the production forecast"
+        );
+
+        // Control: Evolving Wilds into Island still supplies blue for Ponder.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        add_real_hand(&mut scenario, "Ponder");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let wilds_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&wilds_state),
+            "Evolving Wilds into Island still keeps Ponder"
+        );
+    }
+
+    /// F8: a Keep followed by the public London SelectCards prompt retains both
+    /// mana sources the lenient keep relied on.
+    #[test]
+    fn live_keep_then_bottoming_retains_the_sources_the_keep_used() {
+        use engine::game::engine::apply_as_current;
+        use engine::types::actions::MulliganChoice;
+
+        fn keep_and_bottom(state: GameState) -> (Vec<ObjectId>, GameState) {
+            let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+            let keep = deterministic_choice(&state, P0, &config, &[], None)
+                .expect("the live chooser answers the depth-two Declare");
+            assert!(
+                matches!(
+                    keep,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep
+                    }
+                ),
+                "expected the lenient Keep: {keep:?}"
+            );
+            let mut runner = GameRunner::from_state(state);
+            apply_as_current(runner.state_mut(), keep).expect("the engine accepts Keep");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::MulliganDecision { pending, .. }
+                        if pending.iter().any(|entry| entry.player == P0
+                            && matches!(
+                                entry.phase,
+                                MulliganDecisionPhase::BottomCards { count: 2, .. }
+                            ))
+                ),
+                "Keep at depth two opens the two-card London bottom prompt"
+            );
+            let bottom = deterministic_choice(runner.state(), P0, &config, &[], None)
+                .expect("the live chooser answers the bottom prompt");
+            let GameAction::SelectCards { cards } = bottom else {
+                panic!("expected SelectCards, got {bottom:?}");
+            };
+            assert_eq!(cards.len(), 2);
+            apply_as_current(
+                runner.state_mut(),
+                GameAction::SelectCards {
+                    cards: cards.clone(),
+                },
+            )
+            .expect("the engine accepts the bottom selection");
+            (cards, runner.state().clone())
+        }
+
+        let mut scenario = live_scenario(FormatConfig::vintage());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let sol_ring = add_real_hand(&mut scenario, "Sol Ring");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Pillage",
+                false,
+                "Destroy target artifact or land. It can't be regenerated.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 2,
+            });
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (cards, after) = keep_and_bottom(state);
+        assert!(
+            !cards.contains(&mountain) && !cards.contains(&sol_ring),
+            "Mountain and Sol Ring are not bottomed"
+        );
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(hand.contains(&mountain) && hand.contains(&sol_ring));
+
+        // F2: a kept Drum is only a source while its creature fuel stays too.
+        let mut scenario = live_scenario(FormatConfig::vintage());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let drum = add_real_hand(&mut scenario, "Springleaf Drum");
+        let rograkh = add_real_hand(&mut scenario, "Rograkh, Son of Rohgahh");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (cards, after) = keep_and_bottom(state);
+        assert!(
+            !cards.contains(&mountain) && !cards.contains(&drum) && !cards.contains(&rograkh),
+            "Mountain, Springleaf Drum, and Rograkh are all retained"
+        );
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(
+            hand.contains(&mountain) && hand.contains(&drum) && hand.contains(&rograkh),
+            "the final kept hand retains the source and its fuel"
+        );
+
+        // Round-6 F4: two competing Hideouts keep a working fetch source
+        // through London bottoming.
+        let mut scenario = live_scenario(FormatConfig::pauper());
+        let mountain = add_real_hand(&mut scenario, "Mountain");
+        let hideout_a = add_real_hand(&mut scenario, "Brokers Hideout");
+        let hideout_b = add_real_hand(&mut scenario, "Brokers Hideout");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        add_real_library(&mut scenario, "Island");
+        let state = live_declare_state(scenario, 2, false, |_| {});
+        let (_, after) = keep_and_bottom(state);
+        let hand = &after.players[0].hand;
+        assert_eq!(hand.len(), 5);
+        assert!(hand.contains(&mountain));
+        assert!(
+            hand.contains(&hideout_a) || hand.contains(&hideout_b),
+            "at least one working Brokers Hideout remains after bottoming"
+        );
+    }
+
     // -----------------------------------------------------------------------
     // CR 401.2 + CR 401.4 + CR 701.20e: the `DigRestSplitChoice` arranger must
     // not sort a pile it was never shown.
@@ -20103,6 +21954,7 @@ mod tests {
             source: engine::types::ability::DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();
@@ -20853,7 +22705,14 @@ one on the bottom of your library.";
         use engine::game::scenario::P1;
         use engine::types::actions::PrecastCopyShortcutResponse;
 
-        let mut runner = precast_responder_window(GameScenario::new());
+        // CR 732.2b: P1 may shorten only where it has a different game choice, so it holds
+        // a printed Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") and a
+        // Mountain to cast it with.
+        let mut scenario = GameScenario::new();
+        let db = shared_integration_card_db();
+        scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+        let mut runner = precast_responder_window(scenario);
         let WaitingFor::RespondToPrecastCopyShortcut {
             epoch,
             ref breakpoint_ids,
@@ -25560,9 +27419,16 @@ one on the bottom of your library.";
                     epoch,
                     response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                 };
+                // The engine now refuses a Shorten where P1 has no different game choice
+                // (CR 732.2b), so the validated contract drops it; the public breakpoint stays.
                 assert_eq!(
                     contract_actions(state, P1),
-                    vec![accept.clone(), shorten.clone()]
+                    if bolt {
+                        vec![accept.clone(), shorten.clone()]
+                    } else {
+                        vec![accept.clone()]
+                    },
+                    "bolt={bolt}"
                 );
                 let expected = if bolt { shorten } else { accept };
                 for seed in 0..3 {
@@ -25572,6 +27438,194 @@ one on the bottom of your library.";
                         "bolt={bolt} seed {seed}"
                     );
                 }
+            }
+        }
+
+        /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
+        /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
+        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
+        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
+        #[test]
+        fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the Accept below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(state, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
+        /// R5c. A pre-cast responder whose only extra choice is Elvish Spirit Guide in hand
+        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 732.1:
+        /// the Guide's mana ability is an action it may take at its priority). The AI either
+        /// accepts, or shortens and then has a non-pass answer at the committed boundary, where the
+        /// latch withholds the pass (CR 732.2c): it is never stranded behind its own Shorten, and
+        /// the reducer takes the answer it gives there.
+        #[test]
+        fn a_spirit_guide_only_precast_responder_accepts_or_is_never_stranded_behind_its_shorten() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Elvish Spirit Guide", Zone::Hand, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the answer below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let choice = answer(state, AiDifficulty::Medium, seed).expect("an answer");
+                if choice == accept {
+                    continue;
+                }
+                assert_eq!(choice, shorten, "seed {seed}");
+                let mut committed = state.clone();
+                apply(&mut committed, P1, shorten.clone()).expect("the Shorten is admitted");
+                apply(&mut committed, PlayerId(2), accept.clone()).expect("P2 accepts");
+                assert_eq!(
+                    committed.waiting_for,
+                    WaitingFor::Priority { player: P1 },
+                    "seed {seed}: reach guard: P1 holds the shortened boundary"
+                );
+                let follow_up = answer(&committed, AiDifficulty::Medium, seed)
+                    .expect("an answer at the shortened boundary");
+                assert_ne!(
+                    follow_up,
+                    GameAction::PassPriority,
+                    "seed {seed}: a Shorten the AI commits to must leave it a non-pass answer"
+                );
+                apply(&mut committed, P1, follow_up).expect("the reducer takes the answer");
+            }
+        }
+
+        /// R5d. Bane of the Living ("Morph {X}{B}{B}") alone makes Shorten
+        /// available. Force that branch, then ask the AI for both decisions.
+        #[test]
+        fn an_x_morph_only_precast_responder_can_shorten_and_finish_the_flip() {
+            use engine::types::identifiers::ObjectId;
+            use engine::types::mana::{ManaType, ManaUnit};
+
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            let bane = scenario.add_real_card(P1, "Bane of the Living", Zone::Battlefield, db);
+            let mut runner = precast_responder_window(scenario);
+            {
+                let state = runner.state_mut();
+                let object = state.objects.get_mut(&bane).expect("Bane exists");
+                object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+                object.face_down = true;
+                for _ in 0..3 {
+                    state.players[1].mana_pool.add(ManaUnit::new(
+                        ManaType::Black,
+                        ObjectId(0),
+                        false,
+                        vec![],
+                    ));
+                }
+            }
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let action = answer(state, AiDifficulty::Medium, seed).expect("shortcut reply");
+                assert!(action == accept || action == shorten);
+            }
+            let mut boundary = state.clone();
+            apply(&mut boundary, P1, shorten).expect("Bane alone permits Shorten");
+            apply(&mut boundary, PlayerId(2), accept).expect("P2 accepts");
+            let flip = GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            };
+            assert_eq!(contract_actions(&boundary, P1), vec![flip.clone()]);
+            for seed in 0..3 {
+                let mut committed = boundary.clone();
+                let open = answer(&committed, AiDifficulty::Medium, seed).expect("a non-pass");
+                assert_eq!(open, flip);
+                apply(&mut committed, P1, open).unwrap();
+                let amounts = contract_actions(&committed, P1);
+                assert_eq!(amounts.len(), 2, "never offer a cancellation loop");
+                for amount in 0..=1 {
+                    assert!(amounts.contains(&GameAction::SubmitPayAmount { amount }));
+                }
+                let choice = answer(&committed, AiDifficulty::Medium, seed).expect("choose X");
+                let GameAction::SubmitPayAmount { amount } = choice else {
+                    panic!("the AI must answer the number prompt");
+                };
+                apply(&mut committed, P1, choice).expect("the announced amount is payable");
+                assert!(!committed.objects[&bane].face_down);
+                assert_eq!(committed.players[1].mana_pool.total(), 1 - amount as usize);
+                apply(&mut committed, P1, GameAction::PassPriority).expect("the flip committed");
             }
         }
 
@@ -25587,7 +27641,13 @@ one on the bottom of your library.";
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             assert_eq!(fallback_action(&state, &config, &contract), Some(accept()));
 
-            let runner = precast_responder_window(GameScenario::new());
+            // CR 732.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
+            // any target.") and a Mountain, so its Shorten is admitted and issued.
+            let mut scenario = GameScenario::new();
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
             let precast = runner.state();
             let contract = AiDecisionContract::issue(precast, P1);
             assert_eq!(

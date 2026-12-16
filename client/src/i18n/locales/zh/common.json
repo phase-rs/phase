@@ -306,6 +306,8 @@
     "versus": "VS",
     "skip": "点击跳过",
     "continue": "点击继续",
+    "skipClick": "单击跳过",
+    "continueClick": "单击继续",
     "you": "你",
     "youWonRoll": "你赢得了掷骰",
     "playerWonRoll": "{{name}} 赢得了掷骰",

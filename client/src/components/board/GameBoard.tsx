@@ -1,11 +1,13 @@
 import { memo, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -39,6 +41,11 @@ interface GameBoardProps {
     playerId: PlayerId,
     launcher: HTMLButtonElement,
   ) => void;
+  /** The page's background layer that the table wash is painted into, so the
+   *  wash sits behind the hand, the slim bar and every control (the board row
+   *  itself stacks above the hand row). Absent — a bare board in a test or a
+   *  replay — keeps the wash inline in the board. */
+  tableWashHost?: HTMLElement | null;
 }
 
 export const GameBoard = memo(function GameBoard({
@@ -47,6 +54,7 @@ export const GameBoard = memo(function GameBoard({
   playerHud,
   onKickPlayer,
   onViewZone = () => {},
+  tableWashHost = null,
 }: GameBoardProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -56,7 +64,8 @@ export const GameBoard = memo(function GameBoard({
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const myId = usePerspectivePlayerId();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
+  const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
 
   // Track which opponent is focused (expanded) in multiplayer
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
@@ -141,12 +150,15 @@ export const GameBoard = memo(function GameBoard({
     }
 
     // CR 509.1a: combat.rs::get_valid_block_targets_for_player keeps only
-    // attackers this defender's blockers may legally block, so the union of
-    // every value here is already seat-scoped — an attacker aimed at another
-    // opponent never appears in this player's own DeclareBlockers prompt.
-    if (waitingFor?.type === "DeclareBlockers") {
-      for (const attackerIds of Object.values(waitingFor.data.valid_block_targets)) {
-        for (const objectId of attackerIds) {
+    // attackers this defender's blockers may legally block, so the offered
+    // targets are already seat-scoped — an attacker aimed at another opponent
+    // never appears in this player's own DeclareBlockers prompt. Only the edits
+    // the engine's block-draft rooms still allow (or a held edge's removal)
+    // are highlighted, for the pending blocker or for every offered blocker.
+    if (blockOffer) {
+      const sources = pendingBlocker === null ? blockOffer.prompt.data.valid_blocker_ids : [pendingBlocker];
+      for (const blocker of sources) {
+        for (const objectId of blockEditTargets(blockOffer, draftAssignments, blocker)) {
           blockableAttackerIds.add(objectId);
         }
       }
@@ -191,6 +203,7 @@ export const GameBoard = memo(function GameBoard({
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
+        showActivationRings: stateDisplay.priorityPauseLit,
         undoableTapObjectIds,
         validAttackerIds,
         validTargetObjectIds,
@@ -205,11 +218,21 @@ export const GameBoard = memo(function GameBoard({
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
+      showActivationRings: stateDisplay.priorityPauseLit,
       undoableTapObjectIds,
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, waitingFor]);
+  }, [
+    blockOffer,
+    canActForWaitingState,
+    draftAssignments,
+    gameState,
+    legalActionsByObject,
+    pendingBlocker,
+    stateDisplay.priorityPauseLit,
+    waitingFor,
+  ]);
 
   if (!gameState) {
     return (
@@ -224,19 +247,27 @@ export const GameBoard = memo(function GameBoard({
   // 3+ player game into the 1v1 inline-pill layout and cram the multi-tab
   // OpponentHud rail into PlayerArea's small `hud` slot.
   const is1v1 = isOneOnOne(gameState);
+  // The table wash shows who the game is waiting on. It is decoration only, and
+  // an ordinary priority window waits for the shared pause. When the page hands
+  // over its backdrop it is painted there, behind the hand row and the docked
+  // bar; a bare board (tests, replay) keeps it inline.
+  const tableWash = (
+    // Clipped to the board at the top and sides only: the wash carries on below
+    // the board's bottom edge, under the hand and the bar, to the screen's
+    // bottom (the page publishes that room as `--wash-below`).
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 [clip-path:inset(0_0_calc(-1*var(--wash-below,120px))_0)]">
+      <StateLight
+        act={stateDisplay.act}
+        side={stateDisplay.light.side}
+        tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
+      />
+    </div>
+  );
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* The table wash shows who the game is waiting on. It is decoration
-            only, and an ordinary priority window waits for the shared pause. */}
-        <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-          <StateLight
-            act={stateDisplay.act}
-            side={stateDisplay.light.side}
-            tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
-          />
-        </div>
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
         {/* Opponent area */}
@@ -256,11 +287,25 @@ export const GameBoard = memo(function GameBoard({
             <div className="flex flex-1 items-center justify-center" />
           )
         ) : splitBoardActive ? (
-          <div className="flex min-h-0 basis-[60%] flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
+          <div
+            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            // The header and band follow the screen scale as on main. Only the pile
+            // and hand faces stay at main's size in dense lanes, whose tracks are too
+            // narrow for scaled fans.
+            style={{ "--split-face-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
+          >
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
-                style={{ gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))` }}
+                data-split-seats
+                data-dense-split={opponents.length > 3 ? "" : undefined}
+                style={{
+                  gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
+                  // One explicit full-height row: an implicit auto row relies on
+                  // `align-content` stretching to fill the band, which leaves empty
+                  // bands above and below the panes at large viewports.
+                  gridTemplateRows: "minmax(0, 1fr)",
+                }}
               >
                 {opponents.map((opponentId) => (
                   <OpponentSeatPane
@@ -282,7 +327,13 @@ export const GameBoard = memo(function GameBoard({
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            data-focused-opponent=""
+            className="relative flex min-h-0 flex-1 flex-col"
+            // A basis of twice the tabs' extra height buys the opponent exactly the
+            // height after the split that a larger nameplate would have taken.
+            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+          >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —
                 repositioning it stores under the "multiplayer" slot, distinct
@@ -314,6 +365,7 @@ export const GameBoard = memo(function GameBoard({
           battlefieldView={playerBattlefieldView}
           playerId={myId}
           mode="full"
+          fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

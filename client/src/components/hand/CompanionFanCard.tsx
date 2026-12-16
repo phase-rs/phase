@@ -1,15 +1,20 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useRef } from "react";
 import { motion } from "framer-motion";
-import type { PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { CompanionInfo } from "../../adapter/types.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
+import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { useFanCardLayer } from "./handFanPresentation.ts";
+import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { dispatchAction } from "../../game/dispatch.ts";
-import { DRAG_PLAY_THRESHOLD } from "../../hooks/useDragToCast.ts";
+import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
+import { decideCardRelease } from "../../game/cardGesture/release.ts";
 import type { ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 
 interface CompanionFanCardProps {
@@ -24,6 +29,8 @@ interface CompanionFanCardProps {
   hoverY: number;
   marginLeft: string | number;
   zIndex: number;
+  slimBar: boolean;
+  expanded: boolean;
 }
 
 // The perspective player's companion, rendered as the trailing (far-right) card
@@ -47,9 +54,10 @@ const CompanionFanCard = memo(function CompanionFanCard({
   hoverY,
   marginLeft,
   zIndex,
+  slimBar,
+  expanded,
 }: CompanionFanCardProps) {
   const { t } = useTranslation("game");
-  const setDragging = useUiStore((s) => s.setDragging);
   const cardName = companion.card.card.name;
   const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
     size: "normal",
@@ -58,54 +66,72 @@ const CompanionFanCard = memo(function CompanionFanCard({
     oracleId: companion.card.card.scryfall_oracle_id ?? undefined,
     ownerPrinting: companion.printing,
   });
-  // Suppress dragSnapToOrigin only when the flick actually activated, so a
-  // short/sideways drag springs back into the fan instead of flying off.
-  const playedRef = useRef(false);
-
-  const activate = () => dispatchAction({ type: "CompanionToHand" });
+  // Both the click and the flick dispatch the GLOBAL `CompanionToHand`; one
+  // gesture now covers both, so a successful drag cannot activate twice (the
+  // synthetic click is swallowed) and a short/sideways drag sends nothing.
+  const activate = () => {
+    void dispatchAction({ type: "CompanionToHand" });
+  };
+  const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
+  const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry(rotation);
+  const gesture = useCardGesture<HTMLDivElement>({
+    source: "companion",
+    carry,
+    // An unactivatable companion still drags, so the refusal can answer it.
+    draggable: !interactionDisabled,
+    playable: canActivate,
+    disabled: interactionDisabled,
+    restY: () => restingY + arcOffset,
+    decide: ({ offset }) => decideCardRelease({
+      source: "companion",
+      offset,
+      insideHand: false,
+      reorderAllowed: false,
+      eligible: canActivate,
+      disabled: interactionDisabled,
+    }),
+    commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
+  });
+  const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
+  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, instantHover: !slimBar });
 
   return (
     <motion.div
-      layout
-      initial={{ opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: restingY + arcOffset, rotate: rotation }}
+      ref={gesture.scope}
+      data-companion-fan-card
+      data-carry-slot={carry.enabled || undefined}
+      layout={carry.enabled}
+      initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
+      animate={{ opacity: 1, y: restingY + arcOffset, rotate: carry.enabled ? 0 : rotation }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={{ y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
-      transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
-      drag={canActivate}
-      dragConstraints={false}
-      dragElastic={0}
-      dragSnapToOrigin={!playedRef.current}
-      onDragStart={() => {
-        playedRef.current = false;
-        setDragging(true);
-      }}
-      onDragEnd={(_event, info: PanInfo) => {
-        setDragging(false);
-        // Cast-only: flick up past the threshold. Legality is already gated by
-        // `canActivate` (drag is disabled otherwise), so no extra check here.
-        if (info.offset.y < DRAG_PLAY_THRESHOLD) {
-          playedRef.current = true;
-          activate();
-        }
-      }}
+      whileHover={{ y: hoverY + arcOffset, scale: 1.08 }}
+      whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
+      transition={carry.enabled ? { duration: 0.25 * carry.speed, layout: { duration: 0.15 * carry.speed, delay: 0 } } : { duration: 0 }}
+      {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();
         if (canActivate) activate();
+        else nudge(nudgeRef.current);
       }}
+      data-fan-edge=""
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
-      style={{ marginLeft, zIndex }}
+      style={{ marginLeft, zIndex: layer.zIndex }}
       title={
         canActivate
           ? t("zone.companionActivate", { name: cardName })
           : t("zone.companionTitle", { name: cardName })
       }
     >
-      <div
-        className={`relative overflow-hidden rounded-lg border ${theme.cardBorder}`}
+      <CardCarrySurface carry={carry}>
+      <motion.div
+        ref={nudgeRef}
+        className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {src ? (
           <CardFoilImage
@@ -120,18 +146,20 @@ const CompanionFanCard = memo(function CompanionFanCard({
         ) : (
           <div className="h-[var(--hand-card-h)] w-[var(--hand-card-w)] bg-gray-700" />
         )}
-        {/* Translucent wash marking the companion affordance. */}
-        <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
-      </div>
+        {/* Translucent wash marking the companion affordance, with the border
+            drawn over the face so the card keeps a hand card's width. */}
+        <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
+      </motion.div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
-      <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
+      <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
         {t("zone.companion")}
       </div>
       {/* Activatable glow ring (sibling of the clipped image so it isn't cropped). */}
-      {canActivate && (
+      {canActivate && !gesture.refusing && (
         <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
       )}
+      </CardCarrySurface>
     </motion.div>
   );
 });

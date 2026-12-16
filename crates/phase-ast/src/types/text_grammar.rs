@@ -12,10 +12,12 @@
 use std::str::FromStr;
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_while_m_n};
-use nom::character::complete::{digit1, space1};
-use nom::combinator::{map, map_opt, map_res, not, opt, peek, recognize, value};
-use nom::multi::many0;
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
+use nom::character::complete::{digit1, space0, space1};
+use nom::combinator::{
+    all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
+};
+use nom::multi::{many0, separated_list1};
 use nom::sequence::{preceded, terminated};
 use nom::{IResult, Parser};
 
@@ -266,13 +268,53 @@ const SUBTYPE_PLURALS: &[(&str, &str)] = &[
 /// recognizes the "outlaw[s]" head noun.
 pub const OUTLAW_SUBTYPES: [&str; 5] = ["Assassin", "Mercenary", "Pirate", "Rogue", "Warlock"];
 
-/// MTGJSON CardTypes-derived **creature** subtype vocabulary (`oracle-subtypes.json`),
-/// merged at load with canonical noncreature tables from `card_type.rs`.
+/// Try to match a *creature* subtype (CR 205.3m) at the start of `text`.
+/// Returns `(canonical_name, bytes_consumed)` or `None`. Unlike `parse_subtype`,
+/// which also matches noncreature subtypes (Aura, Saga, Equipment, …), this is
+/// restricted to creature types — the correct vocabulary for "secretly choose
+/// <T1>, <T2>, or <T3>" candidate enumeration.
+pub fn parse_creature_subtype(text: &str) -> Option<(String, usize)> {
+    oracle_subtypes().iter().find_map(|subtype| {
+        let (name, consumed) = parse_subtype_entry_borrowed(text, subtype)?;
+        noncreature_subtype_set(name)
+            .is_none()
+            .then(|| (name.to_owned(), consumed))
+    })
+}
+
+/// CR 205.3m: Parse a list of creature subtypes, leaving the following clause.
+pub fn parse_creature_subtype_list(input: &str) -> OracleResult<'_, Vec<String>> {
+    separated_list1(alt((tag(", or "), tag(", "), tag(" or "))), |input| {
+        let (canonical, len) = parse_creature_subtype(input)
+            .ok_or_else(|| nom::Err::Error(OracleError::new(input, nom::error::ErrorKind::Tag)))?;
+        Ok((&input[len..], canonical))
+    })
+    .parse(input)
+}
+
+/// CR 702.139a + CR 702.139b: Read a starting-deck creature subtype restriction.
+/// Once the lead matches, failure in the article, list, or tail commits the error.
+pub fn parse_companion_creature_restriction(input: &str) -> OracleResult<'_, Vec<String>> {
+    preceded(
+        tag_no_case("each creature card in your starting deck is "),
+        cut(all_consuming(preceded(
+            (alt((tag_no_case("an"), tag_no_case("a"))), space1),
+            terminated(
+                parse_creature_subtype_list,
+                (tag_no_case(" card"), opt(tag(".")), space0),
+            ),
+        ))),
+    )
+    .parse(input)
+}
+
+/// MTGJSON CardTypes-derived subtype vocabulary, merged at load with canonical
+/// noncreature tables from `card_type.rs`.
 static ORACLE_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-    let creature: Vec<String> =
+    let subtypes: Vec<String> =
         serde_json::from_str(include_str!("../../data/oracle-subtypes.json"))
             .expect("oracle-subtypes.json well-formed");
-    crate::types::card_type::build_parser_subtype_vocabulary(&creature)
+    crate::types::card_type::build_parser_subtype_vocabulary(&subtypes)
 });
 
 pub fn oracle_subtypes() -> &'static [String] {
@@ -1245,6 +1287,24 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
         }
     }
 
+    // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
+    // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
+    // Beast Tracker) or allowing a creature with hexproof to be targeted as
+    // though it didn't have hexproof (Glaring Spotlight) must match both bare
+    // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
+    // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
+    // Kathril's bare hexproof counter) concrete.
+    if let Ok((rest, kind)) = value(
+        KeywordKind::Hexproof,
+        tag::<_, _, OracleError<'_>>("hexproof"),
+    )
+    .parse(text)
+    {
+        if rest.is_empty() {
+            return Some(KeywordMatch::Kind(kind));
+        }
+    }
+
     // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
     // keywords) is a keyword-presence meta-reference that must match by
     // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
@@ -1360,12 +1420,17 @@ fn parse_artifact_subtype_enchant_leg(input: &str) -> OracleResult<'_, TypeFilte
 /// shared property and supertype recognizers so Aura legality gets the same
 /// properties as ordinary target phrases.
 pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFilter> {
-    let (input, status) = opt(map_opt(
-        terminated(parse_property_filter, space1),
-        |prop| match prop {
-            FilterProp::Tapped | FilterProp::Untapped => Some(prop),
-            _ => None,
-        },
+    // CR 700.9 + CR 702.5a: "modified" restricts both the Aura spell's
+    // target and the permanent the Aura can remain attached to.
+    let (input, adjective) = opt(terminated(
+        alt((
+            value(FilterProp::Modified, tag("modified")),
+            map_opt(parse_property_filter, |prop| match prop {
+                FilterProp::Tapped | FilterProp::Untapped => Some(prop),
+                _ => None,
+            }),
+        )),
+        space1,
     ))
     .parse(input)?;
     let (input, supertype) = opt(parse_supertype_prefix).parse(input)?;
@@ -1375,7 +1440,7 @@ pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFi
     if let Some(excluded) = excluded_subtype {
         typed = typed.with_type(excluded);
     }
-    let properties = status
+    let properties = adjective
         .into_iter()
         .chain(supertype.map(|value| FilterProp::HasSupertype { value }))
         .collect();
@@ -1521,6 +1586,16 @@ pub fn craft_materials_default() -> TargetFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enchant_modified_creature_type_leg() {
+        let (rest, filter) = parse_enchant_qualified_type_leg("modified creature").unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            filter,
+            TypedFilter::creature().properties(vec![FilterProp::Modified])
+        );
+    }
 
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by

@@ -220,7 +220,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                             event,
                             boundary,
                         });
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: controller,
                         source_id,
                         returned_id: entry_ref,
@@ -235,7 +235,7 @@ pub(crate) fn deliver_outside_game_card_entry(
                             source_id,
                             controller,
                         )),
-                    };
+                    });
                     return;
                 }
                 _ => {
@@ -1652,7 +1652,9 @@ fn move_batch_member_with_terminal(
                 ReplacementResult::NeedsChoice(player) => {
                     // CR 616.1: park at the single unparked origin (mirrors
                     // `execute_zone_move`'s NeedsChoice arm) so the prompt surfaces.
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     ZoneMoveTerminalResult::NeedsChoice(player)
                 }
             };
@@ -1734,7 +1736,7 @@ fn move_batch_member_with_terminal(
                 // `valid_card: None` class is destination-gated to Graveyard), so
                 // this is unreachable for the current pool — parked for
                 // correctness if a future to-Hand redirect surfaces a choice.
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 ZoneMoveTerminalResult::NeedsChoice(player)
             }
         };
@@ -2246,6 +2248,9 @@ fn deliver_simultaneous_batch(
         .map_or(arrangements.as_slice(), |link| {
             link.inherited_arrangements.as_slice()
         });
+    let mut departure_snapshot = merged_departure
+        .and_then(|identity| zones::simultaneous_departure_combat(state, identity))
+        .cloned();
     let staged_entry = if (admission == BatchAdmission::CounteredSpells
         || staged_batch_admission(state, &reqs))
         && (!delegated || component_family)
@@ -2289,6 +2294,9 @@ fn deliver_simultaneous_batch(
         Some(staged)
     } else {
         if let Some(departure) = merged_departure {
+            if departure_snapshot.is_none() {
+                departure_snapshot = zones::observe_serial_merged_departure(state, departure);
+            }
             crate::game::merge::detach_merge_for_serial_delivery(state, departure.object_id);
         }
         None
@@ -2303,23 +2311,18 @@ fn deliver_simultaneous_batch(
         .collect();
     let mut logical_zone_change_group =
         crate::game::triggers::allocate_logical_zone_change_group(state, &announced);
-    // CR 730.3: component routing delivers the announcing parent's
-    // permanent departure. Use its combat snapshot for the surviving object.
-    if let Some(snapshot) = merged_departure
-        .and_then(|identity| zones::simultaneous_departure_combat(state, identity))
-        .filter(|snapshot| {
-            logical_zone_change_group
-                .prospective_battlefield_members
-                .iter()
-                .any(|member| member.identity == snapshot.identity)
-        })
-    {
+    // CR 730.3: component routing delivers the exact surviving object's
+    // departure. Carry the observation from the parent or before the split.
+    if let Some(snapshot) = departure_snapshot.filter(|snapshot| {
+        logical_zone_change_group
+            .prospective_battlefield_members
+            .iter()
+            .any(|member| member.identity == snapshot.identity)
+    }) {
         logical_zone_change_group
             .departure_combat
             .retain(|member| member.identity != snapshot.identity);
-        logical_zone_change_group
-            .departure_combat
-            .push(snapshot.clone());
+        logical_zone_change_group.departure_combat.push(snapshot);
     }
     let group_id = logical_zone_change_group.logical_group_id;
     let staged_parent = if staged_entry.is_some() {
@@ -2611,8 +2614,8 @@ fn standalone_batch_record(state: &mut GameState, destination: Zone) -> PendingB
 /// so an as-enters roll made during that delivery is not observed by a
 /// co-entrant (`simultaneous_entrants_of`). A delivery loop collects them once,
 /// before its first member, and every member's delivery reuses that one list.
-/// CR 603.10a: the same delivery window publishes the departing member's
-/// combat snapshot before the physical move writes its record.
+/// CR 603.10a + CR 608.2h: the same delivery window publishes the departing
+/// member's combat and copy observations before the move writes its record.
 pub(crate) struct SimultaneousEntrants {
     entrants: Vec<ObjectId>,
     departure_combat: Vec<crate::types::game_state::DepartureCombatSnapshot>,
@@ -2646,7 +2649,8 @@ impl SimultaneousEntrants {
             self.departure_combat
                 .iter()
                 .find(|snapshot| snapshot.identity.object_id == member)
-                .cloned(),
+                .cloned()
+                .map(Box::new),
         );
         let result = deliver(state);
         state.active_departure_combat = previous;
@@ -3757,9 +3761,9 @@ fn hold_parked_decision(
     let member = &mut owner.staged.as_mut().expect("staged").members[index];
     member.held_decision = Some(Box::new(decision));
     state.pending_replacement = None;
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     true
 }
 
@@ -3865,6 +3869,7 @@ fn next_staged_decisions(
             .position(|seat| *seat == player)
             .unwrap_or(usize::MAX)
     };
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
     let chooser = staged
         .members
         .iter()
@@ -3983,7 +3988,7 @@ fn schedule_staged_decisions(
         return StagedConsult::AllConsulted;
     };
     if let Some(order) = staged_discard_replacement_order(state, staged, chooser) {
-        state.waiting_for = order;
+        state.set_waiting_for(order);
         return StagedConsult::Paused;
     }
     if let [(index, _)] = mine.as_slice() {
@@ -3997,10 +4002,10 @@ fn schedule_staged_decisions(
         }
         publish_held_decision(state, owner, index);
     } else {
-        state.waiting_for = WaitingFor::ReplacementDecisionOrder {
+        state.set_waiting_for(WaitingFor::ReplacementDecisionOrder {
             player: chooser,
             objects: mine.iter().map(|(_, object)| *object).collect(),
-        };
+        });
     }
     StagedConsult::Paused
 }
@@ -4138,7 +4143,7 @@ fn reconsult_held_decision(
                         pending.destroy_provenance = Some(provenance);
                     }
                 }
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             }
             ReplacementResult::Execute(event) => {
                 let completed = crate::game::effects::destroy::apply_destroy_after_replacement(
@@ -4188,7 +4193,7 @@ fn reconsult_held_decision(
             if let Some(pending) = state.pending_replacement.as_mut() {
                 pending.inherit_delivery_boundary(&boundary_event);
             }
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return settle_staged_consult(state, owner, index, StagedConsult::Paused, point);
         }
         ReplacementResult::Execute(event) => StagedMemberOutcome::Approved(event),
@@ -4296,12 +4301,12 @@ fn restore_held_decision(
 /// replacement pipeline left, and make it the asking member.
 fn publish_held_decision(state: &mut GameState, owner: &mut PendingBatchDeliveries, index: usize) {
     let (chooser, prompt) = restore_held_decision(state, owner, index);
-    state.waiting_for = match prompt {
+    state.set_waiting_for(match prompt {
         HeldDecisionPrompt::Replacement => {
             replacement::replacement_choice_waiting_for(chooser, state)
         }
         HeldDecisionPrompt::Raised(waiting) => *waiting,
-    };
+    });
 }
 
 /// CR 101.4d + CR 616.1: an answer to the asking member's decision left its
@@ -4708,9 +4713,9 @@ pub(crate) fn publish_selected_staged_decision(
         .ok()
         .flatten()?;
     let boundary = state.resolution_stack.capture_child_boundary();
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     let decision = owner.staged.as_ref().expect("staged").members[index]
         .held_decision
         .clone()
@@ -5006,7 +5011,7 @@ fn consult_staged_member(
                     PendingZoneChangeDelivery::new(member.identity, prepared.proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -5144,7 +5149,7 @@ fn consult_staged_destroy_outer(
                     PendingZoneChangeDelivery::new(member.identity, proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -5227,7 +5232,7 @@ fn consult_staged_destroy_inner(
                     PendingZoneChangeDelivery::new(member.identity, proposed.clone())
                 });
             owner.paused_current = Some(boundary);
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             StagedConsult::Paused
         }
     }
@@ -5805,7 +5810,7 @@ fn publish_next_staged_arrangement(
             _ => None,
         })
         .or(owner.source_id);
-    state.waiting_for = WaitingFor::new_dig_rest_split_for_batch(
+    state.set_waiting_for(WaitingFor::new_dig_rest_split_for_batch(
         library_owner,
         library_owner,
         cards,
@@ -5813,7 +5818,7 @@ fn publish_next_staged_arrangement(
         DigRestSplitScope::OrderOnly,
         source_id,
         owner.logical_zone_change_group.logical_group_id,
-    );
+    ));
     Some(StagedStop::Arranging)
 }
 
@@ -5836,7 +5841,28 @@ fn deliver_staged_members(
     {
         // CR 603.10a: consultation side effects happened before this event.
         // After delivery starts, retain the same view across any pauses.
-        zones::capture_batch_departure_combat(state, &mut owner.logical_zone_change_group);
+        let approved_departures = owner
+            .staged
+            .as_ref()
+            .expect("staged delivery has an approver")
+            .members
+            .iter()
+            .filter(|member| member.state == StagedBatchMemberState::Approved)
+            .filter_map(|member| match member.approved_event.as_ref() {
+                Some(ProposedEvent::ZoneChange {
+                    object_id,
+                    from: Zone::Battlefield,
+                    to,
+                    ..
+                }) if *object_id == member.identity.object_id && *to != Zone::Battlefield => {
+                    Some(member.identity)
+                }
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        zones::capture_batch_departures(state, &mut owner.logical_zone_change_group, |identity| {
+            approved_departures.contains(&identity)
+        });
     }
     let mut entrants = SimultaneousEntrants::of(&owner.logical_zone_change_group);
     loop {
@@ -6251,12 +6277,12 @@ pub(crate) fn deliver_staged_destroy_batch(
     let mut owner = new_staged_owner(state, &reqs, logical_zone_change_group, staged, None);
     owner.completion = Some(BatchCompletion::DestroyPopulationSettled {
         ability: Box::new(ability.clone()),
-        pending_return_result_producer: ability.declares_return_result.map(|id| {
+        pending_return_result_producer: ability.declares_return_result.map(|declaration| {
             (
                 state
                     .active_return_result_occurrence
                     .expect("destroy result has an active occurrence"),
-                id,
+                declaration.id(),
             )
         }),
         settled_destroyed: None,
@@ -6373,12 +6399,10 @@ pub(crate) fn admit_staged_state_based_deaths(
         settled_deaths: None,
     });
     // CR 704.3: an old combat-assignment prompt is not a replacement child.
-    let previous_waiting = std::mem::replace(
-        &mut state.waiting_for,
-        WaitingFor::Priority {
-            player: state.active_player,
-        },
-    );
+    let previous_waiting = state.waiting_for.clone();
+    state.set_waiting_for(WaitingFor::Priority {
+        player: state.active_player,
+    });
     let boundary = state.resolution_stack.capture_child_boundary();
     match run_staged_batch(state, &mut owner, events, event_start) {
         StagedStop::Paused | StagedStop::Arranging => {
@@ -6392,7 +6416,7 @@ pub(crate) fn admit_staged_state_based_deaths(
             settle_batch_owner(state, owner, deferred_events, &mut scoped_events);
             events.truncate(event_start);
             events.extend(scoped_events);
-            state.waiting_for = previous_waiting;
+            state.set_waiting_for(previous_waiting);
             StagedFamilyOutcome::Settled
         }
     }
@@ -6707,9 +6731,9 @@ fn retain_asking_member_outcome(
         release_staged_asking(owner, cursor);
         return true;
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     if !finalize_staged_pending_outcome_on(state, owner, events) {
         return false;
     }
@@ -7012,9 +7036,9 @@ pub(crate) fn submit_staged_batch_arrangement(
         state.repark_batch_owner_below_children(owner, boundary);
         return Ok(());
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     match run_staged_batch(state, &mut owner, events, run_start) {
         StagedStop::Delivered => {
             let deferred_events = owner.deferred_events.clone();
@@ -7319,9 +7343,9 @@ fn reconcile_staged_owner(
         if actor_alive && group_still_valid {
             return false;
         }
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
     }
     // CR 800.4a + CR 805.6: recompute eligible heads after a departure.
     if matches!(
@@ -7336,9 +7360,9 @@ fn reconcile_staged_owner(
         .as_ref()
         .is_some_and(staged_discard_replacement_order_candidate)
     {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
     }
     // CR 101.4c + CR 101.4d: this batch's selection prompt (only an approving
     // batch with no asking member raises one) stays while its chooser and
@@ -7372,9 +7396,9 @@ fn reconcile_staged_owner(
             {
                 return false;
             }
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
         }
     }
 
@@ -8209,9 +8233,9 @@ fn drain_staged_batch(
         }
         StagedStop::Delivered => {
             if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
             }
             let deferred_events = std::mem::take(&mut owner.deferred_events);
             settle_batch_owner(state, owner, deferred_events, events);
@@ -8880,7 +8904,7 @@ pub(crate) fn apply_zone_delivery_tail(
                             });
                     }
                 }
-                state.waiting_for = wf;
+                state.set_waiting_for(wf);
                 return replacement_pause_delivery_result(state);
             }
         }
@@ -9667,7 +9691,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         if let Some(entrant) = judged {
             state.entering_aura_authority = Some(EnteringAuraAuthority { aura_id, entrant });
         }
-        state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+        state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
             player: controller,
             source_id: source_id.unwrap_or(aura_id),
             returned_id: aura_id,
@@ -9686,7 +9710,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
                 source_id.unwrap_or(aura_id),
                 controller,
             )),
-        };
+        });
         return AuraAwareZoneDelivery::NeedsAuraHostChoice;
     }
     AuraAwareZoneDelivery::Completed(zone_move_completion_from_delivery(
@@ -12254,9 +12278,10 @@ fn deliver_replaced_batch_member(
         // convoke / cast-timing memory (the pre-pipeline stack.rs epilogue ran
         // after the counter blocks and was skipped by their early returns).
         if let Some(link) = cast_link {
-            if let Some(obj) = state.objects.get_mut(&object_id) {
-                obj.cast_from_zone = link.cast_from_zone;
-                obj.cast_controller = link.cast_controller;
+            let turn = state.turn_number;
+            zones::stamp_cast(state, object_id, |stamp| {
+                stamp.cast_from_zone = link.cast_from_zone;
+                stamp.cast_controller = link.cast_controller;
                 // CR 603.4: trigger conditions compare the stamp against the
                 // CURRENT turn (`triggers.rs` reads `(permission, turn)`), so
                 // re-stamp with the resolution turn — mirroring the
@@ -12264,15 +12289,15 @@ fn deliver_replaced_batch_member(
                 // resolution turn are always equal (the stack empties before a
                 // turn ends), so this also preserves the captured value.
                 if let Some(permission) = link.cast_timing_permission {
-                    obj.cast_timing_permission = Some((permission, state.turn_number));
+                    stamp.cast_timing_permission = Some((permission, turn));
                 }
-                obj.kickers_paid = link.kickers_paid;
-                obj.gift_recipient = link.gift_recipient;
-                obj.additional_cost_payment_count = link.additional_cost_payment_count;
-                obj.additional_cost_payments = link.additional_cost_payments;
-                obj.convoked_creatures = link.convoked_creatures;
-                obj.cast_cost_paid_object = link.cast_cost_paid_object;
-            }
+                stamp.kickers_paid = link.kickers_paid;
+                stamp.gift_recipient = link.gift_recipient;
+                stamp.additional_cost_payment_count = link.additional_cost_payment_count;
+                stamp.additional_cost_payments = link.additional_cost_payments;
+                stamp.convoked_creatures = link.convoked_creatures;
+                stamp.cast_cost_paid_object = link.cast_cost_paid_object;
+            });
         }
         // CR 707.10f + CR 608.3f: The is_copy→is_token flip for a resolving
         // permanent-spell copy now happens UPSTREAM in `stack.rs::resolve_top`,
@@ -13507,7 +13532,7 @@ fn execute_zone_move_with_applied_terminal(
                     ZoneDeliveryExileTracking::None
                 };
             }
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             ZoneMoveTerminalResult::NeedsChoice(player)
         }
     }
@@ -17617,7 +17642,7 @@ mod hand_entry_receiver_tests {
         );
         assert_eq!(state.objects[&attraction].zone, Zone::Command);
         assert_eq!(state.objects[&attraction].owner, P0);
-        assert_eq!(rebound_owners(&state), vec![Some(P0)]);
+        assert_eq!(rebound_owners(&state), vec![Some(P0), None]);
     }
 
     /// Two P0-owned pile cards requested into P1's hand, each under an optional
@@ -20696,7 +20721,10 @@ mod staged_batch_tests {
             .return_result_frames
             .get_mut(&occurrence)
             .unwrap()
-            .insert(result, vec![]);
+            .insert(
+                result,
+                crate::types::game_state::InstructionResult::ZoneChanges(vec![]),
+            );
         let malformed = serde_json::to_value(&state).unwrap();
         assert!(serde_json::from_value::<GameState>(malformed).is_err());
     }
@@ -21461,6 +21489,9 @@ mod staged_batch_tests {
             up_to: false,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         };
         let mut events = Vec::new();
         crate::game::effects::resume_resolution_frames(&mut state, &mut events);

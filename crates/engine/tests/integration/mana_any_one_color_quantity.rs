@@ -27,8 +27,9 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     parse_mtgjson_mana_cost, ActivationManaColorConstraint, CostPermissionContext,
-    LifePaymentColors, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaSourceOutput,
-    ManaSourceQuantity, ManaSupertype, ManaType, ManaUnit, PaymentContext, SpellMeta,
+    CouldProduceMeasure, LifePaymentColors, ManaColor, ManaCost, ManaPipId, ManaPool,
+    ManaRestriction, ManaSourceOutput, ManaSourceQuantity, ManaSupertype, ManaType, ManaUnit,
+    PaymentContext, SpellMeta,
 };
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -986,7 +987,7 @@ fn snow_mana_echo_multiple_occurrences_keep_selected_aura_and_ordinary_observer(
         .iter()
         .find(|action| {
             matches!(action,
-        GameAction::TapLandForMana { selection } if [
+        GameAction::TapLandForMana { selection, .. } if [
             (heartbeat, ManaType::Blue), (dictate, ManaType::Green), (fertile, ManaType::Red)
         ].iter().all(|(source, color)| selection.taps_for_mana.iter().any(|choice|
             choice.source.object_id == *source && choice.production_override ==
@@ -1064,7 +1065,7 @@ fn pay_glint_eye_with_an_enchanted_land(land_name: &str, land_text: &str, count:
         }), "the printed land and Aura expose their separate full outputs");
         let (_, _, grouped) = legal_actions_full(r.state());
         let float = grouped[&wastes].iter().find(|action| matches!(action,
-            GameAction::TapLandForMana { selection } if selection.mana_type == ManaType::Colorless))
+            GameAction::TapLandForMana { selection, .. } if selection.mana_type == ManaType::Colorless))
             .expect("Wastes offers its printed mana ability").clone();
         r.act(float).unwrap();
         assert_eq!(r.state().players[0].mana_pool.count_color(ManaType::Colorless), 1);
@@ -1294,7 +1295,7 @@ fn fully_floated_snow_hybrid_cast_keeps_the_only_snow_unit() {
             for (source, color) in [(snow, snow_color), (island, ManaType::Blue)] {
                 let (_, _, grouped) = legal_actions_full(r.state());
                 let action = grouped[&source].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection } if selection.mana_type == color))
+                    GameAction::TapLandForMana { selection, .. } if selection.mana_type == color))
                     .expect("the real land offers its chosen mana action").clone();
                 r.act(action).unwrap();
             }
@@ -1360,7 +1361,7 @@ fn snow_hybrid_partial_pool_keeps_the_later_strict_color() {
             .iter()
             .find(|action| {
                 matches!(action,
-            GameAction::TapLandForMana { selection } if selection.mana_type == color)
+            GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
             })
             .expect("the real basic land offers its mana action")
             .clone();
@@ -1440,7 +1441,7 @@ fn snow_hybrid_partial_pool_counts_surplus_blue_before_tapping_generic() {
                     .iter()
                     .find(|action| {
                         matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == color && selection.restrictions.is_empty())
                     })
                     .expect("the real land offers unrestricted printed mana")
@@ -1450,7 +1451,7 @@ fn snow_hybrid_partial_pool_counts_surplus_blue_before_tapping_generic() {
             if let Some(source) = restricted_land {
                 let (_, _, grouped) = legal_actions_full(r.state());
                 let action = grouped[&source].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::Blue
                             && !selection.restrictions.is_empty()
                             && selection.atomic_combination.as_ref().is_some_and(|units| units.len() == 2)))
@@ -1554,7 +1555,10 @@ fn echo_option_expansion_is_bounded_before_materializing_selected_witnesses() {
         let witness = selected.taps_for_mana_overrides.clone();
         let selection = selected.semantic_selection(r.state()).unwrap();
         let result = r
-            .act(GameAction::TapLandForMana { selection })
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
             .expect("the bounded row must be executable through public revalidation");
         assert_eq!(
             production_count(&result.events, chamber, ManaType::Green),
@@ -1763,7 +1767,7 @@ fn toluz_keeps_a_payable_hybrid_suffix_with_ineligible_mana() {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == color && selection.restrictions.is_empty())
                 })
                 .expect("the printed basic-land ability offers unrestricted mana")
@@ -1776,7 +1780,7 @@ fn toluz_keeps_a_payable_hybrid_suffix_with_ineligible_mana() {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == color
                             && !selection.restrictions.is_empty()
                             && selection.atomic_combination.as_ref()
@@ -2098,6 +2102,213 @@ fn printed_ulalek_uses_the_complete_colorless_hybrid_allocation() {
 }
 
 #[test]
+fn printed_ulalek_auto_pays_with_karoo_and_dual_lands() {
+    let mut s = board();
+    let karoo = s
+        .add_land_from_oracle(
+            P0,
+            "Karoo",
+            "This land enters tapped.\nWhen this land enters, sacrifice it unless you return an untapped Plains you control to its owner's hand.\n{T}: Add {C}{W}.",
+        )
+        .id();
+    let swamp = s.add_basic_land(P0, ManaColor::Black);
+    let steam_vents = s
+        .add_land(P0, "Steam Vents")
+        .with_subtypes(vec!["Island", "Mountain"])
+        .from_oracle_text("({T}: Add {U} or {R}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.")
+        .id();
+    let breeding_pool = s
+        .add_land(P0, "Breeding Pool")
+        .with_subtypes(vec!["Forest", "Island"])
+        .from_oracle_text("({T}: Add {G} or {U}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.")
+        .id();
+    let ulalek = s.add_creature_to_hand_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5,
+        "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)")
+        .as_legendary().with_subtypes(vec!["Eldrazi"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{C/W}{C/U}{C/B}{C/R}{C/G}")).id();
+    let mut r = s.build();
+    let lands = [karoo, swamp, steam_vents, breeding_pool];
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+
+    // CR 107.4e + CR 601.2g + CR 601.2h: the four lands can supply all
+    // five hybrids by spending Karoo's colorless mana on the missing color.
+    let (_, _, grouped) = legal_actions_full(r.state());
+    let cast = grouped
+        .get(&ulalek)
+        .into_iter()
+        .flatten()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell {
+            object_id,
+            payment_mode: CastPaymentMode::Auto,
+            ..
+        } if *object_id == ulalek)
+        })
+        .expect("Auto should offer Ulalek with Karoo, Swamp, Steam Vents, and Breeding Pool");
+    r.act(cast.clone()).unwrap();
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Stack);
+    r.advance_until_stack_empty();
+
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Battlefield);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    assert_eq!(r.state().objects[&ulalek].mana_spent_to_cast_amount, 5);
+    assert_complete(&r, 0);
+}
+
+#[test]
+fn printed_ulalek_auto_pays_with_commons_basilica_and_triome() {
+    assert_ulalek_auto_pays_with_commons_basilica_and_triome(false);
+}
+
+#[test]
+fn printed_ulalek_auto_ignores_wild_growth_on_opponents_forest() {
+    assert_ulalek_auto_pays_with_commons_basilica_and_triome(true);
+}
+
+fn assert_ulalek_auto_pays_with_commons_basilica_and_triome(opponent_wild_growth: bool) {
+    let mut s = board();
+    let enchanted_forest = opponent_wild_growth.then(|| {
+        let forest = s.add_basic_land(P1, ManaColor::Green);
+        let growth = s
+            .add_enchantment_from_oracle(P1, "Wild Growth", WILD_GROWTH)
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+            .id();
+        (forest, growth)
+    });
+    s.with_library_top(P0, &["Island"; 10]);
+    s.with_library_top(P1, &["Island"; 10]);
+    let island = s.add_basic_land(P0, ManaColor::Blue);
+    let commons = s
+        .add_land_to_hand(P0, "Guildless Commons")
+        .from_oracle_text("This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {C}{C}.")
+        .id();
+    let basilica = s
+        .add_land_to_hand(P0, "Orzhov Basilica")
+        .from_oracle_text("This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {W}{B}.")
+        .id();
+    let triome = s
+        .add_land_to_hand(P0, "Ketria Triome")
+        .with_subtypes(vec!["Forest", "Island", "Mountain"])
+        .from_oracle_text("({T}: Add {G}, {U}, or {R}.)\nThis land enters tapped.\nCycling {3} ({3}, Discard this card: Draw a card.)")
+        .id();
+    let ulalek = s.add_creature_to_hand_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5,
+        "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)")
+        .as_legendary().with_subtypes(vec!["Eldrazi"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{C/W}{C/U}{C/B}{C/R}{C/G}")).id();
+    let mut r = s.build();
+    if let Some((forest, growth)) = enchanted_forest {
+        engine::game::effects::attach::attach_to(r.state_mut(), growth, forest);
+    }
+    for land in [commons, island, basilica, island, triome] {
+        r.act(GameAction::PlayLand {
+            object_id: land,
+            card_id: r.state().objects[&land].card_id,
+        })
+        .unwrap();
+        assert_eq!(r.state().objects[&land].zone, Zone::Battlefield);
+        if [commons, basilica].contains(&land) {
+            assert!(r.state().objects[&land].tapped);
+            assert_eq!(r.state().stack.len(), 1);
+            r.advance_until_stack_empty();
+            let WaitingFor::EffectZoneChoice {
+                player: P0,
+                zone: Zone::Battlefield,
+                cards,
+                count: 1,
+                min_count: 1,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("expected a land to return, got {:?}", r.state().waiting_for);
+            };
+            assert!(cards.contains(&island));
+            r.act(GameAction::SelectCards {
+                cards: vec![island],
+            })
+            .unwrap();
+            assert_eq!(r.state().objects[&island].zone, Zone::Hand);
+        }
+        let next_turn = r.state().turn_number + 1;
+        let next_own_main = |r: &GameRunner| {
+            r.state().turn_number >= next_turn
+                && r.state().active_player == P0
+                && r.state().phase == Phase::PreCombatMain
+                && matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 })
+        };
+        for _ in 0..100 {
+            if next_own_main(&r) {
+                break;
+            }
+            let action = match &r.state().waiting_for {
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: Vec::new(),
+                    bands: Vec::new(),
+                },
+                WaitingFor::DiscardToHandSize { count, cards, .. } => {
+                    let filler: Vec<_> = cards
+                        .iter()
+                        .copied()
+                        .filter(|id| ![commons, basilica, island, triome, ulalek].contains(id))
+                        .take(*count)
+                        .collect();
+                    assert_eq!(filler.len(), *count);
+                    GameAction::SelectCards { cards: filler }
+                }
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                other => {
+                    panic!("unexpected prompt while advancing to the next land play: {other:?}")
+                }
+            };
+            r.act(action).unwrap();
+        }
+        assert!(next_own_main(&r));
+    }
+    let lands = [commons, basilica, island, triome];
+    assert!(lands.iter().all(|id| {
+        let land = &r.state().objects[id];
+        land.zone == Zone::Battlefield && !land.tapped
+    }));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+
+    if let Some((forest, growth)) = enchanted_forest {
+        assert_eq!(r.state().objects[&growth].zone, Zone::Battlefield);
+        assert_eq!(
+            r.state().objects[&growth].attached_to,
+            Some(AttachTarget::Object(forest))
+        );
+    }
+
+    // CR 107.4e + CR 601.2g + CR 601.2h: match Commons' two colorless
+    // mana to the blue and green hybrids, with Basilica supplying W/B.
+    let (_, _, grouped) = legal_actions_full(r.state());
+    let cast = grouped
+        .get(&ulalek)
+        .into_iter()
+        .flatten()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell {
+            object_id,
+            payment_mode: CastPaymentMode::Auto,
+            ..
+        } if *object_id == ulalek)
+        })
+        .expect("Auto should offer Ulalek using Commons, Basilica, and Triome");
+    r.act(cast.clone()).unwrap();
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Stack);
+    r.advance_until_stack_empty();
+
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Battlefield);
+    assert!([commons, basilica, triome]
+        .iter()
+        .all(|id| r.state().objects[id].tapped));
+    assert!(!r.state().objects[&island].tapped);
+    assert_eq!(r.state().objects[&ulalek].mana_spent_to_cast_amount, 5);
+    assert_complete(&r, 0);
+}
+
+#[test]
 fn colorless_hybrid_preview_preserves_life_choices_raw_indices_and_snow() {
     // Supplemental cost, not a claimed printing: Astrolabe supplies S, Ulalek
     // the five hybrids, K'rrik B/P, and Birthing Pod G/P.
@@ -2306,7 +2517,7 @@ fn conditional_counted_bundle_refills_after_its_power_condition_disappears() {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == ManaType::Green)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == ManaType::Green)
                 })
                 .unwrap()
                 .clone();
@@ -2711,7 +2922,7 @@ fn float_land(
         .iter()
         .find(|action| {
             matches!(action,
-        GameAction::TapLandForMana { selection } if selection.mana_type == color)
+        GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
         })
         .expect("the printed land offers its selected public mana action")
         .clone();
@@ -3923,7 +4134,7 @@ fn costed_counted_source_cannot_fund_itself_from_future_aura_output() {
     let (mut r, nykthos, _aura, spiral, funders) = nykthos_aura_board(false, 1);
     let (_, _, grouped) = legal_actions_full(r.state());
     assert!(grouped[&funders[0]].iter().any(
-        |action| matches!(action, GameAction::TapLandForMana { selection }
+        |action| matches!(action, GameAction::TapLandForMana { selection, .. }
         if selection.mana_type == ManaType::Colorless)
     ));
     // CR 118.10 + CR 601.2h: one independently available C cannot pay
@@ -4505,7 +4716,7 @@ fn snow_land_and_nonsnow_aura_reserve_distinct_units() {
             let action = grouped[&forest]
                 .iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.mana_type == ManaType::Green)
                 })
                 .expect("snow Forest exposes its green mana action")
@@ -4683,7 +4894,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &cost,
                 None,
                 CostPermissionContext {
-                    mana_spend_permission: Some(permission),
+                    mana_spend_permission: Some(permission.into()),
                     ..Default::default()
                 }
             ));
@@ -4692,7 +4903,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &cost,
                 None,
                 None,
-                Some(permission),
+                Some(permission.into()),
                 None,
                 LifePaymentColors::EMPTY,
                 &[],
@@ -4709,7 +4920,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
     // CR 106.6: an otherwise useful off-color unit remains unusable under
     // its attached restriction; rejecting the payment must remain atomic.
     let cost = parse_mtgjson_mana_cost("{S}{U}");
-    for permission in [None, Some(ManaSpendPermission::AnyColor)] {
+    for permission in [None, Some(ManaSpendPermission::AnyColor.into())] {
         let mut pool = ManaPool::from_units(vec![
             snow(ManaType::Blue, 1, false),
             ManaUnit {
@@ -4754,7 +4965,7 @@ fn snow_pool_payment_preserves_permitted_off_color_mana() {
                 &parse_mtgjson_mana_cost("{C}{S}"),
                 None,
                 CostPermissionContext {
-                    mana_spend_permission: Some(permission),
+                    mana_spend_permission: Some(permission.into()),
                     ..Default::default()
                 }
             ),
@@ -5123,7 +5334,7 @@ fn float_hybrid_reserve_sources_with_extra(
             .iter()
             .find(|action| {
                 matches!(action,
-            GameAction::TapLandForMana { selection } if selection.mana_type == color)
+            GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
             })
             .expect("real source offers its required mana action")
             .clone();
@@ -5784,6 +5995,7 @@ fn snow_pool_z_hybrid_context_generic_and_quality_controls() {
             source_types: &[],
             source_subtypes: &[],
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         },
     ];
@@ -5889,7 +6101,7 @@ fn snow_pool_z_hybrid_context_generic_and_quality_controls() {
             &parse_mtgjson_mana_cost("{Z}{C/U}{C}{S}"),
             None,
             None,
-            Some(permission),
+            Some(permission.into()),
             None,
             LifePaymentColors::EMPTY,
             &[],
@@ -6016,7 +6228,7 @@ fn snow_pool_z_partial_payment_leaves_snow_for_auto_tap() {
             let action = grouped[&highland]
                 .iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.mana_type == ManaType::Green)
                 })
                 .expect("Highland Forest exposes its green mana action")
@@ -6035,7 +6247,7 @@ fn snow_pool_z_partial_payment_leaves_snow_for_auto_tap() {
                 let action = grouped[source]
                     .iter()
                     .find(|action| {
-                        matches!(action, GameAction::TapLandForMana { selection }
+                        matches!(action, GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == *mana_type)
                     })
                     .expect("source exposes its strict-type mana action")
@@ -6146,7 +6358,7 @@ fn mycosynth_lattice_preserves_snow_for_printed_wowzer() {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection } if selection.mana_type == color)
+                GameAction::TapLandForMana { selection, .. } if selection.mana_type == color)
                 })
                 .expect("real land exposes its mana action")
                 .clone();
@@ -6411,7 +6623,7 @@ fn wowzer_snow_payment_is_invariant_to_cost_symbol_order() {
                     .iter()
                     .find(|action| {
                         matches!(action,
-                        GameAction::TapLandForMana { selection }
+                        GameAction::TapLandForMana { selection, .. }
                             if selection.mana_type == color)
                     })
                     .expect("each real land exposes the required mana action")
@@ -6839,7 +7051,10 @@ fn incubation_druid_counts_all_three_of_its_selected_type() {
         .any(|ability| matches!(
             &*ability.effect,
             Effect::Mana {
-                produced: ManaProduction::AnyTypeProduceableBy { .. },
+                produced: ManaProduction::AnyProduceableBy {
+                    measure: CouldProduceMeasure::Types,
+                    ..
+                },
                 ..
             }
         )));
@@ -6887,7 +7102,10 @@ fn counted_color_sets_preserve_one_unit_and_empty_choice_controls() {
             };
             assert!(match name {
                 "Mox Amber" => matches!(produced, ManaProduction::AnyOneColorAmongPermanents { .. }),
-                "Exotic Orchard" => matches!(produced, ManaProduction::OpponentLandColors { .. }),
+                "Exotic Orchard" => matches!(
+                    produced,
+                    ManaProduction::AnyProduceableBy { measure: CouldProduceMeasure::Colors, .. }
+                ),
                 "Arcane Signet" => matches!(produced, ManaProduction::AnyInCommandersColorIdentity { .. }),
                 _ => unreachable!(),
             });
@@ -7083,7 +7301,7 @@ fn colored_counted_bundle_pays_activation_before_floating_generic_funding() {
             let action = grouped[&forests[0]]
                 .iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.mana_type == ManaType::Green)
                 })
                 .expect("Forest exposes its green mana action")
@@ -7702,7 +7920,7 @@ fn concrete_lute_land_action_retains_restrictions_and_rejects_stale_reuse() {
             .iter()
             .find(|a| {
                 matches!(a,
-                    GameAction::TapLandForMana { selection } if selection.source.object_id == land
+                    GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land
                         && selection.ability_index == Some(index) && selection.mana_type == color
                 )
             })
@@ -7759,7 +7977,7 @@ fn lute_mana_cannot_pay_mind_stone_draw_but_unrestricted_mana_can() {
             .iter()
             .find(|action| {
                 matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == color
                             && (selection.ability_index == Some(granted_index))
                                 == (color == ManaType::Blue)
@@ -8084,7 +8302,7 @@ fn manual_mana_ability_payment_keeps_selected_counted_source_output() {
     let action = grouped[&nykthos]
         .iter()
         .find(|action| matches!(action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             if selection.mana_type == ManaType::Green
                 && selection.taps_for_mana.iter().any(|selected|
                     selected.source.object_id == aura
@@ -8352,14 +8570,14 @@ fn live_guidance_findbroker_board(
 fn live_guidance_gate_action(r: &GameRunner, ids: LiveGuidanceSources) -> GameAction {
     let (_, _, grouped) = legal_actions_full(r.state());
     let action = grouped[&ids.land].iter().find(|action| matches!(action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
         if selection.mana_type == ManaType::Green && selection.taps_for_mana.len() == 1
             && selection.taps_for_mana[0].source
                 == engine::types::identifiers::ObjectIncarnationRef::from_object(&r.state().objects[&ids.aura])
             && selection.taps_for_mana[0].production_override
                 == engine::types::game_state::ProductionOverride::SingleColor(ManaType::Green)))
         .expect("the engine offers concrete Gate G with the exact live Guidance occurrence").clone();
-    let GameAction::TapLandForMana { selection } = &action else {
+    let GameAction::TapLandForMana { selection, .. } = &action else {
         unreachable!()
     };
     let rows = activatable_land_mana_options(r.state(), ids.land, P0);
@@ -9011,7 +9229,7 @@ fn live_guidance_removed_producer_selection_is_not_rebound() {
         .iter()
         .find(|action| {
             matches!(action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
             if selection.mana_type == ManaType::Green && selection.taps_for_mana.is_empty())
         })
         .expect("the fresh Gate capability excludes the departed Aura");
@@ -9327,7 +9545,7 @@ fn empty_type_mana_capability_preserves_colorless_positive() {
         .iter()
         .find(|action| {
             matches!(action,
-        GameAction::TapLandForMana { selection } if selection.mana_type == ManaType::Colorless)
+        GameAction::TapLandForMana { selection, .. } if selection.mana_type == ManaType::Colorless)
         })
         .expect("real Wastes defines Pool's colorless output")
         .clone();
@@ -9397,7 +9615,7 @@ fn empty_color_orchard_with_fertile_ground_requires_base_production() {
             } else {
                 let (_, _, grouped) = legal_actions_full(r.state());
                 let action = grouped[&orchard].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::White
                         && selection.taps_for_mana.iter().any(|selected|
                             selected.source.object_id == aura

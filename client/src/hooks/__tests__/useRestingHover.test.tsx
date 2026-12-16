@@ -1,0 +1,159 @@
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { useRestingHover } from "../useRestingHover.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  cleanup();
+});
+
+function Probe({ onRest }: { onRest: () => void }) {
+  const { handlers } = useRestingHover(onRest);
+  return <div data-testid="probe" {...handlers} />;
+}
+
+function setup() {
+  vi.useFakeTimers();
+  const onRest = vi.fn();
+  const probe = render(<Probe onRest={onRest} />).getByTestId("probe");
+  const wait = () => act(() => vi.advanceTimersByTime(200));
+  return { onRest, probe, wait };
+}
+
+describe("useRestingHover", () => {
+  it("rests once a pointer stops on the element", () => {
+    const { onRest, probe, wait } = setup();
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
+    expect(onRest).not.toHaveBeenCalled();
+    wait();
+    expect(onRest).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a pointer that leaves at once, and one that presses", () => {
+    const { onRest, probe, wait } = setup();
+    fireEvent.pointerEnter(probe, { pointerType: "mouse", buttons: 0 });
+    fireEvent.pointerLeave(probe, { pointerType: "mouse" });
+    wait();
+    fireEvent.pointerEnter(probe, { pointerType: "pen", buttons: 0 });
+    fireEvent.pointerDown(probe, { pointerType: "pen", buttons: 1 });
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it("leaves touch alone", () => {
+    const { onRest, probe, wait } = setup();
+    fireEvent.pointerEnter(probe, { pointerType: "touch" });
+    wait();
+    expect(onRest).not.toHaveBeenCalled();
+  });
+
+  it.each(["mouse", "pen"])("keeps the corner for its %s owner until that pointer exits", (pointerType) => {
+    vi.useFakeTimers();
+    const owner = { pointerType, pointerId: 7, buttons: 0 };
+    const touch = { pointerType: "touch", pointerId: 12 };
+    const other = { pointerType: "pen", pointerId: 15, buttons: 0 };
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(() => {}, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    fireEvent.pointerEnter(held, owner);
+    act(() => vi.advanceTimersByTime(200));
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    fireEvent.pointerLeave(held, { ...owner, relatedTarget: document.body, clientX: 4, clientY: 136 });
+    const listeners = added.mock.calls.filter(([type, , capture]) =>
+      capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+    fireEvent.pointerMove(document.body, { ...touch, clientX: 400, clientY: 400 });
+    fireEvent.pointerOut(document.body, { ...touch, relatedTarget: null });
+    fireEvent.pointerEnter(held, other);
+    fireEvent.pointerLeave(held, { ...other, relatedTarget: null });
+    fireEvent.pointerCancel(document.body, touch);
+    expect(held.dataset.resting).toBe("true");
+    expect(hand.release).not.toHaveBeenCalled();
+    expect(hand.back).not.toHaveBeenCalled();
+    expect(listeners).toHaveLength(3);
+    for (const args of listeners) expect(removed).not.toHaveBeenCalledWith(...args);
+
+    if (pointerType === "mouse") fireEvent.pointerOut(document.body, { ...owner, relatedTarget: null });
+    else fireEvent.pointerCancel(document.body, owner);
+    expect(held.dataset.resting).toBe("false");
+    expect(hand.release).toHaveBeenCalledTimes(1);
+    for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+  });
+
+  it.each(["beside", "under"])("lets a pen lift a card %s a mouse-held corner", (position) => {
+    vi.useFakeTimers();
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+    const pen = { pointerId: 2, pointerType: "pen", buttons: 0 };
+    const release = vi.fn();
+    const lift = vi.fn();
+    const Card = ({ name }: { name: string }) => {
+      const { resting, handlers } = useRestingHover(lift, { release: () => release(name), back: vi.fn() });
+      return <div data-testid={name} data-resting={resting} {...handlers} />;
+    };
+    const view = render(<><Card name="A" /><Card name="B" /></>);
+    const a = view.getByTestId("A");
+    const b = view.getByTestId("B");
+    a.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const dwell = () => act(() => vi.advanceTimersByTime(200));
+    fireEvent.pointerEnter(a, mouse);
+    dwell();
+    const target = position === "under" ? b : document.body;
+    fireEvent.pointerOut(a, { ...mouse, relatedTarget: target, clientX: 4, clientY: 136 });
+    fireEvent.pointerMove(target, { ...mouse, clientX: 4, clientY: 136 });
+    dwell();
+    expect(a.dataset.resting).toBe("true");
+    expect(b.dataset.resting).toBe("false");
+
+    fireEvent.pointerEnter(b, pen);
+    fireEvent.pointerMove(b, { ...pen, clientX: 120, clientY: 80 });
+    dwell();
+    expect(a.dataset.resting).toBe("true");
+    expect(b.dataset.resting).toBe("true");
+    expect(lift).toHaveBeenCalledWith(b);
+    expect(release).not.toHaveBeenCalled();
+
+    fireEvent.pointerMove(document.body, { ...mouse, clientX: 400, clientY: 400 });
+    expect(release).toHaveBeenCalledExactlyOnceWith("A");
+    expect(a.dataset.resting).toBe("false");
+    expect(b.dataset.resting).toBe("true");
+    fireEvent.pointerLeave(b, { ...pen, relatedTarget: null });
+    expect(b.dataset.resting).toBe("false");
+  });
+
+  it("measures once, and lets go of a pen lifted out of range over the bare corner", () => {
+    vi.useFakeTimers();
+    const onRest = vi.fn();
+    const hand = { release: vi.fn(), back: vi.fn() };
+    const Held = () => {
+      const { resting, handlers } = useRestingHover(onRest, hand);
+      return <div data-testid="held" data-resting={resting} {...handlers} />;
+    };
+    const held = render(<Held />).getByTestId("held");
+    held.getBoundingClientRect = () => new DOMRect(0, 0, 100, 140);
+    const rest = () => {
+      fireEvent.pointerEnter(held, { pointerType: "pen", buttons: 0 });
+      act(() => vi.advanceTimersByTime(200));
+    };
+    const toCorner = (relatedTarget: Element | null = document.body) =>
+      fireEvent.pointerLeave(held, { pointerType: "pen", clientX: 4, clientY: 136, relatedTarget });
+    rest();
+    toCorner();
+    rest();
+    expect(hand.back).toHaveBeenCalledTimes(1);
+    expect(onRest).toHaveBeenCalledTimes(1);
+    toCorner();
+    fireEvent.pointerOut(document.body, { pointerType: "pen", relatedTarget: null });
+    expect(hand.release).toHaveBeenCalledTimes(1);
+    expect(held.dataset.resting).toBe("false");
+    // Lifted away straight from the face, over the corner band: no hold at all.
+    rest();
+    toCorner(null);
+    expect(held.dataset.resting).toBe("false");
+  });
+});

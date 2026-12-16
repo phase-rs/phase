@@ -177,8 +177,9 @@ pub fn resolve(
                         threshold_value,
                     ))),
                 );
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
             super::change_zone::ZoneMoveResult::NeedsAuraAttachmentChoice => return Ok(()),
@@ -429,14 +430,18 @@ fn first_exile_cleanup(sub: &ResolvedAbility) -> Option<&ResolvedAbility> {
 
 /// CR 400.7j: the population contains only incarnations this loop exiled.
 /// Binding both cast branches retains the same population through a pause.
-fn bind_random_bottom_cleanup(
+/// The generic chain (`effects::bind_resolution_window_batch_cleanup`) applies
+/// the same pin to an ExileTop window's cleanup.
+/// Returns whether it bound this node or any descendant.
+pub(super) fn bind_random_bottom_cleanup(
     ability: &mut ResolvedAbility,
     set: TrackedSetId,
     batch: &[ObjectIncarnationRef],
-) {
+) -> bool {
     if matches!(ability.effect, Effect::ExileFromTopUntil { .. }) {
-        return;
+        return false;
     }
+    let mut bound = false;
     if ability.effect.is_random_bottom_from_exile() {
         if let Effect::ChangeZoneAll {
             target: TargetFilter::TrackedSet { id },
@@ -445,11 +450,13 @@ fn bind_random_bottom_cleanup(
         {
             *id = set;
             ability.target_incarnations = batch.to_vec();
+            bound = true;
         }
     }
     for (_, child) in ability.child_links_mut() {
-        bind_random_bottom_cleanup(child, set, batch);
+        bound |= bind_random_bottom_cleanup(child, set, batch);
     }
+    bound
 }
 
 /// CR 202.3 / CR 208 / CR 209: Look up the requested measurable property of an

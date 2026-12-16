@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Orden de colocación",
+    "top": "La posición 1 queda en la parte superior de la biblioteca.",
+    "bottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de la biblioteca de su propietario.",
+    "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
+  },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
     "declined": "No eligió ninguno",
@@ -49,6 +55,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Reparte las repeticiones entre los objetivos:",
+    "allocationTitleDefender": "Reparte las declaraciones de ataque del atajo entre los defensores:",
     "allocationAria": "Repeticiones para {{subject}}",
     "allocationDecreaseAria": "Disminuir las repeticiones para {{subject}}",
     "allocationIncreaseAria": "Aumentar las repeticiones para {{subject}}",
@@ -237,7 +244,10 @@
     "resolveAll": "Resolver todo",
     "resolveAllTooltip": "Sigue pasando la prioridad mientras se resuelve la pila. Una elección obligatoria o una parada pueden interrumpirlo.",
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
-    "pass": "Pasar",
+    "pass": "Pasar turno",
+    "stopPassing": "Dejar de pasar",
+    "passHint": "Pasar prioridad",
+    "spaceKey": "Espacio",
     "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
     "autoPassing": "Pasando automáticamente al paso final...",
     "resolvingStack": "Resolviendo la pila..."
@@ -465,7 +475,8 @@
     "creaturesLeft_one": "{{count}} criatura restante",
     "creaturesLeft_few": "{{count}} criaturas restantes",
     "creaturesLeft_many": "{{count}} criaturas restantes",
-    "creaturesLeft_other": "{{count}} criaturas restantes"
+    "creaturesLeft_other": "{{count}} criaturas restantes",
+    "surplus": "{{life}} de vida, {{surplus}} por encima del total inicial"
   },
   "phaseStop": {
     "untapLabel": "Paso de enderezar",
@@ -615,10 +626,6 @@
     "pendingCheaper": "El próximo hechizo cuesta {{amount}} menos",
     "companion": "Compañero",
     "unboundedTooltip": "{{resource}} ilimitado (∞)",
-    "unboundedConditionalTooltip": "{{resource}} ilimitado (∞) — colapso pendiente; esto puede seguir siendo ilimitado",
-    "unboundedConditionalYouTooltip": "{{resource}} ilimitado (∞) — colapso pendiente; esto puede seguir siendo ilimitado y, si no, tú indicarás la cantidad",
-    "unboundedMixedTooltip": "{{resource}} ilimitado (∞) — parte de este grupo tiene un colapso pendiente; parte sigue siendo ilimitada",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} de un bucle detectado, con un máximo de {{bound}} repeticiones",
     "unboundedManaPoolMarker": "Maná ilimitado (∞)",
@@ -684,6 +691,11 @@
     "signatureSpell": "Hechizo distintivo",
     "signatureSpellTitle": "Hechizo distintivo: {{name}}",
     "signatureSpellTitleTax": "Hechizo distintivo: {{name}} (Impuesto: +{{tax}})",
+    "releaseToCast": "Suelta para lanzar",
+    "cannotCastNow": "No se puede lanzar ahora",
+    "dragUpToCast": "Arrastra hacia arriba para lanzar",
+    "withCommanderTax": "con impuesto de comandante",
+    "withCommandTax": "con impuesto de mando",
     "castSignatureSpell": "Lanza {{name}} — haz doble clic o arrastra para jugar",
     "castSignatureSpellTax": "Lanza {{name}} (Impuesto: +{{tax}}) — haz doble clic o arrastra para jugar",
     "tax": "Impuesto: +{{tax}}",
@@ -751,15 +763,6 @@
     "resourceMana": "maná",
     "resourceCounters": "contadores",
     "resourceSpeed": "velocidad",
-    "loopCollapseTitleTokens": "Elige cuántas fichas crear",
-    "loopCollapseTitleCounters": "Elige cuántas veces añadir contadores",
-    "loopCollapseTitleLife": "Elige cuántas veces ganar vida",
-    "loopCollapseTitleMixed": "Elige cuántas veces repetir el bucle",
-    "loopCollapseAmountTokens_one": "Crear {{count}} ficha",
-    "loopCollapseAmountTokens_other": "Crear {{count}} fichas",
-    "loopCollapseAmountCounters": "Añadir contadores {{value}}×",
-    "loopCollapseAmountLife": "Ganar vida {{value}}×",
-    "loopCollapseAmountMixed": "Repetir el bucle {{value}}×",
     "manualMana": "Manual",
     "manualManaTooltip": "Maná manual — solo esta partida. Toca tus propias tierras y maná para pagar.",
     "spendHint": "Haz clic en tu maná para gastarlo en este coste",
@@ -768,6 +771,7 @@
     "fillHint": "(mayús+clic para añadir todos de una fuente)"
   },
   "hand": {
+    "reorderCard": "Arrastra {{card}} para cambiar el orden",
     "viewFullHand_one": "Ver la mano completa ({{count}} carta)",
     "viewFullHand_other": "Ver la mano completa ({{count}} cartas)",
     "handLabel": "Mano {{count}}",
@@ -880,6 +884,8 @@
     "dockLeft": "Acoplar la pila a la izquierda",
     "dockRight": "Acoplar la pila a la derecha",
     "casting": "Lanzando…",
+    "hideAbilityText": "Ocultar el texto de la habilidad",
+    "showAbilityText": "Mostrar el texto de la habilidad",
     "selectedModes": "Modos seleccionados",
     "next": "Siguiente",
     "activated": "Activada",
@@ -960,8 +966,9 @@
       "orPlayer": "{{noun}} o un jugador"
     },
     "confirmTap": "Confirmar giro ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Conservar objetivos actuales",
+    "keepRemainingCopyTargets": "Conservar todos los objetivos restantes",
     "keepCurrentTarget": "Conservar este objetivo",
+    "keepCurrentTargetAndContinue": "Conservar este objetivo y continuar",
     "skip": "Omitir",
     "opponentChoice": "(elección del oponente)",
     "chooseNewTarget": "Elige el nuevo objetivo del hechizo",
@@ -1413,6 +1420,9 @@
       "connectionFailed": "La conexión falló. Reintenta o cambia el servidor en Ajustes.",
       "eliminatedSpectating": "Has sido eliminado. Ahora eres espectador.",
       "retainedTerminalUnreadable": "No se pudo leer la entrega guardada del resultado final",
+      "hostCheckpointMismatch": "La partida alojada y su punto de control no coinciden. Vuelve a abrir la partida.",
+      "turnHistoryUnavailable": "No se pudo leer el historial de turnos guardado. Vuelve a abrir la partida.",
+      "concedeDiscardFailed": "No se pudo eliminar la partida concedida. Intenta salir de nuevo.",
       "localSaveFailed": "No se pudo guardar la partida actual."
     },
     "resumeReset": {
@@ -1551,6 +1561,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Arrastra para reordenar · la primera carta se roba antes",
+    "moveCardEarlier": "Mover {{card}} antes",
+    "moveCardLater": "Mover {{card}} después",
     "scry": {
       "title": "Adivinar",
       "subtitle_one": "Mira la {{count}} carta superior de tu biblioteca",
@@ -1559,11 +1571,13 @@
     "dig": {
       "titleReorder": "Reordenar cartas",
       "title": "Elegir cartas",
-      "subtitleReorder": "Selecciona las {{count}} cartas en orden de arriba a abajo",
+      "subtitleReorder": "Ordena las cartas de arriba a abajo",
       "subtitleExact_one": "Selecciona {{count}} carta para poner {{destination}}",
       "subtitleExact_other": "Selecciona {{count}} cartas para poner {{destination}}",
       "subtitleUpTo_one": "Selecciona hasta {{count}} carta para poner {{destination}}",
       "subtitleUpTo_other": "Selecciona hasta {{count}} cartas para poner {{destination}}",
+      "subtitleManaValueUpTo_one": "Selecciona hasta {{count}} carta con un valor de maná total de {{value}} o menos para poner {{destination}}",
+      "subtitleManaValueUpTo_other": "Selecciona hasta {{count}} cartas con un valor de maná total de {{value}} o menos para poner {{destination}}",
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
@@ -2399,6 +2413,18 @@
     "pay": "Pagar",
     "creatureFallback": "Criatura {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Elige qué efecto aplicar a continuación.",
+    "redirect": "Redirigir {{total}} de daño",
+    "destination": "Redirigir a {{target}}",
+    "remaining": "Elige qué daño redirigir. Daño restante: {{remaining}}",
+    "object": "{{name}} #{{id}}",
+    "hit": "Impacto n.º {{occurrence}} sobre {{recipient}}",
+    "amount": "Daño: {{incoming}} · Fuente: {{source}} · Máx. {{max}}",
+    "unknownSource": "fuente desconocida",
+    "origin": "Destinatario original · {{target}}",
+    "via": "Daño redirigido por {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Asignar los {{count}} restantes a {{target}}",
@@ -2503,6 +2529,7 @@
     "searchPlaceholder": "Buscar por nombre...",
     "noCardsFound": "No se encontraron cartas",
     "buttonSubtitle": "Selecciona una opción",
+    "delegatedSubtitle": "Elige por {{player}}.",
     "numberSubtitle": "Introduce un número entero mayor o igual que {{min}}",
     "filterPlaceholder": "Filtrar opciones...",
     "noOptionsMatch": "Ninguna opción coincide"
@@ -2664,9 +2691,7 @@
     "appliedEarlier": "Aplicado antes",
     "appliedLater": "Aplicado después",
     "composesNote": "Todos los efectos se aplican: el orden cambia cómo se combinan.",
-    "moveUpNamed": "Mover {{name}} antes",
-    "moveDownNamed": "Mover {{name}} después",
-    "dragHandleNamed": "Arrastra {{name}} para reordenar",
+    "dragHandleAtPosition": "Arrastra {{card}} en la posición {{position}} para reordenar",
     "positionAnnounce": "Posición {{position}} de {{total}}"
   },
   "retargetChoice": {
@@ -2720,8 +2745,6 @@
     "confirmOrder": "Confirmar orden",
     "resolvesLast": "Se resuelve la última (fondo de la pila)",
     "resolvesFirst": "Se resuelve la primera (cima de la pila)",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "triggerFallback": "Disparo {{number}}"
   },
   "costReductionOrder": {
@@ -2739,8 +2762,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmar orden",
     "cancel": "Cancelar",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "reductionFallback": "Reducción {{number}}",
     "floor": "No puede reducir el coste por debajo de {{count}} de maná"
   },
@@ -2766,8 +2787,7 @@
   "advance": {
     "resolve": "Resolver",
     "passPriority": "Pasar prioridad",
-    "toPhase": "A {{phase}}",
-    "toNextTurn": "Al próximo turno"
+    "toNextTurn": "Próximo turno"
   },
   "outsideGame": {
     "fromExile": "Desde el exilio",
@@ -2817,9 +2837,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Quitar contadores",
+    "remaining": "Restantes: {{remaining}}",
+    "decline": "Rechazar",
+    "removeLabel": "Quitar"
   },
   "coinFlip": {
     "keep": {
@@ -2919,6 +2940,7 @@
     "close": "Cerrar la superposición de decisión de IA"
   },
   "status": {
+    "chooseAttackers": "Elige atacantes",
     "yourPriority": "Tu prioridad",
     "yourPriorityReason": "Tu prioridad — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3168,7 +3190,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Di «{{phrase}}»",
+      "sayTimes": "Di «{{phrase}}» {{count}} veces",
+      "progress": "{{said}} de {{required}} dichas",
+      "quickly": "¡Sin pausas ni tropiezos: cada clic debe llegar dentro de un segundo!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
@@ -3182,7 +3207,6 @@
     "more": "+{{n}} más"
   },
   "priorityControl": {
-    "info": "Qué hace cada modo de prioridad",
     "label": "Control de prioridad",
     "FullControl": "Control total",
     "Standard": "Normal",
@@ -3191,8 +3215,26 @@
     "description": {
       "FullControl": "Se detiene cada vez que recibes prioridad.",
       "Standard": "Se detiene cuando puedes actuar y en las paradas que hayas marcado.",
-      "SkipLowUseWindows": "También pasa en tus pasos de mantenimiento, robo y final si la pila está vacía. Respeta tus paradas.",
-      "AutoPass": "Pasa hasta que un oponente ponga un hechizo o habilidad en la pila, tengas que elegir o lo desactives."
+      "SkipLowUseWindows": "Salta el mantenimiento, el robo y el final vacíos, aunque pudieras actuar. Tus paradas siguen aplicándose.",
+      "AutoPass": "Pasa hasta que empiece tu próximo turno; después vuelve tu modo anterior."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Detalles de la barra",
+    "moreAria": "Mostrar más detalles de la barra"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Antes del turno 1",
+      "named": "Turno de {{player}}",
+      "noOwner": "El turno continúa (sin jugador activo)",
+      "teamNamed": "Turno de {{team}}",
+      "theirs": "Turno del oponente",
+      "yourTeam": "Turno de tu equipo",
+      "yours": "Tu turno"
+    },
+    "status": {
+      "openingHands": "Manos iniciales"
     }
   }
 }

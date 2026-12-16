@@ -6,6 +6,7 @@ import { pressureMultiplier } from "../utils/stackPressure";
 import { effectiveStackPressure } from "../utils/stackThroughput";
 import { compileBeat } from "./compileStepsToBeats";
 import type { AnimationStep } from "./types";
+import { HIT_LANDING_TIMEOUT_MS, stepLandings } from "./stepLandings";
 
 /** One action's presentation, as the dispatcher hands it to the Director. */
 export interface DirectorInput {
@@ -71,6 +72,7 @@ let presenters = 0;
 let runSeq = 0;
 let scheduledGeneration = -1;
 let stepTimer: ReturnType<typeof setTimeout> | null = null;
+let stopWaitingForLanding: (() => void) | null = null;
 
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden;
@@ -102,6 +104,8 @@ function handleStepChange(): void {
   if (state.activeGeneration === scheduledGeneration) return;
   scheduledGeneration = state.activeGeneration;
   clearStepTimer();
+  stopWaitingForLanding?.();
+  stopWaitingForLanding = null;
 
   const step = state.activeStep;
   if (!step) return;
@@ -139,7 +143,19 @@ function attachPresenter(): () => void {
 function presented(step: AnimationStep): void {
   const state = useAnimationStore.getState();
   if (state.activeStep !== step) return;
-  armStepTimer(step.duration * effectivePace(state));
+  clearStepTimer();
+  const landings = stepLandings(step.effects);
+  stepTimer = setTimeout(() => {
+    stepTimer = null;
+    if (landings.complete) {
+      useAnimationStore.getState().advanceStep();
+      return;
+    }
+    // The beat has elapsed, but its real impact frame has not. Finish through
+    // the same reports if a renderer never calls back; late reports are inert.
+    stepTimer = setTimeout(() => landings.finish(), HIT_LANDING_TIMEOUT_MS);
+    stopWaitingForLanding = landings.whenSettled(() => armStepTimer(0));
+  }, Math.max(0, step.duration * effectivePace(state)));
 }
 
 /** A hidden tab renders no frames and nobody hears it: settle the presentation at once. */

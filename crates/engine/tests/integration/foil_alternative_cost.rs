@@ -150,22 +150,25 @@ fn cast_with_alternative(b: &mut Board, picks: &[ObjectId]) -> Result<Vec<Vec<Ob
 }
 
 /// Positive: Island + Forest pays both legs; prompts are typed, then exclude the
-/// discarded card, and Foil itself is never offered.
+/// discarded card, and Foil itself is never offered. A second Forest keeps the
+/// second leg a choice the payer makes at a prompt; with one card left it would
+/// be discarded without one (CR 701.9b).
 #[test]
 fn foil_discards_island_then_another_card_and_counters() {
-    let mut b = board(&[Card::Island, Card::Forest], false);
-    let (island, forest) = (b.hand[0], b.hand[1]);
+    let mut b = board(&[Card::Island, Card::Forest, Card::Forest], false);
+    let (island, forest, spare) = (b.hand[0], b.hand[1], b.hand[2]);
     let prompts = cast_with_alternative(&mut b, &[island, forest]).expect("castable");
     assert_eq!(prompts.len(), 2, "two discard legs, two prompts");
     assert_eq!(prompts[0], vec![island], "first leg: only the Island card");
     assert_eq!(
         prompts[1],
-        vec![forest],
+        vec![forest, spare],
         "second leg: another card, not the discarded Island and not Foil"
     );
     assert!(!prompts.iter().any(|p| p.contains(&b.foil)));
     assert_eq!(b.runner.state().objects[&island].zone, Zone::Graveyard);
     assert_eq!(b.runner.state().objects[&forest].zone, Zone::Graveyard);
+    assert_eq!(b.runner.state().objects[&spare].zone, Zone::Hand);
     // Foil resolves and counters the opposing spell.
     b.runner.resolve_top();
     assert_eq!(
@@ -175,17 +178,19 @@ fn foil_discards_island_then_another_card_and_counters() {
     assert_eq!(b.runner.state().objects[&b.foil].zone, Zone::Graveyard);
 }
 
-/// A second Island legally serves as "another card".
+/// A second Island legally serves as "another card". CR 701.9b + CR 400.2: once
+/// the first Island is discarded, the other Island is the whole discardable
+/// hand, so the second leg is paid with it without a prompt.
 #[test]
 fn foil_second_island_serves_as_another_card() {
     let mut b = board(&[Card::Island, Card::Island], false);
     let (a, c) = (b.hand[0], b.hand[1]);
-    let prompts = cast_with_alternative(&mut b, &[a, c]).expect("castable");
+    let prompts = cast_with_alternative(&mut b, &[a]).expect("castable");
     assert_eq!(prompts[0].len(), 2);
     assert_eq!(
-        prompts[1],
-        vec![c],
-        "the other Island is the only other card"
+        prompts.len(),
+        1,
+        "the other Island is the only other card, so the second leg does not prompt"
     );
     assert_eq!(b.runner.state().objects[&a].zone, Zone::Graveyard);
     assert_eq!(b.runner.state().objects[&c].zone, Zone::Graveyard);

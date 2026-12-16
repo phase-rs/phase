@@ -12,6 +12,7 @@ use engine::types::ability::{
 };
 use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
+use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -926,26 +927,13 @@ fn cloudseeder_token_blocks_flying_but_not_ground() {
             payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
-    let WaitingFor::PayCost {
-        player,
-        choices,
-        count,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected discard prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(*player, P0);
-    assert_eq!(*count, 1);
-    assert!(choices.contains(&discarded));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discarded],
-        })
-        .unwrap();
+    // CR 701.9b + CR 400.2: the Island is the whole hand, so the discard is
+    // paid without a prompt.
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "the only card is discarded without a prompt, got {:?}",
+        runner.state().waiting_for
+    );
     runner.advance_until_stack_empty();
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
@@ -1080,7 +1068,7 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
 
 #[test]
 fn tetravite_refuses_aura_movement() {
-    use engine::types::game_state::CounterRemoveChoice;
+    use engine::types::game_state::CounterCostChoice;
     use engine::types::CounterType;
 
     let db = shared_card_db().expect("fixture database");
@@ -1141,19 +1129,18 @@ fn tetravite_refuses_aura_movement() {
                     .unwrap();
             }
             WaitingFor::RemoveCountersChoice {
-                player,
-                source_id,
-                available,
-                ..
+                player, available, ..
             } => {
-                assert_eq!((player, source_id), (P0, source));
-                assert!(available.contains(&(CounterType::Plus1Plus1, 3)));
+                assert_eq!(player, P0);
+                assert!(available.iter().any(|budget| budget.object_id == source
+                    && budget.counters.contains(&(CounterType::Plus1Plus1, 3))));
                 runner
                     .act(GameAction::ChooseCountersToRemove {
-                        selections: vec![CounterRemoveChoice {
+                        response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                            object_id: source,
                             counter_type: CounterType::Plus1Plus1,
                             count: 1,
-                        }],
+                        }]),
                     })
                     .unwrap();
                 removed = true;

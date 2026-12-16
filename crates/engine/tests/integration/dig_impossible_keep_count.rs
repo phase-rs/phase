@@ -38,6 +38,7 @@ fn filtered_dig_runner() -> (engine::game::scenario::GameRunner, Vec<ObjectId>) 
         .collect();
     let mut runner = scenario.build();
     runner.state_mut().waiting_for = WaitingFor::DigChoice {
+        mode: engine::types::game_state::DigChoiceMode::Select,
         player: P0,
         library_owner: P0,
         cards: looked_at.clone(),
@@ -57,6 +58,7 @@ fn filtered_dig_runner() -> (engine::game::scenario::GameRunner, Vec<ObjectId>) 
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
     (runner, looked_at)
 }

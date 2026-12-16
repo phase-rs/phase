@@ -39,19 +39,10 @@ on:
   schedule:
     # Daily at 06:00 UTC, before the working day builds up new entries.
     - cron: "0 6 * * *"
-  pull_request_target:
-    # Reclaim a PR's caches as soon as it closes, rather than waiting for the
-    # next nightly sweep or GitHub's 7-day idle eviction.
-    #
-    # `pull_request_target`, not `pull_request`: a fork-originated
-    # `pull_request` event gets a read-only GITHUB_TOKEN no matter what the
-    # `permissions:` block asks for, so every closed fork PR would 403 on the
-    # delete and leave a failed run behind. This repo takes fork
-    # contributions, so that is the common case, not the edge case.
-    # `pull_request_target` runs this workflow definition from the base branch
-    # with a writable token, and it is safe here because nothing in this job
-    # checks out or executes PR code — it only calls the caches API.
-    types: [closed]
+  # No PR-close trigger: closed PRs' caches are reclaimed by the nightly sweep.
+  # `pull_request` cannot delete them (a fork PR's GITHUB_TOKEN is read-only
+  # whatever `permissions:` asks for), and GitHub's default Actions policy
+  # blocks `pull_request_target` on public repos, so such runs fail at startup.
   workflow_dispatch:
     inputs:
       dry_run:
@@ -76,9 +67,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run || 'false' }}
-      # PR-close runs sweep only the PR that closed; scheduled and manual runs
-      # sweep everything.
-      CLOSED_PR: ${{ github.event_name == 'pull_request_target' && github.event.number || '' }}
       # Tag caches are kept briefly so a re-run of the same release can still
       # use them, then reclaimed.
       TAG_CACHE_MAX_AGE_DAYS: "3"
@@ -100,29 +88,18 @@ jobs:
           # orphaned, and delete the caches of entries currently in flight.
           # matching-refs returns 200 with `[]` when nothing matches, so a
           # genuinely empty live set still succeeds here and sweeps correctly.
-          # Only needed when the queue scope is in play — a PR-close run must
-          # not fail on an API blip for a scope it isn't going to touch.
-          : > live_queue.txt
-          if [ -z "$CLOSED_PR" ]; then
-            if ! gh api "/repos/$REPO/git/matching-refs/heads/gh-readonly-queue" \
-                 --jq '.[].ref | sub("^refs/heads/"; "")' > live_queue.raw; then
-              echo "::error::could not enumerate live merge-queue refs — refusing to sweep on missing evidence"
-              exit 1
-            fi
-            sort live_queue.raw > live_queue.txt
-            echo "live merge-queue refs: $(wc -l < live_queue.txt)"
+          if ! gh api "/repos/$REPO/git/matching-refs/heads/gh-readonly-queue" \
+               --jq '.[].ref | sub("^refs/heads/"; "")' > live_queue.raw; then
+            echo "::error::could not enumerate live merge-queue refs — refusing to sweep on missing evidence"
+            exit 1
           fi
+          sort live_queue.raw > live_queue.txt
+          echo "live merge-queue refs: $(wc -l < live_queue.txt)"
 
           # Cache-holding PR numbers -> state, resolved once each. A PR that
           # 404s (deleted fork, bad ref) is treated as OPEN: this janitor must
-          # never delete on missing evidence. On a PR-close run only the PR
-          # that closed is in scope, so resolve just that one rather than
-          # every PR holding a cache.
-          if [ -n "$CLOSED_PR" ]; then
-            prs="$CLOSED_PR"
-          else
-            prs="$(cut -f2 caches.tsv | sed -n 's#^refs/pull/\([0-9][0-9]*\)/.*#\1#p' | sort -un)"
-          fi
+          # never delete on missing evidence.
+          prs="$(cut -f2 caches.tsv | sed -n 's#^refs/pull/\([0-9][0-9]*\)/.*#\1#p' | sort -un)"
           : > pr_state.txt
           for pr in $prs; do
             state="$(gh api "/repos/$REPO/pulls/$pr" --jq '.state' 2>/dev/null || echo open)"
@@ -139,29 +116,24 @@ jobs:
           while IFS=$'\t' read -r id ref size created key; do
             reason=""
 
-            # A PR-close run is scoped to that one PR — the queue and tag
-            # scopes belong to the nightly sweep, which has the live-ref
-            # evidence a PR-close run deliberately skips fetching.
             case "$ref" in
               refs/heads/gh-readonly-queue/*)
                 # The queue branch is gone -> no run can ever check it out, so
                 # no run can ever restore this entry.
-                if [ -z "$CLOSED_PR" ] && ! grep -qxF "${ref#refs/heads/}" live_queue.txt; then
+                if ! grep -qxF "${ref#refs/heads/}" live_queue.txt; then
                   reason="merge-queue ref no longer exists"
                 fi
                 ;;
               refs/pull/*)
                 pr="$(printf '%s' "$ref" | sed -n 's#^refs/pull/\([0-9][0-9]*\)/.*#\1#p')"
-                if [ -n "$CLOSED_PR" ] && [ "$pr" != "$CLOSED_PR" ]; then
-                  : # PR-close run: leave every other PR alone.
-                elif [ "$(awk -F'\t' -v p="$pr" '$1==p {print $2}' pr_state.txt)" = "closed" ]; then
+                if [ "$(awk -F'\t' -v p="$pr" '$1==p {print $2}' pr_state.txt)" = "closed" ]; then
                   reason="PR #$pr is closed"
                 fi
                 ;;
               *refs/tags/*)
                 # Tag refs are single-use: the next release is a different ref
                 # and cannot read these. Keep briefly for same-tag re-runs.
-                if [ -z "$CLOSED_PR" ] && [ "$(date -u -d "$created" +%s)" -lt "$cutoff" ]; then
+                if [ "$(date -u -d "$created" +%s)" -lt "$cutoff" ]; then
                   reason="tag cache older than ${TAG_CACHE_MAX_AGE_DAYS}d"
                 fi
                 ;;
@@ -193,7 +165,7 @@ jobs:
           done < caches.tsv
 
           # `${DRY_RUN:+...}` would expand on every run — DRY_RUN is the string
-          # "false" on scheduled and PR-close runs, not empty.
+          # "false" on scheduled runs, not empty.
           would=""
           [ "$DRY_RUN" = "true" ] && would="would have "
           echo

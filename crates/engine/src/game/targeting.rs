@@ -1,5 +1,8 @@
 use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
 use crate::game::keywords::ProtectionSourceRef;
+use crate::game::static_abilities::{
+    cant_be_targeted_grants, transient_cant_be_targeted_prohibits, CantBeTargetedGrant,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
@@ -64,6 +67,21 @@ impl<'a> StackTriggerContext<'a> {
                 events: &[],
             },
         }
+    }
+}
+
+/// CR 603.2 + CR 115.7d: the trigger event a trigger-relative read answers
+/// from. A bound stack entry answers with its own event (none when it has
+/// none), so changing its targets judges them against the event that put it
+/// on the stack; with no bound entry, the resolving trigger's
+/// `current_trigger_event`.
+pub(crate) fn bound_or_current_trigger_event<'x>(
+    state: &'x GameState,
+    stack_trigger_context: Option<StackTriggerContext<'x>>,
+) -> Option<&'x GameEvent> {
+    match stack_trigger_context {
+        Some(context) => context.event,
+        None => state.current_trigger_event.as_ref(),
     }
 }
 
@@ -533,12 +551,15 @@ fn find_legal_targets_with_context(
             {
                 continue;
             }
-            if super::filter::player_matches_target_filter_in_state(
+            // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
+            // bound stack entry's own event while its targets are changed.
+            if super::filter::player_matches_target_filter_in_trigger_context(
                 state,
                 filter,
                 player.id,
                 Some(source_controller),
                 Some(source_id),
+                target_ctx.stack_trigger_context,
             ) {
                 targets.push(TargetRef::Player(player.id));
             }
@@ -689,7 +710,7 @@ fn find_legal_targets_with_context(
                             Zone::Exile,
                             zone_card_ids(state, Zone::Exile),
                             filter,
-                            source_controller,
+                            &source,
                             scan_ctx,
                             &mut targets,
                         )
@@ -702,7 +723,7 @@ fn find_legal_targets_with_context(
                             Zone::Graveyard,
                             player.graveyard.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -715,7 +736,7 @@ fn find_legal_targets_with_context(
                             Zone::Hand,
                             player.hand.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -728,7 +749,7 @@ fn find_legal_targets_with_context(
                             Zone::Library,
                             player.library.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -749,7 +770,12 @@ fn find_legal_targets_with_context(
                                 Some(o) => o,
                                 None => continue,
                             };
-                            if can_target_off_battlefield(obj, source_controller, state) {
+                            if can_target_off_battlefield(
+                                obj,
+                                source_controller,
+                                &source.cant_be_targeted,
+                                state,
+                            ) {
                                 targets.push(TargetRef::Object(obj_id));
                             }
                         }
@@ -766,6 +792,7 @@ fn find_legal_targets_with_context(
                 filter,
                 source_id,
                 source_controller,
+                &source.cant_be_targeted,
                 target_ctx,
                 &mut targets,
             );
@@ -1000,6 +1027,7 @@ pub(crate) fn triggering_spell_for_event<'a>(
     let records = state.departed_stack_spells.get(&object_id);
     let key = match pin {
         Some(pin) => Some(pin.incarnation),
+        #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
         None => records.and_then(|records| records.keys().max().copied()),
     };
     match key.and_then(|key| records.and_then(|records| records.get(&key))) {
@@ -2684,12 +2712,11 @@ fn target_ref_matches_resolved_filter_with_context(
             ),
             None => false,
         },
-        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_state(
+        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_context(
             state,
             target_filter,
             *player,
-            ctx.source_controller,
-            Some(ctx.source_id),
+            ctx,
         ),
     }
 }
@@ -3216,6 +3243,13 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
         });
     }
     let id = extract_source_from_event(event)?;
+    // CR 400.7 + CR 509.3a: a narrowed block firing carries the blocker
+    // incarnation alongside its object id. Resolve only that exact object, so
+    // a blink between the declaration and resolution cannot substitute the
+    // returned object. Legacy events without metadata take the fallback below.
+    if let Some((blocker_id, incarnation)) = blocker_incarnation_from_event(event) {
+        return crate::game::ability_utils::incarnation_controller(state, blocker_id, incarnation);
+    }
     // CR 400.7 + CR 608.2h: a tap event names the incarnation that became
     // tapped. If that permanent left and returned (a blink), the returned
     // permanent is a new object; "that permanent's controller" is the departed
@@ -3237,6 +3271,32 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
             .or_else(|| crate::game::ability_utils::last_known_permanent_controller(state, id));
     }
     crate::game::ability_utils::last_known_permanent_controller(state, id)
+}
+
+/// CR 509.1 + CR 603.2c: return the exact blocker referent when a narrowed
+/// `BlockersDeclared` event contains one blocker identity and its declaration
+/// incarnation. Legacy and synthetic events intentionally return `None`.
+fn blocker_incarnation_from_event(event: &GameEvent) -> Option<(ObjectId, u64)> {
+    let GameEvent::BlockersDeclared {
+        assignments,
+        blocker_incarnations,
+    } = event
+    else {
+        return None;
+    };
+    let (first_index, (first_blocker, _)) = assignments.iter().enumerate().next()?;
+    if assignments
+        .iter()
+        .all(|(blocker, _)| blocker == first_blocker)
+    {
+        blocker_incarnations
+            .get(first_index)
+            .copied()
+            .flatten()
+            .map(|incarnation| (*first_blocker, incarnation))
+    } else {
+        None
+    }
 }
 
 /// CR 109.4 + CR 608.2h: the controller of the spell `announcement` names:
@@ -3777,7 +3837,7 @@ pub(crate) fn blocked_attacker_from_event(
     if let crate::types::events::GameEvent::AttackerBecameBlocked { attacker, .. } = event {
         return Some(*attacker);
     }
-    let crate::types::events::GameEvent::BlockersDeclared { assignments } = event else {
+    let crate::types::events::GameEvent::BlockersDeclared { assignments, .. } = event else {
         return None;
     };
     // CR 509.1 + CR 608.2c: For a `Blocks` trigger ("Whenever ~ blocks a
@@ -4086,7 +4146,7 @@ pub(crate) fn extract_source_from_event(
         // per attacker, all sharing the same blocker — still an unambiguous
         // source. The source is only ambiguous when distinct blockers were
         // declared, in which case no single triggering object exists.
-        GameEvent::BlockersDeclared { assignments } => {
+        GameEvent::BlockersDeclared { assignments, .. } => {
             let mut blockers = assignments.iter().map(|(blocker, _)| *blocker);
             let first = blockers.next()?;
             blockers.all(|blocker| blocker == first).then_some(first)
@@ -4762,7 +4822,7 @@ fn add_zone_targets(
     zone: Zone,
     object_ids: impl IntoIterator<Item = ObjectId>,
     filter: &TargetFilter,
-    source_controller: PlayerId,
+    source: &BattlefieldTargetingSource<'_>,
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
@@ -4772,7 +4832,7 @@ fn add_zone_targets(
                 Some(o) => o,
                 None => continue,
             };
-            if can_target_off_battlefield(obj, source_controller, state) {
+            if can_target_off_battlefield(obj, source.controller, &source.cant_be_targeted, state) {
                 targets.push(TargetRef::Object(obj_id));
             }
         }
@@ -4784,6 +4844,7 @@ fn add_stack_spells(
     filter: &TargetFilter,
     source_id: ObjectId,
     source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
@@ -4796,7 +4857,7 @@ fn add_stack_spells(
             Some(o) => o,
             None => continue,
         };
-        if can_target_off_battlefield(obj, source_controller, state) {
+        if can_target_off_battlefield(obj, source_controller, grants, state) {
             targets.push(TargetRef::Object(entry.id));
         }
     }
@@ -4851,9 +4912,10 @@ fn targeting_stack_entry_id(
 fn can_target_off_battlefield(
     obj: &crate::game::game_object::GameObject,
     source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
     state: &GameState,
 ) -> bool {
-    !own_cant_be_targeted_prohibits(obj, source_controller, state)
+    !own_cant_be_targeted_prohibits_within(obj, source_controller, grants, state)
         && !functioning_static_cant_be_targeted_prohibits(obj, source_controller, state)
 }
 
@@ -4876,9 +4938,24 @@ pub fn own_cant_be_targeted_prohibits(
     source_controller: PlayerId,
     state: &GameState,
 ) -> bool {
+    own_cant_be_targeted_prohibits_within(
+        obj,
+        source_controller,
+        &cant_be_targeted_grants(state),
+        state,
+    )
+}
+
+/// [`own_cant_be_targeted_prohibits`] over the transient grants its enumeration collected.
+fn own_cant_be_targeted_prohibits_within(
+    obj: &crate::game::game_object::GameObject,
+    source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
+    state: &GameState,
+) -> bool {
     // CR 611.2c + CR 613.11: a resolution-created prohibition is read straight off
     // its transient effect, never from `obj`'s abilities.
-    super::static_abilities::transient_cant_be_targeted_prohibits(state, obj, source_controller)
+    transient_cant_be_targeted_prohibits(state, grants, obj, source_controller)
         || super::functioning_abilities::active_static_definitions(state, obj).any(|def| {
             let crate::types::statics::StaticMode::CantBeTargeted { ref who } = def.mode else {
                 return false;
@@ -4991,9 +5068,18 @@ fn stack_spell_matches_filter(
 }
 
 pub(super) fn target_filter_reads_cast_transition(filter: &TargetFilter, origin: Zone) -> bool {
-    super::layers::target_filter_reads_zone(filter, origin)
-        || super::layers::target_filter_reads_zone(filter, Zone::Stack)
-        || filter_targets_stack_spells(filter)
+    if let TargetFilter::And { filters } | TargetFilter::Or { filters } = filter {
+        return filters
+            .iter()
+            .any(|filter| target_filter_reads_cast_transition(filter, origin));
+    }
+    // CR 601.2a + CR 115.5: A StackSpell candidate leaf gains only the
+    // proposed spell, which the candidate iterator excludes. The shared
+    // walker still sees StackSpell inside contextual predicates and quantities.
+    !matches!(filter, TargetFilter::StackSpell)
+        && (super::layers::target_filter_reads_zone(filter, origin)
+            || super::layers::target_filter_reads_zone(filter, Zone::Stack)
+            || filter_targets_stack_spells(filter))
 }
 
 fn filter_targets_stack_spells(filter: &TargetFilter) -> bool {
@@ -5078,6 +5164,7 @@ impl<'a> TargetingProtectionSource<'a> {
 
         let read_unpinned = || {
             let live = state.targeting_source_object(id);
+            #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
             let name = if live.is_none() {
                 state.lki_by_incarnation.get(&id).and_then(|history| {
                     history
@@ -5159,11 +5246,12 @@ struct BattlefieldTargetingSource<'a> {
     controller: PlayerId,
     protection: TargetingProtectionSource<'a>,
     ignores_hexproof: bool,
+    cant_be_targeted: Vec<CantBeTargetedGrant<'a>>,
 }
 
 impl<'a> BattlefieldTargetingSource<'a> {
     fn new(
-        state: &GameState,
+        state: &'a GameState,
         controller: PlayerId,
         protection: TargetingProtectionSource<'a>,
     ) -> Self {
@@ -5173,6 +5261,7 @@ impl<'a> BattlefieldTargetingSource<'a> {
             ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
                 state, controller,
             ),
+            cant_be_targeted: cant_be_targeted_grants(state),
         }
     }
 }
@@ -5247,6 +5336,7 @@ fn can_target(
         ignores_hexproof: source_ignores_hexproof,
         controller: source_controller,
         protection,
+        cant_be_targeted: cant_be_targeted_grants(state),
     };
     can_target_from(obj, &source, state)
 }
@@ -5384,7 +5474,12 @@ fn can_target_from(
     // [your opponents control]" is modeled as `StaticMode::CantBeTargeted { who }`.
     // 1. Direct on `obj` (self-referential or granted). Per-object (reads
     // `obj`'s own static definitions) — correctly NOT hoisted.
-    if own_cant_be_targeted_prohibits(obj, source_controller, state) {
+    if own_cant_be_targeted_prohibits_within(
+        obj,
+        source_controller,
+        &source.cant_be_targeted,
+        state,
+    ) {
         return false;
     }
 
@@ -5505,6 +5600,7 @@ pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
 ///
 /// Empty sets are skipped because a continuation can only meaningfully refer to
 /// a set that still has members. Returns `None` when no non-empty set exists.
+#[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
 pub(crate) fn latest_tracked_set_id(state: &GameState) -> Option<TrackedSetId> {
     state
         .tracked_object_sets
@@ -6532,6 +6628,7 @@ mod tests {
                 event_source: Some(c0),
                 event_target: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
@@ -6582,6 +6679,7 @@ mod tests {
                 event_target: Some(TargetRef::Object(c1)),
                 event_source: None,
                 event_amount: None,
+                damage_offered: None,
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
@@ -10022,6 +10120,7 @@ mod tests {
         let (mut state, blocker, attacker) = setup_with_creatures();
         state.current_trigger_event = Some(crate::types::events::GameEvent::BlockersDeclared {
             assignments: vec![(blocker, attacker)],
+            blocker_incarnations: Vec::new(),
         });
         let ability = make_resolved_with_targets(vec![], blocker);
 
@@ -10046,6 +10145,7 @@ mod tests {
         let (mut state, source, host) = setup_with_creatures();
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, host)],
+            blocker_incarnations: Vec::new(),
         });
         let mut untap_state = state.clone();
         untap_state.current_trigger_event = Some(GameEvent::PermanentUntapped { object_id: host });

@@ -255,7 +255,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     useDraftStore.getState().reset();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 900 });
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "db" }) as unknown as Response));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("db", { status: 200 })));
     localStorage.clear();
   });
 

@@ -1068,3 +1068,82 @@ fn delayed_observer_reaches_claimed_combat_mill_moves() {
     trace.assert_zombies(&r, alchemist, 1);
     assert_final_zones(&r, &cards[..4], &cards[..1]);
 }
+
+/// CR 615.5 + CR 615.12 + CR 615.12a: the shuffle follows the unpreventable
+/// damage and applies once.
+#[test]
+fn weeping_angel_shuffles_blocker_after_unpreventable_damage() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    printed(&mut s, P0, "Leyline of Punishment", Zone::Battlefield);
+    let angel = printed(&mut s, P0, "Weeping Angel", Zone::Battlefield);
+    let wall = printed(&mut s, P1, "Wall of Omens", Zone::Battlefield);
+    library(&mut s, P1, &["Island", "Plains"]);
+    let mut r = s.build();
+    r.advance_to_combat();
+    r.declare_attackers(&[(angel, AttackTarget::Player(P1))])
+        .expect("Weeping Angel attacks P1");
+
+    let mut trace = Trace::default();
+    let mut blocked = false;
+    for _ in 0..32 {
+        if r.state().phase == Phase::EndCombat {
+            break;
+        }
+        if let WaitingFor::DeclareBlockers { player, .. } = r.state().waiting_for {
+            assert_eq!(player, P1);
+            trace.step(
+                &mut r,
+                GameAction::DeclareBlockers {
+                    assignments: vec![(wall, angel)],
+                },
+            );
+            blocked = true;
+        } else {
+            trace.pass_or_order(&mut r);
+        }
+    }
+    assert!(blocked);
+    assert_eq!(r.state().phase, Phase::EndCombat);
+    assert!(r.state().stack.is_empty() && r.state().resolution_stack.is_empty());
+
+    let damage = trace
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event, GameEvent::DamageDealt {
+            source_id, target: TargetRef::Object(target), amount: 2, ..
+        } if *source_id == angel && *target == wall)
+        })
+        .expect("Weeping Angel deals two damage to Wall of Omens");
+    let moves: Vec<_> = trace
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event, GameEvent::ZoneChanged {
+            object_id, from: Some(Zone::Battlefield), to: Zone::Library, ..
+        } if *object_id == wall)
+            .then_some(index)
+        })
+        .collect();
+    assert_eq!(moves.len(), 1, "Weeping Angel shuffles Wall of Omens once");
+    assert!(damage < moves[0]);
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|event| matches!(event,
+                GameEvent::ReplacementApplied { source_id, .. } if *source_id == angel
+            ))
+            .count(),
+        1,
+        "the prevention effect applies once"
+    );
+    assert_eq!(r.state().objects[&wall].zone, Zone::Library);
+    assert!(r.state().players[1].library.contains(&wall));
+    assert!(!trace
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::DamagePrevented { .. })));
+}

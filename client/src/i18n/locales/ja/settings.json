@@ -33,7 +33,7 @@
     "commandZone": "統率領域",
     "autoPass": "自動パス",
     "skipLowUsePriorityWindows": "使用頻度の低い優先権ウィンドウをスキップ（実験的）",
-    "skipLowUsePriorityWindowsDescription": "スタックが空のとき、自分のアップキープ・ドロー・終了ステップの優先権を自動でパスします。フェイズ停止とフルコントロールの設定は優先されます。",
+    "skipLowUsePriorityWindowsDescription": "スタックが空なら、どのターンでもアップキープ、ドロー、終了ステップをパスします。インスタントを唱えられる場合や能力を使える場合も同様です。フェイズ停止とフル操作では引き続き一時停止します。",
     "priorityAlerts": "優先権の通知",
     "priorityAlertVisual": "発光",
     "priorityAlertSound": "通知音",

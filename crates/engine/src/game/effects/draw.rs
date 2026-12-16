@@ -1130,8 +1130,9 @@ fn draw_through_replacement_with_applied(
         }
         ReplacementResult::Prevented => {}
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(*player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                *player, state,
+            ));
         }
     }
     (result, substitute_prompt)
@@ -2388,7 +2389,7 @@ mod tests {
                 ability.targets = vec![crate::types::ability::TargetRef::Player(PlayerId(1))];
             }),
             ("starting_with override", |ability| {
-                ability.starting_with = Some(crate::types::ability::ControllerRef::You);
+                ability.starting_with = Some(crate::types::ability::ControllerRef::You.into());
             }),
             ("applied replacement", |ability| {
                 ability

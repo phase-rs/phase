@@ -1896,7 +1896,7 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
     // "choose a land card name") leaves the AI with zero legal candidates after a
     // game is restored from a persisted snapshot, deadlocking the session.
     if state.all_card_names.is_empty() {
-        state.all_card_names = db.card_names().into();
+        state.all_card_names = db.card_names();
     }
 
     // CR 400.11 + CR 400.11b: stock the sealed-booster shelf for a game that can
@@ -3016,7 +3016,7 @@ mod tests {
                 state
                     .format_config
                     .validate_for_player_count(state.players.len() as u8)?;
-                state.all_card_names = db.card_names().into();
+                state.all_card_names = db.card_names();
                 rehydrate_game_from_card_db_with_finalization(
                     state,
                     &db,
@@ -5232,6 +5232,10 @@ mod tests {
             .collect();
         assert!(!scenario.state.meld_pair_registry.is_empty());
         assert_eq!(scenario.state.all_card_names.len(), db.card_names().len());
+        assert!(
+            std::sync::Arc::ptr_eq(&scenario.state.all_card_names, &db.card_names()),
+            "the game shares the database's card-name allocation"
+        );
         assert_eq!(
             db.face_index.typed_face_count(),
             game_faces + meld_faces.len()

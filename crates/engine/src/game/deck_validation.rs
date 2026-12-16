@@ -4461,6 +4461,7 @@ fn fit_pregame_choice<'a>(
     //
     // At most five colors are needed, so there are at most 32 masks to try.
     let mask_count = 1_u32 << needed_in_wubrg.len();
+    #[expect(clippy::disallowed_methods, reason = "deck construction report policy")]
     let best_fit = (0..mask_count)
         .filter(|mask| mask.count_ones() as usize == choice_count)
         .map(|mask| {

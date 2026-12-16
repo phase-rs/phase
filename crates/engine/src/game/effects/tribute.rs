@@ -74,11 +74,11 @@ pub fn resolve(
         return Ok(());
     };
 
-    state.waiting_for = WaitingFor::TributeChoice {
+    state.set_waiting_for(WaitingFor::TributeChoice {
         player: opponent,
         source_id,
         count,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Tribute,

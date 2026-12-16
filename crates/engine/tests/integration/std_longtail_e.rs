@@ -2195,6 +2195,7 @@ fn sba_commander_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {
@@ -2453,6 +2454,7 @@ fn sba_legend_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {
@@ -2547,6 +2549,7 @@ fn sba_battle_protector_choice_defers_ordinary_and_delayed_dies_triggers() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: p1_fodder },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(engine::types::ability::ResolvedAbility::new(
                 Effect::Draw {

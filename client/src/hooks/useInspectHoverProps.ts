@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import type React from "react";
 
-import { useUiStore } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../stores/uiStore.ts";
 import type { PreviewPlacement } from "../stores/uiStore.ts";
 import { useLongPress } from "./useLongPress.ts";
 import type { ObjectId } from "../adapter/types.ts";
@@ -27,15 +27,17 @@ import type { ObjectId } from "../adapter/types.ts";
  * swallowed in the CAPTURE phase (which runs before the caller's bubble-phase
  * onClick), so the preview gesture never also toggles selection — callers keep a
  * plain onClick and need no firedRef plumbing.
+ * A caller can supply a touch long-press handler to replace the sticky preview.
  *
  *   const hoverProps = useInspectHoverProps();
  *   <button {...hoverProps(id)} onClick={() => select(id)} />
  *
  * For per-card components (where useCardHover is callable), prefer useCardHover.
  */
-export function useInspectHoverProps() {
+export function useInspectHoverProps(onTouchLongPress?: (id: ObjectId) => void) {
   const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
   // Which card most recently began a press — lets the single shared long-press
   // timer resolve the correct id on fire (one active pointer at a time).
@@ -44,17 +46,20 @@ export function useInspectHoverProps() {
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback(() => {
       if (pressedIdRef.current != null) {
-        // Long-press is explicit intent (a hold past the timer), so bypass hover
-        // latency and show the sticky preview immediately, mirroring useCardHover.
-        inspectObject(
+        if (onTouchLongPress) {
+          onTouchLongPress(pressedIdRef.current);
+          return;
+        }
+        inspectObjectSticky(
           pressedIdRef.current,
           undefined,
-          "immediate",
           pressedPlacementRef.current,
+          undefined,
+          undefined,
+          hoverOwner(pressedIdRef.current),
         );
-        setPreviewSticky(true);
       }
-    }, [inspectObject, setPreviewSticky]),
+    }, [inspectObjectSticky, onTouchLongPress]),
   );
 
   // `useLongPress` returns a fresh object literal every render, so capture the
@@ -96,7 +101,7 @@ export function useInspectHoverProps() {
         // On touch the finger-lift fires a leave, which would wipe the sticky
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
-        inspectObject(null);
+        leaveInspect(id);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a
       // stopPropagation here swallows the post-long-press click without the
@@ -112,6 +117,6 @@ export function useInspectHoverProps() {
       // still over the card (choice modals, zone lists).
       "data-card-hover": true,
     }),
-    [armLongPress, cancelLongPress, firedRef, inspectObject, longPressHandlers],
+    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers],
   );
 }

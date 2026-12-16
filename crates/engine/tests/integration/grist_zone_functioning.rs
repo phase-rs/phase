@@ -240,12 +240,12 @@ fn cast_prohibition_paid_proxy_with(
         .is_some_and(|reference| db.get_face_by_printed_ref(reference).is_some()));
     let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
     let action = grouped.get(&cavern).into_iter().flatten().find(|action| matches!(action,
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana { selection, .. }
             if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Wizard".to_string())]
                 && selection.mana_type == ManaType::Blue
                 && selection.output == ManaSourceOutput::Concrete(ManaType::Blue)
     )).expect("engine must issue Cavern's colored, chosen-type-restricted operation").clone();
-    let GameAction::TapLandForMana { selection } = &action else {
+    let GameAction::TapLandForMana { selection, .. } = &action else {
         unreachable!()
     };
     let source = &runner.state().objects[&cavern];
@@ -1828,7 +1828,7 @@ fn cast_prohibition_restore_plain_colorless_and_unspent_mana_are_counterable() {
             .unwrap();
         if let Some(color) = selected_color {
             let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
-            let action = grouped[&cavern].iter().find(|action| matches!(action, GameAction::TapLandForMana { selection }
+            let action = grouped[&cavern].iter().find(|action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.mana_type == color && selection.output == ManaSourceOutput::Concrete(color)
                     && (color != ManaType::Colorless || selection.restrictions.is_empty())))
                 .expect("real selected Cavern operation").clone();

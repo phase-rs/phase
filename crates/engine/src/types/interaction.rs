@@ -114,9 +114,6 @@ pub struct InteractionWaitingForKind {
     pub simultaneous: Option<SimultaneousDecisionKind>,
     pub terminal: bool,
     pub code: InteractionWaitingForCode,
-    /// Preference actions are refused while this holds (a shortcut window is open).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preferences_frozen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +597,7 @@ pub enum InteractionActionCode {
     RespondToSpliceOffer,
     DecideOptionalEffectAndRemember,
     PayUnlessCost,
+    SayPhrase,
     ChooseUnlessCostBranch,
     ChooseActivationCostBranch,
     PayCombatTax,
@@ -915,12 +913,17 @@ pub enum InteractionRelationSourceConstraint {
 #[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
 pub enum InteractionShortcutPointKind {
     Targets,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks — chosen, not
+    /// targeted (CR 115.1).
+    Defender,
     ConvokeTaps,
     Mode,
     MayChoice,
     UnlessBreak,
     ManaColor,
     Order,
+    /// CR 514.1: the cleanup discard, whose cards are chosen live.
+    CleanupDiscard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -997,6 +1000,8 @@ pub enum InteractionResponseSpec {
         min_total: u32,
         max_total: u32,
         exact_total: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decline_choice: Option<InteractionChoiceId>,
     },
     AssignDamage {
         total: u32,
@@ -1477,6 +1482,37 @@ pub struct ViewerInteraction {
     pub authorized_submitters: Vec<u8>,
     pub can_submit: bool,
     pub auto_pass_recommended: bool,
+    /// The id of the STACK ENTRY a reaction-aware "Pass turn" request is being
+    /// held for (a spell's entry id is its object id; an activated or triggered
+    /// ability's entry id is not an object): set exactly while the viewer's armed
+    /// request has stopped on the top of the stack because the ordinary Standard
+    /// ladder would keep that window. That ladder counts any meaningful action,
+    /// including a land play or a special action such as Foretell, so the entry
+    /// is the top of the stack, not necessarily an object the viewer's response
+    /// answers. It is also set for a recurring opposing trigger the request has
+    /// come back round to and leaves to the viewer (CR 732.2b). Absent for every
+    /// other request, mode and window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "interaction-bindings", ts(type = "number", optional))]
+    pub pass_turn_response_to: Option<u64>,
+    /// The seats whose turn-boundary request the viewer's `CancelAutoPass` would
+    /// withdraw (CR 723.5): the viewer's own request, and every request the
+    /// viewer installed for a seat it controls. The viewer's filtered state
+    /// carries only its own `auto_pass` entry, so this is the engine's answer to
+    /// "can this viewer cancel a request": empty when it cannot (a spectator, a
+    /// controlled seat whose request its controller installed, nobody armed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_turn_cancel_seats: Vec<u8>,
+    /// The id of each decision this viewer may answer, in slot order. It is the
+    /// identity of the decision itself, published outside the bounded
+    /// `opportunities`: the aggregate budget drops the whole opportunity list
+    /// when a large board's projection overflows, and a client that stages a
+    /// partial answer (the declare-blockers draft) must still tell a restored
+    /// decision from the one it discarded. Unchanged by an action that leaves the
+    /// decision standing (a preference, a hand reorder at a declaration);
+    /// rebound on a new decision and on a restore. Empty when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interaction_ids: Vec<InteractionId>,
     pub opportunities: Vec<InteractionOpportunity>,
     #[serde(default)]
     #[cfg_attr(

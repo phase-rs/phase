@@ -5,7 +5,10 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingCostMoveResume, TurnFaceUpMoveKind, WaitingFor};
+use crate::types::game_state::{
+    GameState, ManaAmountComposition, PayableResource, PendingCostMoveResume, TurnFaceUpMoveKind,
+    WaitingFor,
+};
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaCost;
@@ -100,7 +103,8 @@ pub(crate) fn turn_face_up_offer(
             )
             .then_some(())?;
             Some(if super::casting_costs::cost_has_x(&cost) {
-                TurnFaceUpOffer::RequiresChosenX
+                x_zero_goes_through(state, player, object_id).then_some(())?;
+                TurnFaceUpOffer::RequiresChosenX(cost)
             } else {
                 TurnFaceUpOffer::Ready
             })
@@ -130,13 +134,27 @@ pub(crate) fn turn_face_up_offer(
     }
 }
 
-/// The shape of an available turn-face-up action. `RequiresChosenX` carries no
-/// value on purpose: CR 107.3d says the player chooses X immediately before
+/// CR 107.3d: whether announcing X can lead anywhere. The affordability preview does not see
+/// everything a payment does, and a prompt that no answer completes would strand an AI seat, which
+/// is not offered Cancel. So the cheapest answer is run once on a copy, in a lifecycle frame of its
+/// own so nothing it installs is reported by an action in progress.
+fn x_zero_goes_through(state: &GameState, player: PlayerId, object_id: ObjectId) -> bool {
+    let _probe = super::engine::SimulationProbeGuard::enter();
+    let frame = super::lifecycle::enter_action_frame();
+    super::perf_counters::record_state_clone_for_legality();
+    let mut trial = state.clone();
+    let accepted = handle_turn_face_up(&mut trial, player, object_id, 0, &mut Vec::new()).is_ok();
+    frame.discard();
+    accepted
+}
+
+/// The shape of an available turn-face-up action. `RequiresChosenX` carries
+/// the reduced cost but no chosen value: CR 107.3d says the player chooses X immediately before
 /// paying, so neither the progress gate nor the offer list may guess one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnFaceUpOffer {
     Ready,
-    RequiresChosenX,
+    RequiresChosenX(ManaCost),
 }
 
 /// Enumerates the current holder's face-up special-action outcomes in
@@ -152,7 +170,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
         .copied()
         .filter_map(|object_id| {
             Some(match turn_face_up_offer(state, player, object_id)? {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -166,7 +184,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
     for &object_id in &state.command_zone {
         if let Some(offer) = turn_face_up_offer(state, player, object_id) {
             candidates.push(match offer {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -203,8 +221,9 @@ impl PriorityPlayFaceDownAnnouncement {
 }
 
 /// Enumerates the current active Priority holder's hand primers for the normal
-/// face-down-play reducer. The shared casting predicates exclude cards without
-/// morph/disguise and cards that cannot be cast face down in this window.
+/// face-down-play reducer. The shared casting feasibility predicate excludes
+/// cards without morph/megamorph/disguise, cards that cannot be cast face down
+/// in this window, and cards whose `{3}` face-down cast cost is unaffordable.
 pub(in crate::game) fn priority_play_face_down_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
@@ -220,9 +239,7 @@ pub(in crate::game) fn priority_play_face_down_announcements(
         .into_iter()
         .flat_map(|candidate| candidate.hand.iter().copied())
         .filter_map(|object_id| {
-            (super::casting::object_has_effective_face_down_keyword(state, object_id)
-                && super::casting::face_down_cast_is_permitted(state, player, object_id))
-            .then_some(())?;
+            super::casting::face_down_cast_is_feasible(state, player, object_id).then_some(())?;
             state
                 .objects
                 .get(&object_id)
@@ -587,6 +604,55 @@ pub(crate) fn turn_face_up_prepare(
         .ok_or_else(|| {
             EngineError::InvalidAction("Card cannot be turned face up (no morph cost)".to_string())
         })
+}
+
+/// CR 107.3d + CR 702.37e / CR 702.168d: request X privately, without
+/// paying or revealing the permanent. The answer takes the special action.
+pub(super) fn begin_turn_face_up(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Result<WaitingFor, EngineError> {
+    let Some(TurnFaceUpOffer::RequiresChosenX(base_cost)) =
+        turn_face_up_offer(state, player, object_id)
+    else {
+        return Err(EngineError::InvalidAction(
+            "No payable turn-face-up X cost".to_string(),
+        ));
+    };
+    // CR 106.6 + CR 118.3: `max_x_value` is an arithmetic ceiling that counts mana a special
+    // action may not spend, so the published maximum is the largest X the turn-up payment preview
+    // itself accepts. Payability only falls as X rises.
+    let max = super::casting_costs::largest_x_satisfying_at_most(
+        super::casting_costs::max_x_value(state, player, &base_cost, None),
+        |x| {
+            let mut cost = base_cost.clone();
+            cost.concretize_x(x);
+            super::casting::can_pay_special_action_mana_cost_after_auto_tap(
+                state,
+                player,
+                Some(object_id),
+                &cost,
+                crate::types::mana::SpecialAction::TurnFaceUp,
+                super::casting::PausedManaPayment::Resumable,
+            )
+        },
+    );
+    Ok(WaitingFor::PayAmountChoice {
+        player,
+        min: 0,
+        max,
+        resource: PayableResource::Mana {
+            base_cost,
+            composition: ManaAmountComposition::ConcretizeX,
+            turn_face_up: Some(ObjectIncarnationRef::from_object(
+                &state.objects[&object_id],
+            )),
+        },
+        accumulated: 0,
+        source_id: object_id,
+        pending_mana_ability: None,
+    })
 }
 
 /// CR 116.2b + CR 702.37e / CR 702.168d / CR 701.40b: take the turn-face-up
@@ -1150,7 +1216,7 @@ pub(crate) fn finish_paid_turn_face_up(
         .get(&source.object_id)
         .is_some_and(|obj| obj.incarnation == source.incarnation && obj.zone == Zone::Battlefield);
     if !original_still_on_battlefield {
-        state.waiting_for = WaitingFor::Priority { player };
+        state.set_waiting_for(WaitingFor::Priority { player });
         return Ok(state.waiting_for.clone());
     }
 
@@ -1198,7 +1264,7 @@ pub(crate) fn finish_paid_turn_face_up(
     // same lifecycle as `announced_source_x`; a following paid flip
     // overwrites it before ITS commit.
     state.turn_up_paid_cost_source = Some((source.object_id, cost_source));
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     turn_face_up(state, player, source.object_id, events)?;
     // CR 603.2 + CR 603.3b: when the pipeline paused, the reducer's settled
     // epilogue will not run for this action, so the `TurnedFaceUp` observer

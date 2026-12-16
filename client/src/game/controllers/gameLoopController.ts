@@ -1,10 +1,13 @@
 import { getPlayerId } from "../../hooks/usePlayerId";
+import { effectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../../stores/gameStore";
 import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore";
+import { isCardGestureHeld, useUiStore } from "../../stores/uiStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
 import { shouldAutoPass } from "../autoPass";
+import { isAutomaticPassHeld } from "../automaticPassHold";
 import { dispatchAction } from "../dispatch";
 import { createAIController, type AISeatBinding } from "./aiController";
 import { createStaleStateWatchdog } from "../staleStateWatchdog";
@@ -59,6 +62,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
   // always the newest state this client holds, so the check is uniform).
   const staleStateWatchdog = createStaleStateWatchdog();
   let unsubscribe: (() => void) | null = null;
+  let unsubscribeHold: (() => void) | null = null;
   // The engine's current pass offer this controller has scheduled or tried.
   // A new offer (new prompt, new top of stack) starts fresh attempts. A failed
   // submission leaves the offer unchanged, so the same offer is tried again, up
@@ -95,7 +99,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     ) {
       return null;
     }
-    const fullControl = holdsFullControl(usePreferencesStore.getState());
+    const fullControl = holdsFullControl(effectivePriorityPassingMode());
     if (!shouldAutoPass(gameState, waitingFor, fullControl, store.autoPassRecommended)) {
       return null;
     }
@@ -111,6 +115,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
 
   function onWaitingForChanged(): void {
     if (!active) return;
+    // A held card gesture owns the priority decision until it settles. The offer
+    // and its attempt count are left alone, so releasing the card resumes them.
+    if (isCardGestureHeld(useUiStore.getState())) {
+      clearAutoPassTimeout();
+      return;
+    }
     const next = currentOfferKey();
     if (next !== offered) {
       clearAutoPassTimeout();
@@ -122,7 +132,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     }
   }
 
-  function scheduleAutoPass(): void {
+  function scheduleAutoPass(atLeast = 0): void {
     clearAutoPassTimeout();
     // Scale the auto-pass beat by stack pressure. A low-depth-high-churn loop
     // (Exquisite Blood + Sanguine Bond) keeps depth < Elevated forever, so the
@@ -135,12 +145,18 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     // the pass still dispatches — we never skip it, only its wait.
     const stackLen = useGameStore.getState().gameState?.stack?.length ?? 0;
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
-    const beat = Math.round(
+    const beat = Math.max(atLeast, Math.round(
       AUTO_PASS_BEAT_MS * pressureMultiplier(effectiveStackPressure(stackLen)) * speed,
-    );
+    ));
     autoPassTimeout = setTimeout(() => {
       autoPassTimeout = null;
       if (!active) return;
+      if (isCardGestureHeld(useUiStore.getState())) return;
+      // A press is deciding this window: look again later, using no attempt.
+      if (isAutomaticPassHeld()) {
+        scheduleAutoPass(AUTO_PASS_BEAT_MS);
+        return;
+      }
       const key = currentOfferKey();
       if (key === null || key !== offered) {
         onWaitingForChanged();
@@ -154,7 +170,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
       // escapes as an unhandled rejection: a P2P guest sitting in auto-pass now
       // rejects on `action_rejected` / `action_failed` / host disconnect AND on
       // the guest adapter's submission timeout (`SUBMISSION_TIMEOUT_MS`).
-      void dispatchAction({ type: "PassPriority" }, getPlayerId(), { automated: true })
+      void dispatchAction({ type: "PassPriority" }, getPlayerId(), {
+        automated: true,
+        onCardGestureDrop: () => {
+          if (offered === key && attempts > 0) attempts -= 1;
+        },
+      })
         .catch(() => undefined)
         .finally(() => {
           submitting = false;
@@ -193,6 +214,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
       () => onWaitingForChanged(),
     );
 
+    // Lifting a card clears an armed beat at once. Releasing it re-runs the
+    // check, which no store change would otherwise do.
+    unsubscribeHold = useUiStore.subscribe((next, prev) => {
+      if (isCardGestureHeld(next) !== isCardGestureHeld(prev)) onWaitingForChanged();
+    });
+
     // Process current state immediately
     onWaitingForChanged();
 
@@ -218,6 +245,11 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     if (unsubscribe) {
       unsubscribe();
       unsubscribe = null;
+    }
+
+    if (unsubscribeHold) {
+      unsubscribeHold();
+      unsubscribeHold = null;
     }
 
     if (opponentController) {

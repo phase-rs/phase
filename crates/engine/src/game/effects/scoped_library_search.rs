@@ -493,32 +493,46 @@ fn advance_acceptance(
 }
 
 fn offer_acceptance(state: &mut GameState, player: PlayerId) -> Result<(), EffectError> {
-    let pending = state
-        .pending_scoped_library_search
-        .as_mut()
-        .expect("pending scoped search checked above");
-    let ScopedLibrarySearchPhase::CollectAcceptance {
-        remaining_players,
-        current_player,
-        ..
-    } = &mut pending.phase
-    else {
-        unreachable!("acceptance phase was checked before offering it");
+    let (source_id, description, ability) = {
+        let pending = state
+            .pending_scoped_library_search
+            .as_mut()
+            .expect("pending scoped search checked above");
+        let ScopedLibrarySearchPhase::CollectAcceptance {
+            remaining_players,
+            current_player,
+            ..
+        } = &mut pending.phase
+        else {
+            unreachable!("acceptance phase was checked before offering it");
+        };
+        let index = remaining_players
+            .iter()
+            .position(|&seat| seat == player)
+            .ok_or_else(|| {
+                EffectError::InvalidParam("No remaining search offer for that player".into())
+            })?;
+        remaining_players.remove(index);
+        *current_player = Some(player);
+        (
+            pending.ability.source_id,
+            pending.ability.description.clone(),
+            pending.ability.clone(),
+        )
     };
-    let index = remaining_players
-        .iter()
-        .position(|&seat| seat == player)
-        .ok_or_else(|| {
-            EffectError::InvalidParam("No remaining search offer for that player".into())
-        })?;
-    remaining_players.remove(index);
-    *current_player = Some(player);
-    let source_id = pending.ability.source_id;
-    let description = pending.ability.description.clone();
+    let source_display_name = crate::types::display_only::DisplayOnly::new(
+        crate::game::triggers::prompt_source_display_name(
+            state,
+            source_id,
+            &ability,
+            description.as_deref(),
+        ),
+    );
     let prompt = WaitingFor::OptionalEffectChoice {
         player,
         decision_subject_id: None,
         source_id,
+        source_display_name,
         description,
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -622,9 +636,9 @@ fn prepare_scoped_group(
                 scry_top_count: None,
             });
             state.players_who_searched_library_this_turn.insert(player);
-            state
-                .player_actions_this_way
-                .insert((player, PlayerActionKind::SearchedLibrary));
+            super::edit_player_actions_this_way(state, |actions| {
+                actions.insert((player, PlayerActionKind::SearchedLibrary))
+            });
             super::record_player_action_this_turn(state, player, PlayerActionKind::SearchedLibrary);
         }
         if let Some(search) = prepared.active_search {
@@ -799,7 +813,7 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
         .expect("advanced scoped choice remains prepared")
         .offered_count = Some(cards.len());
     *current_player = Some(choice.player);
-    state.waiting_for = WaitingFor::SearchChoice {
+    state.set_waiting_for(WaitingFor::SearchChoice {
         player: choice.player,
         library_owner: choice.library_owner,
         count: choice.count.min(cards.len()),
@@ -810,7 +824,7 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
         constraint: choice.constraint,
         ordering_hint: choice.ordering_hint,
         split: None,
-    };
+    });
     state.priority_player = choice.player;
     Ok(())
 }
@@ -1159,7 +1173,7 @@ pub(crate) fn finish_delivery_tail(
 }
 
 fn set_priority(state: &mut GameState, player: PlayerId) {
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
 }
 

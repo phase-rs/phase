@@ -10,6 +10,7 @@ import type {
   AiLlmProposalResult,
   AiProposalSubmission,
   ContestDriveResult,
+  DeckPrinting,
   FormatConfig,
   GameAction,
   GameEvent,
@@ -58,6 +59,17 @@ import {
 } from "./state-codec-runtime";
 import { debugLog } from "../game/debugLog";
 import { notifyEngineSlow } from "../game/engineRecovery";
+
+type AcceptedLimitedCopy = { name: string; printing?: DeckPrinting["printing"] };
+
+export interface AcceptedLimitedRegistration {
+  main_slots: Array<({ kind: "physical" } & AcceptedLimitedCopy) | { kind: "virtual" }>;
+  sideboard: AcceptedLimitedCopy[];
+  companion_index?: number;
+}
+
+/** Registrations in deck seat order, with null for a names-only seat. */
+export type AcceptedLimitedRegistrations = Array<AcceptedLimitedRegistration | null>;
 
 type EngineResponse =
   | { type: "result"; id: number; data: unknown }
@@ -252,8 +264,17 @@ export class EngineWorkerClient {
     );
   }
 
-  async loadCardDb(text: string): Promise<number> {
-    return this.request<number>({ type: "loadCardDb", cardDataText: text });
+  /**
+   * Load card-data bytes into the worker. The view's ArrayBuffer is transferred, so the
+   * caller's view is detached after the call; pass a view that spans its whole buffer.
+   */
+  async loadCardDb(cardData: Uint8Array): Promise<number> {
+    return this.request<number>(
+      { type: "loadCardDb", cardData },
+      undefined,
+      undefined,
+      [cardData.buffer as ArrayBuffer],
+    );
   }
 
   async loadCardDbFromUrl(): Promise<number> {
@@ -331,6 +352,7 @@ export class EngineWorkerClient {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeGame",
@@ -341,6 +363,7 @@ export class EngineWorkerClient {
       playerCount,
       firstPlayer,
       draftSessionMinDeckSize,
+      acceptedRegistrations,
     });
   }
 
@@ -360,6 +383,7 @@ export class EngineWorkerClient {
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeMultiplayerHostGame",
@@ -371,6 +395,7 @@ export class EngineWorkerClient {
       firstPlayer,
       draftSessionMinDeckSize,
       retainedDeckPrintings,
+      acceptedRegistrations,
     });
   }
 
@@ -436,9 +461,9 @@ export class EngineWorkerClient {
     );
   }
 
-  async submitInteraction(actor: number, submission: InteractionSubmission): Promise<SubmitResult> {
+  async submitInteraction(actor: number, submission: InteractionSubmission, atMs?: number): Promise<SubmitResult> {
     return this.request<SubmitResult>(
-      { type: "submitInteraction", actor, submission },
+      { type: "submitInteraction", actor, submission, atMs },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }

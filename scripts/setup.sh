@@ -141,7 +141,8 @@ else
   ./scripts/gen-scryfall-images.sh         & PID_IMAGES=$!
   ./scripts/gen-scryfall-token-images.sh   & PID_TOKEN_IMAGES=$!
   ./scripts/gen-scryfall-printings.sh      & PID_PRINTINGS=$!
-  # Locale card-art maps. Sourced from MTGJSON rather than Scryfall bulk, but
+  # Locale card-art shards (projected from maps kept in data/scryfall-locale-images).
+  # Sourced from MTGJSON rather than Scryfall bulk, but
   # the same category of artifact: runtime-only frontend image data, needed
   # only when a non-English UI language is selected.
   ./scripts/gen-scryfall-locale-images.sh  & PID_LOCALE_IMAGES=$!

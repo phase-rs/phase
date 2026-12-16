@@ -228,7 +228,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
     }
     // CR 603.2c: the answered action's announcement already claimed this
     // `SpellCast`, so settle queues it once and this pass's scan skips it.
-    state.waiting_for = wait.clone();
+    state.set_waiting_for(wait.clone());
     if !settle_pending_resolution_completion(state, events) {
         return Ok(state.waiting_for.clone());
     }
@@ -719,6 +719,7 @@ fn run_post_action_pipeline_core(
             // `ProliferateChoice`, the resolution `PayCost`); the frame stack
             // answers structurally for all of them.
             || triggers::resolution_frame_is_live_off_priority(state)
+            || state.waiting_for.is_mana_ability_continuation()
             || state.pending_replacement.is_some()
             || state.pending_resolution_completion.is_some()
             || deferred_trigger_batch_was_sba_choice_parked
@@ -1037,7 +1038,7 @@ fn run_post_action_pipeline_core(
             triggers::can_drain_deferred_triggers(state, drain_policy)
         };
         if queue_drains {
-            batch.append(&mut state.deferred_triggers);
+            batch.extend(triggers::withdraw_deferred(state, |_, _| true));
         }
         // CR 603.12: the `Any` scope over an empty slice would expire every
         // live reflexive delayed trigger, so only real answer events select it.
@@ -1063,7 +1064,7 @@ fn run_post_action_pipeline_core(
             batch.extend(state_triggers);
         }
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 
@@ -1079,6 +1080,7 @@ fn run_post_action_pipeline_core(
         let paused_exit_owns_delayed = delayed_event_start.is_some()
             || payment_owned
             || triggers::resolution_frame_is_live_off_priority(state)
+            || state.waiting_for.is_mana_ability_continuation()
             || super::engine_resolution_choices::handles(&state.waiting_for)
             || state.pending_replacement.is_some()
             || (state.resolving_stack_entry.is_some()
@@ -1128,7 +1130,7 @@ fn run_post_action_pipeline_core(
             state.consumed_before_priority_trigger_events.clear();
             // CR 603.3c + CR 603.3d: a trigger this pass placed still announces its choices.
             if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-                state.waiting_for = waiting_for;
+                state.set_waiting_for(waiting_for);
                 persist_carried_recipient_across_prompt(
                     state,
                     priority_recipient,
@@ -1166,7 +1168,7 @@ fn run_post_action_pipeline_core(
     }
 
     if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(waiting_for);
     }
@@ -1294,9 +1296,10 @@ pub(crate) fn queue_collected_triggers(
     let origin = parked_batch_origin(&state.waiting_for);
     let mut contexts = Vec::new();
     collection.commit_into(state, &mut contexts);
-    let first_new_context = state.deferred_triggers.len();
-    state.deferred_triggers.extend(contexts);
-    triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
+    for context in &mut contexts {
+        context.batch_origin = origin;
+    }
+    triggers::defer_pending(state, contexts);
     super::announcement_triggers::claim_ordinary_collected_span(state, events, 0, events.len());
 }
 
@@ -1535,7 +1538,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
-fn flush_pending_priority_intercepts(
+pub(super) fn flush_pending_priority_intercepts(
     state: &mut GameState,
     outgoing: WaitingFor,
     semantic_caster: Option<crate::types::player::PlayerId>,
@@ -1609,8 +1612,8 @@ mod tests {
     };
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
-        TriggerDefinition, TurnUpCostSource, WheneverEventExpiry,
+        DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+        TargetFilter, TriggerDefinition, TurnUpCostSource, WheneverEventExpiry,
     };
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::game_state::{
@@ -1905,6 +1908,7 @@ mod tests {
             state.delayed_triggers.push(DelayedTrigger::new(
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: TargetFilter::SpecificObject { id: watched },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 Box::new(dummy_delayed_ability(watched, PlayerId(0))),
                 PlayerId(0),
@@ -1924,6 +1928,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 }));
             state.waiting_for = replacement_wf;
             let events = vec![minimal_zone_changed(
@@ -1945,7 +1950,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -2342,6 +2347,9 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),
