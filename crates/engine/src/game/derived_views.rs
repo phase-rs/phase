@@ -795,47 +795,15 @@ pub enum ChoiceOutcomeLabel {
     AlwaysDecline,
 }
 
-/// These producers own their own optional prompt, without an ordinary
-/// optional-effect frame. Select the decided unit before reading its context
-/// so a non-trigger never borrows a suspended trigger's identity.
-fn standalone_optional_unit(state: &GameState) -> Option<&crate::types::ability::ResolvedAbility> {
-    use crate::types::game_state::ScopedLibrarySearchPhase;
-
-    let WaitingFor::OptionalEffectChoice {
-        player, source_id, ..
-    } = &state.waiting_for
-    else {
-        return None;
-    };
-    if let Some(payment) = state.active_repeated_optional_payment_frame() {
-        return Some(&payment.pending.as_ref()?.payment_unit);
-    }
-    if let Some(search) = &state.pending_scoped_library_search {
-        if matches!(
-            &search.phase,
-            ScopedLibrarySearchPhase::CollectAcceptance { current_player: Some(current), .. }
-                if current == player && search.ability.source_id == *source_id
-        ) {
-            return Some(&search.ability);
-        }
-    }
-    let trigger = state.pending_trigger.as_ref()?;
-    (trigger.source_id == *source_id
-        && trigger.controller == *player
-        && trigger.ability.optional
-        && trigger.modal.is_some()
-        && !trigger.mode_abilities.is_empty())
-    .then_some(&trigger.ability)
-}
-
 fn choice_presentation(
     state: &GameState,
     filtered: &GameState,
     viewer: PlayerId,
 ) -> Option<ChoicePresentation> {
+    use super::engine_payment_choices::{optional_prompt_owner, OptionalPromptOwner};
     use crate::types::resolution::OptionalEffectPromptOwner;
 
-    let (player, source_id, name, description, remember) = match &filtered.waiting_for {
+    let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
         WaitingFor::OptionalEffectChoice {
             player,
             source_id,
@@ -849,6 +817,7 @@ fn choice_presentation(
             source_display_name.get(),
             description,
             may_trigger_key.is_some(),
+            optional_prompt_owner(state),
         ),
         WaitingFor::OpponentMayChoice {
             player,
@@ -862,19 +831,29 @@ fn choice_presentation(
             source_display_name.get(),
             description,
             false,
+            state
+                .active_optional_effect_frame()
+                .map(OptionalPromptOwner::Frame),
         ),
         _ => return None,
     };
-    // Repeated payments, scoped searches and modal trigger construction have
-    // no live OptionalEffect owner. Never search their parent frames.
-    let frame = state.active_optional_effect_frame().filter(|frame| {
-        frame.parked_poll.is_none()
-            && frame.prompt_owner == OptionalEffectPromptOwner::Frame
-            && frame.ability.source_id == source_id
-    });
-    let context = frame
-        .map(|frame| frame.ability.as_ref())
-        .or_else(|| standalone_optional_unit(state))
+    // Only the decided frame can supply trigger events and a typed question.
+    let (frame, unit) = match owner {
+        Some(OptionalPromptOwner::Frame(frame))
+            if frame.parked_poll.is_none()
+                && frame.prompt_owner == OptionalEffectPromptOwner::Frame
+                && frame.ability.source_id == source_id =>
+        {
+            (Some(frame), Some(frame.ability.as_ref()))
+        }
+        Some(
+            OptionalPromptOwner::ScopedSearch(_, unit)
+            | OptionalPromptOwner::RepeatedPayment(unit)
+            | OptionalPromptOwner::ModalTrigger(unit),
+        ) => (None, Some(unit)),
+        Some(OptionalPromptOwner::Frame(_)) | None => (None, None),
+    };
+    let context = unit
         .filter(|unit| unit.source_id == source_id)
         .and_then(|unit| unit.trigger_source.as_ref());
     // CR 400.7: a zone change creates a new object. As on the stack, link
