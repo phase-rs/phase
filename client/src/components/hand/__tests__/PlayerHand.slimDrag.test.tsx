@@ -224,19 +224,21 @@ describe("slim hand drag band", () => {
 
   it.each([
     ["hand", "stay"], ["wing", "stay"], ["hand", "leave"], ["wing", "leave"],
-    ["hand", "inspect"], ["wing", "inspect"],
+    ["hand", "inspect"], ["wing", "inspect"], ["hand", "expired"], ["wing", "expired"],
   ] as const)("hands a touch hold back to a %s hover on release: %s", (surface, action) => {
     setHand();
     const forest = gameObjectFactory.withId(HAND[1]).inHand().named("Forest").build();
     const island = gameObjectFactory.withId(HAND[0]).inHand().named("Island").build();
     const wing = gameObjectFactory.withId(501).inGraveyard().named("Think Twice").build();
+    const land = gameObjectFactory.withId(502).onBattlefield().named("Forest").build();
     const state = useGameStore.getState().gameState!;
     const cast = { type: "CastSpell", data: { object_id: wing.id, card_id: wing.id, targets: [] } } as GameAction;
     useGameStore.setState({
       gameState: {
         ...state,
         players: state.players.map((p, i) => i === 0 ? { ...p, graveyard: [wing.id] } : p),
-        objects: { ...state.objects, [wing.id]: wing, [forest.id]: forest, [island.id]: island },
+        battlefield: [land.id],
+        objects: { ...state.objects, [land.id]: land, [wing.id]: wing, [forest.id]: forest, [island.id]: island },
       },
       legalActions: [cast],
       legalActionsByObject: { [wing.id]: [cast] },
@@ -250,18 +252,28 @@ describe("slim hand drag band", () => {
     vi.useFakeTimers();
     fireEvent.pointerDown(held, finger);
     act(() => vi.advanceTimersByTime(650));
+    expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
+    if (action === "expired") {
+      // PermanentCard issues these requests on mouse enter and leave.
+      act(() => useUiStore.getState().inspectObject(land.id));
+      expect(useUiStore.getState().inspectedObjectId).toBe(land.id);
+      act(() => useUiStore.getState().leaveInspect(land.id));
+      act(() => vi.advanceTimersByTime(100));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    }
     fireEvent.pointerEnter(target, mouse);
     act(() => vi.advanceTimersByTime(700));
     expect(target.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
-    expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
+    expect(useUiStore.getState().touchHoldObjectId).toBe(forest.id);
+    if (action !== "expired") expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
     if (action === "leave") fireEvent.pointerLeave(target, mouse);
     if (action === "inspect") act(() => useUiStore.getState().inspectObjectSticky(HAND[2]));
     fireEvent.pointerUp(held, finger);
     act(() => vi.advanceTimersByTime(700));
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
     const hovered = surface === "hand" ? island.id : wing.id;
-    expect(useUiStore.getState().inspectedObjectId).toBe(action === "stay" ? hovered : action === "inspect" ? HAND[2] : null);
-    if (action === "stay") expect(useUiStore.getState().previewSticky).toBe(false);
+    expect(useUiStore.getState().inspectedObjectId).toBe(action === "leave" ? null : action === "inspect" ? HAND[2] : hovered);
+    if (action === "stay" || action === "expired") expect(useUiStore.getState().previewSticky).toBe(false);
     act(() => useUiStore.getState().dismissPreview());
   });
 
