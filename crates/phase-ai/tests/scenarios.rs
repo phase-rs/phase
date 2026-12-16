@@ -1362,9 +1362,10 @@ fn claws_of_gix_def() -> engine::types::ability::AbilityDefinition {
 /// the moment a Metalcraft/cost regression stops `legal_actions` surfacing the
 /// activation. The `assert_no_fallback_cancel` that follows is a guard, not the
 /// subject: a board the AI passes on cannot dead-end. The sibling mana-first test
-/// is the one that exercises the completion path end to end (measured:
-/// `[ActivateAbility, SelectCards, PassPriority]`), and it carries the positive
-/// assertion.
+/// carries the positive completion assertion: because a paid mana leg commits the
+/// activation, the AI also declines the marginal root activation there, so that
+/// test applies the engine-legal `ActivateAbility` once to reach the committed
+/// post-mana cost prompt and then drives `run_ai_actions` to completion.
 ///
 /// That the AI declines a legal, witnessed Claws activation is a real observation
 /// and is out of scope here; it is disclosed in the commit that added this doc
