@@ -2453,6 +2453,48 @@ for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape
   await expect.poll(() => viewport.evaluate((frame) => frame.scrollLeft)).toBe(0);
 });
 
+for (const manual of [false, true]) {
+  test(`a clipped stack keeps ${manual ? "manual scrolling" : "following the next entry"} when its end reaches the old target`, async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 320 });
+    const state = boardState(2, false, "stack");
+    // Alternate the two controllers so all nine entries remain distinct.
+    state.objects[141] = boardObject("invasion of kamigawa", 141, 1, "Battlefield", {
+      chosen_attributes: [{ type: "Player", value: 0 }],
+    });
+    state.battlefield.push(141);
+    for (let i = 1; i < 9; i++) {
+      const controller = i % 2;
+      const source_id = 140 + controller;
+      const ability = {
+        ...invasionTrigger, source_id, controller, targets: [{ Object: controller ? 101 : 121 }],
+        sub_ability: { ...invasionTrigger.sub_ability, source_id, controller },
+      };
+      state.stack.push({
+        id: 400 + i, source_id, controller,
+        kind: { type: "TriggeredAbility", data: { source_id, ability, source_name: "Invasion of Kamigawa" } },
+      });
+    }
+    state.next_object_id = 409;
+    await loadBoard(page, {
+      seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "open", restoredState: state,
+    });
+    const pile = page.getByTestId("stack-pile-scroller");
+    await expect(page.locator("[data-stack-entry]")).toHaveCount(9);
+    const read = () => pile.evaluate(el => ({ top: el.scrollTop, height: el.clientHeight, end: el.scrollHeight - el.clientHeight }));
+    await expect.poll(read).toMatchObject({ height: 49, top: 397 });
+    if (manual) {
+      await pile.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await expect.poll(read).toMatchObject({ top: 517 });
+    }
+    // The browser clamps 517 to 397, exactly the previous follow target.
+    // A reader at the foot must not be pulled 120px back to the controls.
+    await page.setViewportSize({ width: 844, height: 440 });
+    await expect.poll(read).toEqual({ height: 169, top: manual ? 397 : 277, end: 397 });
+    await page.setViewportSize({ width: 844, height: 590 });
+    await expect.poll(read).toMatchObject({ height: 271, top: 295 });
+  });
+}
+
 test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
