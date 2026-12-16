@@ -40974,8 +40974,8 @@ fn activation_mana_component(cost: &AbilityCost) -> ManaCost {
     }
 }
 
-/// CR 601.2f + CR 602.2b + CR 118.9a: whether an activation's locked total
-/// cost contains a positive payable mana obligation. Folds the captured
+/// CR 601.2f + CR 602.2b: whether an activation's locked total cost contains
+/// a positive payable mana obligation. Folds the captured
 /// snapshot under its locked order and bound Phyrexian announcement — the same
 /// inputs the lock wrote back — then checks every mana leg recursively through
 /// `Composite`. A `NoCost`/`{0}` mana leg (Chthonian Nightmare after its X
@@ -40994,8 +40994,8 @@ pub(crate) fn activation_locked_cost_has_positive_mana_leg(
     ability_cost_has_positive_mana_leg(&folded)
 }
 
-/// CR 118.9a + CR 601.2f: whether the activation's still-outstanding residual
-/// cost carries a positive payable mana leg.
+/// CR 601.2f: whether the activation's still-outstanding residual cost carries
+/// a positive payable mana leg.
 pub(crate) fn activation_remaining_cost_has_positive_mana_leg(pending: &PendingCast) -> bool {
     pending
         .activation_cost
@@ -41003,9 +41003,9 @@ pub(crate) fn activation_remaining_cost_has_positive_mana_leg(pending: &PendingC
         .is_some_and(ability_cost_has_positive_mana_leg)
 }
 
-/// CR 118.9a + CR 601.2f: exhaustive classification of `AbilityCost` shapes
-/// that carry a positive payable mana obligation. Compositional costs recurse;
-/// pure non-mana costs do not.
+/// CR 601.2f: exhaustive classification of `AbilityCost` shapes that carry a
+/// positive payable mana obligation. Compositional costs recurse; pure
+/// non-mana costs do not.
 fn ability_cost_has_positive_mana_leg(cost: &AbilityCost) -> bool {
     match cost {
         AbilityCost::Mana { cost } => !cost.is_without_paying_mana(),
