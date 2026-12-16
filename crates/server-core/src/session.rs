@@ -5526,6 +5526,50 @@ mod tests {
             .expect("the fresh post-restart capability must remain usable");
     }
 
+    mod booster {
+        include!("../../engine/tests/fixtures/player_damage/booster.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-booster.json");
+    }
+
+    #[test]
+    fn booster_player_damage_history_after_owner_concedes() {
+        let db = booster::database();
+        let mut mgr = SessionManager::new();
+        let (code, _) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".into(),
+                None,
+                3,
+                MatchConfig::default(),
+                None,
+            )
+            .unwrap();
+        for _ in 1..3 {
+            join_game(&mut mgr, &code, make_deck(), None).unwrap();
+        }
+        let mut current = mgr.try_session(&code).unwrap().to_persisted();
+        let restore = |bytes: &[u8]| {
+            let decoded = serde_json::from_slice(bytes).unwrap();
+            GameSession::from_persisted(decoded, &db, &ComboTable::default())
+        };
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy["state"] = serde_json::from_str(booster::LEGACY).unwrap();
+        let error = restore(&serde_json::to_vec(&legacy).unwrap())
+            .err()
+            .expect("missing booster history");
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+
+        current.state = PersistedGameState::capture(booster::after_cleanup(&db));
+        let restored = restore(&serde_json::to_vec(&current).unwrap()).unwrap();
+        booster::assert_payoff(restored.state);
+    }
+
     mod momir {
         include!("../../engine/tests/fixtures/player_damage/momir.rs");
         pub const LEGACY: &str =
