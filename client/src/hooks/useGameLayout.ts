@@ -4,7 +4,7 @@ import { HAND_STAGGER_SECONDS, HAND_TWEEN_SECONDS, type HandDemand } from "../co
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { COLLAPSED_PEEK_PX, stackFootprint } from "../components/stack/stackLayout.ts";
-import { visibleRect } from "../utils/visibleRect.ts";
+import { scrollportRect, visibleRect } from "../utils/visibleRect.ts";
 
 // These widgets can cross a stationary stack without resizing the board.
 const MOVABLE_CHROME = '[data-flex-zone="playerHud"], [data-flex-zone="opponentHud"], [data-flex-zone="actionRail"]';
@@ -13,8 +13,13 @@ const HUD_SURFACES = "[data-player-hud], [data-player-bar-layout], [data-player-
 
 function overlapsPanel(element: Element, panel: DOMRect) {
   const b = visibleRect(element);
-  return b.width > 0 && b.height > 0 && b.left < panel.right && b.right > panel.left
-    && b.top < panel.bottom && b.bottom > panel.top;
+  if (!b.width || !b.height) return false;
+  // A free rail may paint outside its dock. Only a scrolling dock
+  // clips its controls to the usable area inside the scrollbar.
+  const dock = element.closest("[data-action-dock]");
+  const clip = dock && getComputedStyle(dock).overflowY === "auto" ? scrollportRect(dock) : b;
+  return Math.max(b.left, panel.left, clip.left) < Math.min(b.right, panel.right, clip.right)
+    && Math.max(b.top, panel.top, clip.top) < Math.min(b.bottom, panel.bottom, clip.bottom);
 }
 
 /** The frame is sized only by its parent. The three observed children have
@@ -105,6 +110,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const frame = root.current;
     const widget = frame?.querySelector<HTMLElement>('[data-flex-zone="stackPanel"]');
     if (!frame || !board || !widget || stackOffset?.dx || stackOffset?.dy) return;
+    const actionDock = frame.querySelector("[data-action-dock]");
     if (stackBlocker) {
       const { element, panel } = stackBlocker;
       // The hand can finish an exit between the collision and observer
@@ -139,10 +145,15 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       if (mover) movement.observe(mover, { attributes: true, attributeFilter: ["style"] });
       const scrolled = (event: Event) => {
         if (!(event.target instanceof Element) || !event.target.contains(element)) return;
+        if (event.target === actionDock) {
+          if (!overlapsPanel(element, panel)) setStackBlocker(null);
+          return;
+        }
         const visible = visibleRect(element);
         if (!visible.width || !visible.height) setStackBlocker(null);
       };
       board.addEventListener("scroll", scrolled, true);
+      actionDock?.addEventListener("scroll", scrolled);
       // AnimatePresence keeps departing cards in the fan after the count
       // changes. Retry when their boxes actually leave the hand.
       const fanResize = fanBlocked && typeof ResizeObserver !== "undefined" ? new ResizeObserver(release) : null;
@@ -152,6 +163,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         movement.disconnect();
         fanResize?.disconnect();
         board.removeEventListener("scroll", scrolled, true);
+        actionDock?.removeEventListener("scroll", scrolled);
       };
     }
     if (!floatingStack) return;
@@ -204,11 +216,13 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     }
     updates.observe(widget, { attributes: true, attributeFilter: ["data-widget-dragging"] });
     board.addEventListener("scroll", schedule, true);
+    actionDock?.addEventListener("scroll", schedule);
     return () => {
       resize?.disconnect();
       updates.disconnect();
       cancelAnimationFrame(pending);
       board.removeEventListener("scroll", schedule, true);
+      actionDock?.removeEventListener("scroll", schedule);
     };
   }, [floatingStack, tabOnly, stackBlocker, stackWidth, stackSide, stackOffset, hand.count]);
   const plan = useMemo(() => resolveGameLayout({
