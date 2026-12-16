@@ -2156,10 +2156,15 @@ test("a moved desktop HUD reserves and releases the floating stack column", asyn
   const home = (await hud.boundingBox())!;
   const floating = (await panel.boundingBox())!;
   const checkClear = async () => {
-    const h = (await hud.boundingBox())!;
-    const p = (await panel.boundingBox())!;
-    expect(h.x + h.width <= p.x || h.y >= p.y + p.height).toBe(true);
+    // Motion can write the fitted position one frame after the grid
+    // allocates the column. Read both boxes after the release has settled.
+    await expect(hud).not.toHaveAttribute("data-widget-dragging", "");
     await hud.hover({ trial: true });
+    await expect.poll(async () => {
+      const h = (await hud.boundingBox())!;
+      const p = (await panel.boundingBox())!;
+      return h.x + h.width <= p.x || h.y >= p.y + p.height;
+    }).toBe(true);
     await panel.getByRole("button", { name: "Collapse stack panel", exact: true }).click({ trial: true });
   };
   // Drag past the floating inset into the space the dock will occupy.
@@ -2230,7 +2235,8 @@ test("Undo beside a moved HUD keeps the floating stack clear of both controls", 
   await page.mouse.move(free.x - 260, free.y + 20, { steps: 12 });
   await page.mouse.up();
   await expect.poll(async () => (await stack.boundingBox())!.x).toBeCloseTo(free.x - 360, 0);
-  await dragFromCentre(page, hud, 1848 - home.x - home.width, dy);
+  const beforeTab = (await undo.boundingBox())!;
+  await dragFromCentre(page, hud, 1848 - home.x - home.width, 720 - beforeTab.y - beforeTab.height / 2);
   await page.keyboard.press("Escape");
   const collapse = panel.getByRole("button", { name: "Collapse stack panel" });
   await collapse.click();
@@ -2238,8 +2244,9 @@ test("Undo beside a moved HUD keeps the floating stack clear of both controls", 
   await expect.poll(async () => (await tab.boundingBox())?.x).toBeCloseTo(1876, 0);
   await expect.poll(async () => {
     const u = (await undo.boundingBox())!;
-    return u.x + u.width;
-  }).toBeLessThanOrEqual(1876);
+    const t = (await tab.boundingBox())!;
+    return u.x + u.width <= t.x && u.y < t.y + t.height && u.y + u.height > t.y;
+  }).toBe(true);
   await undo.click({ trial: true });
   await tab.click();
   await expect(collapse).toBeVisible();
