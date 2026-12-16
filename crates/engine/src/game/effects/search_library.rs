@@ -874,9 +874,9 @@ pub fn resolve(
         });
         return Ok(());
     };
-    // CR 701.23a + CR 608.2c: hand the prepared searched-zone owner to the
-    // tail; one binding serves the no-candidate return and the SearchChoice
-    // return.
+    // CR 701.23a + CR 608.2c: hand the prepared searched-zone owner to a
+    // synchronously completed search's tail; a SearchChoice's tail reads the
+    // same value from the decision control inserted below.
     state.last_searched_zone_owner = Some(prepared.decision.searched_zone_owner);
     if prepared.effective_library_owner.is_some() {
         events.push(GameEvent::PlayerPerformedAction {

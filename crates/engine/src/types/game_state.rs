@@ -37424,7 +37424,9 @@ declare_game_state! {
     /// CR 701.23a + CR 608.2c: The player whose zones the search instruction
     /// just resolved examined, from `search_library::prepare_effective_search`.
     /// Written by `search_library::resolve`, taken by `effects::resolve_chain_body`
-    /// right after that dispatch to bind the search's "that player" readers.
+    /// right after that dispatch to bind a synchronously completed search's
+    /// "that player" readers (a paused search binds from
+    /// `active_search_decision_controls` at its handoff).
     /// Transient resolution bookkeeping — not serialized.
     #[serde(skip)]
     pub(crate) last_searched_zone_owner: Option<PlayerId>,

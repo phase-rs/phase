@@ -2,7 +2,8 @@
 //! Giant. The synthetic mandatory-search case preserves the partial #3280 route.
 //! Four-seat free-for-all tests (Surgical Extraction, Deadly Cover-Up, The End)
 //! separate the active player, the caster and the searched player, so "that
-//! player" must be the player whose zones the search examined.
+//! player" must be the player whose zones the search examined, and
+//! released-checkpoint restores of a paused search resume with the same player.
 //!
 //! https://github.com/phase-rs/phase/issues/3280
 
@@ -12,12 +13,12 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::{Effect, EffectKind, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, PhyrexianShard, ShardChoice, ShardOptions, WaitingFor,
+    CastPaymentMode, PersistedGameState, PhyrexianShard, ShardChoice, ShardOptions, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -460,6 +461,79 @@ fn shuffle_events(events: &[GameEvent]) -> Vec<(usize, PlayerId)> {
         .collect()
 }
 
+/// Rewrite every Shuffle/Draw player reader of the parked continuation `node`,
+/// above any nested search, to `reader`; returns how many were rewritten.
+fn rewrite_tail_readers(node: &mut ResolvedAbility, reader: &TargetFilter) -> usize {
+    let own = match &mut node.effect {
+        Effect::Shuffle { target } | Effect::Draw { target, .. } => {
+            *target = reader.clone();
+            1
+        }
+        // A nested search owns its own continuation.
+        Effect::SearchLibrary { .. } => return 0,
+        _ => 0,
+    };
+    own + node
+        .child_links_mut()
+        .map(|(_, child)| rewrite_tail_readers(child, reader))
+        .sum::<usize>()
+}
+
+/// The Shuffle/Draw player readers of the parked continuation `node`, above
+/// any nested search, in declaration order.
+fn tail_readers(node: &ResolvedAbility) -> Vec<TargetFilter> {
+    let own = match &node.effect {
+        Effect::Shuffle { target } | Effect::Draw { target, .. } => Some(target.clone()),
+        // A nested search owns its own continuation.
+        Effect::SearchLibrary { .. } => return Vec::new(),
+        _ => None,
+    };
+    own.into_iter()
+        .chain(
+            node.child_links()
+                .flat_map(|(_, child)| tail_readers(child)),
+        )
+        .collect()
+}
+
+/// CR 608.2c: Emulate a v0.146.0 SearchChoice checkpoint: restore the parked
+/// tail's readers to the released object-relative `reader` (the only
+/// difference between the released and current Surgical Extraction chains),
+/// then capture and restore through the same trusted envelope
+/// (`PersistedGameState`) that `serialize_trusted_game_state` writes and
+/// `prepare_restored_game_state` reads.
+fn restore_released_checkpoint(runner: &mut GameRunner, reader: TargetFilter, readers: usize) {
+    let state = runner.state_mut();
+    let frame = state
+        .active_ability_continuation_frame_mut()
+        .expect("the search parks its tail");
+    assert_eq!(
+        rewrite_tail_readers(&mut frame.pending.chain, &reader),
+        readers
+    );
+    state.capture_rng_word_pos();
+    let wire = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    *runner.state_mut() = serde_json::from_value::<PersistedGameState>(wire)
+        .expect("a released SearchChoice checkpoint decodes")
+        .into_game_state()
+        .expect("a released SearchChoice checkpoint restores");
+    let restored = runner
+        .state()
+        .active_ability_continuation()
+        .expect("the parked tail survives the restore");
+    assert_eq!(tail_readers(&restored.chain), vec![reader; readers]);
+}
+
+/// The searched player the persisted decision control of `searcher`'s paused
+/// search names (CR 701.23a).
+fn persisted_searched_zone_owner(runner: &GameRunner, searcher: PlayerId) -> Option<PlayerId> {
+    runner
+        .state()
+        .active_search_decision_controls
+        .get(&searcher)
+        .map(|decision| decision.searched_zone_owner)
+}
+
 #[test]
 fn surgical_extraction_searches_the_owners_zones_and_exiles_only_the_casters_choices() {
     let mut search = ExtractionSearch::cast();
@@ -516,6 +590,21 @@ fn surgical_extraction_allows_zero_cards_and_still_shuffles_the_owner() {
     search.pass_teams();
     search.assert_offer();
     // CR 107.1c: An "any number" choice includes zero, even when matches exist.
+    search.select_and_assert_resolution(&[]);
+}
+
+#[test]
+fn surgical_extraction_released_checkpoint_zero_cards_shuffles_the_owner_in_two_headed_giant() {
+    let mut search = ExtractionSearch::cast();
+    search.pass_teams();
+    search.assert_offer();
+    restore_released_checkpoint(&mut search.runner, TargetFilter::ParentTargetOwner, 1);
+    // CR 810.2 + CR 701.23a: The restored prompt still has P0 searching the
+    // opposing team's P2, and the persisted decision control still names P2.
+    search.assert_offer();
+    assert_eq!(persisted_searched_zone_owner(&search.runner, P0), Some(P2));
+    // CR 107.1c + CR 608.2c + CR 701.24a: Zero cards; the searched owner P2,
+    // not the caster P0 or its teammate, shuffles once.
     search.select_and_assert_resolution(&[]);
 }
 
@@ -987,6 +1076,86 @@ fn surgical_extraction_owner_concession_during_choice_shuffles_no_one() {
     assert_resolution_finished(&search.runner, search.spell, P1);
 }
 
+/// Restore an emulated released checkpoint of the four-seat Surgical
+/// Extraction choice and assert the restored prompt and decision control.
+fn restore_four_seat_extraction_checkpoint(search: &mut FourSeatExtraction) {
+    restore_released_checkpoint(&mut search.runner, TargetFilter::ParentTargetOwner, 1);
+    // CR 108.3 + CR 701.23a: The restored prompt still has P1 searching the
+    // owner P2's zones, and the persisted decision control still names P2.
+    assert!(
+        matches!(
+            search.runner.state().waiting_for,
+            WaitingFor::SearchChoice {
+                player: P1,
+                library_owner: Some(P2),
+                ..
+            }
+        ),
+        "{:?}",
+        search.runner.state().waiting_for
+    );
+    assert_eq!(persisted_searched_zone_owner(&search.runner, P1), Some(P2));
+}
+
+#[test]
+fn surgical_extraction_released_checkpoint_zero_cards_shuffles_the_searched_owner_in_four_seats() {
+    let mut search = FourSeatExtraction::cast_to_search_choice();
+    restore_four_seat_extraction_checkpoint(&mut search);
+    // CR 107.1c + CR 608.2c + CR 701.24a: An "any number" choice of zero
+    // after the restore still ends with "that player" — the searched owner
+    // P2, not the caster P1 — shuffling exactly once.
+    let events = search
+        .runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("P1 submits an empty selection")
+        .events;
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                to: Zone::Exile,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    let shuffles = shuffle_events(&events);
+    assert!(
+        matches!(shuffles.as_slice(), [(_, P2)]),
+        "expected exactly one shuffle, by P2: {shuffles:?}"
+    );
+    for id in &search.owner_bolts {
+        assert_ne!(search.runner.state().objects[id].zone, Zone::Exile);
+    }
+    search.assert_nothing_moved();
+    assert_resolution_finished(&search.runner, search.spell, P1);
+}
+
+#[test]
+fn surgical_extraction_released_checkpoint_owner_concession_shuffles_no_one() {
+    let mut search = FourSeatExtraction::cast_to_search_choice();
+    restore_four_seat_extraction_checkpoint(&mut search);
+    // CR 800.4a: The searched owner leaves the game during the restored
+    // choice; "that player" no longer exists, so no one — not the caster or
+    // the active player — shuffles.
+    let events = search
+        .runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes")
+        .events;
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, GameEvent::PlayerEliminated { player_id: P2 })));
+    assert!(
+        shuffle_events(&events).is_empty(),
+        "no living player stands in for the departed owner: {events:?}"
+    );
+    assert!(!search.runner.state().players[0].library.is_empty());
+    assert!(!search.runner.state().players[1].library.is_empty());
+    search.assert_nothing_moved();
+    assert_resolution_finished(&search.runner, search.spell, P1);
+}
+
 #[test]
 fn deadly_cover_up_no_candidate_search_shuffles_the_searched_owner_in_four_seats() {
     let mut scenario = four_seat_scenario(3281);
@@ -1017,6 +1186,12 @@ fn deadly_cover_up_no_candidate_search_shuffles_the_searched_owner_in_four_seats
         evidence,
         Some((seed, BTreeSet::from([p1_card, seed, p3_card]))),
     );
+    let owner_hidden = hidden_zone_cards(&runner, P2);
+    assert_eq!(owner_hidden.len(), 2);
+    let others_hidden: BTreeSet<_> = [P0, P1, P3]
+        .into_iter()
+        .flat_map(|player| hidden_zone_cards(&runner, player))
+        .collect();
     let hands_before = hand_sizes(&runner);
     let events = pass_until_resolution_stops(&mut runner);
     // CR 701.23a: No card in the searched zones matches the description, so there is
@@ -1039,11 +1214,33 @@ fn deadly_cover_up_no_candidate_search_shuffles_the_searched_owner_in_four_seats
             ..
         }
     )));
+    // CR 701.23a: "To search for a card in a zone, look at all cards in that
+    // zone" — P0 looked at exactly the owner P2's hidden cards, before P2
+    // shuffled; P1 and P3 hold the same names in their hidden zones.
+    let views: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, event)| match event {
+            GameEvent::HiddenSearchViewed {
+                searcher: P0,
+                cards,
+                ..
+            } => Some((idx, cards)),
+            _ => None,
+        })
+        .collect();
+    let [(view_idx, viewed)] = views.as_slice() else {
+        panic!("expected exactly one hidden search view by P0: {events:?}")
+    };
+    assert!(viewed.iter().all(|view| view.owner == P2), "{viewed:?}");
+    let viewed_ids: BTreeSet<_> = viewed.iter().map(|view| view.identity.object_id).collect();
+    assert_eq!(viewed_ids, owner_hidden);
+    assert!(viewed_ids.is_disjoint(&others_hidden));
     let shuffles = shuffle_events(&events);
-    assert!(
-        matches!(shuffles.as_slice(), [(_, P2)]),
-        "expected exactly one shuffle, by P2: {shuffles:?}"
-    );
+    let [(shuffle_idx, P2)] = shuffles.as_slice() else {
+        panic!("expected exactly one shuffle, by P2: {shuffles:?}")
+    };
+    assert!(view_idx < shuffle_idx);
     // No card was exiled from P2's hand, so P2 draws none.
     assert_eq!(hand_sizes(&runner), hands_before);
     assert_resolution_finished(&runner, spell, P0);
@@ -1229,4 +1426,59 @@ fn the_end_choice_binds_that_player_for_shuffle_and_draw() {
         );
         assert_resolution_finished(&the_end.runner, the_end.spell, P1);
     }
+}
+
+#[test]
+fn the_end_released_checkpoint_zero_cards_shuffles_the_searched_controller() {
+    let mut the_end = FourSeatTheEnd::build(true);
+    the_end.cast();
+    let assert_offer = |runner: &GameRunner| {
+        // CR 109.4 + CR 701.23a + CR 608.2h: P1 searches the exiled
+        // permanent's controller P2's zones, not its owner P3's (CR 108.3).
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::SearchChoice {
+                    player: P1,
+                    library_owner: Some(P2),
+                    ..
+                }
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_offer(&the_end.runner);
+    restore_released_checkpoint(&mut the_end.runner, TargetFilter::ParentTargetController, 2);
+    assert_offer(&the_end.runner);
+    assert_eq!(persisted_searched_zone_owner(&the_end.runner, P1), Some(P2));
+    let hand_copy = the_end.controller_hand_copy.expect("P2 holds a copy");
+    let hands_before = hand_sizes(&the_end.runner);
+    let events = the_end
+        .runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("P1 submits an empty selection")
+        .events;
+
+    // CR 107.1c + CR 608.2c + CR 701.24a: Zero cards; "that player" — the
+    // searched controller P2 — shuffles once and draws nothing, since nothing
+    // was exiled from P2's hand.
+    let shuffles = shuffle_events(&events);
+    assert!(
+        matches!(shuffles.as_slice(), [(_, P2)]),
+        "expected exactly one shuffle, by P2: {shuffles:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. })),
+        "{events:?}"
+    );
+    assert_eq!(the_end.runner.state().objects[&hand_copy].zone, Zone::Hand);
+    assert_eq!(hand_sizes(&the_end.runner), hands_before);
+    assert_eq!(
+        the_end.runner.state().objects[&the_end.owner_copy].zone,
+        Zone::Library
+    );
+    assert_resolution_finished(&the_end.runner, the_end.spell, P1);
 }

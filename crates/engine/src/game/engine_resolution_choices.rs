@@ -2211,9 +2211,9 @@ fn finish_search_found_batch(
         ));
     }
     let player = batch.searcher;
-    state.active_search_decision_controls.remove(&player);
     match &batch.continuation {
         crate::types::game_state::PendingSearchFoundContinuation::Scoped => {
+            state.active_search_decision_controls.remove(&player);
             let retry_batch = batch.clone();
             if let Err(error) = effects::scoped_library_search::complete_replaced_selection(
                 state,
@@ -2234,6 +2234,7 @@ fn finish_search_found_batch(
         crate::types::game_state::PendingSearchFoundContinuation::Standard {
             split: Some(split),
         } => {
+            state.active_search_decision_controls.remove(&player);
             reveal_search_found_survivors(state, &batch, events);
             let split = split.clone();
             let survivors = live_search_found_ids(state, &batch.survivors);
@@ -3159,13 +3160,19 @@ fn hidden_search_audiences_for_search(
 /// Finalize the ordinary (non-partitioned) SearchChoice continuation. This is
 /// the single authority for both the synchronous selection path and a
 /// SearchFound batch resumed after one or more nested replacement pauses.
+/// It ends the search's decision control and binds the continuation's
+/// searched-player readers from it (CR 701.23a).
 fn finalize_standard_search_selection(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
     chosen: &[ObjectId],
     events: &mut Vec<GameEvent>,
 ) -> ResolutionChoiceOutcome {
-    state.active_search_decision_controls.remove(&player);
+    // CR 701.23a: the search's decision ends here; its searched player binds the tail below.
+    let searched_zone_owner = state
+        .active_search_decision_controls
+        .remove(&player)
+        .map(|decision| decision.searched_zone_owner);
     set_priority(state, player);
     let events_before_drain = events.len();
     // CR 608.2c: Count cards still in hand immediately before a
@@ -3225,7 +3232,12 @@ fn finalize_standard_search_selection(
                 &frame.pending.chain,
             );
         state.resolving_continuation_attach_host = frame.pending.search_attach_host;
-        bind_standard_search_selection(&mut frame.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut frame.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         frame.pending.chain.parent_target_missing_reason = chosen
@@ -3244,7 +3256,12 @@ fn finalize_standard_search_selection(
             .outer_ability_continuation_of_active_post_replacement_draw_mut()
             .expect("checked paired continuation must remain resident while the draw is active");
         continuation.pending.search_attach_host = search_attach_host;
-        bind_standard_search_selection(&mut continuation.pending.chain, player, chosen);
+        bind_standard_search_selection(
+            &mut continuation.pending.chain,
+            player,
+            searched_zone_owner,
+            chosen,
+        );
         // CR 701.23a + CR 701.23b + CR 614.6 + CR 608.2c: Only delivered
         // survivors bind the search referent; success clears an older reason.
         continuation.pending.chain.parent_target_missing_reason = chosen
@@ -3282,8 +3299,8 @@ pub(crate) fn settle_search_after_zone_owner_elimination(
     split: Option<crate::types::ability::SearchDestinationSplit>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    state.active_search_decision_controls.remove(&player);
     if let Some(split) = split {
+        state.active_search_decision_controls.remove(&player);
         let source_id = state
             .active_ability_continuation()
             .map(|continuation| continuation.chain.source_id)
@@ -13699,12 +13716,17 @@ fn resume_with_error_propagation(
 fn bind_standard_search_selection(
     chain: &mut ResolvedAbility,
     player: crate::types::player::PlayerId,
+    searched_zone_owner: Option<crate::types::player::PlayerId>,
     chosen: &[ObjectId],
 ) {
     if !effects::bind_inherited_search_delivery(chain, player, chosen) {
         let targets = search_selection_targets(chain, player, chosen);
         chain.set_unpinned_targets(targets.clone());
         propagate_targets_through_search_shuffle(chain, &targets);
+        // CR 608.2c + CR 701.23a: the found set replaced the object binding; the tail's "that player" is the searched player.
+        if let Some(owner) = searched_zone_owner {
+            effects::latch_searched_player_readers(chain, owner);
+        }
     }
 }
 
