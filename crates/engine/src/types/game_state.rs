@@ -26486,15 +26486,44 @@ impl GameState {
                     }
                 }
             }
-            if station
-                && !matches!(
-                    self.resolving_stack_entry.as_ref().map(|entry| &entry.kind),
-                    Some(StackEntryKind::KeywordAction { action: KeywordAction::Station { source, .. } })
-                        if source.object_id == completion.source_id
+            if !station {
+                continue;
+            }
+            let source = match self.resolving_stack_entry.as_ref().map(|entry| &entry.kind) {
+                Some(StackEntryKind::KeywordAction {
+                    action: KeywordAction::Station { source, .. },
+                }) if source.object_id == completion.source_id => source,
+                _ => {
+                    return Err(PersistedRestoreError::UnsupportedStackObject(
+                        MISSING_SOURCE,
+                    ))
+                }
+            };
+            // A buried completion does not own its child's replacement.
+            if !self
+                .active_counter_additions()
+                .is_some_and(|active| std::ptr::eq(active, queue))
+            {
+                continue;
+            }
+            let Some(ProposedEvent::AddCounter { placement, .. }) = self
+                .pending_replacement
+                .as_ref()
+                .map(|pending| &pending.proposed)
+            else {
+                continue;
+            };
+            // CR 702.184a + CR 400.7 + CR 702.26b: resuming the placement
+            // must still put counters on the original, phased-in permanent.
+            if placement.object_id() != Some(source.object_id)
+                || !source.is_current(self)
+                || !crate::game::targeting::is_phased_in_battlefield_permanent(
+                    self,
+                    source.object_id,
                 )
             {
                 return Err(PersistedRestoreError::UnsupportedStackObject(
-                    MISSING_SOURCE,
+                    "pending Station counter placement does not match the original permanent",
                 ));
             }
         }

@@ -408,6 +408,54 @@ fn restore(wire: Value) -> Result<engine::types::game_state::GameState, Persiste
         .into_game_state()
 }
 
+// CR 702.184a + CR 400.7: Station places counters on this same permanent.
+#[test]
+fn checked_restore_binds_station_choice_to_the_original_permanent() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ship = s.add_real_card(P0, "The Seriema", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    s.add_real_card(P0, "Doubling Season", Zone::Battlefield, db);
+    s.add_real_card(P0, "Pir, Imaginative Rascal", Zone::Battlefield, db);
+    let mut r = s.build();
+    r.act(Activation::Station.action(ship, None)).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::StationTarget { player: P0, spacecraft_id, .. } if spacecraft_id == ship
+    ));
+    r.act(Activation::Station.action(ship, Some(bears)))
+        .unwrap();
+    for player in [P0, P1] {
+        assert_eq!(r.state().waiting_for, WaitingFor::Priority { player });
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    let mut foreign = serde_json::to_value(r.state()).unwrap();
+    let valid = restore(foreign.clone()).expect("original Station placement");
+    assert_eq!(valid.pending_replacement, r.state().pending_replacement);
+    let recipient = &mut foreign["pending_replacement"]["proposed"]["AddCounter"]["object_id"];
+    assert_eq!(*recipient, json!(ship));
+    *recipient = json!(bears);
+
+    r.state_mut().objects.get_mut(&ship).unwrap().incarnation += 1;
+    let stale = serde_json::to_value(r.state()).unwrap();
+    let mismatch = PersistedRestoreError::UnsupportedStackObject(
+        "pending Station counter placement does not match the original permanent",
+    );
+    assert_eq!(
+        [foreign, stale].map(|wire| restore(wire).err()),
+        [Some(mismatch.clone()), Some(mismatch)]
+    );
+}
+
 #[test]
 fn checked_restore_rejects_v17_station_choice_without_resolving_source() {
     let archive: serde_json::Value =
