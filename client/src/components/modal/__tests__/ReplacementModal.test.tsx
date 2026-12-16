@@ -4,11 +4,23 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Reorder } from "framer-motion";
 
-import type { ReplacementChoiceKind, WaitingFor } from "../../../adapter/types.ts";
+import type {
+  InteractionChoice, InteractionChoiceId, InteractionId, ViewerInteraction,
+} from "../../../adapter/generated/interaction";
+import type { DamageRow, ReplacementChoiceKind, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore, type GameStore } from "../../../stores/gameStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ReplacementModal } from "../ReplacementModal.tsx";
 
 const dispatchMock = vi.fn<GameStore["dispatch"]>().mockResolvedValue([]);
+const submit = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../game/dispatch.ts")>(),
+  dispatchInteraction: submit,
+}));
 
 function prompt(kind: ReplacementChoiceKind = { type: "Order" }, available = true): WaitingFor {
   return {
@@ -36,8 +48,117 @@ function seed(waitingFor: WaitingFor) {
 beforeEach(() => {
   useGameStore.getState().reset();
   dispatchMock.mockClear();
+  submit.mockReset().mockResolvedValue({ status: "applied" });
 });
 afterEach(cleanup);
+
+function batchOffer(id: string): ViewerInteraction {
+  function choice(index: number, token: string): InteractionChoice {
+    return {
+      id: token as InteractionChoiceId,
+      status: { type: "available" },
+      surfaces: [
+        { type: "value", data: { role: "optionIndex", index: null, value: String(index) } },
+        { type: "action", data: { code: "chooseReplacement", actionId: null } },
+      ],
+    };
+  }
+  return {
+    waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+    authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
+    attachmentFans: {}, attachmentViews: {}, availability: { type: "inputRequired" },
+    opportunities: [{
+      interactionId: id as InteractionId, surfaces: [],
+      progress: { selected: 0, minimum: 1, maximum: 1, aggregate: null, confirmable: true },
+      response: { type: "exactChoices", data: { choices: [
+        choice(1, `${id}-next`),
+        { ...choice(0, "rejected"), status: { type: "rejected", data: { reason: "unknownChoice" } } },
+        { ...choice(0, "other"), surfaces: [
+          { type: "action", data: { code: "chooseBranch", actionId: null } },
+          { type: "value", data: { role: "optionIndex", index: null, value: "0" } },
+        ] },
+        choice(0, `${id}-shield`),
+      ] } },
+    }],
+  };
+}
+
+function seedBatch(viewerInteraction: ViewerInteraction | null) {
+  const angel = gameObjectFactory.creature(4, 4).onBattlefield().named("Serra Angel");
+  const hits: DamageRow[] = [
+    { occurrence: 4, source: 7, origin: { Object: 101 }, recipient: { Object: 101 }, via: [], incoming: 6, max: 2 },
+    { occurrence: 5, source: 7, origin: { Object: 102 }, recipient: { Object: 102 }, via: [], incoming: 4, max: 2 },
+    { occurrence: 8, source: 7, origin: { Object: 101 }, recipient: { Object: 102 }, via: [9], incoming: 2, max: 2 },
+  ];
+  const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 })
+    .withObjects(
+      angel.withId(101).build(), angel.withId(102).build(),
+      gameObjectFactory.instant().withId(7).params({ zone: "Stack" }).named("Homing Lightning").build(),
+      gameObjectFactory.instant().withId(9).inGraveyard().named("Harm's Way").build(),
+    )
+    .replacementChoice({
+      player: 0, kind: { type: "DamageBatch" },
+      candidates: [
+        {
+          source_id: 10, source_name: "Harm's Way", description: "Redirect damage",
+          damage: { destination: { Player: 1 }, rows: hits },
+        },
+        {
+          source_id: 11, source_name: "Furnace of Rath", description: "Double damage",
+          damage: { rows: [{ ...hits[1], max: 4 }] },
+        },
+      ],
+    }).build();
+  setGameStoreForTest({ gameState, viewerInteraction, dispatch: dispatchMock });
+}
+
+describe("simultaneous damage replacements", () => {
+  it("matches reordered choices by option index and displays distinct public hit histories", () => {
+    seedBatch(batchOffer("first"));
+    render(<ReplacementModal />);
+    expect(screen.getByText("Choose which effect to apply next.")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm Order" })).toBeNull();
+    const shield = screen.getByRole("button", { name: /Redirect damage/ });
+    expect(shield).toHaveTextContent("Harm's Way #10");
+    expect(shield).toHaveTextContent("Redirect to Opp 2");
+    expect(shield).toHaveTextContent("Hit #4 on Serra Angel #101");
+    expect(shield).toHaveTextContent("Hit #5 on Serra Angel #102");
+    expect(shield).toHaveTextContent("Hit #8 on Serra Angel #102");
+    expect(shield).toHaveTextContent("2 damage from Homing Lightning #7 · Max 2");
+    expect(shield).toHaveTextContent("Original recipient · Serra Angel #101");
+    expect(shield).toHaveTextContent("Redirected by Harm's Way #9");
+    fireEvent.click(shield);
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      interactionId: "first", response: { type: "choose", data: { choiceId: "first-shield" } },
+    });
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops stale buttons and never substitutes a raw index for a missing choice", () => {
+    seedBatch(batchOffer("old"));
+    render(<ReplacementModal />);
+    const old = screen.getByRole("button", { name: /Double damage/ });
+    const current = batchOffer("current");
+    const { response } = current.opportunities[0];
+    if (response.type !== "exactChoices") throw new Error("fixture");
+    response.data.choices.pop();
+    seedBatch(current);
+    expect(old).not.toBeInTheDocument();
+    fireEvent.click(old);
+    expect(screen.getByRole("button", { name: /Redirect damage/ })).toBeDisabled();
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Double damage/ }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      interactionId: "current", response: { type: "choose", data: { choiceId: "current-next" } },
+    });
+    seedBatch(null);
+    expect(screen.queryByRole("button")).toBeNull();
+    seedBatch({ ...batchOffer("spectator"), canSubmit: false, authorizedSubmitters: [1] });
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("ReplacementModal", () => {
   it("submits a complete remembered permutation after keyboard reordering", async () => {

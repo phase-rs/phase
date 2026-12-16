@@ -9,8 +9,9 @@ use crate::types::action_rejection::ActionRejection;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{GameEvent, LibrarySearchCardFaceView, LibrarySearchCardView};
 use crate::types::game_state::{
-    CastOfferKind, DigSecondKeepPrompt, DistributionScope, GameState, LibraryKnowledgeStamp,
-    PayCostKind, StackEntryKind, WaitingFor, ZoneChangeRecord,
+    CastOfferKind, DamageRow, DigSecondKeepPrompt, DistributionScope, GameState,
+    LibraryKnowledgeStamp, PayCostKind, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -2455,9 +2456,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
         redact_spell_cast_event(event, state, viewer);
     }
-    // CR 708.5: an entry held across answers records the card under a face-down entrant, which
-    // no player but its controller may look at, so it is hidden from this viewer as the object is.
-    let held_entry_hidden_ids: HashSet<ObjectId> = hidden_zone_change_ids
+    // CR 400.2 + CR 708.5: historical records can identify a face-down card by
+    // its stable id even after a trip through hand. Use the object's disclosure
+    // decision for both held entries and damage-time characteristics.
+    let hidden_identity_ids: HashSet<ObjectId> = hidden_zone_change_ids
         .union(&face_down_observed_ids)
         .copied()
         .collect();
@@ -2467,7 +2469,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .iter_mut()
         .chain(filtered.resolving_stack_entry.iter_mut())
     {
-        if held_entry_hidden_ids.contains(&entry.id) {
+        if hidden_identity_ids.contains(&entry.id) {
             if let StackEntryKind::Spell { card_id, .. } = &mut entry.kind {
                 *card_id = CardId(0);
             }
@@ -2479,7 +2481,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .map(|parked| &mut parked.event)
         .chain(filtered.unsettled_entry_batch_events.iter_mut())
     {
-        redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
+        redact_hidden_zone_change_event(event, &hidden_identity_ids);
     }
     for context in filtered
         .deferred_triggers
@@ -2504,14 +2506,14 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // CR 400.2 + CR 708.5: a context's cause record names each causing entrant; a
         // face-down entrant is hidden from this viewer as the object is.
         for cause in context.causes.iter_mut() {
-            redact_hidden_zone_change_event(cause, &held_entry_hidden_ids);
+            redact_hidden_zone_change_event(cause, &hidden_identity_ids);
         }
     }
     // CR 400.2 + CR 708.5: an observer's `AbilityTriggered` event nests the observed
     // firing's cause records, wherever that event is carried. A face-down entrant among
     // them (a manifested card) is hidden from this viewer as the object is.
     filtered.for_each_trigger_event_carrier_mut(&mut |event| {
-        redact_ability_triggered_causes(event, &held_entry_hidden_ids)
+        redact_ability_triggered_causes(event, &hidden_identity_ids)
     });
     match &mut filtered.waiting_for {
         WaitingFor::TriggerTargetSelection {
@@ -2662,7 +2664,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             // CR 708.5 + CR 400.2 + CR 406.3: When an object is currently face down on the stack
             // or battlefield (and hidden from this viewer), redact both its face-down transitions
             // (other than public Graveyard returns such as Yedora) and any earlier same-turn
-            // hidden-origin transitions into Hand, Library, or Exile (such as a draw or Gonti's
+            // returns to hand or hidden-origin transitions (such as a draw or Gonti's
             // Library -> face-down Exile before the card is cast face down) so
             // `zone_changes_this_turn` cannot retroactively reveal the face-down card's identity.
             let face_down_hidden_transition = face_down_observed_ids.contains(&record.object_id)
@@ -2671,8 +2673,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     .trigger_source_context
                     .as_ref()
                     .is_some_and(|ctx| ctx.face_down)
+                    || record.to_zone == Zone::Hand
                     || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
-                        && matches!(record.to_zone, Zone::Hand | Zone::Library | Zone::Exile)));
+                        && matches!(record.to_zone, Zone::Library | Zone::Exile)));
             if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
@@ -2694,7 +2697,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for parked in filtered.deferred_entry_events.iter_mut() {
         parked.held_triggers.clear();
     }
-    redact_hidden_identity_side_tables(&mut filtered, &hidden_zone_change_ids);
+    redact_hidden_identity_side_tables(
+        &mut filtered,
+        &hidden_zone_change_ids,
+        &hidden_identity_ids,
+    );
     // CR 708.5: a face-down spell that departed the stack (e.g., resolved onto the battlefield
     // face down) still carries its printed card_id and back_face in `departed_stack_spells`.
     // Prune only face-down incarnations of observed face-down objects without touching the map
@@ -3112,7 +3119,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         filtered.waiting_for = WaitingFor::LoopShortcut {
             proposer,
             predicted_winner,
-            certificate: certificate.clone(),
+            // CR 732.2a: the repetition's statement reaches a viewer only through its bounded
+            // interaction field.
+            certificate: crate::analysis::loop_check::LoopCertificate {
+                period_objects: Default::default(),
+                ..certificate.clone()
+            },
             declaration,
             counted_take,
             period: Default::default(),
@@ -4035,6 +4047,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let WaitingFor::EffectZoneChoice {
         player,
         ref cards,
+        ref prior_choices,
         count,
         min_count,
         up_to,
@@ -4138,6 +4151,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 } else {
                     cards.iter().map(|_| ObjectId(0)).collect()
                 },
+                prior_choices: prior_choices.clone(),
                 count: if redact_bounds { 0 } else { count },
                 min_count: if redact_bounds { 0 } else { min_count },
                 // Normalize the selection mode too: an empty mixed prompt and
@@ -4464,7 +4478,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .waiting_for
         .for_each_prompt_trigger_event_mut(&mut |event| {
-            redact_ability_triggered_causes(event, &held_entry_hidden_ids);
+            redact_ability_triggered_causes(event, &hidden_identity_ids);
             redact_retained_event(event);
         });
 
@@ -4478,15 +4492,11 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     redact_waiting_for_payment(
         &mut filtered.waiting_for,
         &hidden_zone_change_ids,
-        &held_entry_hidden_ids,
+        &hidden_identity_ids,
         &face_down_observed_ids,
     );
     redact_mana_recipient_prompt_authority(&mut filtered);
-    redact_paused_ability_payment(
-        &mut filtered,
-        &hidden_zone_change_ids,
-        &held_entry_hidden_ids,
-    );
+    redact_paused_ability_payment(&mut filtered, &hidden_zone_change_ids, &hidden_identity_ids);
 
     // CR 401.2 + CR 401.4: a hidden ordered zone publishes no position. Masking
     // a hidden card's printed identity is not enough by itself: viewers keep
@@ -4526,8 +4536,99 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         object.display_visible_to_viewer = object.name != HIDDEN_CARD_NAME;
     }
 
+    redact_damage_decision(state, &mut filtered, viewer);
     filtered.card_back_seats = DisplayOnly::new(project_card_back_seats(&filtered));
     filtered
+}
+
+/// CR 400.2 + CR 616.1: only the submitter needs the live operations or
+/// allocation bounds. Preserve row positions for that viewer, even if an
+/// earlier source or recipient has since moved to a hidden zone.
+fn redact_damage_decision(state: &GameState, filtered: &mut GameState, viewer: Option<PlayerId>) {
+    use crate::types::ability::TargetRef;
+
+    if !super::effects::deal_damage::is_damage_decision(&filtered.waiting_for) {
+        return;
+    }
+    // The floating registry can repeat private source and destination pins.
+    // The viewer needs only the projected rows, never the definitions.
+    filtered.pending_damage_replacements.clear();
+    let authorized = viewer.is_some_and(|id| turn_control::authorized_submitter(state) == Some(id));
+    let objects = &filtered.objects;
+    let visible = |id: &ObjectId| {
+        objects
+            .get(id)
+            .is_some_and(|object| object.display_visible_to_viewer)
+    };
+    let redact_target = |target: &mut TargetRef| {
+        if let TargetRef::Object(id) = target {
+            // CR 708.5 + CR 708.6: the face stays hidden, but a battlefield
+            // permanent must remain distinguishable by its public reference.
+            if !visible(id)
+                && !objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield && object.face_down)
+            {
+                *id = ObjectId(0);
+            }
+        }
+    };
+    let redact_rows = |rows: &mut [DamageRow]| {
+        for row in rows {
+            row.source = row.source.filter(visible);
+            row.via.retain(visible);
+            redact_target(&mut row.origin);
+            row.additional_origins.iter_mut().for_each(redact_target);
+            redact_target(&mut row.recipient);
+        }
+    };
+    match &mut filtered.waiting_for {
+        WaitingFor::DistributeAmong {
+            total,
+            targets,
+            scope: DistributionScope::DamageReplacement { destination, rows },
+            ..
+        } => {
+            if authorized {
+                redact_target(destination);
+                targets.iter_mut().for_each(redact_target);
+                redact_rows(rows);
+            } else {
+                *total = 0;
+                targets.clear();
+                *destination = TargetRef::Object(ObjectId(0));
+                rows.clear();
+            }
+        }
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            candidate_count,
+            remember_identity,
+            ..
+        } => {
+            *remember_identity = None;
+            if !authorized {
+                candidates.clear();
+                *candidate_count = 0;
+                return;
+            }
+            for candidate in candidates {
+                if candidate.source_id != ObjectId(0) && !visible(&candidate.source_id) {
+                    candidate.source_id = ObjectId(0);
+                    candidate.source_name = HIDDEN_CARD_NAME.to_string();
+                    candidate.description = HIDDEN_CARD_NAME.to_string();
+                }
+                if let Some(damage) = &mut candidate.damage {
+                    if let Some(destination) = &mut damage.destination {
+                        redact_target(destination);
+                    }
+                    redact_rows(&mut damage.rows);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Views reference seat metadata directly so unchanged back assignments can be
@@ -6151,13 +6252,19 @@ fn lineage_node_names_hidden(node: DefinitionNode<'_>, hidden_ids: &HashSet<Obje
 
 /// Projection only: authoritative state keeps the full records the engine reads for
 /// look-back (CR 608.2h, CR 603.10a).
-fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSet<ObjectId>) {
-    for id in hidden_ids {
+fn redact_hidden_identity_side_tables(
+    state: &mut GameState,
+    hidden_ids: &HashSet<ObjectId>,
+    hidden_identity_ids: &HashSet<ObjectId>,
+) {
+    for id in hidden_identity_ids {
         state.lki_cache.remove(id);
         state.lki_by_incarnation.remove(id);
         // CR 707.2: copiable values are the hidden card's printed identity.
         state.lki_copiable_values.remove(id);
         state.lki_copiable_values_by_incarnation.remove(id);
+    }
+    for id in hidden_ids {
         state.departed_stack_spells.remove(id);
         state.linked_exile_lki.remove(id);
     }
@@ -6313,7 +6420,7 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             record.linked_exile.clear();
             if record
                 .spell_object_id
-                .is_some_and(|id| hidden_ids.contains(&id))
+                .is_some_and(|id| hidden_identity_ids.contains(&id))
             {
                 redact_spell_cast_record(record);
             }
@@ -6321,29 +6428,45 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
     }
 
     for record in state.battlefield_entries_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_battlefield_entry_record(record);
         }
     }
     for record in state.sacrificed_permanents_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_zone_change_record(record);
         } else {
-            redact_public_zone_change_record(record, hidden_ids);
+            redact_public_zone_change_record(record, hidden_identity_ids);
+        }
+    }
+    if state
+        .player_damage_history
+        .iter()
+        .any(|entry| hidden_identity_ids.contains(&entry.source_id))
+    {
+        for entry in Arc::make_mut(&mut state.player_damage_history).iter_mut() {
+            if hidden_identity_ids.contains(&entry.source_id) {
+                redact_damage_source(
+                    &mut entry.source_id,
+                    &mut entry.source_incarnation,
+                    &mut entry.source_name,
+                    &mut entry.source_core_types,
+                );
+            }
         }
     }
     for record in state.damage_dealt_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.source_id) {
+        if hidden_identity_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }
     }
     for record in state.attacker_declarations_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_lki_snapshot(&mut record.lki);
         }
     }
     for record in state.counter_added_this_turn.iter_mut() {
-        if hidden_ids.contains(&record.object_id) {
+        if hidden_identity_ids.contains(&record.object_id) {
             redact_counter_added_record(record);
         }
     }
@@ -6457,16 +6580,29 @@ fn redact_battlefield_entry_record(record: &mut crate::types::game_state::Battle
     keywords.clear();
 }
 
-/// The damage ledger keeps who dealt how much to what; the hidden source's characteristics
-/// snapshot is blanked.
+/// CR 400.2 + CR 708.5: keep the hit anonymous in both histories. A stable
+/// source id alone could identify a card now in hand or manifested face down.
+/// Use the viewer's placeholder for a required id and drop the incarnation.
+fn redact_damage_source(
+    id: &mut ObjectId,
+    incarnation: &mut Option<u64>,
+    name: &mut String,
+    core_types: &mut Vec<crate::types::card_type::CoreType>,
+) {
+    *id = ObjectId(0);
+    *incarnation = None;
+    *name = HIDDEN_CARD_NAME.to_owned();
+    core_types.clear();
+}
+
 fn redact_damage_record_source(record: &mut crate::types::game_state::DamageRecord) {
     let crate::types::game_state::DamageRecord {
-        source_id: _,
+        source_id,
         source_controller: _,
         target: _,
         target_controller: _,
         target_incarnation: _,
-        source_incarnation: _,
+        source_incarnation,
         amount: _,
         is_combat: _,
         source_name,
@@ -6483,8 +6619,12 @@ fn redact_damage_record_source(record: &mut crate::types::game_state::DamageReco
         source_zone: _,
         excess: _,
     } = record;
-    *source_name = HIDDEN_CARD_NAME.to_string();
-    source_core_types.clear();
+    redact_damage_source(
+        source_id,
+        source_incarnation,
+        source_name,
+        source_core_types,
+    );
     source_subtypes.clear();
     source_supertypes.clear();
     source_keywords.clear();
@@ -10485,6 +10625,64 @@ mod tests {
 
         // Authoritative state still carries the provenance for the resume.
         assert!(members(&state.waiting_for).is_some());
+    }
+
+    /// CR 400.2 + CR 614.9: historical recipients can now be in a hidden zone.
+    #[test]
+    fn damage_allocation_redacts_each_origin_without_reordering_rows() {
+        let mut state = GameState::new_two_player(42);
+        let hidden = create_object(&mut state, CardId(1), P1, "Hidden".into(), Zone::Hand);
+        let public = create_object(
+            &mut state,
+            CardId(2),
+            P0,
+            "Public".into(),
+            Zone::Battlefield,
+        );
+        let first = DamageRow {
+            occurrence: 1,
+            source: None,
+            origin: TargetRef::Object(public),
+            additional_origins: vec![],
+            recipient: TargetRef::Object(public),
+            via: vec![],
+            incoming: 1,
+            max: 1,
+        };
+        let mut merged = DamageRow {
+            occurrence: 2,
+            origin: TargetRef::Player(P1),
+            additional_origins: vec![TargetRef::Object(hidden), TargetRef::Object(public)],
+            recipient: TargetRef::Player(P0),
+            incoming: 3,
+            max: 2,
+            ..first.clone()
+        };
+        state.waiting_for = WaitingFor::DistributeAmong {
+            player: P0,
+            total: 2,
+            targets: vec![first.recipient.clone(), merged.recipient.clone()],
+            unit: DistributionUnit::Damage,
+            scope: DistributionScope::DamageReplacement {
+                destination: TargetRef::Player(P1),
+                rows: vec![first.clone(), merged.clone()],
+            },
+        };
+        let rows_for = |viewer| {
+            let WaitingFor::DistributeAmong {
+                scope: DistributionScope::DamageReplacement { rows, .. },
+                ..
+            } = filter_state_for_scope(&state, viewer).waiting_for
+            else {
+                panic!("expected the damage allocation prompt");
+            };
+            rows
+        };
+        assert_ne!(hidden, ObjectId(0));
+        merged.additional_origins[0] = TargetRef::Object(ObjectId(0));
+        assert_eq!(rows_for(Some(P0)), vec![first, merged]);
+        assert!(rows_for(Some(P1)).is_empty());
+        assert!(rows_for(None).is_empty());
     }
 
     fn dummy_pending_mana_ability(
@@ -16888,6 +17086,7 @@ mod tests {
                 mandatory: false,
                 residual_board_delta: crate::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: ShortcutDecisionSchema {
                 suggested_declaration: None,

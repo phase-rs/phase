@@ -308,6 +308,7 @@ mod target_incarnation_revalidation;
 mod target_occurrence_authority;
 mod target_opponent_may_have_causative;
 mod target_player_zone_count_slot_6856;
+mod targeted_damage_fanout;
 mod targeted_exchange_preview_budget;
 mod targeted_offer_witness;
 mod targeted_player_mass_library_shuffle;
