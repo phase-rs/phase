@@ -84,9 +84,13 @@ fn downgrade_activation_commitment_to_legacy_writer(value: &mut Value) -> bool {
             }
             changed
         }
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
-            downgrade_activation_commitment_to_legacy_writer(item) || changed
-        }),
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= downgrade_activation_commitment_to_legacy_writer(item);
+            }
+            changed
+        }
         _ => false,
     }
 }
@@ -102,9 +106,13 @@ fn remove_activation_cost_snapshots(value: &mut Value) -> bool {
             }
             changed
         }
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
-            remove_activation_cost_snapshots(item) || changed
-        }),
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= remove_activation_cost_snapshots(item);
+            }
+            changed
+        }
         _ => false,
     }
 }
@@ -240,8 +248,9 @@ fn dockhand_historical_card_costs_restore_as_exact_announced_payment() {
         let restore_err = serde_json::from_value::<PersistedGameState>(legacy_without_snapshot)
             .expect("legacy wire still decodes")
             .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-            .err()
-            .expect("an ambiguous legacy activation without its cost snapshot must refuse restore");
+            .expect_err(
+                "an ambiguous legacy activation without its cost snapshot must refuse restore",
+            );
         assert!(
             matches!(
                 restore_err,
