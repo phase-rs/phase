@@ -9920,6 +9920,58 @@ fn projected_stale_rows(frame: &GameState) -> smallvec::SmallVec<[usize; 4]> {
         .collect()
 }
 
+/// CR 608.2i + CR 732.2a: keep one witness per observable answer, regardless
+/// of who controls the reader now. Specific kinds already witness Any. When
+/// only Any matched, choose a kind that cannot make a negative answer true.
+fn lifetime_damage_witnesses(
+    state: &GameState,
+) -> std::collections::BTreeSet<crate::types::game_state::PlayerDamageFact> {
+    use crate::game::filter::card_names_match;
+    use crate::game::player_damage_history::lifetime_damage_predicates;
+    use crate::game::quantity::lifetime_source_matches;
+    use crate::types::ability::DamageKindFilter::{Any, CombatOnly, NoncombatOnly};
+    use crate::types::game_state::{DamageKind, PlayerDamageFact};
+
+    let readers = lifetime_damage_predicates(state);
+    let mut witnesses = std::collections::BTreeSet::new();
+    for reader in readers
+        .iter()
+        .filter(|r| r.kind != Any)
+        .chain(readers.iter().filter(|r| r.kind == Any))
+    {
+        let name = &reader.source_name;
+        let recipients = state
+            .player_damage_history
+            .iter()
+            .filter(|hit| lifetime_source_matches(hit, reader.kind, name))
+            .map(|hit| hit.recipient);
+        for recipient in recipients {
+            let fact = |kind| PlayerDamageFact::named_creature(recipient, name, kind);
+            let kind = match reader.kind {
+                CombatOnly => DamageKind::Combat,
+                NoncombatOnly => DamageKind::Noncombat,
+                Any => {
+                    if witnesses.contains(&fact(DamageKind::Combat))
+                        || witnesses.contains(&fact(DamageKind::Noncombat))
+                    {
+                        continue;
+                    }
+                    if readers
+                        .iter()
+                        .any(|r| r.kind == NoncombatOnly && card_names_match(&r.source_name, name))
+                    {
+                        DamageKind::Combat
+                    } else {
+                        DamageKind::Noncombat
+                    }
+                }
+            };
+            witnesses.insert(fact(kind));
+        }
+    }
+    witnesses
+}
+
 /// Clone a state through the loop sample form (`normalize_for_loop_sample`), reduce
 /// damage history to the bounded recipient classes, rank only those witnesses, then
 /// apply what the relaxed comparison needs.
@@ -9940,6 +9992,14 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    if !s.player_damage_history.is_empty() {
+        s.player_damage_history = std::sync::Arc::new(
+            lifetime_damage_witnesses(state)
+                .into_iter()
+                .map(crate::types::game_state::PlayerDamageFact::into_projected_record)
+                .collect(),
+        );
+    }
     let stale_witnesses = project_damage_recipient_relations_for_loop(&mut s);
     // Rank the bounded witnesses before the axes/objects they may name are
     // projected away. `canonicalize_loop_identities` is the strict rank pass;
@@ -10803,6 +10863,187 @@ mod tests {
             ));
         }
         state
+    }
+
+    #[test]
+    fn player_damage_history_recurrence_preserves_new_facts_and_collapses_fresh_sources() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::DamageRecord;
+        let db = crate::test_support::gollum_db();
+        let caster = PlayerId(0);
+        let mut board = GameScenario::new_n_player(3, 331);
+        board.add_real_card(caster, "Gollum, Obsessed Stalker", Zone::Battlefield, &db);
+        let mut prior = board.build().state().clone();
+        let recipient = PlayerId(1);
+        let row = DamageRecord {
+            source_id: ObjectId(331),
+            source_incarnation: Some(1),
+            target: TargetRef::Player(recipient),
+            target_controller: recipient,
+            amount: 1,
+            is_combat: true,
+            source_name: "Gollum, Obsessed Stalker".to_owned(),
+            source_core_types: vec![CoreType::Creature],
+            ..DamageRecord::default()
+        };
+        prior.record_player_damage_history(&row);
+
+        let other_recipient = PlayerId(2);
+        let mut next = prior.clone();
+        next.record_player_damage_history(&DamageRecord {
+            target: TargetRef::Player(other_recipient),
+            target_controller: other_recipient,
+            ..row.clone()
+        });
+        next.players[0].life += 1;
+        assert_eq!(prior.player_damage_history.len(), 1);
+        assert_eq!(next.player_damage_history.len(), 2);
+        // A hit on a new opponent changes the lifetime predicate even with history on both laps.
+        assert_eq!(
+            resource_recurrence_covers(&prior, &next, caster, None, None),
+            None
+        );
+
+        let mut repeat = next.clone();
+        repeat.record_player_damage_history(&DamageRecord {
+            source_id: ObjectId(332),
+            source_incarnation: Some(2),
+            ..row
+        });
+        repeat.players[0].life += 1;
+        assert_eq!(repeat.player_damage_history.len(), 3);
+        assert_eq!(
+            next.player_damage_history_digest(),
+            repeat.player_damage_history_digest()
+        );
+        assert!(!loop_states_equal(
+            &next.normalize_for_loop(),
+            &repeat.normalize_for_loop()
+        ));
+        assert_eq!(
+            resource_recurrence_covers(&next, &repeat, caster, None, None),
+            Some(PairCover::Certified(RecurrenceCover::Equal))
+        );
+    }
+
+    #[test]
+    fn lifetime_damage_projection_follows_reachable_readers_and_damage_time_characteristics() {
+        use crate::game::deck_loading::DeckEntry;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{DamageKindFilter, PlayerFilter};
+        use crate::types::game_state::{DamageRecord, PlayerDeckPool};
+        use std::sync::Arc;
+
+        let name = "Gollum, Obsessed Stalker";
+        let db = crate::test_support::gollum_db();
+        let hit = DamageRecord {
+            target: TargetRef::Player(PlayerId(1)),
+            target_controller: PlayerId(1),
+            source_name: name.into(),
+            source_core_types: vec![CoreType::Creature],
+            is_combat: true,
+            amount: 1,
+            ..DamageRecord::default()
+        };
+        let after = |state: &GameState, row: &DamageRecord| {
+            let mut next = state.clone();
+            next.record_player_damage_history(row);
+            assert_eq!(
+                next.player_damage_history.len(),
+                state.player_damage_history.len() + 1
+            );
+            next
+        };
+        let recurs = |state: &GameState, row: &DamageRecord| {
+            loop_states_equal_modulo_resources(state, &after(state, row))
+        };
+        let mut bare = GameState::new_two_player(331);
+        assert!(recurs(&bare, &hit));
+        crate::game::install_card_db(&mut bare, db.clone());
+        assert!(recurs(&bare, &hit));
+
+        // CR 608.2i: a later pool draw can read the hit after the token is gone.
+        crate::game::effects::create_emblem::grant_emblem(
+            &mut bare,
+            PlayerId(0),
+            Vec::new(),
+            Vec::new(),
+            vec![crate::game::deck_loading::momir_emblem_ability()],
+        );
+        assert!(!recurs(&bare, &hit));
+
+        let mut board = GameScenario::new();
+        board.add_real_card(PlayerId(0), name, Zone::Library, &db);
+        let hidden = board.build().state().clone();
+        assert!(!recurs(&hidden, &hit));
+        let noncombat = DamageRecord {
+            is_combat: false,
+            ..hit.clone()
+        };
+        assert!(recurs(&hidden, &noncombat));
+        assert!(recurs(
+            &hidden,
+            &DamageRecord {
+                source_name: "Grizzly Bears".into(),
+                ..hit.clone()
+            }
+        ));
+        assert!(recurs(
+            &hidden,
+            &DamageRecord {
+                source_core_types: vec![CoreType::Artifact],
+                ..hit.clone()
+            }
+        ));
+        let extra = DamageRecord {
+            source_name: name.to_uppercase(),
+            source_core_types: vec![CoreType::Artifact, CoreType::Creature],
+            ..hit.clone()
+        };
+        assert!(!recurs(&hidden, &extra));
+        let first = after(&hidden, &hit);
+        assert!(recurs(&first, &extra));
+        assert_ne!(
+            first.player_damage_history_digest(),
+            after(&first, &extra).player_damage_history_digest()
+        );
+
+        let mut entry = DeckEntry::from_resolved_face(&db, db.get_face_by_name(name).unwrap(), 1);
+        let pool = |entry| {
+            let mut state = GameState::new_two_player(331);
+            state.deck_pools.push(PlayerDeckPool {
+                current_sideboard: Arc::new(vec![entry]),
+                ..Default::default()
+            });
+            state
+        };
+        assert!(!recurs(&pool(entry.clone()), &hit));
+        let mut any = entry.card.triggers[0].clone();
+        let Some(PlayerFilter::OpponentDealtDamage { kind, .. }) =
+            &mut any.execute.as_mut().unwrap().player_scope
+        else {
+            panic!("expected damage scope")
+        };
+        *kind = DamageKindFilter::Any;
+        entry.card.triggers.push(any.clone());
+        let mixed = pool(entry.clone());
+        assert!(recurs(&after(&mixed, &hit), &noncombat));
+        assert!(!recurs(&after(&mixed, &noncombat), &hit));
+        entry.card.triggers = vec![any];
+        let either = pool(entry.clone());
+        assert!(!recurs(&either, &noncombat));
+        assert!(loop_states_equal_modulo_resources(
+            &after(&either, &hit),
+            &after(&either, &noncombat)
+        ));
+
+        entry.card.triggers.clear();
+        let mut stale = pool(entry);
+        assert!(recurs(&stale, &hit));
+        crate::game::install_card_db(&mut stale, db);
+        assert!(!recurs(&stale, &hit));
     }
 
     fn relational_projection_feeds(a: &GameState, b: &GameState, expected: bool) {
@@ -14053,7 +14294,7 @@ mod tests {
         state: &GameState,
         player: PlayerId,
         scope: crate::types::ability::CountScope,
-        window: crate::types::ability::CyclingHistoryWindow,
+        window: crate::types::ability::HistoryWindow,
         name: Option<&str>,
     ) -> i32 {
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), player);
@@ -14071,14 +14312,14 @@ mod tests {
     }
 
     fn with_added_cycle(current: &GameState) -> GameState {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow};
+        use crate::types::ability::{CountScope, HistoryWindow};
         let caster = PlayerId(0);
         let count = |state: &GameState| {
             cycling_count(
                 state,
                 caster,
                 CountScope::Controller,
-                CyclingHistoryWindow::ThisTurn,
+                HistoryWindow::ThisTurn,
                 None,
             )
         };
@@ -14126,7 +14367,7 @@ mod tests {
 
     #[test]
     fn phase4_v2_resource_comparison_retains_cycling_ledger_shape() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         let caster = PlayerId(0);
         let other = PlayerId(1);
         let yidaro = "Yidaro, Wandering Monster";
@@ -26036,7 +26277,7 @@ mod tests {
 
     #[test]
     fn phase4_v3_turn_cycle_preserves_current_turn_membership() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         use crate::types::format::FormatConfig;
         let caster = PlayerId(0);
         let other = PlayerId(1);
@@ -28867,6 +29108,7 @@ mod tests {
         };
         let stack_reading = crate::types::ability::TriggerCondition::DuringPlayersTurn {
             player: crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: crate::types::ability::DamageKindFilter::Any,
                 source: Some(Box::new(TargetFilter::SourceController)),
                 min_sources: 1,

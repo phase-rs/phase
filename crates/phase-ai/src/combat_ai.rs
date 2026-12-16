@@ -4166,7 +4166,7 @@ fn should_attack_ev(input: &AttackEvInputs<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::config::{create_config, AiDifficulty, Platform};
-    use crate::planner::quick_state_hash;
+    use crate::planner::cached_position_hash;
     use crate::projection::ProjectionKey;
     use engine::game::combat::{AttackerInfo, CombatState};
     use engine::game::game_object::ObjectIncarnationRefExt;
@@ -9196,7 +9196,7 @@ mod tests {
         );
 
         let expected = ProjectionKey {
-            state_hash: quick_state_hash(&state),
+            state_hash: cached_position_hash(&state),
             turn_number: state.turn_number,
             active_player: state.active_player,
             ai_player: PlayerId(0),

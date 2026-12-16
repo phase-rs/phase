@@ -13353,11 +13353,21 @@ impl TurnWindow {
     }
 }
 
-/// Time span of a completed-cycling history read.
+/// Time span of a per-game history read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CyclingHistoryWindow {
+pub enum HistoryWindow {
     ThisTurn,
     ThisGame,
+}
+
+impl HistoryWindow {
+    pub fn is_this_turn(&self) -> bool {
+        *self == Self::ThisTurn
+    }
+}
+
+fn history_window_this_turn() -> HistoryWindow {
+    HistoryWindow::ThisTurn
 }
 
 /// CR 102 + CR 119 + CR 402: Player axis for player-scoped quantity references.
@@ -16186,7 +16196,7 @@ pub enum QuantityRef {
     /// including typecycling, optionally restricted to a recorded card name.
     CardsCycled {
         scope: CountScope,
-        window: CyclingHistoryWindow,
+        window: HistoryWindow,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
@@ -17102,6 +17112,77 @@ pub enum CombatHistoryScope {
     ThisCombat,
 }
 
+/// Returns the damage-time creature name when the predicate can be answered
+/// solely by the canonical lifetime damage facts.
+pub fn lifetime_damage_source_name(
+    source: Option<&TargetFilter>,
+    min_sources: u32,
+) -> Option<&str> {
+    let Some(TargetFilter::Typed(TypedFilter {
+        type_filters,
+        controller: None,
+        properties,
+    })) = source
+    else {
+        return None;
+    };
+    match properties.as_slice() {
+        [FilterProp::Named { name }]
+            if min_sources == 1
+                && type_filters.as_slice() == [TypeFilter::Creature]
+                && name != "~" =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }
+}
+
+type OpponentDealtDamageFields = (
+    HistoryWindow,
+    DamageKindFilter,
+    Option<Box<TargetFilter>>,
+    u32,
+    PlayerRelation,
+);
+
+fn deserialize_opponent_dealt_damage<'de, D>(
+    deserializer: D,
+) -> Result<OpponentDealtDamageFields, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(default = "history_window_this_turn")]
+        window: HistoryWindow,
+        #[serde(default = "damage_kind_combat_only")]
+        kind: DamageKindFilter,
+        #[serde(default)]
+        source: Option<Box<TargetFilter>>,
+        #[serde(default = "default_one")]
+        min_sources: u32,
+        #[serde(default = "player_relation_opponent")]
+        relation: PlayerRelation,
+    }
+
+    let Fields {
+        window,
+        kind,
+        source,
+        min_sources,
+        relation,
+    } = Fields::deserialize(deserializer)?;
+    if window == HistoryWindow::ThisGame
+        && lifetime_damage_source_name(source.as_deref(), min_sources).is_none()
+    {
+        return Err(serde::de::Error::custom(
+            "ThisGame damage history requires min_sources = 1 and a named creature source",
+        ));
+    }
+    Ok((window, kind, source, min_sources, relation))
+}
+
 /// A filter matching players by game-state conditions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -17150,28 +17231,31 @@ pub enum PlayerFilter {
     /// was dealt …", Steel Hellkite — CR 608.2c reads the English as written)
     /// emit `All`, so a damaged player who later gains control of the source
     /// still qualifies. The name stays `OpponentDealtDamage` (and the
-    /// historical `player != controller` gate stays for `Opponent`) so existing
-    /// card-data and saves resolve byte-identically; only `All` widens.
-    #[serde(alias = "OpponentDealtCombatDamage")]
+    /// historical `player != controller` gate stays for turn-scoped `Opponent`)
+    /// for compatibility with existing card data and saves.
+    #[serde(
+        alias = "OpponentDealtCombatDamage",
+        deserialize_with = "deserialize_opponent_dealt_damage"
+    )]
     OpponentDealtDamage {
+        /// CR 608.2i: Lifetime Oracle predicates are existential reads of
+        /// damage-time source name and core type.
+        #[serde(skip_serializing_if = "HistoryWindow::is_this_turn")]
+        window: HistoryWindow,
         /// CR 120.2a/120.2b: which damage kind counts. Defaults to `CombatOnly`
         /// on absence for back-compat with the pre-rename combat-only variant.
-        #[serde(default = "damage_kind_combat_only")]
         kind: DamageKindFilter,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<Box<TargetFilter>>,
         /// CR 120.9: minimum number of DISTINCT matching sources (by
         /// `source_id`) that must have dealt the qualifying damage. Defaults to
         /// `1` (any matching source) for back-compat; Beckett sets `3`.
-        #[serde(default = "default_one", skip_serializing_if = "is_one")]
+        #[serde(skip_serializing_if = "is_one")]
         min_sources: u32,
         /// CR 102.2 + CR 608.2c: which players may qualify. Defaults to
         /// `Opponent` on absence (preserving the historical opponents-only
         /// gate for legacy data) and is omitted from serialized output then.
-        #[serde(
-            default = "player_relation_opponent",
-            skip_serializing_if = "is_player_relation_opponent"
-        )]
+        #[serde(skip_serializing_if = "is_player_relation_opponent")]
         relation: PlayerRelation,
     },
     /// CR 508.6: Each opponent that `subject` attacked (declared one or more
@@ -23809,6 +23893,11 @@ pub enum EachDamageRecipient {
     /// ("each creature deals 1 damage to its controller"). A per-source recipient
     /// computed at resolution — surfaces no player-selectable target slot.
     EachController,
+    /// CR 120.1 + CR 120.3: each source deals its damage to itself ("each
+    /// creature deals damage to itself equal to its power" — Solar Blaze, Wave
+    /// of Reckoning, The Akroan War chapter III). A per-source recipient
+    /// computed at resolution — surfaces no player-selectable target slot.
+    Itself,
     /// CR 120.1 + CR 608.2c: in an exactly two-object targeted batch, each
     /// source deals to the other source ("each of those creatures ... to the
     /// other"). Zero or one surviving/chosen object has no "other" and deals
@@ -35438,8 +35527,8 @@ impl Effect {
             // CR 115.1 / CR 608.2c: a `Shared` recipient is resolved exactly like
             // `DealDamage::target` — surface it so the same target-slot collection
             // and event-context hydration build / bind the recipient. The
-            // `EachController` carries no slot; `OtherBatchSource` reuses the
-            // two preceding `TargetOnly` slots. Both fall through to `None`.
+            // `EachController` and `Itself` carry no slot; `OtherBatchSource`
+            // reuses the two preceding `TargetOnly` slots. All fall through to `None`.
             Effect::EachSourceDealsDamage {
                 recipient: EachDamageRecipient::Shared(filter),
                 ..
@@ -35827,12 +35916,14 @@ impl Effect {
             // spec, the recipient is one mandatory slot), not by `target_filter()`.
             | Effect::EachDealsDamageEqualToPower { .. }
             // CR 109.4 + CR 120.3a: `EachController` resolves per-source at the
-            // resolver; `OtherBatchSource` reuses the preceding declared object
-            // slots. Neither surfaces another selectable slot. Exhaustive match
-            // ensures future recipient variants are explicitly decided here.
+            // resolver. CR 115.10a: `Itself` affects each source without
+            // targeting it. `OtherBatchSource` reuses the preceding declared
+            // object slots. None surfaces another selectable slot. Exhaustive
+            // match ensures future recipient variants are explicitly decided here.
             | Effect::EachSourceDealsDamage {
                 recipient:
                     EachDamageRecipient::EachController
+                        | EachDamageRecipient::Itself
                         | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
@@ -36341,7 +36432,9 @@ impl Effect {
             | Effect::EachDealsDamageEqualToPower { .. }
             | Effect::EachSourceDealsDamage {
                 recipient:
-                    EachDamageRecipient::EachController | EachDamageRecipient::OtherBatchSource { .. },
+                    EachDamageRecipient::EachController
+                    | EachDamageRecipient::Itself
+                    | EachDamageRecipient::OtherBatchSource { .. },
                 ..
             }
             | Effect::ExchangeLifeTotals { .. }
@@ -49583,6 +49676,43 @@ mod tests {
     use crate::types::zones::Zone;
 
     #[test]
+    fn player_damage_history_decode_validates_lifetime_predicate() {
+        let source = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).properties(vec![
+            FilterProp::Named {
+                name: "Gollum, Obsessed Stalker".to_owned(),
+            },
+        ]));
+        let expected = PlayerFilter::OpponentDealtDamage {
+            window: HistoryWindow::ThisGame,
+            kind: DamageKindFilter::CombatOnly,
+            source: Some(Box::new(source)),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        };
+        let valid = serde_json::to_value(&expected).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlayerFilter>(valid.clone()).unwrap(),
+            expected
+        );
+
+        let unnamed = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+        for (field, value) in [
+            ("min_sources", serde_json::json!(2)),
+            ("source", serde_json::to_value(unnamed).unwrap()),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            let error = serde_json::from_value::<PlayerFilter>(invalid.clone()).unwrap_err();
+            assert!(
+                error.to_string().contains("ThisGame damage history"),
+                "{error}"
+            );
+            invalid["window"] = serde_json::json!("ThisTurn");
+            assert!(serde_json::from_value::<PlayerFilter>(invalid).is_ok());
+        }
+    }
+
+    #[test]
     fn whenever_event_next_turn_expiry_serde() {
         for (json, ends) in [
             (
@@ -59622,10 +59752,7 @@ mod cycling_quantity_serde_tests {
     #[test]
     fn phase3_v6_cycling_quantity_roundtrips_and_legacy_cast_history_decodes() {
         let named = "Yidaro, Wandering Monster".to_owned();
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             for name in [None, Some(named.clone())] {
                 let expected_name = name
                     .as_ref()
