@@ -518,6 +518,69 @@ fn bident_offers_a_draw_only_with_spirit_allowance_remaining() {
 }
 
 #[test]
+fn fetid_gargantua_requires_allowance_for_both_optional_draws() {
+    for restricted in [true, false] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain)
+            .with_library_top(P1, &["Island", "Forest"])
+            .with_mana_pool(
+                P1,
+                vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+            );
+        if restricted {
+            card(&mut s, P0, "Spirit of the Labyrinth", Zone::Battlefield);
+        }
+        let gargantua = card(&mut s, P1, "Fetid Gargantua", Zone::Battlefield);
+        let mut r = build(s);
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(r.state().active_player, P0);
+        r.act(GameAction::ActivateAbility {
+            source_id: gargantua,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(r.state().stack.len(), 1, "{:?}", r.state().waiting_for);
+        let trigger = &r.state().stack[0];
+        assert_eq!(trigger.source_id, gargantua);
+        assert!(matches!(
+            trigger.kind,
+            engine::types::game_state::StackEntryKind::TriggeredAbility { .. }
+        ));
+        assert_eq!(r.state().players[1].cards_drawn_this_turn, 0);
+        let life = r.life(P1);
+        let hand = r.state().players[1].hand.clone();
+        let library = r.state().library_of(P1).clone();
+        r.advance_until_stack_empty();
+        if restricted {
+            // CR 121.2b: one remaining draw cannot cover an optional two-card draw.
+            assert!(
+                matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+                "unexpected prompt with one draw remaining: {:?}",
+                r.state().waiting_for
+            );
+            assert_eq!(r.state().players[1].cards_drawn_this_turn, 0);
+            assert_eq!(r.state().players[1].hand, hand);
+            assert_eq!(r.state().library_of(P1), &library);
+            assert_eq!(r.life(P1), life);
+        } else {
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == gargantua
+            ));
+            decide(&mut r, true);
+            assert_eq!(r.state().players[1].cards_drawn_this_turn, 2);
+            assert_eq!(r.state().players[1].hand.len(), hand.len() + 2);
+            assert_eq!(r.life(P1), life - 2);
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        }
+        assert!(r.state().stack.is_empty());
+    }
+}
+
+#[test]
 fn bident_rechecks_the_draw_allowance_after_concession() {
     const P2: PlayerId = PlayerId(2);
     let mut s = GameScenario::new_n_player(3, 42);

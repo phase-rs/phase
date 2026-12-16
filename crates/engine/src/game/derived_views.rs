@@ -832,17 +832,6 @@ fn choice_presentation(
         ),
         _ => return None,
     };
-    let object = filtered
-        .objects
-        .get(&source_id)
-        .filter(|_| super::visibility::interaction_object_identity_is_visible(filtered, source_id));
-    let source = name
-        .as_ref()
-        .or_else(|| object.map(|obj| &obj.name))
-        .map(|name| ChoiceSourceView {
-            object_id: object.map(|_| source_id),
-            name: name.clone(),
-        });
     // Repeated payments, scoped searches and modal trigger construction have
     // no live OptionalEffect owner. Never search their parent frames.
     let frame = state.active_optional_effect_frame().filter(|frame| {
@@ -850,6 +839,27 @@ fn choice_presentation(
             && frame.prompt_owner == OptionalEffectPromptOwner::Frame
             && frame.ability.source_id == source_id
     });
+    // CR 400.7: a zone change creates a new object. As on the stack, link
+    // only the exact trigger source while it still discloses the captured name.
+    let object = match frame.and_then(|frame| frame.ability.trigger_source.as_ref()) {
+        Some(context) => match context.source_read(filtered) {
+            TriggerSourceRead::ExactLive(object)
+                if object.id == source_id && name.as_ref().is_none_or(|n| *n == object.name) =>
+            {
+                Some(object)
+            }
+            TriggerSourceRead::ExactLive(_) | TriggerSourceRead::Latched(_) => None,
+        },
+        None => filtered.objects.get(&source_id),
+    }
+    .filter(|_| super::visibility::interaction_object_identity_is_visible(filtered, source_id));
+    let source = name
+        .as_ref()
+        .or_else(|| object.map(|obj| &obj.name))
+        .map(|name| ChoiceSourceView {
+            object_id: object.map(|_| source_id),
+            name: name.clone(),
+        });
     let trigger_events = frame
         .map(|frame| {
             let events = if frame.trigger_events.is_empty() {

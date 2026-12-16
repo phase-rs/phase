@@ -310,7 +310,7 @@ describe("OptionalEffectModalContent", () => {
     expect(
       screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
     ).toBeInTheDocument();
-    // The preview still shows the live object the prompt belongs to.
+    // Legacy prompts without a presentation still use the raw source ID.
     expect(screen.getByRole("img", { name: "Clone" })).toBeInTheDocument();
   });
 });
@@ -554,6 +554,24 @@ describe("choice presentation", () => {
   function keyed() {
     return optionalWaitingFor({ player: 0, source_id: 100, origin: { type: "Printed", trigger_index: 0 } }, true);
   }
+
+  it("does not preview the graveyard Clone for a departed trigger source", () => {
+    const clone = gameObjectFactory.creature().inGraveyard().named("Clone").withId(100).build();
+    const source = { name: "Solemn Simulacrum", object_id: null };
+    const waitingFor = optionalEffectChoiceWaitingForFactory
+      .withData({ player: 0, source_id: clone.id, source_display_name: source.name })
+      .build();
+    render(
+      <OptionalEffectModalContent
+        presentation={{ ...bident, source, trigger_events: [] }}
+        waitingFor={waitingFor}
+        objects={{ [clone.id]: clone }}
+        dispatch={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(source.name)).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Clone" })).not.toBeInTheDocument();
+  });
 
   it("formats a delegated plural draw for the named seat", () => {
     const question = { type: "DrawCards", player: { type: "Player", id: 1 }, count: 2 } as const;
