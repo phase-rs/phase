@@ -15274,6 +15274,19 @@ fn cloak_tracked_exile_delivery_stays_synchronous_and_cloaks_every_member() {
 
 /// W-169 (red first): a revealed explore land's replaceable Library→Hand move
 /// must settle before the Explore trigger event or a chained continuation runs.
+///
+/// The redirect board is synthetic because no printed, non-Un card redirects a
+/// card being put into a hand. The MTGJSON `5.3.0+20261203` AtomicCards query
+/// for "would be put into … hand … instead" / "instead of putting … into …
+/// hand" hits only Back for Seconds, Caravan Vigil, Celestial Reunion and The
+/// Five Doctors (alternatives inside the spell's own instruction, not standing
+/// replacements) and The Grand Calcutron. The Grand Calcutron is disqualified:
+/// it is an Un-card (UST/ULST, `isFunny`, no format legality) and its
+/// "program" destination is not a zone in the Comprehensive Rules. Draw
+/// replacements do not apply, since explore's land delivery is a put-into-hand,
+/// not a draw. The real-card counterpart for the same paused-completion seam
+/// is `nicanzil_nonland_graveyard_redirect_publishes_after_replacement_choice`
+/// (Rest in Peace + Leyline of the Void on the nonland graveyard move).
 #[test]
 fn explore_land_redirect_pauses_before_explore_tail() {
     let mut scenario = GameScenario::new();

@@ -3189,6 +3189,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref second_keep,
         ref prior_kept,
         ref constraint,
+        explore_completion,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -3241,6 +3242,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
                     // The budget is printed on the card (public); it names no card.
                     constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3280,6 +3285,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
                     // The budget is printed on the card (public); it names no card.
                     constraint: constraint.clone(),
+                    // CR 701.44a: an incarnation ref and the publicly revealed
+                    // branch, no characteristics; `source_id` above is copied
+                    // the same way.
+                    explore_completion,
                 };
             }
         }
@@ -12306,6 +12315,7 @@ mod tests {
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         };
         for revealed in [false, true] {
             if revealed {

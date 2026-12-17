@@ -6759,6 +6759,16 @@ fn continue_staged_batch_after_answer(
         if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             StagedConsultationHandback::Settled
         } else {
+            // CR 603.2 + CR 603.3b: the settled batch's completion resumed the
+            // resolution, which paused again, so this answer ends on a prompt and
+            // the post-action scan never sees what the completion and its
+            // continuation emitted (an explore's completion pair, the next
+            // explore's counter). Collect the answer's ordinary observers now.
+            // Delayed observers are outside this collector
+            // (`DelayedObservers::Skip`), as at the other paused-choice sites.
+            crate::game::triggers::defer_observer_triggers_for_paused_choice(
+                state, events, run_start,
+            );
             StagedConsultationHandback::Parked(Box::new(state.waiting_for.clone()))
         }
     } else {
@@ -7494,6 +7504,162 @@ fn record_staged_terminals_for_settlement<'e>(
     }
 }
 
+/// CR 603.10a: which trigger collectors a settled batch's delivery events are
+/// consumed for, by the completion that batch carries. `single_merged_destroy`
+/// is the caller's sole-event-time-collector test for a one-member merged
+/// destruction.
+fn consumed_trigger_event_scope(
+    completion: Option<&BatchCompletion>,
+    single_merged_destroy: bool,
+) -> crate::game::triggers::ConsumedTriggerEventScope {
+    match completion {
+        // CR 701.44b + CR 603.10a: a settled explore defers to the disposition
+        // cleanup it wraps; with none, its own events reach every collector.
+        Some(BatchCompletion::ExploreSettled { then, .. }) => {
+            consumed_trigger_event_scope(then.as_deref(), single_merged_destroy)
+        }
+        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
+        Some(
+            BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) if single_merged_destroy => {
+            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
+        }
+        Some(
+            BatchCompletion::ChangeZonePopulationSettled { .. }
+            | BatchCompletion::DestroyPopulationSettled { .. }
+            | BatchCompletion::DestroyEventsOnlySettled,
+        ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        None
+        | Some(
+            BatchCompletion::CounterDelivery { .. }
+            | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
+            | BatchCompletion::CloakExileDeliveryComplete { .. }
+            | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
+            | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
+            | BatchCompletion::CastFromZoneExileDeliveryComplete { .. }
+            | BatchCompletion::CascadeExileLoopComplete { .. }
+            | BatchCompletion::TopCardContestRoundComplete { .. }
+            | BatchCompletion::CascadeBottomComplete { .. }
+            | BatchCompletion::RippleTerminalComplete { .. }
+            | BatchCompletion::DiscoverBottomComplete { .. }
+            | BatchCompletion::DiscoverPlacementComplete { .. }
+            | BatchCompletion::DiscoverDeclined { .. }
+            | BatchCompletion::ResolutionCastRejectedToHand { .. }
+            | BatchCompletion::DiscoverDeclinedComplete { .. }
+            | BatchCompletion::ResolutionCastRejectionComplete { .. }
+            | BatchCompletion::PutOnTopComplete { .. }
+            | BatchCompletion::TopOrBottomComplete { .. }
+            | BatchCompletion::EffectZonePutAtLibraryPositionComplete { .. }
+            | BatchCompletion::ForEachCategoryExileComplete { .. }
+            | BatchCompletion::DrawnThisTurnTopdeckComplete { .. }
+            | BatchCompletion::SurveilKeepOnTop { .. }
+            | BatchCompletion::ManifestDreadCleanup { .. }
+            | BatchCompletion::RevealRestPile { .. }
+            | BatchCompletion::DigMassPutAllRestComplete { .. }
+            | BatchCompletion::DigMassPutAllComplete { .. }
+            | BatchCompletion::DigPriorLookRestComplete { .. }
+            | BatchCompletion::RemoveExileLinks { .. }
+            | BatchCompletion::NinjutsuPlacement { .. }
+            | BatchCompletion::AttractionOpenRemainder { .. }
+            | BatchCompletion::ContraptionAssembleRemainder { .. }
+            | BatchCompletion::LibrarySearchDeliverySettled { .. }
+            | BatchCompletion::SearchPartitionPrimaryDelivered { .. }
+            | BatchCompletion::SearchFoundZoneDelivery { .. }
+            | BatchCompletion::MeldExile { .. }
+            | BatchCompletion::MeldEntry { .. }
+            | BatchCompletion::MeldRedirect { .. }
+            | BatchCompletion::MilledDeliveryComplete { .. }
+            | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
+        ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
+    }
+}
+
+#[cfg(test)]
+mod consumed_trigger_event_scope_tests {
+    use super::consumed_trigger_event_scope;
+    use crate::game::triggers::ConsumedTriggerEventScope;
+    use crate::types::game_state::{BatchCompletion, DigDeliveryStage, ExploreCompletion};
+    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+    use crate::types::player::PlayerId;
+    use crate::types::zones::Zone;
+
+    fn settled_explore(then: Option<BatchCompletion>) -> BatchCompletion {
+        BatchCompletion::ExploreSettled {
+            explored: ExploreCompletion {
+                explorer: ObjectIncarnationRef::of(ObjectId(7), 3),
+                revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+            },
+            then: then.map(Box::new),
+        }
+    }
+
+    /// The cleanup-only completion a paused explore graveyard move wraps today.
+    fn rest_pile_cleanup() -> BatchCompletion {
+        BatchCompletion::RevealRestPile {
+            delivery_stage: DigDeliveryStage::Rest,
+            player: PlayerId(0),
+            source_id: Some(ObjectId(7)),
+            rest_cards: Vec::new(),
+            rest_destination: Zone::Graveyard,
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            rest_split_top_count: None,
+            clear_markers: vec![ObjectId(1)],
+            publish_tracked_set: None,
+            publish_tracked_set_cause: None,
+            emit_reveal_until_resolved: None,
+            reveal_until_hit_snapshot: None,
+            manifested_for_continuation: None,
+            kept_delivery: Default::default(),
+            continuation_targets: Vec::new(),
+            rest_delivery: Default::default(),
+            second_keep: None,
+        }
+    }
+
+    /// CR 701.44b + CR 603.10a: a settled explore is classified by the
+    /// completion its `then` wraps, guard included; with no `then` its events
+    /// reach every collector.
+    #[test]
+    fn explore_settled_classifies_as_the_completion_its_then_wraps() {
+        for single_merged_destroy in [false, true] {
+            let inner = BatchCompletion::DestroyEventsOnlySettled;
+            assert_eq!(
+                consumed_trigger_event_scope(
+                    Some(&settled_explore(Some(inner.clone()))),
+                    single_merged_destroy
+                ),
+                consumed_trigger_event_scope(Some(&inner), single_merged_destroy),
+                "single_merged_destroy={single_merged_destroy}"
+            );
+        }
+        // Reach-guard: the wrapped ordinary-only classification is really taken.
+        assert_eq!(
+            consumed_trigger_event_scope(
+                Some(&settled_explore(Some(
+                    BatchCompletion::DestroyEventsOnlySettled
+                ))),
+                false
+            ),
+            ConsumedTriggerEventScope::OrdinaryCollectorsOnly
+        );
+        assert_eq!(
+            consumed_trigger_event_scope(Some(&settled_explore(None)), false),
+            ConsumedTriggerEventScope::AllCollectors,
+            "a settled explore alone reaches every collector"
+        );
+        // Today's only producer wraps the rest-pile cleanup: same as bare.
+        assert_eq!(
+            consumed_trigger_event_scope(Some(&settled_explore(Some(rest_pile_cleanup()))), false),
+            consumed_trigger_event_scope(Some(&rest_pile_cleanup()), false)
+        );
+    }
+}
+
 /// CR 603.10a + CR 616.1: settle one batch owner exactly once. Extracted from
 /// the drain's `Done` body so the staged and legacy paths share it.
 fn settle_batch_owner(
@@ -7625,66 +7791,7 @@ fn settle_batch_owner(
                     _ => false,
                 })
         });
-    let consumed_scope = match completion.as_ref() {
-        Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
-            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
-        }
-        Some(
-            BatchCompletion::DestroyPopulationSettled { .. }
-            | BatchCompletion::DestroyEventsOnlySettled,
-        ) if single_merged_destroy => {
-            crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
-        }
-        Some(
-            BatchCompletion::ChangeZonePopulationSettled { .. }
-            | BatchCompletion::DestroyPopulationSettled { .. }
-            | BatchCompletion::DestroyEventsOnlySettled,
-        ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-        None
-        | Some(
-            BatchCompletion::CounterDelivery { .. }
-            | BatchCompletion::RecordInstructionZoneResult { .. }
-            | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-            | BatchCompletion::ExploreSettled { .. }
-            | BatchCompletion::CloakExileDeliveryComplete { .. }
-            | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
-            | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
-            | BatchCompletion::CastFromZoneExileDeliveryComplete { .. }
-            | BatchCompletion::CascadeExileLoopComplete { .. }
-            | BatchCompletion::TopCardContestRoundComplete { .. }
-            | BatchCompletion::CascadeBottomComplete { .. }
-            | BatchCompletion::RippleTerminalComplete { .. }
-            | BatchCompletion::DiscoverBottomComplete { .. }
-            | BatchCompletion::DiscoverPlacementComplete { .. }
-            | BatchCompletion::DiscoverDeclined { .. }
-            | BatchCompletion::ResolutionCastRejectedToHand { .. }
-            | BatchCompletion::DiscoverDeclinedComplete { .. }
-            | BatchCompletion::ResolutionCastRejectionComplete { .. }
-            | BatchCompletion::PutOnTopComplete { .. }
-            | BatchCompletion::TopOrBottomComplete { .. }
-            | BatchCompletion::EffectZonePutAtLibraryPositionComplete { .. }
-            | BatchCompletion::ForEachCategoryExileComplete { .. }
-            | BatchCompletion::DrawnThisTurnTopdeckComplete { .. }
-            | BatchCompletion::SurveilKeepOnTop { .. }
-            | BatchCompletion::ManifestDreadCleanup { .. }
-            | BatchCompletion::RevealRestPile { .. }
-            | BatchCompletion::DigMassPutAllRestComplete { .. }
-            | BatchCompletion::DigMassPutAllComplete { .. }
-            | BatchCompletion::DigPriorLookRestComplete { .. }
-            | BatchCompletion::RemoveExileLinks { .. }
-            | BatchCompletion::NinjutsuPlacement { .. }
-            | BatchCompletion::AttractionOpenRemainder { .. }
-            | BatchCompletion::ContraptionAssembleRemainder { .. }
-            | BatchCompletion::LibrarySearchDeliverySettled { .. }
-            | BatchCompletion::SearchPartitionPrimaryDelivered { .. }
-            | BatchCompletion::SearchFoundZoneDelivery { .. }
-            | BatchCompletion::MeldExile { .. }
-            | BatchCompletion::MeldEntry { .. }
-            | BatchCompletion::MeldRedirect { .. }
-            | BatchCompletion::MilledDeliveryComplete { .. }
-            | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
-        ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
-    };
+    let consumed_scope = consumed_trigger_event_scope(completion.as_ref(), single_merged_destroy);
     if component_delivery_parent.is_none() && !retain_only_state_based {
         let delayed_handoff = if single_merged_destroy || state_based_deaths {
             crate::game::triggers::DelayedDepartureHandoff::AllWatchers

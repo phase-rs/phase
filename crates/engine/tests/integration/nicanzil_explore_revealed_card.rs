@@ -8,25 +8,38 @@
 //! their library; a land card goes to hand, otherwise the explorer gets a
 //! +1/+1 counter and the card may go to the graveyard. CR 701.44b: the
 //! permanent "explores" once that process completes, even if some or all of
-//! it was impossible. Each explore completion carries the branch its revealed
-//! card took (bound at reveal), and Nicanzil's two triggers each fire only on
-//! their own branch. CR 603.2g: a replaced explore triggers nothing; the
+//! it was impossible, so a nonland explore is published only after the
+//! revealed card's disposition (put back, or put into the graveyard after any
+//! CR 616.1 choice), never at the reveal. Each explore completion carries the
+//! branch its revealed card took (bound at reveal), and Nicanzil's two
+//! triggers each fire only on their own branch. CR 603.2g: a replaced explore triggers nothing; the
 //! replacement's own explores do. CR 701.44c: an explorer that ceased to
 //! exist before its explore completed still explores for observers through
-//! its last known information.
+//! its last known information. A player leaving the game does not stop a
+//! started explore (CR 608.2m): it completes and publishes once, unless the
+//! departure ends the game (CR 104.1).
 
+use std::collections::BTreeSet;
+
+use engine::game::combat::AttackTarget;
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::visibility::filter_events_for_viewer;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{EventObjectSnapshot, GameEvent};
-use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaCost;
+use engine::types::game_state::{ExploreCompletion, StackEntryKind, WaitingFor};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::triggers::ExploredCard;
 use engine::types::zones::Zone;
+use engine::types::ProposedEvent;
+
+use crate::support::shared_card_db;
 
 /// Nicanzil, Current Conductor — verbatim Oracle text.
 const NICANZIL: &str = "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.\nWhenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.";
@@ -47,6 +60,12 @@ const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creat
 
 /// Unsummon {U} Instant — verbatim Oracle text.
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+
+/// Rest in Peace {1}{W} Enchantment — verbatim Oracle text.
+const REST_IN_PEACE: &str = "When this enchantment enters, exile all graveyards.\nIf a card or token would be put into a graveyard from anywhere, exile it instead.";
+
+/// Leyline of the Void {2}{B}{B} Enchantment — verbatim Oracle text.
+const LEYLINE_OF_THE_VOID: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nIf a card would be put into an opponent's graveyard from anywhere, exile it instead.";
 
 /// The board every row shares: Nicanzil on the battlefield and Merfolk
 /// Branchwalker in hand at zero cost (its ETB explore is the production
@@ -192,6 +211,88 @@ fn explore_pairs(events: &[GameEvent]) -> Vec<(EventObjectSnapshot, Option<Explo
             );
             Some((snapshot, *revealed))
         })
+        .collect()
+}
+
+/// Every `EffectResolved { kind: Explore }`, paired or not.
+fn explore_resolutions(events: &[GameEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::Explore,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// No explore completion at all: neither half of an `Explored` pair.
+fn assert_zero_pair(events: &[GameEvent], why: &str) {
+    assert_eq!(explored_events(events), 0, "{why}: events: {events:?}");
+    assert_eq!(explore_resolutions(events), 0, "{why}: events: {events:?}");
+}
+
+/// The explore carrier the open nonland prompt must hold for `explorer`.
+fn nonland_carrier(runner: &GameRunner, explorer: ObjectId) -> Option<ExploreCompletion> {
+    Some(ExploreCompletion {
+        explorer: ObjectIncarnationRef::from_object(&runner.state().objects[&explorer]),
+        revealed: Some(ExploredCard::Nonland),
+    })
+}
+
+/// The open prompt's explore carrier; panics unless a `DigChoice` is open.
+fn open_carrier(runner: &GameRunner) -> Option<ExploreCompletion> {
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            explore_completion, ..
+        } => *explore_completion,
+        other => panic!("expected the explore DigChoice, got {other:?}"),
+    }
+}
+
+/// Index of the `CardsRevealed` that reveals exactly `card`.
+fn reveal_index(events: &[GameEvent], card: ObjectId) -> Option<usize> {
+    events.iter().position(|event| {
+        matches!(event, GameEvent::CardsRevealed { card_ids, .. } if card_ids == &vec![card])
+    })
+}
+
+/// Advance to the graveyard move's CR 616.1 ordering prompt and assert P0
+/// (the card's owner) decides between both enchantments.
+fn expect_redirect_order(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    sources: [ObjectId; 2],
+) {
+    match advance(runner, events) {
+        Some(WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        }) => {
+            assert_eq!(player, P0, "CR 616.1: the library card's owner orders");
+            for source in sources {
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|candidate| candidate.source_id == source),
+                    "both redirects are offered, got {candidates:?}"
+                );
+            }
+        }
+        other => panic!("expected the redirect ReplacementChoice, got {other:?}"),
+    }
+}
+
+/// Sources of the triggers collected and waiting to be put on the stack.
+fn deferred_sources(runner: &GameRunner) -> Vec<ObjectId> {
+    runner
+        .state()
+        .deferred_triggers
+        .iter()
+        .map(|deferred| deferred.pending.source_id)
         .collect()
 }
 
@@ -346,46 +447,96 @@ fn nicanzil_land_trigger_may_be_declined() {
 /// nonland trigger. Ruling: the triggers "care about the characteristics of
 /// the card as it was revealed … It doesn't matter what happened to the card
 /// after that", so both dispositions of the revealed card give one counter.
+/// CR 701.44b: the explore completes only after that disposition, so nothing
+/// is published at the reveal and exactly one pair in the answering action.
+/// The hostile row puts Rest in Peace (one redirect, no ordering prompt) on
+/// the graveyard disposition: the move settles synchronously into exile.
 #[test]
 fn nicanzil_nonland_reveal_puts_a_counter_on_nicanzil() {
-    // (keep the revealed card on top?, its zone afterwards)
-    for (keep_on_top, expected_zone) in [(true, Zone::Library), (false, Zone::Graveyard)] {
+    // (keep the revealed card on top?, Rest in Peace under P1?, its zone afterwards)
+    for (keep_on_top, rest_in_peace, expected_zone) in [
+        (true, false, Zone::Library),
+        (false, false, Zone::Graveyard),
+        (false, true, Zone::Exile),
+    ] {
+        let row = format!("keep_on_top={keep_on_top} rest_in_peace={rest_in_peace}");
         let Board {
             mut scenario,
             nicanzil,
             branchwalker,
         } = board();
+        let walker = scenario
+            .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+            .id();
+        if rest_in_peace {
+            scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+        }
         let island = scenario.add_land_to_hand(P0, "Island").id();
         let bolt = scenario
             .add_spell_to_library_top(P0, "Lightning Bolt", true)
             .id();
         let mut runner = scenario.build();
+        let life_before = runner.state().players[0].life;
         let mut events = Vec::new();
 
         cast(&mut runner, branchwalker, &mut events);
         expect_dig_choice(&mut runner, &mut events, bolt);
+        let open = events.len();
+        // Reach: the reveal happened and the explorer got its counter.
+        assert_eq!(counters(&runner, branchwalker), 1, "{row}");
+        // DISCRIMINATING (CR 701.44b): the reveal publishes no completion.
+        assert_zero_pair(&events[..open], &format!("at the open prompt, {row}"));
+        assert_eq!(counters(&runner, nicanzil), 0, "{row}");
+        assert!(
+            runner.state().stack.is_empty(),
+            "{row}: no trigger waits yet"
+        );
+        // The prompt carries the explorer and the reveal-time branch.
+        assert_eq!(
+            open_carrier(&runner),
+            nonland_carrier(&runner, branchwalker),
+            "{row}"
+        );
+        // V7 (CR 701.44a + CR 701.20a): the opponent's copy keeps the carrier;
+        // the rebuild ran (card identities blanked).
+        match filter_state_for_viewer(runner.state(), P1).waiting_for {
+            WaitingFor::DigChoice {
+                cards,
+                explore_completion,
+                ..
+            } => {
+                assert_eq!(cards, vec![ObjectId(0)], "{row}: the rebuild ran");
+                assert_eq!(explore_completion, open_carrier(&runner), "{row}");
+            }
+            other => panic!("{row}: expected P1's DigChoice copy, got {other:?}"),
+        }
+
         let cards = if keep_on_top { vec![bolt] } else { vec![] };
         act(&mut runner, GameAction::SelectCards { cards }, &mut events);
+        let answer = events.len();
+        // DISCRIMINATING: the disposition publishes exactly one pair.
+        let answered = explore_pairs(&events[open..answer]);
+        assert_eq!(
+            answered.len(),
+            1,
+            "{row}: events: {:?}",
+            &events[open..answer]
+        );
+        assert_eq!(answered[0].0.identity.object_id, branchwalker, "{row}");
+        assert_eq!(answered[0].1, Some(ExploredCard::Nonland), "{row}");
         // Negative: no optional (land-trigger) prompt is ever offered.
         settle(&mut runner, &mut events, "the nonland branch has no prompt");
 
-        // Reach: the explore took the nonland branch.
-        assert_eq!(
-            counters(&runner, branchwalker),
-            1,
-            "keep_on_top={keep_on_top}"
-        );
-        assert_eq!(
-            zone(&runner, bolt),
-            expected_zone,
-            "keep_on_top={keep_on_top}"
-        );
-        // DISCRIMINATING: the nonland trigger put its counter on Nicanzil.
+        assert_eq!(counters(&runner, branchwalker), 1, "{row}");
+        assert_eq!(zone(&runner, bolt), expected_zone, "{row}");
+        // The nonland trigger put its counter on Nicanzil.
         assert_eq!(
             counters(&runner, nicanzil),
             1,
-            "the nonland trigger fires once whatever happens to the card, keep_on_top={keep_on_top}"
+            "the nonland trigger fires once whatever happens to the card, {row}"
         );
+        assert_eq!(counters(&runner, walker), 1, "{row}: Walker triggered");
+        assert_eq!(runner.state().players[0].life, life_before + 3, "{row}");
         assert_eq!(
             zone(&runner, island),
             Zone::Hand,
@@ -394,10 +545,111 @@ fn nicanzil_nonland_reveal_puts_a_counter_on_nicanzil() {
         // CR 701.44b: exactly one completion, published under the new shape
         // with its paired `EffectResolved { Explore }` and nothing else.
         let pairs = explore_pairs(&events);
-        assert_eq!(pairs.len(), 1, "keep_on_top={keep_on_top}");
-        assert_eq!(pairs[0].0.identity.object_id, branchwalker);
-        assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
-        assert_eq!(unpaired_explore_resolutions(&events), 0);
+        assert_eq!(pairs.len(), 1, "{row}");
+        assert_eq!(unpaired_explore_resolutions(&events), 0, "{row}");
+    }
+}
+
+/// CR 701.44b + CR 616.1 + CR 616.1e + CR 616.1f: Rest in Peace and Leyline
+/// of the Void (both under P1) both apply to the graveyard disposition, so
+/// P0, the card's owner, orders them. The explore is complete only once that
+/// paused move settles: nothing is published at the reveal or by the
+/// `SelectCards` that pauses, and exactly one pair by the choice, in either
+/// order. Ruling: the nonland trigger fires although the card was exiled.
+#[test]
+fn nicanzil_nonland_graveyard_redirect_publishes_after_replacement_choice() {
+    for index in [0, 1] {
+        let Board {
+            mut scenario,
+            nicanzil,
+            branchwalker,
+        } = board();
+        let rest_in_peace = scenario
+            .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+            .id();
+        let leyline = scenario
+            .add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+            .id();
+        let walker = scenario
+            .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+            .id();
+        let bolt = scenario
+            .add_spell_to_library_top(P0, "Lightning Bolt", true)
+            .id();
+        let mut runner = scenario.build();
+        let life_before = runner.state().players[0].life;
+        let mut events = Vec::new();
+
+        cast(&mut runner, branchwalker, &mut events);
+        expect_dig_choice(&mut runner, &mut events, bolt);
+        let open = events.len();
+        assert_zero_pair(
+            &events[..open],
+            &format!("at the open prompt, index={index}"),
+        );
+
+        act(
+            &mut runner,
+            GameAction::SelectCards { cards: vec![] },
+            &mut events,
+        );
+        let paused = events.len();
+        expect_redirect_order(&mut runner, &mut events, [rest_in_peace, leyline]);
+        assert_eq!(
+            events.len(),
+            paused,
+            "the pause is the SelectCards' own prompt"
+        );
+        // DISCRIMINATING: the paused disposition publishes nothing yet.
+        assert_zero_pair(
+            &events[open..paused],
+            &format!("at the pause, index={index}"),
+        );
+        assert_eq!(counters(&runner, nicanzil), 0, "index={index}");
+        // Reach: the card was revealed, has not moved, and its graveyard move
+        // is the pending proposal the ordering choice will settle.
+        assert!(
+            reveal_index(&events[..open], bolt).is_some(),
+            "the explore revealed bolt, index={index}"
+        );
+        assert_eq!(zone(&runner, bolt), Zone::Library, "index={index}");
+        assert!(
+            matches!(
+                runner.state().pending_replacement.as_ref().map(|pending| &pending.proposed),
+                Some(ProposedEvent::ZoneChange {
+                    object_id,
+                    from: Zone::Library,
+                    to: Zone::Graveyard,
+                    ..
+                }) if *object_id == bolt
+            ),
+            "the paused proposal is bolt's graveyard move, index={index}"
+        );
+
+        act(
+            &mut runner,
+            GameAction::ChooseReplacement { index },
+            &mut events,
+        );
+        let chosen = events.len();
+        // DISCRIMINATING: the settled move completes the explore, once.
+        let published = explore_pairs(&events[paused..chosen]);
+        assert_eq!(
+            published.len(),
+            1,
+            "index={index}: events: {:?}",
+            &events[paused..chosen]
+        );
+        assert_eq!(published[0].0.identity.object_id, branchwalker);
+        assert_eq!(published[0].1, Some(ExploredCard::Nonland));
+        assert_eq!(zone(&runner, bolt), Zone::Exile, "index={index}");
+
+        settle(&mut runner, &mut events, "after the redirect choice");
+        assert_eq!(counters(&runner, nicanzil), 1, "index={index}");
+        assert_eq!(counters(&runner, walker), 1, "index={index}");
+        assert_eq!(runner.state().players[0].life, life_before + 3);
+        assert_eq!(explore_pairs(&events).len(), 1, "index={index}");
+        assert_eq!(unpaired_explore_resolutions(&events), 0, "index={index}");
     }
 }
 
@@ -464,7 +716,8 @@ fn nicanzil_empty_library_explore_fires_neither_qualified_trigger() {
 /// would explore, instead it explores, then it explores again") the replaced
 /// explore never happens, so only the two performed explores trigger. Ruling:
 /// a nonland card left on top is revealed again by the next explore, and each
-/// explore of it fires the nonland trigger.
+/// explore of it fires the nonland trigger. CR 701.44b + CR 608.2c: the first
+/// explore completes (after its disposition) before the second one reveals.
 #[test]
 fn nicanzil_replaced_explore_counts_only_performed_explores() {
     let Board {
@@ -484,15 +737,51 @@ fn nicanzil_replaced_explore_counts_only_performed_explores() {
     let mut events = Vec::new();
 
     cast(&mut runner, branchwalker, &mut events);
-    // Reach: both performed explores pause on their DigChoice.
-    for _ in 0..2 {
-        expect_dig_choice(&mut runner, &mut events, bolt);
-        act(
-            &mut runner,
-            GameAction::SelectCards { cards: vec![bolt] },
-            &mut events,
-        );
-    }
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    let open = events.len();
+    // DISCRIMINATING: before the first disposition, only the replaced
+    // explore's unpaired bookkeeping exists (CR 603.2g).
+    assert_eq!(explored_events(&events[..open]), 0, "events: {events:?}");
+    assert_eq!(explore_resolutions(&events[..open]), 1);
+    assert_eq!(unpaired_explore_resolutions(&events[..open]), 1);
+
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bolt] },
+        &mut events,
+    );
+    let first = events.len();
+    // Reach: the second explore revealed and opened its own prompt in the
+    // same action, carrying its own completion.
+    assert_eq!(
+        open_carrier(&runner),
+        nonland_carrier(&runner, branchwalker),
+        "the second explore's prompt is open"
+    );
+    let slice = &events[open..first];
+    let second_reveal = reveal_index(slice, bolt).expect("the second explore revealed bolt");
+    // DISCRIMINATING: explore #1 is published before explore #2 reveals.
+    assert_eq!(explored_events(slice), 1, "slice: {slice:?}");
+    let explored_at = slice
+        .iter()
+        .position(|event| matches!(event, GameEvent::Explored { .. }))
+        .unwrap();
+    assert!(
+        explored_at < second_reveal,
+        "explore #1 completes before explore #2 reveals, slice: {slice:?}"
+    );
+
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bolt] },
+        &mut events,
+    );
+    assert_eq!(
+        explore_pairs(&events[first..]).len(),
+        1,
+        "the second disposition publishes explore #2"
+    );
     settle(&mut runner, &mut events, "after both explores");
 
     assert_eq!(
@@ -520,7 +809,7 @@ fn nicanzil_replaced_explore_counts_only_performed_explores() {
     // CR 603.2g: the replaced explore's bookkeeping is the one unpaired
     // `EffectResolved { Explore }`.
     assert_eq!(unpaired_explore_resolutions(&events), 1);
-    // DISCRIMINATING: the replaced explore triggers nothing.
+    // The replaced explore triggers nothing.
     assert_eq!(
         counters(&runner, nicanzil),
         2,
@@ -532,6 +821,392 @@ fn nicanzil_replaced_explore_counts_only_performed_explores() {
         "one trigger per performed explore"
     );
     assert_eq!(runner.state().players[0].life, life_before + 6);
+}
+
+/// CR 701.44b + CR 608.2c + CR 616.1: the Topography Tracker chain with both
+/// graveyard dispositions paused on Rest in Peace + Leyline of the Void
+/// ordering. Explore #1 is published by its own `ChooseReplacement`, before
+/// explore #2 reveals the next card; explore #2 is published by the second.
+#[test]
+fn nicanzil_replaced_explore_paused_dispositions_keep_their_order() {
+    let Board {
+        mut scenario,
+        nicanzil,
+        branchwalker,
+    } = board();
+    scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+    let walker = scenario
+        .add_creature_from_oracle(P0, "Wildgrowth Walker", 1, 3, WILDGROWTH_WALKER)
+        .id();
+    let rest_in_peace = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let leyline = scenario
+        .add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    // Added second-from-top first, so Bolt ends on top.
+    let growth = scenario
+        .add_spell_to_library_top(P0, "Giant Growth", true)
+        .id();
+    let bolt = scenario
+        .add_spell_to_library_top(P0, "Lightning Bolt", true)
+        .id();
+    let mut runner = scenario.build();
+    let life_before = runner.state().players[0].life;
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    expect_redirect_order(&mut runner, &mut events, [rest_in_peace, leyline]);
+    assert_eq!(
+        explored_events(&events),
+        0,
+        "nothing completes before the choice"
+    );
+    let paused = events.len();
+
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement { index: 0 },
+        &mut events,
+    );
+    let first = events.len();
+    // DISCRIMINATING (CR 603.2 + CR 603.3b): this answer ends on explore #2's
+    // prompt, so explore #1's observers are collected by the answer itself:
+    // Wildgrowth Walker's and Nicanzil's triggers wait to be put on the stack.
+    let deferred = deferred_sources(&runner);
+    assert_eq!(deferred.len(), 2, "deferred sources: {deferred:?}");
+    assert_eq!(
+        deferred.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([walker, nicanzil]),
+        "explore #1's observers are deferred"
+    );
+    let slice = &events[paused..first];
+    // Reach: explore #2 revealed the next card and opened its prompt.
+    let second_reveal = reveal_index(slice, growth).expect("explore #2 revealed the next card");
+    assert_eq!(
+        open_carrier(&runner),
+        nonland_carrier(&runner, branchwalker),
+        "explore #2's prompt is open"
+    );
+    // DISCRIMINATING: explore #1's pair precedes explore #2's reveal, and
+    // explore #2 is not published here.
+    let pairs = explore_pairs(slice);
+    assert_eq!(pairs.len(), 1, "slice: {slice:?}");
+    assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
+    let explored_at = slice
+        .iter()
+        .position(|event| matches!(event, GameEvent::Explored { .. }))
+        .unwrap();
+    assert!(explored_at < second_reveal, "slice: {slice:?}");
+    assert_eq!(zone(&runner, bolt), Zone::Exile);
+
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    expect_redirect_order(&mut runner, &mut events, [rest_in_peace, leyline]);
+    let paused_again = events.len();
+    assert_eq!(explore_pairs(&events[first..paused_again]).len(), 0);
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement { index: 0 },
+        &mut events,
+    );
+    assert_eq!(
+        explore_pairs(&events[paused_again..]).len(),
+        1,
+        "the second choice publishes explore #2"
+    );
+    settle(&mut runner, &mut events, "after both paused explores");
+
+    assert_eq!(counters(&runner, branchwalker), 2);
+    assert_eq!(counters(&runner, nicanzil), 2);
+    assert_eq!(counters(&runner, walker), 2);
+    assert_eq!(runner.state().players[0].life, life_before + 6);
+    assert_eq!(explore_pairs(&events).len(), 2);
+    assert_eq!(unpaired_explore_resolutions(&events), 1);
+    assert_eq!(zone(&runner, bolt), Zone::Exile);
+    assert_eq!(zone(&runner, growth), Zone::Exile);
+}
+
+/// Three players: Nicanzil and a zero-cost Branchwalker in P0's hand, Bolt on
+/// top of P0's library, and optionally both graveyard redirects under P1.
+fn three_player_board(redirects: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Nicanzil, Current Conductor", 2, 3, NICANZIL);
+    let branchwalker = scenario
+        .add_creature_to_hand_from_oracle(P0, "Merfolk Branchwalker", 2, 1, MERFOLK_BRANCHWALKER)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    if redirects {
+        scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+        scenario.add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID);
+    }
+    let bolt = scenario
+        .add_spell_to_library_top(P0, "Lightning Bolt", true)
+        .id();
+    (scenario.build(), branchwalker, bolt)
+}
+
+/// Concede for `player`, returning the Concede act's slice bounds
+/// `(conceded, conceded_end)` after asserting nothing was published before it.
+fn concede(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    player: PlayerId,
+) -> (usize, usize) {
+    let conceded = events.len();
+    assert_zero_pair(
+        &events[..conceded],
+        "nothing is published before the departure",
+    );
+    act(runner, GameAction::Concede { player_id: player }, events);
+    (conceded, events.len())
+}
+
+/// Answer every remaining prompt the plain way (keep nothing, the first
+/// replacement, the identity trigger order) until the stack is empty under
+/// priority and nothing is resolving.
+fn drive_to_settlement(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    for _ in 0..30 {
+        let state = runner.state();
+        let action = match state.waiting_for.clone() {
+            WaitingFor::Priority { .. }
+                if state.stack.is_empty() && state.resolving_stack_entry.is_none() =>
+            {
+                return;
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DigChoice { .. } => GameAction::SelectCards { cards: vec![] },
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            other => panic!("unexpected prompt while settling: {other:?}"),
+        };
+        act(runner, action, events);
+    }
+    panic!(
+        "the departure run never settled, at {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 701.44b: exactly one explore completed over the whole run, and no
+/// completion was published twice.
+fn assert_one_pair(events: &[GameEvent]) {
+    assert_eq!(explore_pairs(events).len(), 1, "events: {events:?}");
+    assert_eq!(explore_resolutions(events), 1, "events: {events:?}");
+    assert_eq!(
+        unpaired_explore_resolutions(events),
+        0,
+        "events: {events:?}"
+    );
+}
+
+/// The Concede act's slice holds the one pair, naming `explorer`'s nonland
+/// reveal.
+fn assert_pair_in_concession(events: &[GameEvent], explorer: ObjectId) {
+    let pairs = explore_pairs(events);
+    assert_eq!(pairs.len(), 1, "Concede slice: {events:?}");
+    assert_eq!(pairs[0].0.identity.object_id, explorer);
+    assert_eq!(pairs[0].1, Some(ExploredCard::Nonland));
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: the explore's controller concedes at
+/// the open prompt. Branchwalker's trigger has started to resolve, so it keeps
+/// resolving. The revealed card left the game with its owner (CR 800.4a), so
+/// the put-back-or-graveyard step is impossible (CR 609.3) and the explore
+/// still completes: exactly one pair.
+#[test]
+fn explore_prompt_controllers_concession_still_completes_the_explore() {
+    let (mut runner, branchwalker, bolt) = three_player_board(false);
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    // Reach: the prompt is open with its carrier, after the reveal.
+    assert!(open_carrier(&runner).is_some());
+    assert_eq!(counters(&runner, branchwalker), 1);
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }),
+        "the departure answered the prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        zone(&runner, bolt),
+        Zone::Exile,
+        "CR 800.4a: the card left the game with its owner"
+    );
+    // DISCRIMINATING: the departure's answer completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], branchwalker);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 800.4a: a bystander's concession leaves the explore prompt and its
+/// carrier intact; the controller's answer then publishes exactly one pair.
+#[test]
+fn explore_prompt_bystander_concession_keeps_the_prompt() {
+    let (mut runner, branchwalker, bolt) = three_player_board(false);
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    let carrier = open_carrier(&runner);
+    assert_eq!(carrier, nonland_carrier(&runner, branchwalker));
+
+    act(
+        &mut runner,
+        GameAction::Concede {
+            player_id: PlayerId(2),
+        },
+        &mut events,
+    );
+    assert!(runner.state().players[2].is_eliminated, "P2 left the game");
+    assert_eq!(open_carrier(&runner), carrier, "the prompt survives intact");
+    assert_zero_pair(&events, "nothing is published before the answer");
+
+    let answered = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bolt] },
+        &mut events,
+    );
+    let pairs = explore_pairs(&events[answered..]);
+    assert_eq!(pairs.len(), 1, "events: {:?}", &events[answered..]);
+    assert_eq!(pairs[0].0.identity.object_id, branchwalker);
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: the explore's controller concedes
+/// while the graveyard disposition waits on the CR 616.1 redirect order. The
+/// resolution keeps going, the card left the game with its owner (CR 800.4a),
+/// and the explore completes when the departure settles the parked move:
+/// exactly one pair.
+#[test]
+fn explore_paused_disposition_survives_its_controllers_concession() {
+    let (mut runner, branchwalker, bolt) = three_player_board(true);
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    // Reach: the move is parked on P0's ordering choice.
+    match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice { player, .. } => assert_eq!(*player, P0),
+        other => panic!("expected the redirect ReplacementChoice, got {other:?}"),
+    }
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    let slice = &events[conceded..conceded_end];
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    // CR 800.4a: the card left the game with its owner, once, without any
+    // redirect applying, between the loss and the elimination.
+    let moves: Vec<usize> = slice
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Library),
+                    to: Zone::Exile,
+                    ..
+                } if *object_id == bolt
+            )
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(moves.len(), 1, "Concede slice: {slice:?}");
+    let lost = slice
+        .iter()
+        .position(
+            |event| matches!(event, GameEvent::PlayerLost { player_id, .. } if *player_id == P0),
+        )
+        .expect("P0 lost the game");
+    let eliminated = slice
+        .iter()
+        .position(
+            |event| matches!(event, GameEvent::PlayerEliminated { player_id } if *player_id == P0),
+        )
+        .expect("P0 was eliminated");
+    assert!(
+        lost < moves[0] && moves[0] < eliminated,
+        "Concede slice: {slice:?}"
+    );
+    assert!(
+        !slice
+            .iter()
+            .any(|event| matches!(event, GameEvent::ReplacementApplied { .. })),
+        "no redirect applied, Concede slice: {slice:?}"
+    );
+    assert!(runner.state().pending_replacement.is_none());
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "the parked move settled, got {:?}",
+        runner.state().waiting_for
+    );
+    // DISCRIMINATING: the settled move completes the explore.
+    assert_pair_in_concession(slice, branchwalker);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 104.1: in a duel the concession ends the game at once, before the
+/// explore's process completes, so nothing is published.
+#[test]
+fn explore_prompt_duel_concession_ends_the_game_unpublished() {
+    let Board {
+        mut scenario,
+        branchwalker,
+        ..
+    } = board();
+    let bolt = scenario
+        .add_spell_to_library_top(P0, "Lightning Bolt", true)
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    assert!(open_carrier(&runner).is_some());
+
+    act(
+        &mut runner,
+        GameAction::Concede { player_id: P0 },
+        &mut events,
+    );
+    // Reach: the game is over.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P1) }
+        ),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+    assert_zero_pair(&events, "the game ended before the explore completed");
 }
 
 /// The ceased-token run: everything V1 and its opponent-observer sibling
@@ -783,4 +1458,514 @@ fn nicanzil_ceased_token_explorer_spares_opponent_walker() {
         run.life_before[1],
         "P1 gains no life"
     );
+}
+
+/// Enduring Scalelord {4}{G}{W} Creature — Dragon 4/4 — verbatim Oracle text.
+const ENDURING_SCALELORD: &str = "Flying\nWhenever one or more +1/+1 counters are put on another creature you control, you may put a +1/+1 counter on this creature.";
+
+/// CR 603.2 + CR 603.3b: on the paused Topography Tracker chain, the first
+/// `ChooseReplacement` completes explore #1 and explore #2 then reveals and
+/// puts its counter on Branchwalker before its own prompt opens. That answer
+/// ends on a prompt, so it collects its own observers: Enduring Scalelord
+/// triggers for both explores' counters.
+#[test]
+fn nicanzil_paused_chain_answer_collects_its_counter_observers() {
+    let Board {
+        mut scenario,
+        branchwalker,
+        ..
+    } = board();
+    scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+    let scalelord = scenario
+        .add_creature_from_oracle(P0, "Enduring Scalelord", 4, 4, ENDURING_SCALELORD)
+        .id();
+    let rest_in_peace = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let leyline = scenario
+        .add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    // Added second-from-top first, so Bolt ends on top.
+    let growth = scenario
+        .add_spell_to_library_top(P0, "Giant Growth", true)
+        .id();
+    let bolt = scenario
+        .add_spell_to_library_top(P0, "Lightning Bolt", true)
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    expect_redirect_order(&mut runner, &mut events, [rest_in_peace, leyline]);
+    let paused = events.len();
+    act(
+        &mut runner,
+        GameAction::ChooseReplacement { index: 0 },
+        &mut events,
+    );
+    // Reach: explore #2 revealed the next card, countered Branchwalker again
+    // and opened its prompt.
+    assert!(reveal_index(&events[paused..], growth).is_some());
+    assert_eq!(counters(&runner, branchwalker), 2);
+    assert_eq!(
+        open_carrier(&runner),
+        nonland_carrier(&runner, branchwalker),
+        "explore #2's prompt is open"
+    );
+    // DISCRIMINATING: both counter placements have Scalelord's trigger
+    // waiting, the second collected by the answer itself.
+    let scalelord_triggers = deferred_sources(&runner)
+        .into_iter()
+        .filter(|source| *source == scalelord)
+        .count();
+    assert_eq!(
+        scalelord_triggers,
+        2,
+        "deferred sources: {:?}",
+        deferred_sources(&runner)
+    );
+}
+
+/// Leisure Bicycle {2} Artifact — Vehicle 2/1 — verbatim Oracle text (the
+/// card comes from the card database).
+const LEISURE_BICYCLE: &str = "Whenever Leisure Bicycle attacks, target creature that crewed it this turn explores.\nCrew 1\nCycling {2}";
+
+/// Ray of Command {3}{U} Instant — verbatim Oracle text (the card comes from
+/// the card database).
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+
+/// Enter the Unknown {G} Sorcery — verbatim Oracle text. Built from its Oracle
+/// text because the card is absent from the integration card fixture.
+const ENTER_THE_UNKNOWN: &str = "Target creature you control explores. (Reveal the top card of your library. Put that card into your hand if it's a land. Otherwise, put a +1/+1 counter on the creature, then put the card back or put it into your graveyard.)\nYou may play an additional land this turn.";
+
+/// The Leisure Bicycle board at the open explore prompt.
+struct BicycleBoard {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    crewer: ObjectId,
+    bolt: ObjectId,
+    rest_in_peace: ObjectId,
+    leyline: ObjectId,
+}
+
+/// Three players. P0 crews Leisure Bicycle (`LEISURE_BICYCLE`) with a 2/2 and
+/// attacks P1; with the attack trigger on the stack, P1 takes the crewer with
+/// Ray of Command (`RAY_OF_COMMAND`). The trigger, controlled by P0, then
+/// makes the crewer explore under P1's control: P1 reveals Bolt from the top
+/// of P1's library and decides (CR 701.44a). Rest in Peace and Leyline of the
+/// Void under P0 both redirect a graveyard move of P1's card. `None` when the
+/// card database is unavailable.
+fn bicycle_board() -> Option<BicycleBoard> {
+    let db = shared_card_db()?;
+    // Fixture: the database cards carry the printed Oracle text.
+    for (name, text) in [
+        ("Leisure Bicycle", LEISURE_BICYCLE),
+        ("Ray of Command", RAY_OF_COMMAND),
+    ] {
+        let face = db
+            .get_face_by_name(name)
+            .expect("the card is in the database");
+        assert_eq!(face.oracle_text.as_deref(), Some(text), "{name}");
+    }
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bike = scenario.add_real_card(P0, "Leisure Bicycle", Zone::Battlefield, db);
+    let crewer = scenario.add_creature(P0, "Crewer", 2, 2).id();
+    let rest_in_peace = scenario
+        .add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let leyline = scenario
+        .add_enchantment_from_oracle(P0, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    scenario.with_library_top(P0, &["Forest", "Forest", "Forest", "Forest", "Forest"]);
+    for _ in 0..4 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+    let ray = scenario.add_real_card(P1, "Ray of Command", Zone::Hand, db);
+    let bolt = scenario
+        .add_spell_to_library_top(P1, "Lightning Bolt", true)
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    act(
+        &mut runner,
+        GameAction::CrewVehicle {
+            vehicle_id: bike,
+            creature_ids: vec![],
+        },
+        &mut events,
+    );
+    act(
+        &mut runner,
+        GameAction::CrewVehicle {
+            vehicle_id: bike,
+            creature_ids: vec![crewer],
+        },
+        &mut events,
+    );
+    settle(&mut runner, &mut events, "the crew ability resolves");
+
+    for _ in 0..20 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => break,
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority, &mut events),
+            ref other => panic!("expected to reach attackers, got {other:?}"),
+        }
+    }
+    let declared = runner
+        .declare_attackers(&[(bike, AttackTarget::Player(P1))])
+        .expect("the crewed Bicycle attacks");
+    events.extend(declared.events);
+    for _ in 0..20 {
+        let state = runner.state();
+        let trigger_on_stack = state.stack.iter().any(|entry| {
+            matches!(entry.kind, StackEntryKind::TriggeredAbility { source_id, .. } if source_id == bike)
+        });
+        match state.waiting_for {
+            WaitingFor::Priority { player } if player == P1 && trigger_on_stack => break,
+            WaitingFor::TriggerTargetSelection { .. } => {
+                let chosen = runner
+                    .choose_first_legal_target()
+                    .expect("the crewer is the legal target");
+                events.extend(chosen.events);
+            }
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority, &mut events),
+            ref other => panic!("expected P1's priority over the trigger, got {other:?}"),
+        }
+    }
+
+    let committed = runner.cast(ray).target_object(crewer).commit();
+    events.extend(committed.events().iter().cloned());
+    for _ in 0..20 {
+        match runner.state().waiting_for {
+            WaitingFor::DigChoice { .. } => break,
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority, &mut events),
+            WaitingFor::ReplacementChoice { .. } => act(
+                &mut runner,
+                GameAction::ChooseReplacement { index: 0 },
+                &mut events,
+            ),
+            ref other => panic!("expected the explore DigChoice, got {other:?}"),
+        }
+    }
+
+    // Reach: P1 controls the crewer, P1 decides about the top of P1's library,
+    // and the resolving trigger is P0's: the two authorities differ.
+    let state = runner.state();
+    assert_eq!(state.objects[&crewer].controller, P1);
+    match &state.waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            library_owner,
+            cards,
+            explore_completion,
+            ..
+        } => {
+            assert_eq!(*player, P1);
+            assert_eq!(*library_owner, P1);
+            assert_eq!(cards, &vec![bolt]);
+            assert!(explore_completion.is_some());
+        }
+        other => panic!("expected the explore DigChoice, got {other:?}"),
+    }
+    let resolving = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("the attack trigger is resolving");
+    assert!(
+        matches!(resolving.kind, StackEntryKind::TriggeredAbility { source_id, .. } if source_id == bike),
+        "got {resolving:?}"
+    );
+    assert_eq!(resolving.controller, P0);
+
+    Some(BicycleBoard {
+        runner,
+        events,
+        crewer,
+        bolt,
+        rest_in_peace,
+        leyline,
+    })
+}
+
+/// From the Bicycle board's open prompt, P1 sends Bolt toward the graveyard,
+/// which parks on P1's CR 616.1 order between both redirects.
+fn bicycle_paused_disposition(board: &mut BicycleBoard) {
+    act(
+        &mut board.runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut board.events,
+    );
+    match &board.runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } => {
+            assert_eq!(*player, P1, "CR 616.1: the library card's owner orders");
+            for source in [board.rest_in_peace, board.leyline] {
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|candidate| candidate.source_id == source),
+                    "both redirects are offered, got {candidates:?}"
+                );
+            }
+        }
+        other => panic!("expected the redirect ReplacementChoice, got {other:?}"),
+    }
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: P1, who decides the explore and owns
+/// the revealed card but does not control the attack trigger, concedes while
+/// the graveyard disposition waits on the redirect order. The trigger keeps
+/// resolving, the card left the game with P1 (CR 800.4a), and the departure's
+/// settlement of the parked move completes the explore: exactly one pair.
+#[test]
+fn explore_paused_disposition_survives_the_choosers_departure() {
+    let Some(mut board) = bicycle_board() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    bicycle_paused_disposition(&mut board);
+    let BicycleBoard {
+        mut runner,
+        mut events,
+        crewer,
+        ..
+    } = board;
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P1);
+    assert!(runner.state().players[1].is_eliminated, "P1 left the game");
+    // DISCRIMINATING: the departure's settlement completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], crewer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: P0, who controls the attack trigger but
+/// neither decides the explore nor owns the revealed card, concedes while the
+/// graveyard disposition waits on the redirect order. P0's redirects leave the
+/// game with P0, the move is consulted again and settles, and the explore
+/// completes: exactly one pair.
+#[test]
+fn explore_paused_disposition_survives_its_abilitys_controller_leaving() {
+    let Some(mut board) = bicycle_board() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    bicycle_paused_disposition(&mut board);
+    let BicycleBoard {
+        mut runner,
+        mut events,
+        crewer,
+        ..
+    } = board;
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    // DISCRIMINATING: the started resolution completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], crewer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: P1, the chooser and the revealed card's
+/// owner, concedes at the open prompt. Ray of Command's control effect ends
+/// (CR 800.4a), the revealed card left the game with P1, so the disposition is
+/// impossible (CR 609.3) and the explore still completes: exactly one pair.
+#[test]
+fn explore_prompt_survives_the_choosers_departure_and_completes() {
+    let Some(board) = bicycle_board() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let BicycleBoard {
+        mut runner,
+        mut events,
+        crewer,
+        ..
+    } = board;
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P1);
+    assert!(runner.state().players[1].is_eliminated, "P1 left the game");
+    let state = runner.state();
+    assert_eq!(state.objects[&crewer].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&crewer].controller, P0,
+        "CR 800.4a: the control effect ended"
+    );
+    // DISCRIMINATING: the departure's answer completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], crewer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 608.2m + CR 701.44b: P0, the attack trigger's controller, concedes at
+/// P1's open prompt. The explorer, owned by P0, leaves the game, but the
+/// revealed card is still in P1's library, so the prompt stays with P1, whose
+/// answer completes the explore: exactly one pair, none at the concession.
+#[test]
+fn explore_prompt_survives_its_abilitys_controller_leaving() {
+    let Some(board) = bicycle_board() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let BicycleBoard {
+        mut runner,
+        mut events,
+        crewer,
+        bolt,
+        ..
+    } = board;
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    assert_eq!(
+        zone(&runner, crewer),
+        Zone::Exile,
+        "CR 800.4a: the explorer left the game with its owner"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            cards,
+            explore_completion,
+            ..
+        } => {
+            assert_eq!(*player, P1);
+            assert_eq!(cards, &vec![bolt]);
+            assert!(explore_completion.is_some(), "the carrier survives");
+        }
+        other => panic!("expected P1's explore DigChoice to survive, got {other:?}"),
+    }
+    assert_zero_pair(
+        &events[conceded..conceded_end],
+        "the surviving prompt has not been answered",
+    );
+
+    let answered = events.len();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    // DISCRIMINATING: P1's answer completes the explore.
+    assert_pair_in_concession(&events[answered..], crewer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// The Enter the Unknown board at the open explore prompt: three players, P0
+/// casts Enter the Unknown (`ENTER_THE_UNKNOWN`, zero cost) on a 2/2 with Bolt
+/// on top of P0's library; Rest in Peace and Leyline of the Void under P1.
+/// Returns `(runner, events, explorer, spell, bolt, rest_in_peace, leyline)`.
+fn enter_the_unknown_board() -> (
+    GameRunner,
+    Vec<GameEvent>,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let explorer = scenario.add_creature(P0, "Explorer", 2, 2).id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Enter the Unknown", false, ENTER_THE_UNKNOWN)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let bolt = scenario
+        .add_spell_to_library_top(P0, "Lightning Bolt", true)
+        .id();
+    let rest_in_peace = scenario
+        .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE)
+        .id();
+    let leyline = scenario
+        .add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+
+    let committed = runner.cast(spell).target_object(explorer).commit();
+    events.extend(committed.events().iter().cloned());
+    expect_dig_choice(&mut runner, &mut events, bolt);
+    // Reach: the resolving object is P0's spell, and the explorer has its
+    // counter.
+    let state = runner.state();
+    assert!(open_carrier(&runner).is_some());
+    let resolving = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("Enter the Unknown is resolving");
+    assert!(
+        matches!(resolving.kind, StackEntryKind::Spell { .. }),
+        "got {resolving:?}"
+    );
+    assert_eq!(resolving.controller, P0);
+    assert_eq!(counters(&runner, explorer), 1);
+    (
+        runner,
+        events,
+        explorer,
+        spell,
+        bolt,
+        rest_in_peace,
+        leyline,
+    )
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: Enter the Unknown's caster, who decides
+/// the explore, concedes at the open prompt. The spell has started to resolve,
+/// so its instructions go on although the spell is exiled with its owner; the
+/// revealed card left the game too (CR 800.4a), so the disposition is
+/// impossible (CR 609.3) and the explore still completes: exactly one pair.
+#[test]
+fn explore_spell_prompt_survives_its_casters_concession() {
+    let (mut runner, mut events, explorer, spell, _bolt, _rip, _leyline) =
+        enter_the_unknown_board();
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    assert_eq!(zone(&runner, spell), Zone::Exile);
+    // DISCRIMINATING: the departure's answer completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], explorer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
+}
+
+/// CR 608.2m + CR 608.2n + CR 701.44b: Enter the Unknown's caster concedes
+/// while the graveyard disposition waits on the CR 616.1 redirect order. The
+/// spell's resolution keeps going, and the departure's settlement of the
+/// parked move completes the explore: exactly one pair.
+#[test]
+fn explore_spell_paused_disposition_survives_its_casters_concession() {
+    let (mut runner, mut events, explorer, spell, _bolt, rest_in_peace, leyline) =
+        enter_the_unknown_board();
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![] },
+        &mut events,
+    );
+    expect_redirect_order(&mut runner, &mut events, [rest_in_peace, leyline]);
+
+    let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
+    assert!(runner.state().players[0].is_eliminated, "P0 left the game");
+    assert_eq!(zone(&runner, spell), Zone::Exile);
+    // DISCRIMINATING: the departure's settlement completes the explore.
+    assert_pair_in_concession(&events[conceded..conceded_end], explorer);
+
+    drive_to_settlement(&mut runner, &mut events);
+    assert_one_pair(&events);
 }

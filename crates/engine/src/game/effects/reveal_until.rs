@@ -704,6 +704,7 @@ fn resolve_choose_any_number(
         second_keep: None,
         prior_kept: vec![],
         constraint: None,
+        explore_completion: None,
     });
 
     events.push(GameEvent::EffectResolved {

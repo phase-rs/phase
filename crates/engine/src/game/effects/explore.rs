@@ -530,6 +530,7 @@ pub(crate) fn resolve_explore_effect(
                         explorer,
                         revealed: Some(ExploredCard::Land),
                     },
+                    then: None,
                 }),
                 events,
             );
@@ -541,6 +542,11 @@ pub(crate) fn resolve_explore_effect(
             // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
             // then player chooses to put the card back on top or into graveyard.
             add_explore_counter(state, explorer_id, explorer_pin, events);
+
+            let explored = ExploreCompletion {
+                explorer,
+                revealed: Some(ExploredCard::Nonland),
+            };
 
             // CR 701.44a: the player may put the revealed nonland card back on top
             // of their library, or put it into their graveyard. Model with
@@ -576,17 +582,10 @@ pub(crate) fn resolve_explore_effect(
                 second_keep: None,
                 prior_kept: vec![],
                 constraint: None,
+                // CR 701.44b: the permanent explores only once this disposition
+                // completes; the `DigChoice` reducer publishes `explored` then.
+                explore_completion: Some(explored),
             });
-
-            // CR 701.44a + CR 701.44b: the permanent explored a nonland card.
-            publish_explored(
-                state,
-                ExploreCompletion {
-                    explorer,
-                    revealed: Some(ExploredCard::Nonland),
-                },
-                events,
-            );
         }
     }
 
@@ -1444,15 +1443,18 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
+        // CR 701.44b: the explore is not complete until the revealed nonland
+        // card's disposition, so the reveal publishes neither half of the pair.
         assert!(
-            events.iter().any(|event| matches!(
+            !events.iter().any(|event| matches!(
                 event,
-                GameEvent::EffectResolved {
-                    kind: EffectKind::Explore,
-                    source_id
-                , ..} if *source_id == target
+                GameEvent::Explored { .. }
+                    | GameEvent::EffectResolved {
+                        kind: EffectKind::Explore,
+                        ..
+                    }
             )),
-            "explore completion event should identify the exploring permanent"
+            "the reveal must not publish the explore completion, events: {events:?}"
         );
         assert_eq!(
             state.objects[&target].counters[&CounterType::Plus1Plus1],
@@ -1460,9 +1462,23 @@ mod tests {
             "targeted explore should put the counter on the chosen creature"
         );
         match &state.waiting_for {
-            WaitingFor::DigChoice { player, cards, .. } => {
+            WaitingFor::DigChoice {
+                player,
+                cards,
+                explore_completion,
+                ..
+            } => {
                 assert_eq!(*player, PlayerId(1));
                 assert_eq!(cards.as_slice(), &[opponent_top]);
+                // The prompt carries the exploring permanent's identity for the
+                // disposition to publish.
+                assert_eq!(
+                    *explore_completion,
+                    Some(ExploreCompletion {
+                        explorer: ObjectIncarnationRef::from_object(&state.objects[&target]),
+                        revealed: Some(ExploredCard::Nonland),
+                    })
+                );
             }
             other => panic!("expected DigChoice from opponent library, got {other:?}"),
         }

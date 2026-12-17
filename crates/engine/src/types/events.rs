@@ -1653,8 +1653,9 @@ pub enum GameEvent {
     },
     /// CR 701.44b: a permanent explored. Published once, only through
     /// `effects::explore::publish_explored`, once the CR 701.44a branch is
-    /// fixed: on an empty library, on a nonland reveal (before the top-or-
-    /// graveyard choice), or after a revealed land is delivered. Always
+    /// fixed: on an empty library, after a nonland card's disposition settles
+    /// (put back, or put into the graveyard after any CR 616.1 choice), or
+    /// after a revealed land is delivered. Always
     /// immediately followed by `EffectResolved { kind: Explore }`, the
     /// instruction's completion bookkeeping. Triggers it causes wait until the
     /// explore finishes resolving (CR 603.3). A replaced explore publishes none

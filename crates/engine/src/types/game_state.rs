@@ -11967,6 +11967,9 @@ pub(crate) fn settle_batch_delivery_outcome(
             rest_delivery,
             ..
         } => rest_delivery.settle_from_logical_group(state, group),
+        BatchCompletion::ExploreSettled {
+            then: Some(inner), ..
+        } => settle_batch_delivery_outcome(inner, state, group, members),
         _ => {}
     }
 }
@@ -12263,10 +12266,16 @@ pub enum BatchCompletion {
     /// The completion event waits for any replacement choice without carrying
     /// redundant move data.
     ReturnAsAuraNoTargetComplete { source_id: ObjectId },
-    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: the explore's land
-    /// delivery settled; publish its completion. The explore completion event is
-    /// deferred so its trigger boundary cannot precede a replacement choice.
-    ExploreSettled { explored: ExploreCompletion },
+    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: an explore's last move
+    /// settled (a land's hand delivery, or a nonland card's paused graveyard
+    /// move). Publish the completion, then run `then`, the disposition's own
+    /// deferred cleanup, if any. The explore completion event is deferred so
+    /// its trigger boundary cannot precede a replacement choice.
+    ExploreSettled {
+        explored: ExploreCompletion,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<Box<BatchCompletion>>,
+    },
     /// CR 701.58a + CR 603.10a + CR 614.1 + CR 616.1: A tracked cloak pile's
     /// Battlefield→Exile batch settled. Keep its pre-departure attachment
     /// snapshots so the tail can detach every actual departure and manifest
@@ -28014,6 +28023,14 @@ pub enum WaitingFor {
         /// (including a second keep).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<ChooseFromZoneConstraint>,
+        /// CR 701.44a + CR 701.44b: set only by an explore's nonland disposition.
+        /// The explore completes once the revealed card is put back or put into
+        /// the graveyard (after any CR 616.1 choice on that move), so the
+        /// disposition publishes this completion through
+        /// `effects::explore::publish_explored`. The revealed branch was bound at
+        /// the reveal. `None` on every other dig.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explore_completion: Option<ExploreCompletion>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -39896,10 +39913,14 @@ fn visit_batch_completion_chains<'a>(
         | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
             visit_library_search_delivery_resume_chains(resume, f)
         }
+        // CR 701.44b + CR 608.2c: a settled explore resumes whatever its
+        // disposition deferred.
+        BatchCompletion::ExploreSettled { then, .. } => then
+            .as_deref()
+            .map_or(Ok(()), |inner| visit_batch_completion_chains(inner, f)),
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreSettled { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -57037,6 +57058,132 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    fn nonland_explore_completion() -> ExploreCompletion {
+        ExploreCompletion {
+            explorer: ObjectIncarnationRef::of(ObjectId(7), 3),
+            revealed: Some(crate::types::triggers::ExploredCard::Nonland),
+        }
+    }
+
+    fn explore_dig_choice(explore_completion: Option<ExploreCompletion>) -> WaitingFor {
+        WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
+            player: PlayerId(0),
+            library_owner: PlayerId(0),
+            cards: vec![ObjectId(1)],
+            keep_count: 1,
+            public_keep_count: Some(1),
+            up_to: true,
+            selectable_cards: vec![ObjectId(1)],
+            kept_destination: Some(Zone::Library),
+            rest_destination: Some(Zone::Graveyard),
+            rest_remainder: crate::types::ability::DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: crate::types::ability::DigRestOrder::Preserve,
+            source_id: Some(ObjectId(7)),
+            enter_tapped: false,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            second_keep: None,
+            prior_kept: vec![],
+            constraint: None,
+            explore_completion,
+        }
+    }
+
+    /// CR 701.44b + CR 608.2c: a settled explore resumes the chain its `then`
+    /// wraps, and only that chain; with no `then` it resumes nothing.
+    #[test]
+    fn explore_settled_visits_the_chain_its_then_wraps() {
+        let explored = nonland_explore_completion();
+        let wrapped = BatchCompletion::ExploreSettled {
+            explored,
+            then: Some(Box::new(
+                BatchCompletion::CastFromZoneExileDeliveryComplete {
+                    ability: Box::new(ResolvedAbility::new(
+                        Effect::Explore,
+                        vec![],
+                        ObjectId(7),
+                        PlayerId(0),
+                    )),
+                    in_place_ids: vec![],
+                    exile_delivery_ids: vec![],
+                },
+            )),
+        };
+        let mut visits = 0;
+        visit_batch_completion_chains(&wrapped, &mut |_, _| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 1, "the wrapped completion's chain is visited once");
+
+        let bare = BatchCompletion::ExploreSettled {
+            explored,
+            then: None,
+        };
+        let mut visits = 0;
+        visit_batch_completion_chains(&bare, &mut |_, _| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 0, "a settled explore alone carries no chain");
+    }
+
+    /// Serialized-surface audit: a `DigChoice` saved before the explore carrier
+    /// existed decodes with `None`; `None` writes no key; `Some` round-trips.
+    #[test]
+    fn dig_choice_without_explore_completion_decodes_as_none() {
+        let json = serde_json::to_value(explore_dig_choice(None)).unwrap();
+        assert_eq!(json["type"], "DigChoice", "adjacently tagged: {json}");
+        assert!(
+            json["data"].get("explore_completion").is_none(),
+            "None is not serialized: {json}"
+        );
+        let decoded: WaitingFor = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, explore_dig_choice(None));
+
+        let carried = explore_dig_choice(Some(nonland_explore_completion()));
+        let json = serde_json::to_value(&carried).unwrap();
+        assert!(json["data"].get("explore_completion").is_some());
+        let decoded: WaitingFor = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, carried, "the carrier round-trips");
+    }
+
+    /// Serialized-surface audit: a phase-1 `ExploreSettled` without `then`
+    /// decodes with `None`; `None` writes no key; `Some` round-trips.
+    #[test]
+    fn explore_settled_without_then_decodes() {
+        let explored = nonland_explore_completion();
+        let legacy = serde_json::json!({
+            "ExploreSettled": { "explored": serde_json::to_value(explored).unwrap() }
+        });
+        let decoded: BatchCompletion = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            decoded,
+            BatchCompletion::ExploreSettled {
+                explored,
+                then: None,
+            }
+        );
+        let json = serde_json::to_value(&decoded).unwrap();
+        assert!(
+            json["ExploreSettled"].get("then").is_none(),
+            "None is not serialized: {json}"
+        );
+
+        let chained = BatchCompletion::ExploreSettled {
+            explored,
+            then: Some(Box::new(BatchCompletion::DestroyEventsOnlySettled)),
+        };
+        let json = serde_json::to_value(&chained).unwrap();
+        assert!(json["ExploreSettled"].get("then").is_some());
+        let decoded: BatchCompletion = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, chained, "the chained completion round-trips");
+    }
 
     #[test]
     fn copy_entry_resume_stage_defaults_to_legacy_choice_owed() {
@@ -77041,6 +77188,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
+            explore_completion: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),

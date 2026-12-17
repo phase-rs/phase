@@ -57,7 +57,7 @@ use crate::types::game_state::{
     TriggerSourceContext, YieldTarget, ZoneChangeCombatStatus, ZoneChangeRecord,
 };
 use crate::types::game_state::{
-    CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
+    CostResume, DamageOption, DamageRow, DistributionScope, ExploreCompletion, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
     PendingCast, PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
     ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
@@ -5323,6 +5323,40 @@ impl AdvanceOperands for WaitingFor {
                 selection.operands(f);
                 source_id.operands(f);
             }
+            // The explore carrier names an exact incarnation, which differs
+            // every repetition. Its Incarnation + Object operands let the period
+            // batch align it, as for `GameEvent::Explored`.
+            WaitingFor::DigChoice {
+                mode: _,
+                player: _,
+                library_owner: _,
+                cards: _,
+                keep_count: _,
+                public_keep_count: _,
+                up_to: _,
+                selectable_cards: _,
+                kept_destination: _,
+                rest_destination: _,
+                rest_remainder: _,
+                rest_split_top_count: _,
+                rest_order: _,
+                source_id: _,
+                enter_tapped: _,
+                enters_attacking: _,
+                enter_with_counters: _,
+                second_keep: _,
+                prior_kept: _,
+                constraint: _,
+                explore_completion,
+            } => {
+                if let Some(ExploreCompletion {
+                    explorer,
+                    revealed: _,
+                }) = explore_completion
+                {
+                    explorer.operands(f);
+                }
+            }
             WaitingFor::TargetSelection {
                 player: _,
                 pending_cast,
@@ -5546,7 +5580,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::RedistributeLifeTotals { .. }
             | WaitingFor::CoinFlipKeepChoice { .. }
             | WaitingFor::DieKeepChoice { .. }
-            | WaitingFor::DigChoice { .. }
             | WaitingFor::DigRestSplitChoice { .. }
             | WaitingFor::SurveilChoice { .. }
             | WaitingFor::RevealChoice { .. }
