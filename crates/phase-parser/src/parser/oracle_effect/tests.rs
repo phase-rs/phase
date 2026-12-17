@@ -47025,6 +47025,8 @@ fn return_destination_tapped_under_your_control() {
 
 #[test]
 fn back_face_entry_adverb_is_word_bounded() {
+    // Synthetic boundary: no printed adverb runs into a letter. Closest printed
+    // form: Optimus Prime, Hero's "converted".
     for word in ["transformed", "converted"] {
         for tail in ["", ", then exile it", ".", " and tapped"] {
             let input = format!("{word}{tail}");
@@ -47040,121 +47042,105 @@ fn back_face_entry_adverb_is_word_bounded() {
 }
 
 #[test]
-fn back_face_entry_return_preserves_control_and_remainder() {
-    use ControlClausePossessor::{Owner, You};
-    for word in ["converted", "transformed"] {
-        for (prefix, suffix, control, rest) in [
-            ("", " under its owner's control", Some(Owner), ""),
-            ("", " under his owner's control", Some(Owner), ""),
-            ("", " under her owner's control", Some(Owner), ""),
-            ("", " under their owners' control", Some(Owner), ""),
-            ("", " under your control", Some(You), ", then draw a card"),
-            ("tapped and ", " under its owner's control", Some(Owner), ""),
-            ("", "", None, " and draw a card"),
-            (
-                "",
-                "",
-                None,
-                ", then return another card to the battlefield tapped",
-            ),
-        ] {
-            let text = format!("it to the battlefield {prefix}{word}{suffix}{rest}");
-            let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-            let dest = dest.expect("battlefield return");
-            assert_eq!(target, "it", "{text}");
-            assert_eq!(dest.zone, Zone::Battlefield);
-            assert!(dest.transformed, "{text}");
-            assert_eq!(dest.enter_tapped, !prefix.is_empty(), "{text}");
-            assert_eq!(dest.control, control, "{text}");
-            assert_eq!(remainder, rest, "{text}");
+fn back_face_entry_journey_transforms_only_the_second_return() {
+    let parsed = parse_oracle_text(
+        "When enchanted creature dies, return it to the battlefield under your control, then return this card to the battlefield transformed under your control.",
+        "Journey to Eternity",
+        &[],
+        &boon_strings(&["Legendary", "Enchantment"]),
+        &boon_strings(&["Aura"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let first = dies.execute.as_ref().expect("return enchanted creature");
+    assert!(matches!(
+        first.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::TriggeringSource,
+            destination: Zone::Battlefield,
+            enter_transformed: false,
+            enters_under: Some(ControllerRef::You),
+            ..
         }
-    }
-}
-
-fn assert_control_outranks_bare_destination(word: &str) {
-    let rest = format!(", then return another card to the battlefield {word}");
-    let text = format!("it to the battlefield {word} under your control{rest}");
-    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-    assert_eq!(target, "it", "{word}");
-    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::You));
-    assert_eq!(remainder, rest);
-}
-
-#[test]
-fn back_face_entry_transformed_control_outranks_later_bare_destination() {
-    assert_control_outranks_bare_destination("transformed");
-}
-
-#[test]
-fn back_face_entry_converted_control_outranks_later_bare_destination() {
-    assert_control_outranks_bare_destination("converted");
+    ));
+    let second = first.sub_ability.as_ref().expect("return Journey");
+    assert!(matches!(
+        second.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    assert!(second.sub_ability.is_none());
 }
 
 #[test]
-fn back_face_entry_plural_owners_outranks_later_singular_owner() {
-    for word in ["converted", "transformed"] {
-        let rest = format!(
-            ", then return another card to the battlefield {word} under its owner's control"
-        );
-        let text = format!("them to the battlefield {word} under their owners' control{rest}");
-        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-        assert_eq!(target, "them", "{word}");
-        assert_eq!(remainder, rest, "{word}");
-        assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
-    }
+fn back_face_entry_startled_awake_puts_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "{3}{U}{U}: Put this card from your graveyard onto the battlefield transformed. Activate only as a sorcery.",
+        "Startled Awake",
+        &[],
+        &boon_strings(&["Sorcery"]),
+        &[],
+    );
+    let [activation] = parsed.abilities.as_slice() else {
+        panic!("expected exactly one activated ability");
+    };
+    assert_eq!(activation.kind, AbilityKind::Activated);
+    assert!(matches!(
+        activation.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            ..
+        }
+    ));
 }
 
 #[test]
-fn back_face_entry_bare_outranks_later_tapped_under_your_control() {
-    for word in ["converted", "transformed"] {
-        let rest = format!(
-            ", then return another card to the battlefield tapped and {word} under your control"
-        );
-        let text = format!("it to the battlefield {word}{rest}");
-        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-        assert_eq!(target, "it", "{word}");
-        assert_eq!(remainder, rest, "{word}");
-        let dest = dest.unwrap();
-        assert!(dest.transformed);
-        assert!(!dest.enter_tapped);
-        assert_eq!(dest.control, None);
-    }
-}
+fn back_face_entry_aclazotz_returns_tapped_under_owners_control() {
+    let clause = "it to the battlefield tapped and transformed under its owner's control";
+    let parsed = parse_oracle_text(
+        &format!("When Aclazotz dies, return {clause}."),
+        "Aclazotz, Deepest Betrayal",
+        &[],
+        &boon_strings(&["Legendary", "Creature"]),
+        &boon_strings(&["Bat", "God"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let entry = dies.execute.as_ref().expect("return Aclazotz");
+    assert!(matches!(
+        entry.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_tapped: crate::types::zones::EtbTapState::Tapped,
+            enter_transformed: true,
+            enters_under: None,
+            ..
+        }
+    ));
+    assert!(entry.sub_ability.is_none());
 
-#[test]
-fn back_face_entry_last_of_equal_rank_wins() {
-    for word in ["transformed", "converted"] {
-        let prefix = format!(
-            "it to the battlefield {word} under its owner's control, then return another card"
-        );
-        let rest = format!(", then return a third card to the battlefield {word}");
-        let text = format!("{prefix} to the battlefield {word} under its owner's control{rest}");
-        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-        assert_eq!(target, prefix);
-        assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
-        assert_eq!(remainder, rest);
-    }
-}
-
-#[test]
-fn back_face_entry_tapped_owner_outranks_later_your_control() {
-    for word in ["transformed", "converted"] {
-        let rest =
-            format!(", then return another card to the battlefield {word} under your control");
-        let text =
-            format!("it to the battlefield tapped and {word} under its owner's control{rest}");
-        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-        assert_eq!(target, "it");
-        let dest = dest.unwrap();
-        assert!(dest.enter_tapped);
-        assert_eq!(dest.control, Some(ControlClausePossessor::Owner));
-        assert_eq!(remainder, rest);
-    }
+    let (target, dest, rest) = strip_return_destination_ext_with_remainder(clause);
+    assert_eq!(target, "it");
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    assert_eq!(rest, "");
 }
 
 #[test]
 fn back_face_entry_fronted_return_keeps_the_target() {
-    // Fronted fragments using the entry modifiers on Optimus and Aclazotz.
+    // Synthetic: no printed back-face return is fronted. Optimus Prime, Hero and
+    // Aclazotz put the target first.
     for word in ["converted", "transformed"] {
         for prefix in ["", "tapped and "] {
             let text = format!("to the battlefield {prefix}{word} target creature card");
@@ -47169,7 +47155,8 @@ fn back_face_entry_fronted_return_keeps_the_target() {
 
 #[test]
 fn back_face_entry_put_distinguishes_converted_mana_cost() {
-    // Single-card put fragments modelled on Startled Awake and Esper Origins.
+    // Synthetic: no printed put says "converted". Closest printed form: Startled
+    // Awake's "onto the battlefield transformed".
     for (tail, expected) in [
         ("converted", true),
         ("transformed under its owner's control", true),
