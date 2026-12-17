@@ -928,7 +928,7 @@ impl EventObjectSnapshot {
             | FilterProp::DifferentNameFrom { .. }
             | FilterProp::NameMatchesAnyPermanent { .. }
             | FilterProp::SharesQuality { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::IsChosenCardType => Supported,
 
             // ---- composites ----
@@ -1002,7 +1002,7 @@ impl EventObjectSnapshot {
             | FilterProp::OtherThanEarlierTargets
             | FilterProp::OtherThanTriggerObject
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::DistinctFrom { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -4166,6 +4166,7 @@ fn visit_trigger_source_context_object_ids(
         cast_controller: _,
         phase_status: _,
         cast_variant_paid: _,
+        gift_recipient: _,
         cast_timing_permission: _,
         cost_x_paid: _,
         cast_spell_keywords: _,

@@ -1010,6 +1010,7 @@ fn definition_is_componentwise_known_zero(
             filter: None,
             selection,
             unless_filter: None,
+            min_count: _,
         } if accepted_zero_recipient(target, root, parent_target_bound)
             && selection.is_chosen()
             && quantity_is_cast_stable_for_pre_cast(count) =>
@@ -10922,6 +10923,7 @@ mod tests {
                     penalty: engine::types::mana::ManaSourcePenalty::None,
                     taps_for_mana: Vec::new(),
                 },
+                payment_mode: CastPaymentMode::Auto,
             },
             metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Mana),
         }

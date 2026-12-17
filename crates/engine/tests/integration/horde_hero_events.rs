@@ -2570,10 +2570,10 @@ fn partial_redirect_rampage_retires_saved_riders_before_its_next_step() {
     );
 }
 
-/// CR 608.2c + CR 615.5 + CR 616.1: a rider with another counter placement
-/// still owed must resume its repeat before the owned Rampage step can end.
+/// CR 608.2c + CR 615.5 + CR 616.1: the direct hit and redirected point
+/// each owe one placement before their respective Rampage steps can end.
 #[test]
-fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() {
+fn partial_redirect_rampage_retires_each_placement_before_its_next_step() {
     use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
     use engine::types::resolution::FrameKind;
 
@@ -2609,23 +2609,19 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
         .as_ref()
         .unwrap()
         .damage_owner;
-    for (placement, already_placed) in [0, 4, 8].into_iter().enumerate() {
+    // Scales before Season gives (2 + 1) × 2, then (1 + 1) × 2.
+    for (placement, (prevented, already_placed)) in [(2, 0), (1, 6)].into_iter().enumerate() {
         let state = runner.state();
         let (frames, rider) = rampage_rider_frames(state, rampage);
         let owner = state.pending_hero_event.as_ref().unwrap().damage_owner;
-        if placement < 2 {
+        if placement == 0 {
             assert_eq!(owner, initial_owner);
             assert_eq!(state.objects[&nomads].zone, Zone::Battlefield);
             assert_eq!(state.objects[&nomads].damage_marked, 0);
         } else {
             assert_ne!(owner, initial_owner);
         }
-        if placement == 0 {
-            assert!(
-                frames[rider + 1..].contains(&FrameKind::RepeatFor),
-                "a second placement must already be parked above the rider: {frames:?}"
-            );
-        }
+        assert_eq!(&frames[rider + 1..], &[FrameKind::CounterAdditions]);
         assert_eq!(state.objects[&wall].damage_marked, 0);
         assert_eq!(
             state.objects[&wall]
@@ -2639,8 +2635,8 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
             state.pending_replacement.as_ref().map(|pending| &pending.proposed),
             Some(ProposedEvent::AddCounter {
                 placement: CounterPlacement::Object { object_id, counter_type: CounterType::Plus1Plus1, .. },
-                count: 1, ..
-            }) if *object_id == wall
+                count, ..
+            }) if *object_id == wall && *count == prevented
         ));
         let WaitingFor::ReplacementChoice {
             player: HERO1,
@@ -2681,7 +2677,7 @@ fn partial_redirect_rampage_retires_each_rider_iteration_before_its_next_step() 
     assert!(runner.state().pending_hero_event.is_none());
     assert_eq!(
         runner.state().objects[&wall].counters[&CounterType::Plus1Plus1],
-        12
+        10
     );
     let damage: Vec<_> = events
         .iter()

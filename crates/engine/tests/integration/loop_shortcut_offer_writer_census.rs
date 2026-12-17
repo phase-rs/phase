@@ -79,16 +79,16 @@
 // resource, locally, on engine-source edits. It is NOT checked in GitHub CI, and CI
 // enrollment is policy-blocked (`.agents/pr-review-policy.toml` `[hard_stops]` lists
 // `.github/workflows/**`). A green block in a merged commit is not a CI-verified block.
-// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:3703f63f28e95656
+// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:aa6b579981387e7d
 // instrument rustc = rustc 1.102.0-nightly (65ce8611f 2026-11-18)
 // | probe | mutation | expect | verdict | firing assertion (anchor) | provenance |
 // |---|---|---|---|---|---|
 // | P0_control | (none) | pass | pass | (control; no mounts) | — |
-// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (32, 25) / right: (33, 25) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (33, 24) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (34, 25) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (35, 25) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 6) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (34, 25) / right: (35, 25) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (35, 24) / right: (35, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (36, 25) / right: (35, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (37, 25) / right: (35, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 7) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P7_coverage_half_unpaired | decision_template.rs ×1 | fail | fail | validating pin VALUES without also running | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P8_authority_call_site_removed | engine.rs ×1 | fail | fail | expected 1 definition + 2 call sites / left: [("engine/src/analysis/decision_template.rs", 1), ("engine/src/game/interaction.rs", 1)] | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
@@ -310,10 +310,13 @@ fn census(needle: &str) -> Vec<Hit> {
 /// its exhaustive `=> FollowsAnnouncement` arm: a classifier taking `&self` that maps each prompt
 /// to its activation-announcement stage for the checked restore's refusal of legacy saves. It
 /// mints no offer, certifies nothing, reads none of the offer's fields, and its arm cannot run
-/// unless an offer is already open. A twelfth benign read, `redact_waiting_for_stack_source` in
-/// `game/visibility.rs`, names the variant only in its exhaustive no-op arm: a per-viewer
-/// projection pass over an already-open prompt that drops a hidden stack source's id. It mints
-/// no offer, certifies nothing and reads none of the offer's fields. A thirteenth benign read,
+/// unless an offer is already open. A twelfth benign read, `opportunity_for_slot`'s loop-shortcut
+/// arm in `game/interaction.rs`, reads the open offer's period objects from the authoritative
+/// state; it mints no offer, certifies nothing, and cannot run unless an offer is open. A
+/// thirteenth benign read, `redact_waiting_for_stack_source` in `game/visibility.rs`, names the
+/// variant only in its exhaustive no-op arm: a per-viewer projection pass over an already-open
+/// prompt that drops a hidden stack source's id. It mints no offer, certifies nothing and reads
+/// none of the offer's fields. A fourteenth benign read,
 /// `WaitingFor::for_each_prompt_trigger_event_mut` in `types/game_state.rs`, names the variant
 /// only in its exhaustive no-op arm: a walker over the trigger events a prompt holds, which the
 /// per-viewer projection runs over an already-open prompt. It mints no offer, certifies nothing
@@ -350,7 +353,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (36, 25),
+        (37, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -385,7 +388,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/derived_views.rs".to_string(), 1),
             ("engine/src/game/effects/mod.rs".to_string(), 1),
             ("engine/src/game/engine.rs".to_string(), 6),
-            ("engine/src/game/interaction.rs".to_string(), 5),
+            ("engine/src/game/interaction.rs".to_string(), 6),
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),
             ("engine/src/game/visibility.rs".to_string(), 4),

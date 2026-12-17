@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "配置順",
+    "top": "1番目のカードがライブラリーの一番上になります。",
+    "bottom": "1番目のカードがこの束の一番上になり、最後のカードがオーナーのライブラリーの一番下になります。",
+    "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
+  },
   "priorZoneChoices": {
     "heading": "これまでの選択",
     "declined": "選択しなかった",
@@ -48,6 +54,18 @@
     "previewTitle_other": "{{count}}回繰り返した結果:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "1回の繰り返し:",
+    "periodTitleSuggested": "1回の繰り返し（提案された対象）:",
+    "periodTitleSuggestedDefender": "1回の繰り返し（提案された防御側）:",
+    "periodNoChange": "正味の変化なし。",
+    "periodDamageMarked": "{{name}}: ダメージ{{amount}}点",
+    "periodCounters_one": "{{name}}: {{counter}}カウンター{{count}}個",
+    "periodCounters_few": "{{name}}: {{counter}}カウンター{{count}}個",
+    "periodCounters_many": "{{name}}: {{counter}}カウンター{{count}}個",
+    "periodCounters_other": "{{name}}: {{counter}}カウンター{{count}}個",
+    "periodRemade": "{{name}}は消費され、再び生成される",
+    "periodSources": "構成:",
+    "manaColor": "マナの色:",
     "allocationTitle": "反復を対象に分配:",
     "allocationTitleDefender": "ショートカットの攻撃宣言を防御側に分配:",
     "allocationAria": "{{subject}}への反復回数",
@@ -1455,6 +1473,9 @@
       "connectionFailed": "接続に失敗しました。再試行するか、設定でサーバーを変更してください。",
       "eliminatedSpectating": "あなたは敗北しました。観戦に移行します。",
       "retainedTerminalUnreadable": "保存された最終結果の配信を読み取れませんでした",
+      "hostCheckpointMismatch": "主催しているゲームと保存データが一致しません。ゲームを開き直してください。",
+      "turnHistoryUnavailable": "保存したターン履歴を読み込めませんでした。ゲームを開き直してください。",
+      "concedeDiscardFailed": "投了したゲームの保存データを削除できませんでした。もう一度退出してください。",
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
@@ -1603,7 +1624,7 @@
     "dig": {
       "titleReorder": "カードを並べ替え",
       "title": "カードを選択",
-      "subtitleReorder": "{{count}}枚すべてを上から下の順に選択",
+      "subtitleReorder": "カードを上から下の順に並べ替える",
       "subtitleExact_one": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleExact_other": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleUpTo_one": "最大{{count}}枚のカードを選択して{{destination}}",
@@ -1943,6 +1964,8 @@
       "titleConnive_one": "謀議 — カード1枚を捨てる",
       "titleConnive_other": "謀議 — カード{{count}}枚を捨てる",
       "titleUpTo": "最大{{count}}枚捨てる",
+      "titleMin_one": "{{count}}枚以上捨てる",
+      "titleMin_other": "{{count}}枚以上捨てる",
       "titleExact_one": "カード1枚を捨てる",
       "titleExact_other": "カード{{count}}枚を捨てる",
       "titleWard": "護法 — カード1枚を捨てる",
@@ -1955,6 +1978,8 @@
       },
       "subtitleUpTo_one": "捨てるカードを最大{{count}}枚選択",
       "subtitleUpTo_other": "捨てるカードを最大{{count}}枚選択",
+      "subtitleMin_one": "捨てるカードを{{count}}枚以上選択",
+      "subtitleMin_other": "捨てるカードを{{count}}枚以上選択",
       "subtitleUnless": "{{count}}枚のカード、または条件に一致するカード1枚を捨てるものを選択",
       "subtitleExact_one": "捨てる{{count}}枚のカードを選択",
       "subtitleExact_other": "捨てる{{count}}枚のカードを選択",
@@ -2445,6 +2470,18 @@
     "pay": "支払う",
     "creatureFallback": "クリーチャー{{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "次に適用する効果を選んでください。",
+    "redirect": "{{total}}点のダメージを移し替える",
+    "destination": "{{target}}に移し替える",
+    "remaining": "移し替えるダメージを選んでください。残り{{remaining}}点",
+    "object": "{{name}} #{{id}}",
+    "hit": "{{recipient}}へのダメージ #{{occurrence}}",
+    "amount": "{{source}}からのダメージ{{incoming}}点 · 上限{{max}}点",
+    "unknownSource": "不明な発生源",
+    "origin": "移し替え前の受け手 · {{target}}",
+    "via": "{{path}}による移し替え"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "残りの{{count}}を{{target}}に割り振る",
@@ -2549,6 +2586,7 @@
     "searchPlaceholder": "名前で検索…",
     "noCardsFound": "カードが見つかりません",
     "buttonSubtitle": "選択肢を1つ選択",
+    "delegatedSubtitle": "{{player}}の代わりに選択してください。",
     "numberSubtitle": "{{min}}以上の整数を入力",
     "filterPlaceholder": "選択肢を絞り込み…",
     "noOptionsMatch": "一致する選択肢がありません"
@@ -2583,6 +2621,44 @@
   },
   "choiceModal": {
     "holdForFullCard": "長押しでカード全体を表示"
+  },
+  "choicePrompt": {
+    "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
+    "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
+    "keepOrder": "この順番を維持する",
+    "shuffle": "ライブラリーを切り直す",
+    "shufflePlayer": "{{player}}のライブラリーを切り直す",
+    "alwaysShuffle": "常に切り直す",
+    "alwaysShufflePlayer": "常に{{player}}のライブラリーを切り直す",
+    "neverShuffle": "切り直さないようにする",
+    "dontDraw": "引かない",
+    "neverDraw": "常に引かない",
+    "alwaysAccept": "常に承諾する",
+    "alwaysDecline": "常に断る",
+    "draw_one": "カードを１枚引く",
+    "drawQuestion_one": "カードを１枚引きますか？",
+    "draw_few": "カードを{{count}}枚引く",
+    "drawQuestion_few": "カードを{{count}}枚引きますか？",
+    "draw_many": "カードを{{count}}枚引く",
+    "drawQuestion_many": "カードを{{count}}枚引きますか？",
+    "draw_other": "カードを{{count}}枚引く",
+    "drawQuestion_other": "カードを{{count}}枚引きますか？",
+    "drawPlayer_one": "{{player}}にカードを１枚引かせる",
+    "drawPlayerQuestion_one": "{{player}}にカードを１枚引かせますか？",
+    "drawPlayer_few": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_few": "{{player}}にカードを{{count}}枚引かせますか？",
+    "drawPlayer_many": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_many": "{{player}}にカードを{{count}}枚引かせますか？",
+    "drawPlayer_other": "{{player}}にカードを{{count}}枚引かせる",
+    "drawPlayerQuestion_other": "{{player}}にカードを{{count}}枚引かせますか？",
+    "alwaysDraw_one": "常に引く",
+    "alwaysDraw_few": "常にカードを{{count}}枚引く",
+    "alwaysDraw_many": "常にカードを{{count}}枚引く",
+    "alwaysDraw_other": "常にカードを{{count}}枚引く",
+    "alwaysDrawPlayer_one": "常に{{player}}にカードを１枚引かせる",
+    "alwaysDrawPlayer_few": "常に{{player}}にカードを{{count}}枚引かせる",
+    "alwaysDrawPlayer_many": "常に{{player}}にカードを{{count}}枚引かせる",
+    "alwaysDrawPlayer_other": "常に{{player}}にカードを{{count}}枚引かせる"
   },
   "optionalEffect": {
     "sourceFallback": "効果",
@@ -2710,9 +2786,7 @@
     "appliedEarlier": "先に適用",
     "appliedLater": "後に適用",
     "composesNote": "すべての効果が適用され、順序によって組み合わせ方が変わります。",
-    "moveUpNamed": "{{name}}を前へ移動",
-    "moveDownNamed": "{{name}}を後へ移動",
-    "dragHandleNamed": "{{name}}をドラッグして並べ替え",
+    "dragHandleAtPosition": "位置{{position}}の{{card}}をドラッグして並べ替え",
     "positionAnnounce": "{{total}}個中{{position}}番目"
   },
   "retargetChoice": {
@@ -2766,8 +2840,6 @@
     "confirmOrder": "順序を確認",
     "resolvesLast": "最後に解決（スタックの下）",
     "resolvesFirst": "最初に解決（スタックの上）",
-    "moveUp": "上へ移動",
-    "moveDown": "下へ移動",
     "triggerFallback": "誘発{{number}}"
   },
   "unhandledWaitingFor": {
@@ -2957,8 +3029,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "順序を確定",
     "cancel": "キャンセル",
-    "moveUp": "上に移動",
-    "moveDown": "下に移動",
     "reductionFallback": "軽減 {{number}}",
     "floor": "コストを{{count}}マナ未満にはできない"
   },
@@ -3174,7 +3244,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "「{{phrase}}」と言う",
+      "sayTimes": "「{{phrase}}」を{{count}}回言う",
+      "progress": "{{required}}回中{{said}}回",
+      "quickly": "間をあけず、つまずかずに——1秒以内にクリック！",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

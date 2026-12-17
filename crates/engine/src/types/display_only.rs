@@ -85,11 +85,10 @@ const DISPLAY_ONLY_MARKER: &str = "$phase_engine::private::DisplayOnly";
 
 /// A value shown to players that no rule and no AI decision may read.
 ///
-/// Placement rule: a carrier holds `DisplayOnly<Option<T>>` (the whole optional inside the
-/// wrapper), never `Option<DisplayOnly<T>>`, because an outer `Option` is visible to derived
-/// equality and to the rules projection. Each carrier field is
-/// `#[serde(default, skip_serializing_if = "DisplayOnly::is_none")]`, and the transparent
-/// serde form preserves only the inner shape, so an empty carrier is absent from the wire.
+/// Placement rule: keep optionality or collection membership inside `DisplayOnly`. An outer
+/// option or set would be visible to derived equality and to the rules projection. Use
+/// `#[serde(default, skip_serializing_if = "...")]` to omit empty carriers from the wire,
+/// with `DisplayOnly::is_none` for options and `DisplayOnly::is_empty` for sets.
 /// A carrier is a named struct or struct-variant field only: never `#[serde(flatten)]`, never
 /// a map value, a sequence or tuple element, an enum newtype payload or the root. A map
 /// value's entry is dropped by the projection, so map membership would become invisible;
@@ -116,8 +115,23 @@ impl<T> DisplayOnly<T> {
     }
 }
 
+impl<T: Ord> DisplayOnly<std::collections::BTreeSet<T>> {
+    /// The absent-when-empty predicate for `skip_serializing_if` on a set carrier field.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn insert(&mut self, value: T) {
+        self.0.insert(value);
+    }
+
+    pub(crate) fn remove(&mut self, value: &T) {
+        self.0.remove(value);
+    }
+}
+
 impl<T> DisplayOnly<Option<T>> {
-    /// The absent-when-empty predicate for `skip_serializing_if` on a carrier field.
+    /// The absent-when-empty predicate for `skip_serializing_if` on an optional carrier field.
     pub fn is_none(&self) -> bool {
         self.0.is_none()
     }

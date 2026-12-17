@@ -168,8 +168,12 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     });
     await load(page, width, height, "open", 7, 4);
     const rail = page.locator('[data-flex-zone="actionRail"]');
-    // Drawn, not doubled: the saved 200% would take 400px of this 704px board.
-    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(260);
+    // The empty piles now cost only their padding. Measure the actual
+    // reservation: a full 400px rail must still yield to the 265px bar.
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    expect(bar.width).toBeGreaterThanOrEqual(265);
+    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x - 6);
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
@@ -266,6 +270,12 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       await expect(host).toBeHidden();
       // Wait for the initial fit, then take the unchanged baseline.
       expect(await barLayouts(page)).toHaveLength(1);
+      // The staggered hand entrance is independent of the bar's fit.
+      // Do not mistake a still-settling outer card for motion caused by Undo.
+      await expect.poll(async () => {
+        const frames = await chromeBoxes(page, 5);
+        return frames.every((frame) => JSON.stringify(frame) === JSON.stringify(frames[0]));
+      }).toBe(true);
       const [before] = await chromeBoxes(page, 1);
       expect(before.bar).toHaveLength(1);
       expect(before.hand).toHaveLength(1);
@@ -396,6 +406,10 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   // of a real card, not empty board. No styles or hit-test layers are altered.
   const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
   await page.keyboard.press("Control+Shift+L");
+  // The in-flow toolbar pushes the bar below the viewport until the frame's
+  // ResizeObserver updates the grid. Measure only once the bar is back.
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect(bar).toBeInViewport({ ratio: 1 });
   const home = (await bar.boundingBox())!;
   const grip = { x: home.x + home.width / 2, y: home.y + 2 };
   await page.mouse.move(grip.x, grip.y);
@@ -873,23 +887,38 @@ for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]
 test("a short landscape rail wraps the phase chip and the mode pair clear of a HUD about 100px away", async ({ page }) => {
   await load(page, 844, 390, "closed");
   await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
+  const undo = page.locator("[data-undo-button]");
+  await expect(undo).toBeVisible();
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
+  // Undo appears while the opponent still has priority in Main 1.
+  // Drag only once the Combat label and local priority have arrived.
+  await expect(row.getByRole("button", { name: /current phase: combat/i })).toBeVisible();
+  await expect(row.getByTestId("turn-status-line")).toContainText("Your priority");
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
-  // Drag the HUD toward the rail until about 105px is left beside it: room for
-  // the phase chip or the pair on a line, but not both.
-  const box = (await hud.boundingBox())!;
-  const dx = await rowRight() - 105 - (box.x + box.width);
+  // Place Undo beside the chips with about 105px left, above the action
+  // panel. The field now extends behind the panel, so its right edge
+  // cannot serve as the target for this drag.
   await page.keyboard.press("Control+Shift+L");
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  const box = (await hud.boundingBox())!;
+  const side = (await undo.boundingBox())!;
+  const rail = (await page.locator("[data-action-button-panel]").boundingBox())!;
+  const dx = await rowRight() - 105 - (side.x + side.width);
+  const dy = rail.y - 8 - (box.y + box.height);
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + dx, y, { steps: 12 });
+  await page.mouse.move(x + dx, y + dy, { steps: 12 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
-  await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
+  await expect.poll(async () => {
+    const at = (await undo.boundingBox())!;
+    return Math.abs(await rowRight() - at.x - at.width - 105);
+  }).toBeLessThan(12);
   const controls = [
-    row.getByRole("button", { name: /main/i }).first(),
+    row.getByRole("button", { name: /phase/i }).first(),
     row.getByTestId("bar-mode-chip"),
     row.getByTestId("bar-manual"),
   ];
@@ -903,7 +932,11 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     }
     return covered;
   }).toEqual([]);
-  for (const control of controls) await control.click({ trial: true });
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
+  const atRest = await row.boundingBox();
+  await page.waitForTimeout(500);
+  expect(await row.boundingBox()).toEqual(atRest);
+  for (const control of [...controls, undo]) await control.click({ trial: true, timeout: 5000 });
 });
 
 // One bar, one width. Mana in the pool, a poison badge, whose turn it is and

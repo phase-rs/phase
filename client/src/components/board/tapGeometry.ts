@@ -1,8 +1,9 @@
 import type { DerivedViews, GameObject, ObjectId } from "../../adapter/types.ts";
 import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferencesStore.ts";
+import { PERMANENT_SPRING, springPeakMultiplier } from "./permanentSpring.ts";
 
 // Keep the renderer and its scrollport's swept bounds on the same spring.
-export const PERMANENT_SPRING = { type: "spring", stiffness: 300, damping: 20, mass: 1 } as const;
+export { PERMANENT_SPRING };
 
 /** The "mtga" tilt is the 8 degrees MTG Arena draws. Classic is a quarter turn, which compact boards soften to avoid crowding. */
 export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation): number {
@@ -10,7 +11,7 @@ export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation)
 }
 
 /** Whether a row reserves room above and below for this tilt. A small tilt does not (its corners use the space between rows, as in
- * MTG Arena, so cards keep their size); a quarter turn does. */
+ * MTG Arena); a quarter turn does. A creature row keeps a small tilt's corner free on its line side only (BattlefieldRow). */
 const reservesBlock = (angle: number) => angle > 45;
 
 // Renderer offsets also used by the scrollport's paint envelope.
@@ -122,12 +123,8 @@ export function permanentPaintEnvelope(
   };
 }
 
-// The first peak of an underdamped spring starting at rest. Untapping has the
-// same overshoot on the other side of zero; absolute angles cover both sweeps.
-const SWEEP_MULTIPLIER = 1 + Math.exp(
-  -Math.PI * PERMANENT_SPRING.damping
-  / Math.sqrt(4 * PERMANENT_SPRING.stiffness * PERMANENT_SPRING.mass - PERMANENT_SPRING.damping ** 2),
-);
+// Untapping has the same overshoot on the other side of zero; absolute angles cover both sweeps.
+const SWEEP_MULTIPLIER = springPeakMultiplier(PERMANENT_SPRING);
 
 /** Keep the edge tween inside the spring sweep already reserved by the rows.
  * The same angular bound also covers independently rotating attachments.

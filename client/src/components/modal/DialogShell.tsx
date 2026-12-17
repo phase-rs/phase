@@ -194,6 +194,10 @@ export function DialogShell({
   // the top instead of spilling off both edges.
   const wrapperClass = ["relative z-10 m-auto w-full", SIZE_CLASS[size]].join(" ");
 
+  // On a phone the narrow tab moves clear of the close button's 44px tap area,
+  // which it sits under at `right-3`.
+  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[3.5rem]" : undefined;
+
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
   ) => (
@@ -252,7 +256,7 @@ export function DialogShell({
             {onClose ? <CloseButton onClose={onClose} /> : null}
             <div className={BODY_CLASS}>{children}</div>
             {footer ? (
-              <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
+              <div className="dialog-footer shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
                 {footer}
               </div>
             ) : null}
@@ -261,6 +265,7 @@ export function DialogShell({
             <PeekTab
               onClick={peek.togglePeek}
               direction={isNarrow ? "bottom" : "right"}
+              className={peekClearanceClass}
             />
           ) : null}
         </motion.div>
@@ -319,7 +324,7 @@ export function DialogHeader({
   return (
     <div
       onPointerDown={onHandlePointerDown}
-      className={`relative shrink-0 border-b border-white/10 px-3 py-3 lg:px-5 lg:py-5 ${handleClass}`}
+      className={`dialog-header relative shrink-0 border-b border-white/10 px-3 py-3 lg:px-5 lg:py-5 ${handleClass}`}
     >
       <div className={eyebrowClass}>{eyebrow}</div>
       <h2 id={titleId} className="mt-1 text-base font-semibold text-white lg:text-xl">
@@ -342,9 +347,12 @@ export function DialogHeader({
 export function PeekTab({
   onClick,
   direction = "right",
+  className,
 }: {
   onClick: () => void;
   direction?: "right" | "bottom";
+  /** The caller's own positioning nuance, appended to the tab's classes. */
+  className?: string;
 }) {
   const { t } = useTranslation("game");
   const shouldReduceMotion = useReducedMotion();
@@ -363,7 +371,9 @@ export function PeekTab({
   const positionClass =
     direction === "right"
       ? "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3"
-      : "right-3 top-1 h-9 w-9 -translate-y-1/3";
+      : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
+        // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
+        "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:!-bottom-[17px]";
 
   // The chevron points the way the modal exits: right as-is, down when rotated.
   const iconClass =
@@ -387,7 +397,7 @@ export function PeekTab({
           ? undefined
           : { duration: 2.4, repeat: Infinity, ease: "easeInOut" }
       }
-      className={`group absolute z-20 flex items-center justify-center rounded-2xl border border-cyan-400/50 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:border-cyan-300 hover:bg-cyan-500/20 hover:text-white ${positionClass}`}
+      className={`${direction === "bottom" ? "phone-hit " : ""}group absolute z-20 flex items-center justify-center rounded-2xl border border-cyan-400/50 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:border-cyan-300 hover:bg-cyan-500/20 hover:text-white ${positionClass}${className ? ` ${className}` : ""}`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -423,7 +433,7 @@ function CloseButton({ onClose }: { onClose: () => void }) {
       onClick={onClose}
       aria-label={t("dialogShell.close")}
       title={t("dialogShell.closeTitle")}
-      className="absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full text-slate-400 touch-tablet:before:absolute touch-tablet:before:-left-1 touch-tablet:before:-top-2 touch-tablet:before:-right-2 touch-tablet:before:-bottom-1 touch-tablet:before:content-[''] transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 lg:right-3 lg:top-3"
+      className="phone-hit absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full text-slate-400 touch-tablet:before:absolute touch-tablet:before:-left-1 touch-tablet:before:-top-2 touch-tablet:before:-right-2 touch-tablet:before:-bottom-1 touch-tablet:before:content-[''] transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 lg:right-3 lg:top-3"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

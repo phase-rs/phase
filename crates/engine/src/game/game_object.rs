@@ -3430,6 +3430,7 @@ impl GameObject {
                 kickers_paid: self.kickers_paid.clone(),
                 additional_cost_payment_count: self.additional_cost_payment_count,
                 additional_cost_payments: self.additional_cost_payments.clone(),
+                gift_recipient: self.gift_recipient,
                 cast_cost_paid_object: self.cast_cost_paid_object.clone(),
                 granting_object: None,
                 subject_scope: crate::types::game_state::SubjectIncarnationScope::Live,
@@ -3940,6 +3941,7 @@ impl GameObject {
         self.kickers_paid = context.kickers_paid.clone();
         self.additional_cost_payment_count = context.additional_cost_payment_count;
         self.additional_cost_payments = context.additional_cost_payments.clone();
+        self.gift_recipient = context.gift_recipient;
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
     }
 

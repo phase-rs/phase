@@ -68,7 +68,7 @@ for (const cards of [24, 40]) {
         const faces = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
         const rects = faces.map((face) => face.getBoundingClientRect());
         return {
-          logWidth: getComputedStyle(row).getPropertyValue("--game-log-width").trim(),
+          logWidth: window.innerWidth - document.querySelector("[data-game-board-column]")!.getBoundingClientRect().right,
           slotLeft: box.left + parseFloat(style.paddingLeft),
           slotRight: box.right - parseFloat(style.paddingRight),
           // A tilted card's corners reach a little past its layout box.
@@ -77,7 +77,7 @@ for (const cards of [24, 40]) {
           right: Math.max(...rects.map((rect) => rect.right)),
         };
       });
-      expect(read.logWidth).toBe("20rem");
+      expect(read.logWidth).toBe(320);
       expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - read.tilt);
       expect(read.right).toBeLessThanOrEqual(read.slotRight + read.tilt);
     }).toPass({ timeout: 10_000 });

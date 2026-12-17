@@ -26,7 +26,7 @@ use crate::game::combat_damage::{
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
+use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
@@ -49,7 +49,7 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
+    AutoMayChoice, CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
     DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
     StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
@@ -722,12 +722,346 @@ pub struct TurnView {
     pub owner: Option<TurnOwner>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoicePresentation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<InteractionId>,
+    pub source: Option<ChoiceSourceView>,
+    pub trigger_events: Vec<TriggerContextDisplay>,
+    pub question: ChoiceQuestion,
+    pub outcomes: Vec<ChoiceOutcomeView>,
+    pub default_answer: Option<AutoMayChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceSourceView {
+    pub object_id: Option<ObjectId>,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceOutcomeView {
+    pub answer: AutoMayChoice,
+    pub label: ChoiceOutcomeLabel,
+    pub remembered_label: Option<ChoiceOutcomeLabel>,
+    pub tone: ChoiceOutcomeTone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChoiceOutcomeTone {
+    Safe,
+    Neutral,
+    Discards,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id")]
+pub enum PlayerRef {
+    You,
+    Player(PlayerId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ChoiceQuestion {
+    /// CR 701.24a: randomize a library.
+    ShuffleLibrary {
+        library: PlayerRef,
+    },
+    /// CR 121.1: draw the indicated number of cards.
+    DrawCards {
+        player: PlayerRef,
+        count: u32,
+    },
+    Generic {
+        description: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ChoiceOutcomeLabel {
+    KeepLibraryOrder,
+    ShuffleLibrary { library: PlayerRef },
+    AlwaysShuffleLibrary { library: PlayerRef },
+    NeverShuffle,
+    DrawCards { player: PlayerRef, count: u32 },
+    DontDraw,
+    AlwaysDraw { player: PlayerRef, count: u32 },
+    NeverDraw,
+    Accept,
+    Decline,
+    AlwaysAccept,
+    AlwaysDecline,
+}
+
+fn choice_presentation(
+    state: &GameState,
+    filtered: &GameState,
+    viewer: PlayerId,
+) -> Option<ChoicePresentation> {
+    use super::engine_payment_choices::{optional_prompt_owner, OptionalPromptOwner};
+    use crate::types::resolution::OptionalEffectPromptOwner;
+
+    let (player, source_id, name, description, remember, owner) = match &filtered.waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            player,
+            source_id,
+            source_display_name,
+            description,
+            may_trigger_key,
+            ..
+        } => (
+            *player,
+            *source_id,
+            source_display_name.get(),
+            description,
+            may_trigger_key.is_some(),
+            optional_prompt_owner(state),
+        ),
+        WaitingFor::OpponentMayChoice {
+            player,
+            source_id,
+            source_display_name,
+            description,
+            ..
+        } => (
+            *player,
+            *source_id,
+            source_display_name.get(),
+            description,
+            false,
+            state
+                .active_optional_effect_frame()
+                .map(OptionalPromptOwner::Frame),
+        ),
+        _ => return None,
+    };
+    // CR 400.2: the projection drops a source this viewer can't identify from
+    // the prompt, so the decided frame is matched against the authoritative
+    // prompt's source; what is shown still reads the projected prompt.
+    let (WaitingFor::OptionalEffectChoice {
+        source_id: decided_source_id,
+        ..
+    }
+    | WaitingFor::OpponentMayChoice {
+        source_id: decided_source_id,
+        ..
+    }) = &state.waiting_for
+    else {
+        return None;
+    };
+    // Only the decided frame can supply trigger events and a typed question.
+    let (frame, unit) = match owner {
+        Some(OptionalPromptOwner::Frame(frame))
+            if frame.parked_poll.is_none()
+                && frame.prompt_owner == OptionalEffectPromptOwner::Frame
+                && frame.ability.source_id == *decided_source_id =>
+        {
+            (Some(frame), Some(frame.ability.as_ref()))
+        }
+        Some(
+            OptionalPromptOwner::ScopedSearch(_, unit)
+            | OptionalPromptOwner::RepeatedPayment(unit)
+            | OptionalPromptOwner::ModalTrigger(unit),
+        ) => (None, Some(unit)),
+        Some(OptionalPromptOwner::Frame(_)) | None => (None, None),
+    };
+    let context = unit
+        .filter(|unit| unit.source_id == source_id)
+        .and_then(|unit| unit.trigger_source.as_ref());
+    // CR 400.7: a zone change creates a new object. As on the stack, link
+    // only the exact trigger source while it still discloses the captured name.
+    let object = match context {
+        Some(context) => match context.source_read(filtered) {
+            TriggerSourceRead::ExactLive(object)
+                if object.id == source_id && name.as_ref().is_none_or(|n| *n == object.name) =>
+            {
+                Some(object)
+            }
+            TriggerSourceRead::ExactLive(_) | TriggerSourceRead::Latched(_) => None,
+        },
+        None => filtered.objects.get(&source_id),
+    }
+    .filter(|_| super::visibility::interaction_object_identity_is_visible(filtered, source_id));
+    let source = name
+        .as_ref()
+        .or_else(|| object.map(|obj| &obj.name))
+        .map(|name| ChoiceSourceView {
+            object_id: object.map(|_| source_id),
+            name: name.clone(),
+        });
+    let trigger_events = frame
+        .map(|frame| {
+            let events = if frame.trigger_events.is_empty() {
+                frame.trigger_event.as_slice()
+            } else {
+                &frame.trigger_events
+            };
+            let visible = super::visibility::filter_events_for_viewer(events, state, viewer);
+            if visible.len() != events.len() {
+                return Vec::new();
+            }
+            visible
+                .iter()
+                .zip(events)
+                .map(|(event, recorded)| {
+                    trigger_event_display_with_record(filtered, event, recorded)
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let (question, outcomes) = frame
+        .and_then(|frame| typed_choice(state, frame, viewer, remember))
+        .unwrap_or_else(|| {
+            use ChoiceOutcomeLabel as Label;
+            (
+                ChoiceQuestion::Generic {
+                    description: description.clone(),
+                },
+                neutral_outcomes(
+                    remember,
+                    Label::Accept,
+                    Label::AlwaysAccept,
+                    Label::Decline,
+                    Label::AlwaysDecline,
+                ),
+            )
+        });
+    let default_answer = match question {
+        ChoiceQuestion::Generic { .. } => None,
+        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
+            outcomes
+                .iter()
+                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
+                .unwrap_or(&outcomes[0])
+                .answer,
+        ),
+    };
+    Some(ChoicePresentation {
+        interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
+        source,
+        trigger_events,
+        question,
+        outcomes: outcomes.into(),
+        default_answer,
+    })
+}
+
+fn neutral_outcomes(
+    remember: bool,
+    accept: ChoiceOutcomeLabel,
+    always: ChoiceOutcomeLabel,
+    decline: ChoiceOutcomeLabel,
+    never: ChoiceOutcomeLabel,
+) -> [ChoiceOutcomeView; 2] {
+    [
+        (AutoMayChoice::Accept, accept, always),
+        (AutoMayChoice::Decline, decline, never),
+    ]
+    .map(|(answer, label, remembered)| ChoiceOutcomeView {
+        answer,
+        label,
+        remembered_label: remember.then_some(remembered),
+        tone: ChoiceOutcomeTone::Neutral,
+    })
+}
+
+fn typed_choice(
+    state: &GameState,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    viewer: PlayerId,
+    remember: bool,
+) -> Option<(ChoiceQuestion, [ChoiceOutcomeView; 2])> {
+    use crate::types::ability::QuantityExpr;
+    use ChoiceOutcomeLabel as Label;
+    let ability = &frame.ability;
+    let relative = |seat| {
+        if seat == viewer {
+            PlayerRef::You
+        } else {
+            PlayerRef::Player(seat)
+        }
+    };
+    match &ability.effect {
+        Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
+            let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
+            let library = relative(holder);
+            let [mut accept, mut decline] = neutral_outcomes(
+                remember,
+                Label::ShuffleLibrary { library },
+                Label::AlwaysShuffleLibrary { library },
+                Label::KeepLibraryOrder,
+                Label::NeverShuffle,
+            );
+            // CR 701.24a + CR 701.24e: a shuffle of fewer than two cards
+            // still happens but cannot discard a chosen order.
+            let storage = state.zone_storage_seat(Zone::Library, holder);
+            if state
+                .arranged_libraries_this_resolution
+                .get()
+                .contains(&storage)
+                && !super::effects::shuffle::library_shuffle_is_suppressed(state, holder)
+                && state.library_of(holder).len() >= 2
+            {
+                accept.tone = ChoiceOutcomeTone::Discards;
+                decline.tone = ChoiceOutcomeTone::Safe;
+            }
+            Some((
+                ChoiceQuestion::ShuffleLibrary { library },
+                [decline, accept],
+            ))
+        }
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value },
+            target,
+        } if matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+            && ability.sub_ability.is_none()
+            && ability.else_ability.is_none()
+            && ability.unless_pay.is_none()
+            && state.ability_continuation_at_top_or_parent().is_none() =>
+        {
+            // CR 608.2: the response handler restores the suspended firing's
+            // event before resolving a draw addressed to the triggering player.
+            let player = relative(match target {
+                TargetFilter::TriggeringPlayer => super::targeting::extract_player_from_event(
+                    frame.trigger_event.as_ref()?,
+                    state,
+                )?,
+                _ => super::effects::resolve_player_for_context_ref(state, ability, target)?,
+            });
+            let count = u32::try_from(*value).ok()?;
+            // CR 603.3d + CR 601.2c: each firing chooses its own targets.
+            // Remember the answer, without promising a future recipient.
+            let (always, never) = match target {
+                TargetFilter::Controller => (Label::AlwaysDraw { player, count }, Label::NeverDraw),
+                _ => (Label::AlwaysAccept, Label::AlwaysDecline),
+            };
+            Some((
+                ChoiceQuestion::DrawCards { player, count },
+                neutral_outcomes(
+                    remember,
+                    Label::DrawCards { player, count },
+                    always,
+                    Label::DontDraw,
+                    never,
+                ),
+            ))
+        }
+        _ => None,
+    }
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
 /// otherwise have to compute game logic (a CLAUDE.md violation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedViews {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_presentation: Option<ChoicePresentation>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -2683,6 +3017,9 @@ pub fn derive_filtered_views(
     // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
     // from the pre-filter state or a viewer would see it before the first turn.
     views.turn = turn_view(authoritative_state);
+    views.choice_presentation = viewer
+        .filter(|seat| Some(*seat) == views.unique_authorized_submitter)
+        .and_then(|seat| choice_presentation(authoritative_state, filtered_state, seat));
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
@@ -3333,7 +3670,7 @@ fn attribution_player(axis: ResourceAxis, controller: PlayerId) -> PlayerId {
 ///    (CR 101.2 / 602.5 / 601.2a / 702.50b); `source` is the imposing card.
 ///
 /// Deliberately excluded: `GameRestriction::DamagePreventionDisabled` has no
-/// per-player axis (it scopes by source/target, CR 614.16) so it is not a
+/// per-player axis (it scopes by source/target, CR 615.12) so it is not a
 /// player condition; `player_ignores_hexproof` / `player_has_protection_from_everything`
 /// are beneficial capabilities, not afflictions; `player_cant_sacrifice_as_cost`
 /// is an object-parameterized per-payment query, not a player-level status.
@@ -3980,7 +4317,15 @@ fn stack_trigger_context(state: &GameState, entry: &StackEntry) -> Vec<TriggerCo
 /// is a hidden card names that source by `ObjectId(0)`; its context links no
 /// object, and its label reads the event's public record, not that card.
 fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
-    trigger_event_context(state, event).map(|mut display| {
+    trigger_event_display_with_record(state, event, event)
+}
+
+fn trigger_event_display_with_record(
+    state: &GameState,
+    event: &GameEvent,
+    recorded: &GameEvent,
+) -> Option<TriggerContextDisplay> {
+    trigger_event_context(state, event, recorded).map(|mut display| {
         if display.object_id == Some(ObjectId(0)) {
             display.object_id = None;
         }
@@ -3988,133 +4333,200 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
     })
 }
 
-fn trigger_event_context(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
+fn trigger_event_context(
+    state: &GameState,
+    event: &GameEvent,
+    recorded: &GameEvent,
+) -> Option<TriggerContextDisplay> {
+    // CR 400.7: a later object at the same storage ID did not cause this event.
+    let current_object = |id| {
+        super::targeting::event_recorded_pin(event, id)
+            .filter(|pin| pin.is_current(state))
+            .map(|pin| pin.object_id)
+    };
     match event {
         GameEvent::HiddenSearchViewed { .. } => None,
+        // CR 120.1: identify the source and recipient using only viewer-visible labels.
+        GameEvent::DamageDealt {
+            source_id,
+            target,
+            amount,
+            is_combat,
+            ..
+        } => {
+            let source = current_object(*source_id);
+            let source_label = source.map_or_else(
+                || "A source".to_owned(),
+                |id| target_label(state, &TargetRef::Object(id)),
+            );
+            let (recipient, player) = match target {
+                TargetRef::Player(player) => (player_label(state, *player), Some(*player)),
+                TargetRef::Object(id)
+                    if super::targeting::event_target_incarnation_for_state(state, event, *id)
+                        .is_some_and(|pin| pin.is_current(state)) =>
+                {
+                    (target_label(state, target), None)
+                }
+                TargetRef::Object(_) => ("an object".to_owned(), None),
+            };
+            Some(TriggerContextDisplay {
+                label: format!(
+                    "{source_label} dealt {amount} {}damage to {recipient}",
+                    if *is_combat { "combat " } else { "" },
+                ),
+                object_id: source,
+                player,
+            })
+        }
         GameEvent::ZoneChanged {
             object_id,
             record,
             from,
             to,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} moved {} -> {}",
-                visible_zone_change_object_name(state, *object_id, &record.name, *from, *to),
-                zone_label(*from),
-                zone_label(Some(*to))
-            ),
-            object_id: Some(*object_id),
-            player: Some(record.arrival.controller),
-        }),
+        } => {
+            let object_id = current_object(*object_id);
+            Some(TriggerContextDisplay {
+                label: format!(
+                    "{} moved {} -> {}",
+                    visible_zone_change_object_name(state, object_id, *from, *to),
+                    zone_label(*from),
+                    zone_label(Some(*to))
+                ),
+                object_id,
+                player: Some(record.arrival.controller),
+            })
+        }
         // CR 701.17a: an action-worded mill trigger's event slot holds only
-        // `Milled`, so this is the arm the stack tooltip reads. `fallback` is
-        // deliberately empty: `visible_zone_change_object_name` returns the live
-        // object's name when present and otherwise "Hidden Card" whenever `from`
-        // or `to` is hidden — and `from` is the library on every `Milled` event
-        // by construction, so the label never degrades to empty.
-        GameEvent::Milled {
-            player_id,
-            object_id,
-            to,
-        } => Some(TriggerContextDisplay {
+        // `Milled`, which always moves a card from the library.
+        // CR 400.7: the destination alone cannot prove that the card
+        // currently there is the same one that was milled.
+        GameEvent::Milled { player_id, to, .. } => Some(TriggerContextDisplay {
             label: format!(
-                "{} milled {} to {}",
+                "{} milled a card to {}",
                 player_label(state, *player_id),
-                visible_zone_change_object_name(state, *object_id, "", Some(Zone::Library), *to),
                 zone_label(Some(*to))
             ),
-            object_id: Some(*object_id),
+            object_id: None,
             player: Some(*player_id),
         }),
         GameEvent::CardsRevealed {
-            player, card_ids, ..
-        } => Some(TriggerContextDisplay {
-            label: if card_ids.len() == 1 {
-                format!(
-                    "{} revealed {}",
-                    player_label(state, *player),
-                    target_label(state, &TargetRef::Object(card_ids[0]))
-                )
-            } else {
-                format!(
-                    "{} revealed {} cards",
-                    player_label(state, *player),
-                    card_ids.len()
-                )
-            },
-            object_id: card_ids.first().copied(),
-            player: Some(*player),
-        }),
+            player,
+            card_ids,
+            card_names,
+            ..
+        } => {
+            // The viewer filter retains public names but strips hidden library IDs.
+            let who = player_label(state, *player);
+            let label = match card_names.as_slice() {
+                [] => return None,
+                [name] => format!("{who} revealed {name}"),
+                names => format!("{who} revealed {} cards", names.len()),
+            };
+            // CR 400.7: the viewer filter strips occurrence stamps. Check only
+            // the first visible ID against the original stamps, by ID because
+            // earlier cards may have been redacted. Legacy events have none.
+            let GameEvent::CardsRevealed { occurrences, .. } = recorded else {
+                return None;
+            };
+            let object_id = card_ids.first().copied().filter(|id| {
+                occurrences.is_empty()
+                    || occurrences
+                        .iter()
+                        .any(|pin| pin.object_id == *id && pin.is_current(state))
+            });
+            Some(TriggerContextDisplay {
+                label,
+                object_id,
+                player: Some(*player),
+            })
+        }
         GameEvent::SpellCast {
             object_id,
             controller,
             ..
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} cast {}",
-                player_label(state, *controller),
-                target_label(state, &TargetRef::Object(*object_id))
-            ),
-            object_id: Some(*object_id),
-            player: Some(*controller),
-        }),
+        } => {
+            let object_id = current_object(*object_id);
+            let spell = object_id.map_or_else(
+                || "a spell".to_owned(),
+                |id| target_label(state, &TargetRef::Object(id)),
+            );
+            Some(TriggerContextDisplay {
+                label: format!("{} cast {spell}", player_label(state, *controller)),
+                object_id,
+                player: Some(*controller),
+            })
+        }
         GameEvent::AbilityActivated {
             player_id,
             source_id,
+            stack_entry,
             ..
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} ability activated",
-                target_label(state, &TargetRef::Object(*source_id))
-            ),
-            object_id: Some(*source_id),
-            player: Some(*player_id),
-        }),
-        GameEvent::VehicleCrewed {
-            vehicle_id,
-            creatures,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} crewed by {} creature{}",
-                target_label(state, &TargetRef::Object(*vehicle_id)),
-                creatures.len(),
-                if creatures.len() == 1 { "" } else { "s" }
-            ),
-            object_id: Some(*vehicle_id),
-            player: state.objects.get(vehicle_id).map(|obj| obj.controller),
-        }),
-        GameEvent::Saddled {
-            mount_id,
-            creatures,
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} saddled by {} creature{}",
-                target_label(state, &TargetRef::Object(*mount_id)),
-                creatures.len(),
-                if creatures.len() == 1 { "" } else { "s" }
-            ),
-            object_id: Some(*mount_id),
-            player: state.objects.get(mount_id).map(|obj| obj.controller),
-        }),
+        } => {
+            // CR 602.2a + CR 400.7: only this activation's announcement
+            // identifies the source before payment. A mana ability or a
+            // departed stack entry offers no such proof here.
+            let source = stack_entry.and_then(|id| {
+                let entry = state.stack.iter().find(|entry| entry.id == id)?;
+                let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+                    return None;
+                };
+                let pin = crate::types::identifiers::ObjectIncarnationRef {
+                    object_id: ability.source_id,
+                    incarnation: ability.announced_source_incarnation?,
+                };
+                (pin.object_id == *source_id && pin.is_current(state)).then_some(*source_id)
+            });
+            Some(TriggerContextDisplay {
+                label: source.map_or_else(
+                    || "An ability was activated".to_owned(),
+                    |id| {
+                        format!(
+                            "{} ability activated",
+                            target_label(state, &TargetRef::Object(id))
+                        )
+                    },
+                ),
+                object_id: source,
+                player: Some(*player_id),
+            })
+        }
+        // CR 400.7: neither event pins its permanent or records its controller.
+        // Preserve the recorded count without attributing it to a later object.
+        GameEvent::VehicleCrewed { creatures, .. } | GameEvent::Saddled { creatures, .. } => {
+            let action = if matches!(event, GameEvent::VehicleCrewed { .. }) {
+                "A vehicle was crewed"
+            } else {
+                "A permanent was saddled"
+            };
+            let label = match creatures.len() {
+                0 => action.to_owned(),
+                1 => format!("{action} by 1 creature"),
+                n => format!("{action} by {n} creatures"),
+            };
+            Some(TriggerContextDisplay {
+                label,
+                object_id: None,
+                player: None,
+            })
+        }
         _ => None,
     }
 }
 
 fn visible_zone_change_object_name(
     state: &GameState,
-    object_id: ObjectId,
-    fallback: &str,
+    object_id: Option<ObjectId>,
     from: Option<Zone>,
     to: Zone,
 ) -> String {
-    if let Some(obj) = state.objects.get(&object_id) {
+    if let Some(obj) = object_id.and_then(|id| state.objects.get(&id)) {
         return obj.name.clone();
     }
     if matches!(from, Some(Zone::Hand | Zone::Library)) || matches!(to, Zone::Hand | Zone::Library)
     {
         return "Hidden Card".to_string();
     }
-    fallback.to_string()
+    "An object".to_string()
 }
 
 fn zone_label(zone: Option<Zone>) -> &'static str {
@@ -5007,9 +5419,9 @@ mod tests {
             },
         )
         .expect("a mill trigger's context must render");
-        assert_eq!(display.object_id, Some(card));
+        assert_eq!(display.object_id, None);
         assert_eq!(display.player, Some(PlayerId(1)));
-        assert!(display.label.contains("Milled Card"));
+        assert!(display.label.ends_with("milled a card to graveyard"));
 
         // Live control: the zone-change surface this arm inherits from still
         // renders, and an explicit abstain still abstains — so a blanket `Some`
@@ -8249,7 +8661,7 @@ mod tests {
         );
     }
 
-    /// CR 101.2 / CR 614.16 / CR 702.50b: stored restrictions and epic locks
+    /// CR 101.2 / CR 615.12 / CR 702.50b: stored restrictions and epic locks
     /// project into per-player status rows; the scope is resolved to concrete
     /// players, kinds map correctly, and `DamagePreventionDisabled` (no
     /// per-player axis) contributes nothing.
@@ -8282,7 +8694,7 @@ mod tests {
                 only_tag: None,
             },
         });
-        // CR 614.16: no per-player axis — must NOT produce a status row.
+        // CR 615.12: no per-player axis — must NOT produce a status row.
         state
             .restrictions
             .push(GameRestriction::DamagePreventionDisabled {

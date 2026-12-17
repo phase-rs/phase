@@ -1153,12 +1153,9 @@ pub(super) fn try_parse_remove_counter(lower: &str, ctx: &mut ParseContext) -> O
 
     // CR 122.1: "remove all" uses sentinel count -1, resolved to actual count at runtime.
     // Also handle "up to N" prefix (player may remove fewer).
-    // CR 615.5 + CR 608.2h: "that many" / "that much" binds the prevented-damage
-    // amount of an enclosing prevention replacement (Protean Hydra class:
-    // "prevent that damage and remove that many +1/+1 counters from it"). The
-    // amount is the info the rider reads from the prevented event at resolution.
-    // Resolves to `EventContextAmount`, matching the `PutCounter` "that many"
-    // path used by the Vigor / Phyrexian Hydra cohort.
+    // CR 615.5 + CR 615.12: Parse the demonstrative as an event reference.
+    // The enclosing prevention parser binds it to the offered damage when
+    // the antecedent is the damage offered to the shield.
     let (count, rest) = if let Ok((rest, qty)) = nom_quantity::parse_that_much_or_many(after_remove)
     {
         (QuantityExpr::Ref { qty }, rest.trim_start())

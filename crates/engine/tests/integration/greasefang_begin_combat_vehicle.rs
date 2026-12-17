@@ -1596,7 +1596,7 @@ fn tap_land_for_mana(runner: &mut GameRunner, player: PlayerId, land: ObjectId) 
         player,
     )
     .into_iter()
-    .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == land))
+    .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land))
     .unwrap_or_else(|| panic!("expected TapLandForMana action for {land:?}"));
     runner.act(action).expect("tap land for mana");
 }

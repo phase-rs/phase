@@ -890,7 +890,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                         acc = acc.or(scan_target_filter(filter, target_ctx, mode));
                     }
                 }
-                EachDamageRecipient::EachController => {}
+                EachDamageRecipient::EachController | EachDamageRecipient::Itself => {}
             }
             acc
         }
@@ -1870,6 +1870,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             unless_filter,
             filter,
             selection: _,
+            min_count: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_quantity_expr(count, mode));
@@ -3865,14 +3866,16 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_scope(player));
             acc
         }
-        QuantityRef::EventContextAmount => Axes {
-            event: true,
-            sibling: SiblingReads::None,
-            projected: false,
-            source_counters: false,
-            history: HistoryReads::NONE,
-            that_player: false,
-        },
+        QuantityRef::EventContextAmount | QuantityRef::PreventionDamageAmount { basis: _ } => {
+            Axes {
+                event: true,
+                sibling: SiblingReads::None,
+                projected: false,
+                source_counters: false,
+                history: HistoryReads::NONE,
+                that_player: false,
+            }
+        }
         QuantityRef::AttachmentsOnLeavingObject { controller, .. } => {
             let mut acc = Axes::NONE;
             if let Some(x) = controller {
@@ -4186,10 +4189,10 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             let acc = Axes::history_of(HistoryMember::CompletedCyclingHistory)
                 .or(scan_count_scope(scope));
             match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => {
+                crate::types::ability::HistoryWindow::ThisTurn => {
                     acc.or(Axes::history_of(HistoryMember::TurnNumber))
                 }
-                crate::types::ability::CyclingHistoryWindow::ThisGame => acc,
+                crate::types::ability::HistoryWindow::ThisGame => acc,
             }
         }
         QuantityRef::SpellsCastThisGame { scope, filter } => {
@@ -6731,8 +6734,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -6773,6 +6776,13 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // creature types — a board/object read, no player resource.
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => Axes::NONE,
+        // CR 101.4b + CR 110.2: compare a live candidate with this
+        // instruction's table answers. No projected resource is read.
+        FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::ObjectController }
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer } => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
         // CR 608.2k: each matches against the object or spell its trigger event named.
         FilterProp::OtherThanTriggerObject | FilterProp::CouldBeTargetedByTriggeringSpell => Axes {
@@ -6904,6 +6914,9 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
         // event-context, sibling, or projected-growth resource — so it carries no
         // axis; only the optional `source` sub-filter contributes.
         PlayerFilter::OpponentDealtDamage {
+            // Resource projection retains each reachable lifetime predicate's
+            // answer per recipient. Only turn rows are projected away here.
+            window,
             kind: _,
             source,
             // A distinct-source-count threshold; carries no scan axis of its own
@@ -6917,7 +6930,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
-                projected: true,
+                projected: window.is_this_turn(),
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
@@ -9150,11 +9163,12 @@ fn scan_resolved_continuous_static(
         _ => Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode)),
     };
     if let Some(affected) = affected {
-        acc = acc.or(scan_target_filter(
-            affected,
-            particular_object_ctx(affected),
-            mode,
-        ));
+        let context = if matches!(static_mode, StaticMode::DamagePreventionDisabled { .. }) {
+            FilterReadContext::LiveBoardCensus
+        } else {
+            particular_object_ctx(affected)
+        };
+        acc = acc.or(scan_target_filter(affected, context, mode));
     }
     if let Some(condition) = condition {
         acc = acc.or(scan_static_condition(condition, mode));
@@ -9369,6 +9383,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             concession: _,
         } => census_opt(spell_filter, mode).or(census_opt(activation_source_filter, mode)),
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttack
@@ -9589,13 +9604,16 @@ fn replacement_definition_axes<'a>(
         // Event kinds, zones, scopes, fixed amounts, flags, ids and a label.
         event: _,
         choice_authority: _,
-        // Fixed recipient identity, not a dynamic quantity or history read.
+        // Fixed identities, no dynamic quantity or history read.
         triggering_spell: _,
+        chosen_damage_source: _,
+        redirect_destination: _,
         purpose: _,
         description: _,
         destination_zone: _,
         active_zones: _,
         damage_target_filter: _,
+        prevention_application_scope: _,
         target_recipient_incarnation: _,
         combat_scope: _,
         draw_scope: _,
@@ -17224,7 +17242,7 @@ mod comparator_query_tests {
 #[cfg(test)]
 mod cycling_quantity_scan_tests {
     use super::*;
-    use crate::types::ability::{Comparator, CyclingHistoryWindow};
+    use crate::types::ability::{Comparator, HistoryWindow};
     use crate::types::identifiers::ObjectId;
     use crate::types::player::PlayerId;
 
@@ -17255,8 +17273,8 @@ mod cycling_quantity_scan_tests {
         };
         let ability = |lhs| comparison_ability(lhs, fixed(4));
         let trigger = |lhs| comparison_trigger(lhs, fixed(2));
-        let named_cycles = quantity(CyclingHistoryWindow::ThisGame, Some(name));
-        let turn_cycles = quantity(CyclingHistoryWindow::ThisTurn, None);
+        let named_cycles = quantity(HistoryWindow::ThisGame, Some(name));
+        let turn_cycles = quantity(HistoryWindow::ThisTurn, None);
         // No printed card uses the synthetic comparison shapes below. The closest
         // printed cases are Yidaro's resolution instruction (CR 608.2c), "If you've cycled a card
         // named Yidaro, Wandering Monster four or more times this game", and Spellpyre Phoenix's
@@ -17291,8 +17309,8 @@ mod cycling_quantity_scan_tests {
         assert!(resolved_ability_history(&yidaro).reads(HistoryMember::CompletedCyclingHistory));
         assert!(trigger_condition_history(&phoenix).reads(HistoryMember::CompletedCyclingHistory));
         for (window, reads_turn) in [
-            (CyclingHistoryWindow::ThisTurn, true),
-            (CyclingHistoryWindow::ThisGame, false),
+            (HistoryWindow::ThisTurn, true),
+            (HistoryWindow::ThisGame, false),
         ] {
             let lhs = quantity(window, None);
             assert!(!ability_reads_projected_resource(&ability(lhs.clone())));

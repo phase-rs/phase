@@ -2231,10 +2231,10 @@ fn counter_addition_quantity<'a>(
     count: &'a QuantityExpr,
 ) -> impl Fn(ObjectId) -> u32 + 'a {
     // CR 608.2h: Recipient-relative quantities are evaluated per object.
-    // CR 107.1b: A negative counter count is treated as zero.
-    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count)).then(|| {
-        crate::game::quantity::resolve_quantity_with_targets(state, count, ability).max(0) as u32
-    });
+    // CR 107.1 + CR 107.1b: the count (a power/toughness Sum is exact; see
+    // resolve_amount_with_targets); a negative count is treated as zero.
+    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count))
+        .then(|| crate::game::quantity::resolve_amount_with_targets(state, count, ability));
     move |id| {
         shared.unwrap_or_else(|| {
             crate::game::quantity::resolve_quantity_with_targets_and_recipient(

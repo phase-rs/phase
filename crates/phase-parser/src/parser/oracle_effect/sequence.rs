@@ -1522,7 +1522,9 @@ pub(super) fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&
 fn is_chosen_type_property(prop: &FilterProp) -> bool {
     matches!(
         prop,
-        FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+        FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source
+        } | FilterProp::IsChosenCardType
     )
 }
 
@@ -15740,6 +15742,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         def.sub_ability = Some(Box::new(AbilityDefinition::new(

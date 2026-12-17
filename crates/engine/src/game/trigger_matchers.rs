@@ -1959,11 +1959,15 @@ fn damage_kind_matches(filter: DamageKindFilter, is_combat: bool) -> bool {
 }
 
 /// CR 120.1 + CR 603.2c: an amount-qualified damage trigger evaluates the
-/// amount carried by the individual triggering damage event.
+/// amount carried by the individual triggering damage event. An amount past
+/// i32::MAX reads as i32::MAX.
 fn damage_amount_matches(trigger: &TriggerDefinition, amount: u32) -> bool {
-    trigger
-        .damage_amount
-        .is_none_or(|t| t.comparator.evaluate(amount as i32, t.threshold as i32))
+    trigger.damage_amount.is_none_or(|t| {
+        t.comparator.evaluate(
+            crate::game::arithmetic::u32_to_i32_saturating(amount),
+            crate::game::arithmetic::u32_to_i32_saturating(t.threshold),
+        )
+    })
 }
 
 pub(super) fn match_damage_done(
@@ -5572,9 +5576,13 @@ pub(super) fn match_damage_received(
     // this: a `WholeEvent` threshold reaching a single-event consumer is still
     // honored per event. The whole-event relaxation lives solely in
     // `game/triggers.rs`, which is the only seam that has the batch to sum.
-    trigger
-        .damage_amount
-        .is_none_or(|t| t.comparator.evaluate(*amount as i32, t.threshold as i32))
+    // An amount past i32::MAX reads as i32::MAX.
+    trigger.damage_amount.is_none_or(|t| {
+        t.comparator.evaluate(
+            crate::game::arithmetic::u32_to_i32_saturating(*amount),
+            crate::game::arithmetic::u32_to_i32_saturating(t.threshold),
+        )
+    })
 }
 
 /// CR 120.1 + CR 120.2a/b + CR 120.3: the non-threshold half of
@@ -15630,7 +15638,7 @@ mod tests {
 
         let filter = TargetFilter::Typed(
             TypedFilter::creature()
-                .properties(vec![FilterProp::Another, FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // Elf matches (is chosen type and is another creature)
@@ -15687,7 +15695,7 @@ mod tests {
         }
 
         let filter = TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         );
 
         // No chosen type → always rejects

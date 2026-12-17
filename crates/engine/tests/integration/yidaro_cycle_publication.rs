@@ -7,7 +7,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityTag, ChoiceType, Comparator, CountScope, CyclingHistoryWindow, Effect, QuantityExpr,
+    AbilityTag, ChoiceType, Comparator, CountScope, Effect, HistoryWindow, QuantityExpr,
     QuantityRef, ResolvedAbility, TargetFilter, TargetRef, TriggerCondition, TriggerDefinition,
 };
 use engine::types::actions::GameAction;
@@ -1925,7 +1925,7 @@ fn read_cycles(
     state: &GameState,
     ability: &ResolvedAbility,
     scope: CountScope,
-    window: CyclingHistoryWindow,
+    window: HistoryWindow,
     name: Option<&str>,
 ) -> i32 {
     engine::game::quantity::resolve_quantity_with_targets(
@@ -1948,11 +1948,13 @@ fn assert_cycle_windows(
     expected: [i32; 2],
 ) {
     assert_eq!(
-        [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame
-        ]
-        .map(|window| read_cycles(state, ability, scope.clone(), window, None)),
+        [HistoryWindow::ThisTurn, HistoryWindow::ThisGame].map(|window| read_cycles(
+            state,
+            ability,
+            scope.clone(),
+            window,
+            None
+        )),
         expected,
         "{scope:?}",
     );
@@ -2366,7 +2368,7 @@ fn phase3_v3_counts_recorded_names_and_excludes_ordinary_discard() {
             runner.state(),
             &ability,
             CountScope::Controller,
-            CyclingHistoryWindow::ThisGame,
+            HistoryWindow::ThisGame,
             name,
         )
     };
@@ -2497,7 +2499,7 @@ fn assert_yidaro_branch(trigger: &engine::types::ability::TriggerDefinition) {
         matches!(&branch.condition, Some(AbilityCondition::ConditionInstead { inner })
         if matches!(inner.as_ref(), AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty: QuantityRef::CardsCycled {
-                scope: CountScope::Controller, window: CyclingHistoryWindow::ThisGame, ..
+                scope: CountScope::Controller, window: HistoryWindow::ThisGame, ..
             }},
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 4 },
@@ -2941,7 +2943,7 @@ fn phoenix_guard() -> TriggerCondition {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::CardsCycled {
                 scope: CountScope::Controller,
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 name: None,
             },
         },
