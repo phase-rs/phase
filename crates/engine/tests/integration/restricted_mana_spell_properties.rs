@@ -1499,7 +1499,7 @@ fn downgrade_noncreature_restrictions_to_v0_145_wire(
     (unit_restrictions, templates)
 }
 
-/// CR 106.6 + CR 708.4: a released v0.145.0 save captured after Chandra,
+/// CR 106.6: a released v0.145.0 save captured after Chandra,
 /// Chill of Compliance's "Add {U}. Spend this mana only to cast a noncreature
 /// spell" must restore with the floating blue mana still payable on Opt. The
 /// legacy `SpellType("Noncreature")` strings on both the unit and the card's
