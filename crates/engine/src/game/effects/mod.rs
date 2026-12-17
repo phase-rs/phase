@@ -8255,7 +8255,7 @@ fn batch_completion_matches(
         }
         BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreLandDeliveryComplete { .. }
+        | BatchCompletion::ExploreSettled { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }

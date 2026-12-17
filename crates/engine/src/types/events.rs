@@ -1651,16 +1651,25 @@ pub enum GameEvent {
         source_id: ObjectId,
         controller: PlayerId,
     },
-    /// CR 701.44b: a permanent explored. Pushed once the CR 701.44a branch is
+    /// CR 701.44b: a permanent explored. Published once, only through
+    /// `effects::explore::publish_explored`, once the CR 701.44a branch is
     /// fixed: on an empty library, on a nonland reveal (before the top-or-
-    /// graveyard choice), or after a revealed land is delivered. Triggers it
-    /// causes wait until the explore finishes resolving (CR 603.3).
+    /// graveyard choice), or after a revealed land is delivered. Always
+    /// immediately followed by `EffectResolved { kind: Explore }`, the
+    /// instruction's completion bookkeeping. Triggers it causes wait until the
+    /// explore finishes resolving (CR 603.3). A replaced explore publishes none
+    /// (CR 603.2g); the replacement's own explores publish theirs.
     /// `revealed` is the branch the revealed card took, bound at reveal;
     /// `None` means nothing was revealed (an empty library, CR 701.44a).
-    /// Explore triggers match this event; `EffectResolved { kind: Explore }`
-    /// stays as the instruction's completion bookkeeping.
     Explored {
-        explorer: ObjectId,
+        /// CR 701.44c + CR 400.7: the exploring incarnation's snapshot —
+        /// captured live while that incarnation is on the battlefield, else
+        /// its last known information. Always `Some` on the authoritative
+        /// event; `None` only on a viewer's copy whose explorer is a hidden
+        /// library occurrence for that viewer (CR 400.2 + CR 401.2). Explore
+        /// triggers match this snapshot, never the live object at the id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explorer: Option<Box<EventObjectSnapshot>>,
         revealed: Option<ExploredCard>,
     },
     /// CR 702.143a: A player foretold a card from their hand.

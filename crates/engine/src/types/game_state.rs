@@ -12230,6 +12230,18 @@ pub struct DigSecondKeepPrompt {
     pub library_owner: PlayerId,
 }
 
+/// CR 701.44b + CR 701.44c: one performed explore, ready to publish. `explorer`
+/// is the exact exploring incarnation the resolver bound before any
+/// replacement could apply (its last known information decides which object
+/// explored and who controlled it when it has left the battlefield);
+/// `revealed` is the CR 701.44a branch fixed at the reveal, `None` when the
+/// library was empty and nothing was revealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExploreCompletion {
+    pub explorer: ObjectIncarnationRef,
+    pub revealed: Option<crate::types::triggers::ExploredCard>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
     /// CR 701.6a + CR 608.2f: every physical victim was countered before
@@ -12251,10 +12263,10 @@ pub enum BatchCompletion {
     /// The completion event waits for any replacement choice without carrying
     /// redundant move data.
     ReturnAsAuraNoTargetComplete { source_id: ObjectId },
-    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: A revealed explore land's
-    /// proposed Library→Hand delivery settled. The explore completion event is
+    /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: the explore's land
+    /// delivery settled; publish its completion. The explore completion event is
     /// deferred so its trigger boundary cannot precede a replacement choice.
-    ExploreLandDeliveryComplete { explorer_id: ObjectId },
+    ExploreSettled { explored: ExploreCompletion },
     /// CR 701.58a + CR 603.10a + CR 614.1 + CR 616.1: A tracked cloak pile's
     /// Battlefield→Exile batch settled. Keep its pre-departure attachment
     /// snapshots so the tail can detach every actual departure and manifest
@@ -39887,7 +39899,7 @@ fn visit_batch_completion_chains<'a>(
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
-        | BatchCompletion::ExploreLandDeliveryComplete { .. }
+        | BatchCompletion::ExploreSettled { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
         | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -46116,6 +46128,24 @@ impl GameState {
             .map(|subject| subject.snapshot)
     }
 
+    /// CR 400.7 + CR 701.44c: Capture the exact incarnation-bound snapshot of
+    /// an object as it last existed on the battlefield, for an event whose
+    /// subject left before the event was published (and may have returned as a
+    /// new object at the same storage id).
+    ///
+    /// This is the general departed entry point, the counterpart of
+    /// [`Self::capture_event_object_snapshot`]; the capture body lives in
+    /// [`Self::capture_departed_connive_subject`], which was the first caller to
+    /// need it. `None` when no departure was recorded for the incarnation, so
+    /// the caller fails closed instead of guessing a controller.
+    pub fn capture_departed_event_object_snapshot(
+        &self,
+        identity: ObjectIncarnationRef,
+    ) -> Option<EventObjectSnapshot> {
+        self.capture_departed_connive_subject(identity)
+            .map(|subject| subject.snapshot)
+    }
+
     /// CR 603.10d: the observation a `ControllerChanged`'s evidence names, when
     /// it was recorded and is still held. `Unrecorded`, or an id with no entry,
     /// authorizes nothing.
@@ -51218,6 +51248,8 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
                 | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }
@@ -51602,6 +51634,8 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
                 | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }
@@ -51790,6 +51824,8 @@ impl GameState {
                 | GameEvent::CreatureExerted { .. }
                 | GameEvent::CreatureEnlisted { .. }
                 | GameEvent::ArmyAmassed { .. }
+                // `Explored.explorer` is an `EventObjectSnapshot` like
+                // `EffectResolved.subject`, which is likewise not renumbered.
                 | GameEvent::Explored { .. }
                 | GameEvent::Foretold { .. }
                 | GameEvent::BecameForetold { .. }

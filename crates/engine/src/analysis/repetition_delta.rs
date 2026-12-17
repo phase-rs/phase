@@ -6792,10 +6792,17 @@ impl AdvanceOperands for GameEvent {
                 tapped.operands(f);
                 tapped_snapshot.operands(f);
             }
+            // The snapshot names an exact incarnation, which differs on every
+            // repetition; its Incarnation + Object operands let the period
+            // batch align it.
             Self::Explored {
                 explorer,
                 revealed: _,
-            } => explorer.operands(f),
+            } => {
+                if let Some(explorer) = explorer {
+                    explorer.identity.operands(f);
+                }
+            }
             Self::ArmyAmassed {
                 object_id,
                 source_id,

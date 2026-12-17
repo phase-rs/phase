@@ -938,10 +938,15 @@ pub enum ProposedEvent {
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
-    /// CR 701.37a + CR 614.1a: A creature is about to explore. Replacement
+    /// CR 701.44a + CR 614.1a: A permanent is about to explore. Replacement
     /// effects can modify the explore action (e.g., add a scry prelude).
     Explore {
-        object_id: ObjectId,
+        /// CR 400.7 + CR 701.44c: the exact exploring incarnation, bound once by
+        /// the explore resolver before this proposal. A replacement's explore
+        /// chain carries it onto every explore link, so a departed explorer is
+        /// still the object that explores. Intentionally no serde default: a
+        /// legacy raw-id-only parked event cannot reconstruct this authority.
+        explorer: ObjectIncarnationRef,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -2056,10 +2061,14 @@ impl ProposedEvent {
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }
             | ProposedEvent::Destroy { object_id, .. }
-            | ProposedEvent::RemoveCounter { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. } => state
+            | ProposedEvent::RemoveCounter { object_id, .. } => state
                 .objects
                 .get(object_id)
+                .map(|o| o.controller)
+                .unwrap_or(PlayerId(0)),
+            ProposedEvent::Explore { explorer, .. } => state
+                .objects
+                .get(&explorer.object_id)
                 .map(|o| o.controller)
                 .unwrap_or(PlayerId(0)),
             // CR 701.50a: The conniving permanent's controller is the affected
@@ -2162,11 +2171,11 @@ impl ProposedEvent {
             | ProposedEvent::RemoveCounter { object_id, .. }
             | ProposedEvent::Discard { object_id, .. }
             | ProposedEvent::Sacrifice { object_id, .. }
-            | ProposedEvent::Explore { object_id, .. }
             | ProposedEvent::SearchFound { object_id, .. }
             // CR 614.1a: the conniving permanent is the affected object the
             // `valid_card` filter ("a creature you control") is matched against.
             | ProposedEvent::Connive { object_id, .. } => Some(*object_id),
+            ProposedEvent::Explore { explorer, .. } => Some(explorer.object_id),
             ProposedEvent::TokenEntry { entry_ref, .. }
             | ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),
             ProposedEvent::AddCounter { placement, .. } => placement.object_id(),

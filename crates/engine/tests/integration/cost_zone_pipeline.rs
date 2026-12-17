@@ -15366,16 +15366,25 @@ fn explore_land_redirect_pauses_before_explore_tail() {
     );
     // CR 701.44a: the branch is bound at reveal, so a land redirected away
     // from the hand still made this an explore of a land card.
+    let explored: Vec<_> = initial_events
+        .iter()
+        .chain(completed.events.iter())
+        .filter_map(|event| match event {
+            GameEvent::Explored {
+                explorer: snapshot,
+                revealed,
+            } => Some((
+                snapshot
+                    .as_deref()
+                    .map(|snapshot| snapshot.identity.object_id),
+                *revealed,
+            )),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        initial_events
-            .iter()
-            .chain(completed.events.iter())
-            .filter(|event| matches!(event, GameEvent::Explored { .. }))
-            .collect::<Vec<_>>(),
-        vec![&GameEvent::Explored {
-            explorer,
-            revealed: Some(ExploredCard::Land),
-        }],
+        explored,
+        vec![(Some(explorer), Some(ExploredCard::Land))],
         "a redirected land is still explored as a land card, exactly once"
     );
     assert_eq!(

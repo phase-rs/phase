@@ -1335,15 +1335,18 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             vec![card_seg(state, *object_id), text(" is amassed")]
         }
 
-        // CR 701.44a + CR 701.44b: name the branch the revealed card took.
-        GameEvent::Explored { explorer, revealed } => vec![
-            card_seg(state, *explorer),
-            text(match revealed {
+        // CR 701.44a + CR 701.44b: name the branch the revealed card took. A
+        // snapshot dropped from a viewer's copy (CR 400.2) names no card.
+        GameEvent::Explored { explorer, revealed } => explorer
+            .as_deref()
+            .map(|explorer| card_seg(state, explorer.identity.object_id))
+            .into_iter()
+            .chain(std::iter::once(text(match revealed {
                 Some(ExploredCard::Land) => " explores a land card",
                 Some(ExploredCard::Nonland) => " explores a nonland card",
                 None => " explores",
-            }),
-        ],
+            })))
+            .collect(),
 
         GameEvent::StackPushed { object_id } => {
             vec![card_seg(state, *object_id), text(" added to stack")]
@@ -4499,13 +4502,20 @@ mod counter_count_log_tests {
             "Merfolk Branchwalker".to_string(),
             Zone::Battlefield,
         );
+        let snapshot = state.capture_event_object_snapshot(explorer).map(Box::new);
         for (revealed, tail) in [
             (Some(ExploredCard::Land), " explores a land card"),
             (Some(ExploredCard::Nonland), " explores a nonland card"),
             (None, " explores"),
         ] {
             assert_eq!(
-                format_segments(&GameEvent::Explored { explorer, revealed }, &state),
+                format_segments(
+                    &GameEvent::Explored {
+                        explorer: snapshot.clone(),
+                        revealed,
+                    },
+                    &state
+                ),
                 vec![card_seg(&state, explorer), text(tail)]
             );
         }

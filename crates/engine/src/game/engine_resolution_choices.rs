@@ -12629,8 +12629,11 @@ pub(crate) fn run_batch_completion(
         BatchCompletion::ReturnAsAuraNoTargetComplete { source_id } => {
             effects::return_as_aura::complete_no_target_delivery(source_id, events)
         }
-        BatchCompletion::ExploreLandDeliveryComplete { explorer_id } => {
-            effects::explore::complete_land_delivery(explorer_id, events)
+        // CR 701.44a + CR 701.44b: a revealed land's delivery settled — even a
+        // redirected delivery completes the explore, so publish it exactly once.
+        BatchCompletion::ExploreSettled { explored } => {
+            effects::explore::publish_explored(state, explored, events);
+            crate::game::zone_pipeline::BatchMoveResult::Done
         }
         BatchCompletion::CloakExileDeliveryComplete {
             player,

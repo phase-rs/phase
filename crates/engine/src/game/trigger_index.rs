@@ -1596,7 +1596,7 @@ mod tests {
         // Reach-guard: the dedicated explore event yields the key.
         let explored_keys = keys_from_event(
             &GameEvent::Explored {
-                explorer: ObjectId(1),
+                explorer: None,
                 revealed: Some(ExploredCard::Nonland),
             },
             &state,

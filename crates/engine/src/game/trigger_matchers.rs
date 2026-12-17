@@ -1352,7 +1352,17 @@ fn count_matching_trigger_event_subjects(
         GameEvent::CreatureExerted { object_id, .. } => count_one(*object_id),
         GameEvent::CreatureEnlisted { attacker, .. } => count_one(*attacker),
         GameEvent::ArmyAmassed { object_id, .. } => count_one(*object_id),
-        GameEvent::Explored { explorer, .. } => count_one(*explorer),
+        // CR 701.44c: the exploring permanent is judged on the event's
+        // snapshot (its LKI when it has left), the same predicate
+        // `match_explored` uses; a redacted viewer copy counts nothing.
+        GameEvent::Explored { explorer, .. } => explorer.as_deref().map_or(0, |explorer| {
+            u32::from(observed_subject_matches_filter(
+                state,
+                Some(filter),
+                explorer,
+                source_context,
+            ))
+        }),
         GameEvent::ObjectTouched { object_id, .. } => count_one(*object_id),
         // Un-card events carry no object subject.
         GameEvent::UnTellPerformed { .. }
@@ -4746,7 +4756,20 @@ fn observed_subject_matches(
     if subject.zone != Zone::Battlefield {
         return false;
     }
-    match &trigger.valid_card {
+    observed_subject_matches_filter(state, trigger.valid_card.as_ref(), subject, source_context)
+}
+
+/// CR 400.7 + CR 603.10a: a `valid_card` filter judged on an event's observed
+/// subject snapshot: `SelfRef` by exact incarnation, `SpecificObject` by id,
+/// and any other filter only when the snapshot can answer it exactly. Shared
+/// by trigger matching and batch subject counting so both read one predicate.
+fn observed_subject_matches_filter(
+    state: &GameState,
+    valid_card: Option<&TargetFilter>,
+    subject: &crate::types::events::EventObjectSnapshot,
+    source_context: &TriggerSourceContext,
+) -> bool {
+    match valid_card {
         None => true,
         Some(TargetFilter::SelfRef) => subject.identity == source_context.identity.reference,
         Some(TargetFilter::SpecificObject { id }) => subject.identity.object_id == *id,
@@ -4814,7 +4837,9 @@ pub(super) fn match_always(
 /// card") fires only when the explore's revealed card took that branch; an
 /// explore that revealed nothing (an empty library) satisfies no qualifier.
 /// `valid_card` (e.g. "whenever a creature you control explores") is checked
-/// against the exploring permanent.
+/// against the event's snapshot of the exploring permanent — CR 701.44c: its
+/// last known information when it left the battlefield (or ceased to exist)
+/// before the explore completed, never the live object at the same id.
 pub(super) fn match_explored(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -4832,7 +4857,11 @@ pub(super) fn match_explored(
             return false;
         }
     }
-    valid_card_matches(trigger, state, *explorer, source_context)
+    // CR 400.2: a snapshot dropped from a viewer's copy names no explorer, so
+    // it matches nothing (fail closed).
+    explorer
+        .as_deref()
+        .is_some_and(|explorer| observed_subject_matches(state, trigger, explorer, source_context))
 }
 
 /// CR 701.57a: Discover — fires when a discover effect resolves.
@@ -19654,7 +19683,9 @@ mod tests {
         );
 
         let controlled_event = GameEvent::Explored {
-            explorer: controlled_explorer,
+            explorer: state
+                .capture_event_object_snapshot(controlled_explorer)
+                .map(Box::new),
             revealed: Some(ExploredCard::Nonland),
         };
         assert!(match_explored(
@@ -19665,7 +19696,9 @@ mod tests {
         ));
 
         let opponent_event = GameEvent::Explored {
-            explorer: opponent_explorer,
+            explorer: state
+                .capture_event_object_snapshot(opponent_explorer)
+                .map(Box::new),
             revealed: Some(ExploredCard::Nonland),
         };
         assert!(!match_explored(
@@ -19735,7 +19768,11 @@ mod tests {
             "Wildgrowth Walker",
         );
 
-        let event = |revealed| GameEvent::Explored { explorer, revealed };
+        let snapshot = state.capture_event_object_snapshot(explorer).map(Box::new);
+        let event = |revealed| GameEvent::Explored {
+            explorer: snapshot.clone(),
+            revealed,
+        };
         let fires = |trigger: &TriggerDefinition, source, revealed| {
             match_explored(
                 &event(revealed),
@@ -19773,6 +19810,120 @@ mod tests {
             ],
             [true, true, true],
             "an unqualified explore trigger fires on every explore"
+        );
+    }
+
+    /// CR 701.44c + CR 400.7: an explore trigger judges the event's snapshot of
+    /// the exploring permanent, never the live object at its id. A departed
+    /// explorer matches by its last known controller and the revealed-card
+    /// qualifier; a snapshot dropped from a viewer's copy matches nothing; the
+    /// batch subject count reads the same predicate.
+    #[test]
+    fn explored_trigger_matches_departed_snapshot_by_lki_controller() {
+        let mut state = setup();
+        let walker = create_object(
+            &mut state,
+            CardId(350),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, walker);
+        let opponent_walker = create_object(
+            &mut state,
+            CardId(351),
+            PlayerId(1),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, opponent_walker);
+        let nicanzil = create_object(
+            &mut state,
+            CardId(352),
+            PlayerId(0),
+            "Nicanzil, Current Conductor".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, nicanzil);
+        let explorer = create_object(
+            &mut state,
+            CardId(353),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+        let snapshot = state
+            .capture_event_object_snapshot(explorer)
+            .expect("the explorer is on the battlefield");
+
+        let any_trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+        let nonland_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.",
+            "Nicanzil, Current Conductor",
+        );
+        let filter = any_trigger
+            .valid_card
+            .clone()
+            .expect("\"a creature you control\" is a valid_card filter");
+        let land_event = GameEvent::Explored {
+            explorer: Some(Box::new(snapshot.clone())),
+            revealed: Some(ExploredCard::Land),
+        };
+        let redacted_event = GameEvent::Explored {
+            explorer: None,
+            revealed: Some(ExploredCard::Land),
+        };
+
+        let observe = |state: &GameState, trigger: &TriggerDefinition, source, event| {
+            let context = test_trigger_source_context(state, source);
+            (
+                match_explored(event, trigger, &context, state),
+                count_matching_trigger_event_subjects(state, &context, &filter, event),
+            )
+        };
+
+        // The explorer ceased to exist: no live object answers its id.
+        let departed = state.objects.remove(&explorer).expect("explorer exists");
+        assert!(!state.objects.contains_key(&explorer));
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &land_event),
+            (true, 1),
+            "the departed explorer's LKI controller is the observer's controller"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, opponent_walker, &land_event),
+            (false, 0),
+            "an opponent's observer does not see a creature it controls explore"
+        );
+        assert!(
+            !observe(&state, &nonland_trigger, nicanzil, &land_event).0,
+            "a land reveal does not satisfy the nonland qualifier"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &redacted_event),
+            (false, 0),
+            "a redacted snapshot names no explorer and fails closed"
+        );
+
+        // Hostile reuse: a live opponent creature now answers the same id. The
+        // snapshot, not the live object, decides.
+        let mut reused = departed;
+        reused.controller = PlayerId(1);
+        reused.owner = PlayerId(1);
+        state.objects.insert(explorer, reused);
+        assert_eq!(
+            observe(&state, &any_trigger, walker, &land_event),
+            (true, 1),
+            "the live object reusing the id must not change the match"
+        );
+        assert_eq!(
+            observe(&state, &any_trigger, opponent_walker, &land_event),
+            (false, 0),
+            "the live object's controller must not make the opponent's observer fire"
         );
     }
 
