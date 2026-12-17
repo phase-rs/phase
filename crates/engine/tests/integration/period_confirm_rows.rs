@@ -17338,6 +17338,14 @@ fn a_relieved_counter_writer_is_published_on_no_axis() {
             None,
             "{period:?}"
         );
+        let (class, object) = CREATURE_PLUS_ONES;
+        assert!(
+            !certificate
+                .unbounded
+                .contains(&ResourceAxis::Counter(class, object)),
+            "{:?}",
+            certificate.unbounded
+        );
         assert_eq!(
             period.delta.life,
             std::collections::BTreeMap::from([(P1, -2)]),
