@@ -27908,10 +27908,28 @@ mod stage2_injector_tests {
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
     ///
+    /// The next three in-test sites are a second source-display-name projection unit
+    /// case in `game/visibility.rs`: a prompt whose source returned to a hand while its
+    /// ability is still resolving keeps its captured name. It is `#[cfg(test)]`-only and
+    /// mints no production producer; the producer and reader multisets are unchanged, so
+    /// the partition moved from `4 / 14 / 52` to `4 / 14 / 55`.
+    ///
+    /// The next production reader is the viewer projection's stack-source redaction
+    /// (`game/visibility.rs::redact_waiting_for_stack_source`): when the resolving
+    /// ability's source is a card the viewer can't identify, it reads the live prompt and
+    /// blanks that source's id in it and in its remembered-answer key. It mints no prompt
+    /// and binds no recipient; the producer multiset is unchanged, so the partition moved
+    /// from `4 / 14 / 55` to `4 / 15 / 55`.
+    ///
     /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
     /// for display and finds the decided ability through the dispatcher's shared
     /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
-    /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
+    /// one reader and leaves all four producer keys unchanged: `4 / 16 / 55`.
+    ///
+    /// The viewer projection drops a hidden source's id from that prompt, so
+    /// `choice_presentation` matches the decided frame against the authoritative prompt's
+    /// source: a second read in the same function that mints no prompt and binds no
+    /// recipient, so the partition moved to `4 / 17 / 55`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27954,7 +27972,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            71,
+            76,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27962,12 +27980,13 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 15, 52),
+            (4, 17, 55),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 15 PRODUCTION \
-             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
-             source-display-name projection reads and the two optional-payment \
-             mana-resumption sites), and 52 \
+             search's offer_acceptance), 17 PRODUCTION \
+             readers (including choice_presentation's two reads and acceptance_offer, the two \
+             optional-subject projection reads, the two source-display-name projection reads, \
+             the stack-source redaction read and the two optional-payment mana-resumption \
+             sites), and 55 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
@@ -27975,7 +27994,7 @@ mod stage2_injector_tests {
              plus the three `announcement_in_flight_recipient` accessor fixtures in \
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
              grouped-map gate test in `ai_support/mod.rs`, the prompt-owner gate test in \
-             `types/resolution.rs`, and the three source-display-name projection unit cases in \
+             `types/resolution.rs`, and the six source-display-name projection unit cases in \
              `game/visibility.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );

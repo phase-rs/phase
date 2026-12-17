@@ -530,6 +530,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         players,
         // Display data, set only on a viewer's projection by `visibility::filter_state_for_scope`.
         card_back_seats: _,
+        // Display data, likewise set only on a viewer's projection.
+        projected_stack_source_names: _,
         priority_player,
         turn_decision_controller,
         turn_decision_control_timestamp,

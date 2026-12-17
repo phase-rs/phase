@@ -417,6 +417,27 @@ pub struct RoomUnlockOutcome {
     pub fully_unlocked: bool,
 }
 
+/// CR 205.3m + CR 702.73a + CR 613.1d: how the last layer pass settled an
+/// object's creature types. The subtype list alone cannot say: a game's catalog
+/// of creature types (`GameState::all_creature_types`) can be as short as the
+/// types its decks print, so one granted type can complete it, and a Changeling
+/// off the battlefield is every creature type without listing them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CreatureTypeGrant {
+    /// No type-changing effect made it every creature type or took its creature
+    /// types away: they are its own subtypes, or every creature type for a
+    /// Changeling (CR 702.73a). The state of a new, restored or hidden object.
+    #[default]
+    Unchanged,
+    /// A type-changing effect made it every creature type (a Changeling CDA,
+    /// Maskwood Nexus, "gains all creature types").
+    Every,
+    /// CR 613.7: a later type-changing effect took creature types away (Conspiracy,
+    /// "loses all creature types", a loss of every card type that owns them), so
+    /// its creature types are exactly the subtypes it lists, Changeling or not.
+    Replaced,
+}
+
 /// CR 114: Display-only provenance for an emblem — the name and printed-card
 /// reference of the source that created it (e.g. the planeswalker whose
 /// ultimate ability made the emblem). This is deliberately NOT the emblem's
@@ -1037,6 +1058,14 @@ pub struct GameObject {
     /// rebuilds it.
     #[serde(skip)]
     pub protection_provenance: Vec<ProtectionProvenance>,
+    /// CR 205.3m + CR 702.73a: how the last layer pass settled this object's
+    /// creature types (see [`CreatureTypeGrant`]). Layer-derived and reset
+    /// with `card_types` wherever they are reseeded from `base_card_types`; not
+    /// serialized, since every layer flush rebuilds it (see
+    /// `protection_provenance` for the restore paths). Read through
+    /// `filter::is_every_creature_type`.
+    #[serde(skip)]
+    pub creature_type_grant: CreatureTypeGrant,
     /// CR 702.95b-d: Soulbond pair relationship. Pairing is symmetric:
     /// if `A.paired_with == Some(B)`, then `B.paired_with == Some(A)`.
     /// This is independent from attachments; paired creatures are not
@@ -2362,6 +2391,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         // OMITTED, LAYER-DERIVED: re-derived with `keywords` by every layer flush.
         protection_provenance: _,
         protection_start_grants: _,
+        // OMITTED, LAYER-DERIVED: re-derived with `card_types` by every layer flush.
+        creature_type_grant: _,
         // Activation-cost-payment latch — same omission class as
         // `mana_spent_to_cast`/`colors_spent_to_cast` above: drained
         // synchronously by `push_ability_entry` into the resolving
@@ -3714,6 +3745,7 @@ impl GameObject {
             legacy_protection_start_exempt_attachments: HashMap::new(),
             protection_provenance: Vec::new(),
             protection_start_grants: Vec::new(),
+            creature_type_grant: CreatureTypeGrant::Unchanged,
             paired_with: None,
             pair_controller: None,
             counters: HashMap::new(),
@@ -4417,6 +4449,8 @@ impl GameObject {
         // CR 310.4a + CR 400.7: Battle defense reverts to printed baseline off the battlefield.
         self.defense = self.base_defense;
         self.card_types = self.base_card_types.clone();
+        // CR 400.7: a type-changing effect ends with the object it applied to.
+        self.creature_type_grant = CreatureTypeGrant::Unchanged;
         self.mana_cost = self.base_mana_cost.clone();
         self.reset_keywords_to_base();
         self.abilities = Arc::clone(&self.base_abilities);
@@ -7243,7 +7277,7 @@ mod tests {
     /// is classified, so a serde reconstruction cannot drop it silently.
     #[test]
     fn decoder_skipped_object_fields_are_carried_or_derived() {
-        const DERIVED: [&str; 11] = [
+        const DERIVED: [&str; 12] = [
             "unimplemented_mechanics",
             "has_summoning_sickness",
             "devotion",
@@ -7258,6 +7292,8 @@ mod tests {
             "protection_start_grants",
             // CR 613.7a: rebuilt from live granting effects by every layer flush.
             "static_grant_timestamps",
+            // CR 205.3m + CR 702.73a: rebuilt with `card_types` by every layer flush.
+            "creature_type_grant",
         ];
         let source = crate::source_census::code_lines(include_str!("game_object.rs"));
         let body = source

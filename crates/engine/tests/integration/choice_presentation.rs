@@ -299,10 +299,15 @@ fn phelddagrif_target_is_the_drawer_and_cannot_see_the_returned_source() {
         json!({"type":"DrawCards","player":{"type":"You"},"count":1})
     );
     assert!(r.state().players[0].hand.contains(&source));
-    assert!(
-        wire(r.state(), Some(P1))["state"]["waiting_for"]["data"]["source_display_name"].is_null()
+    // CR 113.7a + CR 405.1: the resolving ability keeps the public name it was
+    // activated with, while the card in its owner's hand is linked by no id.
+    let prompt = &wire(r.state(), Some(P1))["state"]["waiting_for"]["data"];
+    assert_eq!(prompt["source_display_name"], json!("Phelddagrif"));
+    assert_eq!(prompt["source_id"], json!(0));
+    assert_eq!(
+        view["source"],
+        json!({"object_id": null, "name": "Phelddagrif"})
     );
-    assert!(view["source"].is_null());
     decide(&mut r, true);
     assert_eq!(r.state().players[1].hand.len(), 1);
 }

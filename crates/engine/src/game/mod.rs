@@ -283,6 +283,10 @@ pub use casting_costs::{
     RESERVATION_PROBE_BUDGET,
 };
 pub use casting_costs::{extract_mana_leg, extract_x_mana_cost, max_x_value};
+// Plumbing: read-only re-export of the `DecideOptionalCost` index authority so
+// the `phase-llm` prompt renderer labels each index with the option the engine
+// will apply, instead of restating the order.
+pub use casting_costs::{optional_cost_options, OptionalCostOption};
 pub use deck_loading::{
     create_commander_from_card_face, load_and_hydrate_decks, load_deck_into_state,
     resolve_deck_list, resolve_player_deck_list, DeckEntry, DeckList, DeckPayload, PlayerDeckList,

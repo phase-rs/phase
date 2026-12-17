@@ -3,20 +3,22 @@
 
 use engine::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_views;
+use engine::game::derived_views::{derive_views, stack_entry_referents, StackEntryReferents};
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, PhaseOutCause};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, ManaProduction,
-    ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef, ZoneRef,
+    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, KeywordAction,
+    ManaProduction, ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization, RetargetScope,
-    ShardChoice, StackEntryKind, WaitingFor,
+    CastPaymentMode, CombatDamageSubStep, GameState, PersistedGameState,
+    PersistedRestoreFinalization, RetargetScope, ShardChoice, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::keywords::Keyword;
@@ -130,6 +132,128 @@ fn a_batched_attack_trigger_targets_none_of_the_attackers_it_holds() {
         Some(1),
         "CR 115.10a + CR 702.18a: shroud does not stop an ability that does not target"
     );
+}
+
+/// CR 115.10a: the stack shows an ability's declared targets as targets and
+/// what an untargeted ability holds (the attackers Sabotage Strategist's
+/// trigger affects) as its referents, so a display can tell them apart.
+#[test]
+fn stack_entry_referents_tell_held_referents_from_declared_targets() {
+    let (mut runner, attacker, strategist) = sabotage_board();
+    let entry = trigger_of(&mut runner, strategist);
+    let state = runner.state();
+    let trigger = state.stack.iter().find(|e| e.id == entry).expect("trigger");
+    assert_eq!(
+        stack_entry_referents(state, trigger),
+        Some(StackEntryReferents::HeldReferents(vec![TargetRef::Object(
+            attacker
+        )]))
+    );
+
+    let mut scenario = GameScenario::new();
+    let (first, _other, shock) = shock_on_the_stack(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(shock).target_objects(&[first]).commit();
+    let state = runner.state();
+    let spell = state.stack.iter().find(|e| e.id == shock).expect("Shock");
+    assert_eq!(
+        stack_entry_referents(state, spell),
+        Some(StackEntryReferents::DeclaredTargets(vec![
+            TargetRef::Object(first)
+        ]))
+    );
+
+    // CR 115.1: combat damage on the stack is neither a spell nor an ability;
+    // it refers to nothing. No production path pushes it yet, so the entry is
+    // Shock's with its kind replaced.
+    let mut damage = spell.clone();
+    damage.kind = StackEntryKind::CombatDamage {
+        sub_step: CombatDamageSubStep::Regular,
+        assignments: vec![],
+    };
+    assert_eq!(stack_entry_referents(state, &damage), None);
+}
+
+/// CR 702.6a: Bonesplitter's equip targets the creature it attaches to.
+/// CR 702.122a: Smuggler's Copter's crew targets nothing, and the creature
+/// tapped to pay for it is not a referent, so the entry refers to nothing.
+#[test]
+fn an_equip_declares_its_target_and_a_crew_refers_to_nothing() {
+    let db = crate::support::shared_card_db()
+        .expect("this test loads real cards from the integration card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    let copter = scenario.add_real_card(P0, "Smuggler's Copter", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let crew = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+
+    let equip = GameAction::Equip {
+        equipment_id: bonesplitter,
+        target_id: bears,
+    };
+    runner.act(equip.clone()).expect("announce equip");
+    if matches!(runner.state().waiting_for, WaitingFor::EquipTarget { .. }) {
+        runner.act(equip).expect("choose the equip target");
+    }
+    let state = runner.state();
+    let entry = state
+        .stack
+        .back()
+        .expect("reach guard: the equip is on the stack");
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::KeywordAction {
+            action: KeywordAction::Equip { .. }
+        }
+    ));
+    assert_eq!(
+        stack_entry_referents(state, entry),
+        Some(StackEntryReferents::DeclaredTargets(vec![
+            TargetRef::Object(bears)
+        ]))
+    );
+    runner.advance_until_stack_empty();
+
+    runner
+        .act(GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![],
+        })
+        .expect("enter crew selection");
+    runner
+        .act(GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![crew],
+        })
+        .expect("pay the crew cost");
+    let state = runner.state();
+    let entry = state
+        .stack
+        .back()
+        .expect("reach guard: the crew is on the stack");
+    assert!(matches!(
+        entry.kind,
+        StackEntryKind::KeywordAction {
+            action: KeywordAction::Crew { .. }
+        }
+    ));
+    assert!(
+        state.objects[&crew].tapped,
+        "reach guard: the crew cost is paid"
+    );
+    assert_eq!(stack_entry_referents(state, entry), None);
+    assert_eq!(displayed_targets(state, entry.id), Vec::new());
 }
 
 #[test]

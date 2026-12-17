@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::combat;
 use crate::game::crew_payment::CrewHistoryPair;
-use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{CreatureTypeGrant, GameObject};
 use crate::game::keywords::HeldObject;
 use crate::game::players::LinkedExilePile;
 use crate::game::quantity::{
@@ -9922,10 +9922,19 @@ pub(crate) fn subtype_matches_with_changeling(
 }
 
 /// CR 702.73a + CR 613.3: The battlefield CDA has its own layer-4 result.
-/// Keep keyword-only grants and unlayered live cards compatible.
+/// Keep keyword-only grants and unlayered live cards compatible. CR 613.7: a
+/// later type-changing effect that took creature types away (Conspiracy reaches
+/// creature cards in hand and creature spells) settles them in every zone, so
+/// the keyword no longer stands in for them.
 fn uses_changeling_subtype_fallback(obj: &GameObject) -> bool {
     obj.has_keyword(&Keyword::Changeling)
+        && obj.creature_type_grant != CreatureTypeGrant::Replaced
         && (obj.zone != Zone::Battlefield || !super::layers::has_creature_subtype_cda(obj))
+}
+
+/// CR 406.3a: a card exiled face down has no characteristics.
+fn is_face_down_in_exile(obj: &GameObject) -> bool {
+    obj.zone == Zone::Exile && obj.face_down
 }
 
 /// CR 205.3d: A layer-4 reader can see the CDA's subtype values before the
@@ -9947,6 +9956,35 @@ fn object_matches_subtype(obj: &GameObject, subtype: &str, all_creature_types: &
         && !all_creature_types
             .iter()
             .any(|known| known.eq_ignore_ascii_case(subtype))
+}
+
+/// CR 205.3m + CR 702.73a: whether `obj` is every creature type, as the layer
+/// pass settled its creature types (`GameObject::creature_type_grant`): an
+/// object a type-changing effect made every creature type that still has each
+/// type in the game's catalog, or, where no type-changing effect settled them,
+/// a Changeling (the keyword works everywhere, even off the battlefield). A
+/// list of subtypes that merely covers `all_creature_types` is not enough: a
+/// catalog built from the decks alone can be as short as one granted type
+/// completes (Arcane Adaptation naming the one type a Grizzly Bears lacks).
+pub fn is_every_creature_type(state: &GameState, obj: &GameObject) -> bool {
+    // CR 406.3a: a card exiled face down has no characteristics.
+    if is_face_down_in_exile(obj) {
+        return false;
+    }
+    // CR 205.3d: only an object with a type that owns creature types has any.
+    if !super::layers::can_have_creature_subtypes(&obj.card_types) {
+        return false;
+    }
+    match obj.creature_type_grant {
+        // CR 613.7: a later effect can still have removed one.
+        CreatureTypeGrant::Every => state
+            .all_creature_types
+            .iter()
+            .all(|creature_type| obj.card_types.subtypes.contains(creature_type)),
+        // CR 613.7: Conspiracy's chosen type replaced them, even on a Changeling.
+        CreatureTypeGrant::Replaced => false,
+        CreatureTypeGrant::Unchanged => uses_changeling_subtype_fallback(obj),
+    }
 }
 
 fn object_creature_subtypes<'a>(
@@ -10027,7 +10065,7 @@ pub fn type_filter_matches(
     // Negation and disjunction keep their ordinary truth tables over that
     // characteristic-free reading: "noncreature" matches, and a characteristic-
     // free disjunct can still match.
-    if obj.zone == Zone::Exile && obj.face_down {
+    if is_face_down_in_exile(obj) {
         return match tf {
             TypeFilter::Card | TypeFilter::Any => true,
             TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),

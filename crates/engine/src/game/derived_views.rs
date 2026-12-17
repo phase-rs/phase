@@ -34,6 +34,7 @@ use crate::game::stack::{
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
 use crate::game::topology::{self, Side};
+use crate::game::triggers::StackSourceName;
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     AbilityCost, ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction,
@@ -838,12 +839,26 @@ fn choice_presentation(
         ),
         _ => return None,
     };
+    // CR 400.2: the projection drops a source this viewer can't identify from
+    // the prompt, so the decided frame is matched against the authoritative
+    // prompt's source; what is shown still reads the projected prompt.
+    let (WaitingFor::OptionalEffectChoice {
+        source_id: decided_source_id,
+        ..
+    }
+    | WaitingFor::OpponentMayChoice {
+        source_id: decided_source_id,
+        ..
+    }) = &state.waiting_for
+    else {
+        return None;
+    };
     // Only the decided frame can supply trigger events and a typed question.
     let (frame, unit) = match owner {
         Some(OptionalPromptOwner::Frame(frame))
             if frame.parked_poll.is_none()
                 && frame.prompt_owner == OptionalEffectPromptOwner::Frame
-                && frame.ability.source_id == source_id =>
+                && frame.ability.source_id == *decided_source_id =>
         {
             (Some(frame), Some(frame.ability.as_ref()))
         }
@@ -3893,7 +3908,9 @@ fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay
         .collect()
 }
 
-fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDisplay {
+/// The display row of one stack entry, as `DerivedViews::stack_entry_details`
+/// holds it.
+pub fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDisplay {
     let source = stack_row_source(state, entry);
     let effective_ability = effective_stack_ability(state, entry);
     let (kind_label, ability_kind, ability_description) = match &entry.kind {
@@ -4049,8 +4066,61 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
             };
             (source_name.clone(), printing, printed_ref)
         }
+        // CR 113.7a + CR 708.2a: a trigger from a face-down source latched no
+        // name. The live object's name in a viewer projection is the card
+        // underneath or a hidden-card placeholder, so the row discloses no
+        // name, printing or identity. A projection that no longer identifies
+        // the source keeps that namelessness for the entry.
+        StackEntryKind::TriggeredAbility { ability, .. }
+            if crate::game::triggers::trigger_source_was_nameless(
+                state,
+                entry.source_id,
+                ability,
+            ) || matches!(
+                crate::game::triggers::projected_stack_source_name(state, entry.id),
+                StackSourceName::Nameless
+            ) =>
+        {
+            (String::new(), DisplayOnly::default(), None)
+        }
+        // CR 113.7a + CR 400.7 + CR 602.2a: an activated ability is named by the
+        // source incarnation it was announced from (see
+        // `activated_ability_incarnation_name`). The row takes the live printing
+        // only while the live object still bears that name (a land sacrificed
+        // for its own ability is the same card in the graveyard); a copy that
+        // reverted, a hidden card, or a token that ceased to exist (CR 704.5d)
+        // lends neither printing nor identity. CR 708.2a: a source activated
+        // face down has no name while it stays face down, nor after it left the
+        // battlefield (its face-down exit LKI, CR 708.9); turned face up in place
+        // it is still that object and reads its face-up name (CR 708.8). A
+        // pinned source with no record is "Unknown"; an unpinned row reads its
+        // live source.
+        StackEntryKind::ActivatedAbility { ability, .. } => {
+            let has_pin = ability.announced_source_incarnation.is_some()
+                || ability.source_incarnation.is_some();
+            match crate::game::triggers::stack_entry_pinned_source_name(
+                state,
+                entry,
+                entry.source_id,
+            ) {
+                StackSourceName::Named(name) => match live {
+                    Some(object) if object.name == name => {
+                        let (printing, printed_ref) = live_art(object);
+                        (name.to_string(), printing, printed_ref)
+                    }
+                    Some(_) | None => (name.to_string(), DisplayOnly::default(), None),
+                },
+                StackSourceName::Nameless => (String::new(), DisplayOnly::default(), None),
+                StackSourceName::Unrecorded => match live {
+                    Some(object) if !has_pin => {
+                        let (printing, printed_ref) = live_art(object);
+                        (object.name.clone(), printing, printed_ref)
+                    }
+                    Some(_) | None => ("Unknown".to_string(), DisplayOnly::default(), None),
+                },
+            }
+        }
         StackEntryKind::TriggeredAbility { .. }
-        | StackEntryKind::ActivatedAbility { .. }
         | StackEntryKind::Spell { .. }
         | StackEntryKind::KeywordAction { .. }
         | StackEntryKind::CombatDamage { .. } => match live {
@@ -4089,38 +4159,89 @@ fn combat_damage_label(sub_step: CombatDamageSubStep) -> String {
     }
 }
 
+/// CR 115.1 + CR 115.10a: the objects and players a stack entry's display row
+/// lists, with what they are to it. Never empty: an entry that refers to
+/// nothing has no referents at all (see [`stack_entry_referents`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StackEntryReferents {
+    /// CR 115.1 + CR 601.2c: the targets declared as it was put on the stack.
+    DeclaredTargets(Vec<TargetRef>),
+    /// CR 115.10a: objects or players it affects without targeting them
+    /// ("those creatures" of a batched attack trigger).
+    HeldReferents(Vec<TargetRef>),
+}
+
+impl StackEntryReferents {
+    fn declared(targets: Vec<TargetRef>) -> Option<Self> {
+        (!targets.is_empty()).then_some(Self::DeclaredTargets(targets))
+    }
+
+    fn held(referents: Vec<TargetRef>) -> Option<Self> {
+        (!referents.is_empty()).then_some(Self::HeldReferents(referents))
+    }
+
+    /// The objects and players listed, whatever they are to the entry.
+    pub fn referents(&self) -> &[TargetRef] {
+        match self {
+            Self::DeclaredTargets(referents) | Self::HeldReferents(referents) => referents,
+        }
+    }
+}
+
+/// CR 115.1 + CR 115.10a: what a stack entry refers to. An entry that declared
+/// targets lists them; one that declared none lists what it holds, which is
+/// not a target; one that does neither (a crew or station activation, an
+/// untargeted spell holding nothing) refers to nothing.
+/// [`StackEntryDisplay::targets`] is this list, labelled.
+pub fn stack_entry_referents(state: &GameState, entry: &StackEntry) -> Option<StackEntryReferents> {
+    match &entry.kind {
+        // CR 702.6a: an equip's creature is declared as it is activated.
+        // CR 702.122a + CR 702.171a + CR 702.184a: crew, saddle and station
+        // target nothing.
+        StackEntryKind::KeywordAction { action } => StackEntryReferents::declared(action.targets()),
+        // CR 115.1: only spells and abilities have targets; combat damage on
+        // the stack holds assignments, not referents.
+        StackEntryKind::CombatDamage { .. } => None,
+        StackEntryKind::Spell { .. }
+        | StackEntryKind::ActivatedAbility { .. }
+        | StackEntryKind::TriggeredAbility { .. } => {
+            let ability = effective_stack_ability(state, entry).ability?;
+            StackEntryReferents::declared(declared_targets_in_chain(ability))
+                .or_else(|| StackEntryReferents::held(flatten_targets_in_chain(ability)))
+        }
+    }
+}
+
 fn stack_entry_targets(state: &GameState, entry: &StackEntry) -> Vec<StackTargetDisplay> {
-    let targets = match &entry.kind {
-        StackEntryKind::KeywordAction { action } => action.targets(),
-        _ => effective_stack_ability(state, entry)
-            .ability
-            .map(|ability| {
-                let declared = declared_targets_in_chain(ability);
-                // An entry that declared no target shows what it holds.
-                if declared.is_empty() {
-                    flatten_targets_in_chain(ability)
-                } else {
-                    declared
-                }
-            })
-            .unwrap_or_default(),
-    };
-    targets
-        .into_iter()
+    stack_entry_referents(state, entry)
+        .as_ref()
+        .map_or(&[][..], StackEntryReferents::referents)
+        .iter()
         .map(|target| StackTargetDisplay {
-            label: target_label(state, &target),
-            target,
+            label: target_label(state, target),
+            target: target.clone(),
         })
         .collect()
 }
 
 fn target_label(state: &GameState, target: &TargetRef) -> String {
     match target {
-        TargetRef::Object(object_id) => state
-            .objects
-            .get(object_id)
-            .map(|obj| obj.name.clone())
-            .unwrap_or_else(|| format!("Object {}", object_id.0)),
+        TargetRef::Object(object_id) => match state.objects.get(object_id) {
+            Some(obj) => obj.name.clone(),
+            // CR 109.1 + CR 113.7a + CR 405.1: an ability on the stack has no card
+            // and no entry in state.objects; it is named by its source as its own
+            // row names it, never by the card the source is now. A source with no
+            // name (CR 708.2a) reads as unknown.
+            None => match state.stack.iter().find(|entry| entry.id == *object_id) {
+                Some(entry) => Some(stack_row_source(state, entry).name)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "Unknown".to_string()),
+                // CR 400.2: a viewer's projection writes `ObjectId(0)` over a
+                // hidden source an ability on the stack targets.
+                None if *object_id == ObjectId(0) => "Unknown".to_string(),
+                None => format!("Object {}", object_id.0),
+            },
+        },
         TargetRef::Player(player_id) => player_label(state, *player_id),
     }
 }
@@ -4194,11 +4315,27 @@ fn stack_trigger_context(state: &GameState, entry: &StackEntry) -> Vec<TriggerCo
         .collect()
 }
 
+/// CR 400.2: an event the projection retained for a stack entry whose source
+/// is a hidden card names that source by `ObjectId(0)`; its context links no
+/// object, and its label reads the event's public record, not that card.
 fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
     trigger_event_display_with_record(state, event, event)
 }
 
 fn trigger_event_display_with_record(
+    state: &GameState,
+    event: &GameEvent,
+    recorded: &GameEvent,
+) -> Option<TriggerContextDisplay> {
+    trigger_event_context(state, event, recorded).map(|mut display| {
+        if display.object_id == Some(ObjectId(0)) {
+            display.object_id = None;
+        }
+        display
+    })
+}
+
+fn trigger_event_context(
     state: &GameState,
     event: &GameEvent,
     recorded: &GameEvent,
@@ -4669,7 +4806,7 @@ mod tests {
                 serde_json::to_value(emblem_printing("B")).unwrap()
             );
         }
-        // A hidden live source still reaches ExactLive; its retained identity must not leak.
+        // A hidden live source's retained identity must not leak.
         let id = create_object(
             &mut state,
             CardId(2),
@@ -4697,14 +4834,10 @@ mod tests {
             let StackEntryKind::TriggeredAbility { ability, .. } = &filtered.stack[0].kind else {
                 unreachable!()
             };
-            assert!(matches!(
-                ability
-                    .trigger_source
-                    .as_ref()
-                    .unwrap()
-                    .source_read(&filtered),
-                TriggerSourceRead::ExactLive(_)
-            ));
+            // CR 400.2: the projection ties the entry to the hidden card neither by
+            // its source id nor by the source context it captured.
+            assert_eq!(filtered.stack[0].source_id, ObjectId(0));
+            assert!(ability.trigger_source.is_none());
             assert_ne!(filtered.objects[&id].name, state.objects[&id].name);
             assert!(filtered.objects[&id].printing.get().is_none());
             let wire =
@@ -4920,6 +5053,176 @@ mod tests {
         );
         state.objects.get_mut(&id).unwrap().printing = DisplayOnly::default();
         assert!(stack_entry_detail(&state, &entry).printing.get().is_none());
+    }
+
+    fn pinned_activation_row(id: ObjectId, incarnation: u64) -> StackEntry {
+        let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0));
+        ability.announced_source_incarnation = Some(incarnation);
+        StackEntry {
+            id: ObjectId(900),
+            source_id: id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: id,
+                ability: Box::new(ability),
+            },
+        }
+    }
+
+    /// CR 113.7a + CR 400.7: an activated ability pinned to an incarnation
+    /// that is not the live object borrows neither the live object's name nor
+    /// its printing: a recorded incarnation lends its own name, and one with no
+    /// record reads "Unknown". CR 708.2a: a nameless incarnation is nameless.
+    #[test]
+    fn a_pinned_activation_borrows_nothing_from_a_newer_incarnation() {
+        let (mut state, id, identity) = owner_identity_fixture();
+        let live_incarnation = state.objects[&id].incarnation;
+        let current = stack_entry_detail(&state, &pinned_activation_row(id, live_incarnation));
+        assert_eq!(current.source_name, "Twin");
+        assert_eq!(current.printed_ref, Some(identity));
+
+        let unrecorded =
+            stack_entry_detail(&state, &pinned_activation_row(id, live_incarnation + 7));
+        assert_eq!(unrecorded.source_name, "Unknown");
+        assert!(unrecorded.printing.get().is_none());
+        assert!(unrecorded.printed_ref.is_none());
+
+        let mut renamed = state.objects[&id].snapshot_public_characteristics();
+        renamed.name = "Earlier Name".into();
+        let mut nameless = renamed.clone();
+        nameless.name.clear();
+        state.lki_by_incarnation.insert(
+            id,
+            im::HashMap::from_iter([
+                (live_incarnation + 1, renamed),
+                (live_incarnation + 2, nameless),
+            ]),
+        );
+        let mismatched =
+            stack_entry_detail(&state, &pinned_activation_row(id, live_incarnation + 1));
+        assert_eq!(mismatched.source_name, "Earlier Name");
+        assert!(mismatched.printing.get().is_none());
+        assert!(mismatched.printed_ref.is_none());
+        let face_down =
+            stack_entry_detail(&state, &pinned_activation_row(id, live_incarnation + 2));
+        assert_eq!(face_down.source_name, "");
+        assert!(face_down.printing.get().is_none());
+        assert!(face_down.printed_ref.is_none());
+    }
+
+    /// Polluted Delta, Clone and Copper Gnomes, verbatim Oracle text.
+    const POLLUTED_DELTA: &str = "{T}, Pay 1 life, Sacrifice this land: Search your library for \
+        an Island or Swamp card, put it onto the battlefield, then shuffle.";
+    const CLONE: &str =
+        "You may have this creature enter as a copy of any creature on the battlefield.";
+    const COPPER_GNOMES: &str = "{4}, Sacrifice this creature: You may put an artifact card \
+        from your hand onto the battlefield.";
+
+    fn stamp_printing(state: &mut GameState, id: ObjectId, collector: &str) -> PrintedCardRef {
+        let object = state.objects.get_mut(&id).unwrap();
+        let identity = PrintedCardRef {
+            oracle_id: format!("oracle-{collector}"),
+            face_name: object.name.clone(),
+        };
+        object.printed_ref = Some(identity.clone());
+        object.base_printed_ref = Some(identity.clone());
+        object.printing = DisplayOnly::new(Some(emblem_printing(collector)));
+        object.base_printing = object.printing.clone();
+        identity
+    }
+
+    /// CR 113.7a + CR 400.7 + CR 602.2a: Polluted Delta sacrificed to pay for
+    /// its own ability is the same card in the graveyard, so its stack row
+    /// keeps the land's printing. A Clone that copied Copper Gnomes and is
+    /// sacrificed to pay for Copper Gnomes's ability is Clone again in the
+    /// graveyard: the row names Copper Gnomes and borrows no Clone printing.
+    #[test]
+    fn a_sacrificed_sources_stack_row_keeps_only_a_printing_that_bears_its_name() {
+        use crate::game::scenario::GameScenario;
+        use crate::types::mana::ManaColor;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_card_to_library_top(PlayerId(0), "Island");
+        for _ in 0..4 {
+            scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
+        }
+        let delta = scenario
+            .add_land_from_oracle(PlayerId(0), "Polluted Delta", POLLUTED_DELTA)
+            .id();
+        let gnomes = scenario
+            .add_creature_from_oracle(PlayerId(1), "Copper Gnomes", 1, 1, COPPER_GNOMES)
+            .as_artifact_creature()
+            .with_subtypes(vec!["Gnome"])
+            .id();
+        let clone = scenario
+            .add_creature_to_hand_from_oracle(PlayerId(0), "Clone", 0, 0, CLONE)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        let delta_identity = stamp_printing(runner.state_mut(), delta, "delta");
+        stamp_printing(runner.state_mut(), clone, "clone");
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: delta,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Polluted Delta is activated");
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&delta].zone,
+            Zone::Graveyard,
+            "reach guard: Polluted Delta was sacrificed to pay for its ability"
+        );
+        let entry = state
+            .stack
+            .back()
+            .expect("the fetch ability is on the stack");
+        assert_eq!(entry.source_id, delta);
+        let row = stack_entry_detail(state, entry);
+        assert_eq!(row.source_name, "Polluted Delta");
+        assert_eq!(row.printing.get(), &Some(emblem_printing("delta")));
+        assert_eq!(row.printed_ref, Some(delta_identity));
+        runner.advance_until_stack_empty();
+
+        runner
+            .cast(clone)
+            .replacement_choice(0)
+            .copy_target(gnomes)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&clone].name,
+            "Copper Gnomes",
+            "reach guard: Clone entered as a copy, {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: clone,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the Clone activates Copper Gnomes's ability");
+        let state = runner.state();
+        let clone_card = &state.objects[&clone];
+        assert!(
+            clone_card.zone == Zone::Graveyard
+                && clone_card.name == "Clone"
+                && clone_card.printing.get().is_some(),
+            "reach guard: Clone, with its own printing, is in the graveyard"
+        );
+        let entry = state
+            .stack
+            .back()
+            .expect("the Gnomes ability is on the stack");
+        assert_eq!(entry.source_id, clone);
+        let row = stack_entry_detail(state, entry);
+        assert_eq!(row.source_name, "Copper Gnomes");
+        assert!(row.printing.get().is_none(), "{:?}", row.printing);
+        assert!(row.printed_ref.is_none(), "{:?}", row.printed_ref);
     }
 
     #[test]

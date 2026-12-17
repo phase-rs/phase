@@ -22,7 +22,8 @@ use super::casting::{self, SpecialActionManaPayment};
 use super::deck_validation::companion_fits_commander_identity;
 use super::engine::{EngineError, PriorityPrincipal};
 use super::functioning_abilities::static_functions_outside_game;
-use super::layers::{apply_type_or_color_values, subtype_set_of};
+use super::game_object::CreatureTypeGrant;
+use super::layers::{apply_type_or_color_values, subtype_set_of, TypeColorValues};
 use super::zones;
 
 /// CR 702.139: Companion costs {3} generic mana to move to hand.
@@ -68,6 +69,9 @@ fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) 
     let face = entry.off_stack_face();
     let mut card_types = entry.off_stack_card_type().clone();
     let mut colors = Vec::new();
+    // The restriction reads the listed subtypes, which hold only the allowed
+    // types, so how they settled is not read here.
+    let mut creature_type_grant = CreatureTypeGrant::Unchanged;
     // Only the creature subtypes tested by this restriction need to be
     // materialized when applying an all-creature-types effect.
     let creature_types: Vec<_> = allowed_types
@@ -100,8 +104,11 @@ fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) 
     );
     for (modification, characteristic_defining) in modifications {
         apply_type_or_color_values(
-            &mut card_types,
-            &mut colors,
+            TypeColorValues {
+                card_types: &mut card_types,
+                colors: &mut colors,
+                creature_type_grant: &mut creature_type_grant,
+            },
             modification,
             None,
             None,

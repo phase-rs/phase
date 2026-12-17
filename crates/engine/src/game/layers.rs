@@ -25,7 +25,7 @@ use crate::game::filter::{
     CHARACTERISTIC_READ_DEPTH, UNPAIRED_READS,
 };
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::game_object::{CreatureTypeGrant, DisplaySource, GameObject};
 use crate::game::printed_cards::{
     apply_copiable_values, ensure_keyword_triggers_for_copiable_values, intrinsic_copiable_values,
     is_runtime_host_lifetime_replacement, is_runtime_target_die_exile_replacement,
@@ -404,24 +404,25 @@ fn finish_type_layer_creature_subtypes(
 /// Expand keyword-only grants, but don't undo a type replacement after a CDA.
 fn apply_changeling_keyword_fixup(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
     let all_types = &state.all_creature_types;
-    if all_types.is_empty() {
-        return;
-    }
     for id in ids {
-        let needs_fixup = state.objects.get(&id).is_some_and(|obj| {
-            // CR 205.3d + CR 205.3m: The derived types must still own the creature set.
-            obj.has_keyword(&Keyword::Changeling)
-                && can_have_creature_subtypes(&obj.card_types)
-                && !has_creature_subtype_cda(obj)
-        });
-        if needs_fixup {
-            let obj = state.objects.get_mut(&id).expect("Changeling still exists");
-            for subtype in all_types {
-                if !obj.card_types.subtypes.contains(subtype) {
-                    obj.card_types.subtypes.push(subtype.clone());
-                }
-            }
-        }
+        let Some(obj) = state
+            .objects
+            .get_mut(&id)
+            .filter(|obj| obj.has_keyword(&Keyword::Changeling) && !has_creature_subtype_cda(obj))
+        else {
+            continue;
+        };
+        // CR 205.3d: as a non-CDA grant, the layer-4 applier adds the types only
+        // while the derived types still own the creature set.
+        let applied = apply_type_or_color_modification(
+            obj,
+            &ContinuousModification::AddAllCreatureTypes,
+            None,
+            None,
+            all_types,
+            false,
+        );
+        debug_assert_eq!(applied, TypeColorModification::Applied);
     }
 }
 
@@ -3765,6 +3766,8 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
+    // CR 205.3m: re-derived below with the creature types themselves.
+    obj.creature_type_grant = CreatureTypeGrant::Unchanged;
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.reset_keywords_to_base();
     // CR 613.1: Reset live ability fields to the printed-card baseline.
@@ -3926,6 +3929,7 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
             continue;
         }
         object.card_types = object.base_card_types.clone();
+        object.creature_type_grant = CreatureTypeGrant::Unchanged;
         object.color = object.base_color.clone();
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
@@ -11537,7 +11541,8 @@ fn owns_creature_types_after<'m>(
 /// CR 613.1d + CR 613.8a: `read` of the state as it stands with one effect's
 /// layer-4 modifications (`entries`, in written order) applied to
 /// `recipients` through the per-object layer-4 authority, then those
-/// recipients restored. The preview restores each recipient's card types.
+/// recipients restored. The preview restores each recipient's card types and
+/// how its creature types settled.
 /// Basic land-type setters run in the full apply path. The live grant check
 /// accounts for their ability suppression separately (CR 305.7).
 fn read_with_type_effect_applied<R>(
@@ -11557,7 +11562,7 @@ fn read_with_type_effect_applied<R>(
         let Some(object) = state.objects.get_mut(&id) else {
             continue;
         };
-        saved.push((id, object.card_types.clone()));
+        saved.push((id, object.card_types.clone(), object.creature_type_grant));
         for (entry, chosen_subtype) in entries.iter().zip(&chosen_subtypes) {
             let _ = apply_type_or_color_modification(
                 object,
@@ -11570,9 +11575,10 @@ fn read_with_type_effect_applied<R>(
         }
     }
     let result = read(state);
-    for (id, card_types) in saved {
+    for (id, card_types, creature_type_grant) in saved {
         if let Some(object) = state.objects.get_mut(&id) {
             object.card_types = card_types;
+            object.creature_type_grant = creature_type_grant;
         }
     }
     result
@@ -15024,8 +15030,11 @@ pub(crate) fn apply_type_or_color_modification(
     characteristic_defining: bool,
 ) -> TypeColorModification {
     apply_type_or_color_values(
-        &mut obj.card_types,
-        &mut obj.color,
+        TypeColorValues {
+            card_types: &mut obj.card_types,
+            colors: &mut obj.color,
+            creature_type_grant: &mut obj.creature_type_grant,
+        },
         modification,
         chosen_subtype,
         chosen_color,
@@ -15034,15 +15043,36 @@ pub(crate) fn apply_type_or_color_modification(
     )
 }
 
+/// The characteristics one type- or colour-changing modification writes
+/// (CR 613.1d + CR 613.1e), with how the object's creature types settled.
+pub(super) struct TypeColorValues<'a> {
+    pub(super) card_types: &'a mut CardType,
+    pub(super) colors: &'a mut Vec<crate::types::mana::ManaColor>,
+    pub(super) creature_type_grant: &'a mut CreatureTypeGrant,
+}
+
+/// CR 613.1d + CR 613.1e: apply one type- or colour-changing modification to
+/// `values`, the per-value authority behind
+/// [`apply_type_or_color_modification`]. It also records how the creature
+/// types settled (`creature_type_grant`, see [`CreatureTypeGrant`]), so a list
+/// that happens to cover the game's catalog is not mistaken for every creature
+/// type and an explicit replacement is not undone by the Changeling keyword.
+/// Callers apply in the layer's own order (CDAs first, CR 613.3; then
+/// timestamps and dependencies, CR 613.7 + CR 613.8), so a later effect
+/// overrides what an earlier one recorded.
 pub(super) fn apply_type_or_color_values(
-    card_types: &mut CardType,
-    card_colors: &mut Vec<crate::types::mana::ManaColor>,
+    values: TypeColorValues<'_>,
     modification: &ContinuousModification,
     chosen_subtype: Option<&str>,
     chosen_color: Option<crate::types::mana::ManaColor>,
     all_creature_types: &[String],
     characteristic_defining: bool,
 ) -> TypeColorModification {
+    let TypeColorValues {
+        card_types,
+        colors: card_colors,
+        creature_type_grant,
+    } = values;
     match modification {
         ContinuousModification::AddType { core_type } => {
             if !card_types.core_types.contains(core_type) {
@@ -15055,6 +15085,7 @@ pub(super) fn apply_type_or_color_values(
         // isn't one. A later `AddType` never resurrects them (CR 613.7).
         ContinuousModification::RemoveType { core_type } => {
             remove_core_type(card_types, *core_type);
+            settle_creature_types_after_card_type_change(card_types, creature_type_grant);
         }
         ContinuousModification::SetColor { colors } => {
             *card_colors = colors.clone();
@@ -15071,6 +15102,14 @@ pub(super) fn apply_type_or_color_values(
         }
         ContinuousModification::RemoveSubtype { subtype } => {
             card_types.subtypes.retain(|s| s != subtype);
+            // CR 613.7: losing one creature type after every creature type
+            // leaves exactly the types it lists. A Changeling whose types were
+            // never written (off the battlefield) keeps its keyword's reading.
+            if *creature_type_grant == CreatureTypeGrant::Every
+                && subtype_set_of(subtype) == SubtypeSet::Creature
+            {
+                *creature_type_grant = CreatureTypeGrant::Replaced;
+            }
         }
         // CR 205.1a + CR 613.1d: Replace the entire core card-type set.
         ContinuousModification::SetCardTypes { core_types } => {
@@ -15078,6 +15117,7 @@ pub(super) fn apply_type_or_color_values(
             card_types
                 .subtypes
                 .retain(|subtype| subtype_matches_core_types(subtype, core_types));
+            settle_creature_types_after_card_type_change(card_types, creature_type_grant);
         }
         // CR 205.1a + CR 613.1d: Remove every subtype belonging to the
         // named subtype set. Membership for the `Creature` set is resolved
@@ -15085,6 +15125,11 @@ pub(super) fn apply_type_or_color_values(
         // same source `AddAllCreatureTypes` uses below.
         ContinuousModification::RemoveAllSubtypes { set } => {
             remove_subtype_set(&mut card_types.subtypes, *set, all_creature_types);
+            // CR 613.7: Conspiracy's "are the chosen type", "loses all creature
+            // types": the types an earlier effect gave are gone.
+            if *set == SubtypeSet::Creature {
+                *creature_type_grant = CreatureTypeGrant::Replaced;
+            }
         }
         // CR 205.4 + CR 707.9d: "in addition to its other types" — append
         // the supertype if absent. Idempotent.
@@ -15110,6 +15155,7 @@ pub(super) fn apply_type_or_color_values(
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
             if characteristic_defining || can_have_creature_subtypes(card_types) {
+                *creature_type_grant = CreatureTypeGrant::Every;
                 for subtype in all_creature_types {
                     if !card_types.subtypes.iter().any(|s| s == subtype) {
                         card_types.subtypes.push(subtype.clone());
@@ -15211,6 +15257,19 @@ pub(super) fn apply_type_or_color_values(
         | ContinuousModification::RemoveManaCost => return TypeColorModification::OtherLayer,
     }
     TypeColorModification::Applied
+}
+
+/// CR 205.1a: losing every card type that owns creature types takes the
+/// creature types with it (One with the Stars, Song of the Dryads); a Kindred
+/// that stops being a creature keeps them. A later effect that makes it a
+/// creature again (Opalescence) gives back no creature type.
+fn settle_creature_types_after_card_type_change(
+    card_types: &CardType,
+    creature_type_grant: &mut CreatureTypeGrant,
+) {
+    if !can_have_creature_subtypes(card_types) {
+        *creature_type_grant = CreatureTypeGrant::Replaced;
+    }
 }
 
 // CR 305.7: Setting a land subtype replaces old land subtypes and removes the
@@ -23020,6 +23079,47 @@ mod tests {
         assert!(
             state.objects[&bear].color.is_empty(),
             "Color should revert to printed/base color when the source leaves"
+        );
+    }
+
+    /// CR 613.8a: the dependency preview applies one effect's layer-4
+    /// modifications to read the state, then restores each recipient, so how
+    /// the recipient's creature types settled does not leak out of it.
+    #[test]
+    fn a_type_effect_preview_restores_how_creature_types_settled() {
+        let mut state = setup();
+        state.all_creature_types = vec!["Bear".to_string(), "Elf".to_string()];
+        let bear = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
+        let grant = StaticDefinition::continuous()
+            .affected(TargetFilter::SelfRef)
+            .modifications(vec![ContinuousModification::AddAllCreatureTypes]);
+        state
+            .objects
+            .get_mut(&bear)
+            .unwrap()
+            .static_definitions
+            .push(grant);
+        let effect = collect_shared_active_continuous_effects(&state)
+            .into_iter()
+            .find(|effect| effect.modification == ContinuousModification::AddAllCreatureTypes)
+            .expect("the grant is a live effect");
+        assert_eq!(
+            state.objects[&bear].creature_type_grant,
+            CreatureTypeGrant::Unchanged
+        );
+
+        let previewed = read_with_type_effect_applied(&mut state, &[bear], &[&effect], |state| {
+            state.objects[&bear].creature_type_grant
+        });
+
+        assert_eq!(
+            previewed,
+            CreatureTypeGrant::Every,
+            "reach guard: the preview applied the grant"
+        );
+        assert_eq!(
+            state.objects[&bear].creature_type_grant,
+            CreatureTypeGrant::Unchanged
         );
     }
 

@@ -176,6 +176,21 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
             "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
         }));
+    // The compressed P0 snapshot also predates the projected stack source names, a
+    // viewer projection's display field written like `card_back_seats`.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "projected_stack_source_names",
+            "classification": "out_of_closure_clone",
+            "clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:534:compare:destructure",
+                "crates/engine/src/game/visibility.rs:2764:filter_state_for_scope:assign"
+            ],
+            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
+            "reason": "Display-only source names for a viewer projection's stack entries. The reachable census sites are the assignment in filter_state_for_scope, which writes the local filtered clone and returns it by value, so it never mutates canonical state, and the repetition comparator's destructure of its own clones. The two non-reachable sites in game_state.rs are compile-time totality guards that destructure the field. It is not a P0 closure mutation authority and P2 must not reroute it."
+        }));
     matrix
 }
 

@@ -16976,30 +16976,24 @@ impl WaitingFor {
                 trigger_event.iter_mut().for_each(&mut *f);
                 trigger_events.iter_mut().for_each(&mut *f);
             }
-            WaitingFor::UnlessPayment {
-                trigger_event: Some(event),
-                ..
+            WaitingFor::UnlessPayment { trigger_event, .. }
+            | WaitingFor::UnlessPaymentChooseCost { trigger_event, .. }
+            | WaitingFor::WardDiscardChoice { trigger_event, .. }
+            | WaitingFor::WardSacrificeChoice { trigger_event, .. }
+            | WaitingFor::UnlessBlightChoice { trigger_event, .. }
+            | WaitingFor::ChooseObjectsSelection { trigger_event, .. }
+            | WaitingFor::EachPlayerCopyChosenSelection { trigger_event, .. } => {
+                trigger_event.iter_mut().for_each(&mut *f);
             }
-            | WaitingFor::UnlessPaymentChooseCost {
-                trigger_event: Some(event),
-                ..
+            // CR 608.2c: a branch choice parks the resolving trigger's context.
+            WaitingFor::ChooseOneOfBranch {
+                trigger_context, ..
+            } => {
+                if let Some(context) = trigger_context.as_mut() {
+                    context.event.iter_mut().for_each(&mut *f);
+                    context.events.iter_mut().for_each(&mut *f);
+                }
             }
-            | WaitingFor::WardDiscardChoice {
-                trigger_event: Some(event),
-                ..
-            }
-            | WaitingFor::UnlessBlightChoice {
-                trigger_event: Some(event),
-                ..
-            }
-            | WaitingFor::ChooseObjectsSelection {
-                trigger_event: Some(event),
-                ..
-            }
-            | WaitingFor::EachPlayerCopyChosenSelection {
-                trigger_event: Some(event),
-                ..
-            } => f(event),
             WaitingFor::PayManaAbilityMana {
                 pending_mana_ability,
                 ..
@@ -17007,7 +17001,15 @@ impl WaitingFor {
             | WaitingFor::ManaAbilityManaPayment {
                 pending_mana_ability,
                 ..
+            }
+            | WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending_mana_ability),
+                ..
             } => visit_pending_mana_ability_events(pending_mana_ability, f),
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ResolvingEffect(_),
+                ..
+            } => {}
             WaitingFor::PayAmountChoice {
                 pending_mana_ability,
                 ..
@@ -17020,33 +17022,169 @@ impl WaitingFor {
                     visit_pending_mana_ability_events(pending, f);
                 }
             }
-            WaitingFor::ChooseManaColor {
-                context: ManaChoiceContext::ManaAbility(pending),
-                ..
-            } => visit_pending_mana_ability_events(pending, f),
-            WaitingFor::NamedChoice {
-                source:
-                    Some(NamedChoiceSource {
-                        pending_mana_ability: Some(pending),
-                        ..
-                    }),
-                ..
-            } => visit_pending_mana_ability_events(pending, f),
-            WaitingFor::PayCost {
-                resume: CostResume::ManaAbility { mana_ability },
-                ..
-            } => visit_pending_mana_ability_events(mana_ability, f),
-            WaitingFor::CollectEvidenceChoice { resume, .. } => {
-                if let CollectEvidenceResume::ManaAbility {
-                    pending_mana_ability,
-                } = resume.as_mut()
+            WaitingFor::NamedChoice { source, .. } => {
+                if let Some(pending) = source
+                    .as_mut()
+                    .and_then(|source| source.pending_mana_ability.as_deref_mut())
                 {
-                    visit_pending_mana_ability_events(pending_mana_ability, f);
+                    visit_pending_mana_ability_events(pending, f);
                 }
             }
+            WaitingFor::PayCost { resume, .. } => match resume {
+                CostResume::ManaAbility { mana_ability } => {
+                    visit_pending_mana_ability_events(mana_ability, f)
+                }
+                CostResume::Spell { .. }
+                | CostResume::SpellCost { .. }
+                | CostResume::Resolution
+                | CostResume::TeamTapPayment { .. }
+                | CostResume::TurnFaceUp { .. } => {}
+            },
+            WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_mut() {
+                CollectEvidenceResume::ManaAbility {
+                    pending_mana_ability,
+                } => visit_pending_mana_ability_events(pending_mana_ability, f),
+                CollectEvidenceResume::Casting { .. }
+                | CollectEvidenceResume::Effect { .. }
+                | CollectEvidenceResume::Resolution { .. } => {}
+            },
             // Every other prompt holds no trigger event: it is a field-by-field choice with
             // no resolving trigger's event or paused mana ability behind it.
-            _ => {}
+            WaitingFor::Priority { .. }
+            | WaitingFor::ResolveAllConsent { .. }
+            | WaitingFor::ResolveAllReady { .. }
+            | WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::MulliganDecision { .. }
+            | WaitingFor::OpeningHandBottomCards { .. }
+            | WaitingFor::ManaPayment { .. }
+            | WaitingFor::ManaSourceSelection { .. }
+            | WaitingFor::AssistChoosePlayer { .. }
+            | WaitingFor::AssistPayment { .. }
+            | WaitingFor::ChooseXValue { .. }
+            | WaitingFor::TargetSelection { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::UntapChoice { .. }
+            | WaitingFor::ChooseUntapSubset { .. }
+            | WaitingFor::ExertChoice { .. }
+            | WaitingFor::EnlistChoice { .. }
+            | WaitingFor::GameOver { .. }
+            | WaitingFor::ReplacementChoice { .. }
+            | WaitingFor::ReplacementDecisionOrder { .. }
+            | WaitingFor::EntryControllerChoice { .. }
+            | WaitingFor::OrderTriggers { .. }
+            | WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::ExploreChoice { .. }
+            | WaitingFor::ReturnAsAuraTarget { .. }
+            | WaitingFor::ChooseTokenHost { .. }
+            | WaitingFor::EquipTarget { .. }
+            | WaitingFor::CrewVehicle { .. }
+            | WaitingFor::StationTarget { .. }
+            | WaitingFor::SaddleMount { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
+            | WaitingFor::ScryChoice { .. }
+            | WaitingFor::RippleRevealChoice { .. }
+            | WaitingFor::RippleBottomOrder { .. }
+            | WaitingFor::RevealUntilBottomOrder { .. }
+            | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+            | WaitingFor::RedistributeLifeTotals { .. }
+            | WaitingFor::CoinFlipKeepChoice { .. }
+            | WaitingFor::DieKeepChoice { .. }
+            | WaitingFor::DigChoice { .. }
+            | WaitingFor::DigRestSplitChoice { .. }
+            | WaitingFor::SurveilChoice { .. }
+            | WaitingFor::SearchChoice { .. }
+            | WaitingFor::SearchPartitionChoice { .. }
+            | WaitingFor::OutsideGameChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::BeholdChoice { .. }
+            | WaitingFor::EmpowerJaceChoice { .. }
+            | WaitingFor::MemberOrderChoice { .. }
+            | WaitingFor::ConniveDiscard { .. }
+            | WaitingFor::DiscardChoice { .. }
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::EffectZoneChoice { .. }
+            | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+            | WaitingFor::LearnChoice { .. }
+            | WaitingFor::ManifestDreadChoice { .. }
+            | WaitingFor::BetweenGamesSideboard { .. }
+            | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
+            | WaitingFor::OpponentGuess { .. }
+            | WaitingFor::SpellbookDraft { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::ModeChoice { .. }
+            | WaitingFor::DiscardToHandSize { .. }
+            | WaitingFor::OptionalCostChoice { .. }
+            | WaitingFor::ChooseGiftRecipient { .. }
+            | WaitingFor::SpliceOffer { .. }
+            | WaitingFor::DefilerPayment { .. }
+            | WaitingFor::OrderCostReductions { .. }
+            | WaitingFor::CastOffer { .. }
+            | WaitingFor::ModalFaceChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::MutateMergeChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::CastingVariantChoice { .. }
+            | WaitingFor::ChoosePermanentTypeSlot { .. }
+            | WaitingFor::MultiTargetSelection { .. }
+            | WaitingFor::AbilityModeChoice { .. }
+            | WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::LoopShortcut { .. }
+            | WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. }
+            | WaitingFor::UnlessBounceChoice { .. }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::ChooseRoomDoor { .. }
+            | WaitingFor::ChooseDungeon { .. }
+            | WaitingFor::ChooseDungeonRoom { .. }
+            | WaitingFor::SpecializeColor { .. }
+            | WaitingFor::ActivationCostOneOfChoice { .. }
+            | WaitingFor::CostTypeChoice { .. }
+            | WaitingFor::BlightChoice { .. }
+            | WaitingFor::HarmonizeTapChoice { .. }
+            | WaitingFor::RevealUntilKeptChoice { .. }
+            | WaitingFor::RepeatDecision { .. }
+            | WaitingFor::TopOrBottomChoice { .. }
+            | WaitingFor::PopulateChoice { .. }
+            | WaitingFor::ClashChooseOpponent { .. }
+            | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+            | WaitingFor::ChooseAnnouncingOpponent { .. }
+            | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::VoteChoice { .. }
+            | WaitingFor::SeparatePilesChooseOpponent { .. }
+            | WaitingFor::SeparatePilesPartition { .. }
+            | WaitingFor::SeparatePilesChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ProliferateChoice { .. }
+            | WaitingFor::TimeTravelChoice { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CopyRetarget { .. }
+            | WaitingFor::AssignCombatDamage { .. }
+            | WaitingFor::AssignBlockerDamage { .. }
+            | WaitingFor::DistributeAmong { .. }
+            | WaitingFor::MoveCountersDistribution { .. }
+            | WaitingFor::RemoveCountersChoice { .. }
+            | WaitingFor::RetargetChoice { .. }
+            | WaitingFor::CombatTaxPayment { .. }
+            | WaitingFor::PhyrexianPayment { .. } => {}
         }
     }
 }
@@ -33262,6 +33400,18 @@ pub struct StackEntry {
     pub kind: StackEntryKind,
 }
 
+/// CR 113.7a + CR 708.2a: the source name a viewer projection keeps for a
+/// stack entry whose source this viewer can no longer identify
+/// (`GameState::projected_stack_source_names`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectedStackSourceName {
+    /// The source's public name as the ability was put on the stack.
+    Named(String),
+    /// The source had no name as the ability was put on the stack (a
+    /// face-down permanent, CR 708.2a).
+    Nameless,
+}
+
 /// Engine-authored identity for a synthesized triggered ability whose display
 /// needs a fact unavailable on ordinary Oracle-defined triggers.
 ///
@@ -35310,6 +35460,16 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) active_auto_tap_row_policy:
         Option<crate::game::casting_costs::AutoTapRowPolicy>,
+    /// Viewer-projected source display names for abilities on `stack` /
+    /// `resolving_stack_entry` whose source became a card this viewer can't
+    /// identify after the ability was put on the stack (CR 113.7a + CR 405.1 +
+    /// CR 608.2n), keyed by stack `entry.id`, never by `source_id`: a side
+    /// table keyed by the hidden card's id would tie that card to its past
+    /// (CR 400.2). In-memory projection only: never serialized and never part
+    /// of rules equality.
+    #[serde(skip)]
+    pub(crate) projected_stack_source_names:
+        DisplayOnly<Option<std::collections::BTreeMap<ObjectId, ProjectedStackSourceName>>>,
 
     // Shared zones
     pub battlefield: im::Vector<ObjectId>,
@@ -48479,6 +48639,7 @@ impl GameState {
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
             active_auto_tap_row_policy: None,
+            projected_stack_source_names: DisplayOnly::default(),
             battlefield: im::Vector::new(),
             stack: im::Vector::new(),
             stack_paid_facts: HashMap::new(),
@@ -53196,6 +53357,7 @@ impl GameState {
             released_entry_rows: _,
             replacement_quantity_overflow: _,
             active_auto_tap_row_policy: _,
+            projected_stack_source_names: _,
             battlefield: _,
             stack_paid_facts: _,
             exile: _,
@@ -54578,6 +54740,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         released_entry_rows: _,
         replacement_quantity_overflow: _,
         active_auto_tap_row_policy: _,
+        projected_stack_source_names: _,
         battlefield: _,
         stack: _,
         stack_paid_facts: _,

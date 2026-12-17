@@ -41,20 +41,22 @@ use engine::game::mana_sources::produced_mana_for_action;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::game_state::{
-    CopyTargetSlot, DamageRow, DistributionScope, GameState, OutsideGameChoiceSource, PileSide,
-    WaitingFor,
+    CastOfferKind, CollectEvidenceResume, CopyTargetSlot, CostResume, DamageRow, DistributionScope,
+    GameState, ManaChoiceContext, OutsideGameChoiceSource, PendingManaAbility, PileSide,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaSourceOutput, ManaSourcePenalty, ManaSourceQuantity, ManaSourceSelection,
 };
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use phase_ai::cast_facts::effective_activated_ability;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::game::{mana_symbols, object_label, seat_label};
-use super::text::{mana_cost_text, one_line};
+use super::game::{known_name, mana_symbols, object_label, seat_label};
+use super::text::{clamp_text, mana_cost_text, one_line};
 
 /// Payload fields whose numeric values name a player rather than an object.
 /// An explicit list, not a heuristic: guessing wrong here would print
@@ -138,6 +140,12 @@ pub fn describe_action(state: &GameState, viewer: PlayerId, action: &GameAction)
     let Ok(value) = serde_json::to_value(action) else {
         return verb;
     };
+    if let Some(delve) = describe_delve_payment(state, viewer, action) {
+        return delve;
+    }
+    if let Some(optional_cost) = describe_optional_cost_choice(state, action) {
+        return optional_cost;
+    }
     let ids = ActionIds {
         state,
         viewer,
@@ -146,6 +154,25 @@ pub fn describe_action(state: &GameState, viewer: PlayerId, action: &GameAction)
     // A unit variant (`PassPriority`) has no payload; the verb is the whole
     // description.
     describe_payload(&ids, verb, value.get("data"))
+}
+
+/// CR 702.66a: the engine offers delve's "exile a card from your graveyard to
+/// pay {1}" through the same action as convoke's tap (CR 702.51a). The card is
+/// exiled, not tapped. Whether the card is delve fuel is the engine's call
+/// (`GameState::is_delve_selectable`). `None` for every other action.
+fn describe_delve_payment(
+    state: &GameState,
+    viewer: PlayerId,
+    action: &GameAction,
+) -> Option<String> {
+    let GameAction::TapForConvoke { object_id, .. } = action else {
+        return None;
+    };
+    if !state.is_delve_selectable(viewer, *object_id) {
+        return None;
+    }
+    let card = object_label(state, viewer, *object_id)?;
+    Some(format!("Exile {card} for delve (pays {{1}})"))
 }
 
 /// A one-line description of any engine enum value, read from its serialized
@@ -840,8 +867,13 @@ impl ActionIds<'_> {
             return None;
         };
         let ability = effective_activated_ability(self.state, self.action)?;
-        let text = ability.description.as_deref()?;
-        Some(rules_text(text, self.source_name(*source_id)))
+        match ability_text(&ability) {
+            Some(text) => Some(rules_text(&text, self.source_name(*source_id))),
+            // CR 702.6a + CR 702.29a: a keyword's activated ability (equip,
+            // cycling in hand) has no rules text of its own; it is named by
+            // its keyword, cost and zone.
+            None => granted_ability_label(self.state, &ability),
+        }
     }
 
     /// CR 700.2: the mode at `index` of the pending modal choice, by the
@@ -1134,7 +1166,7 @@ impl IdNames for ActionIds<'_> {
 /// name as `~`, and the client prints it back the same way
 /// (`client/src/utils/description.ts`). Quoted because rules text has commas
 /// of its own and a label's fields are separated by commas.
-fn rules_text(text: &str, source_name: Option<&str>) -> String {
+pub(crate) fn rules_text(text: &str, source_name: Option<&str>) -> String {
     let named = match source_name {
         Some(name) => text.replace('~', name),
         None => text.to_string(),
@@ -1234,6 +1266,999 @@ pub fn describe_waiting_for(waiting_for: &engine::types::game_state::WaitingFor)
     match source {
         Some(name) => format!("{kind} (from {})", one_line(name)),
         None => kind,
+    }
+}
+
+/// The decision the engine is waiting on, as a prompt shows it: the kind of
+/// decision and, when it belongs to a spell or ability being put on the stack
+/// or a trigger choosing targets, which one and what it says.
+///
+/// `state` is the seat's viewer-filtered state. A bare "Target Selection"
+/// leaves the seat to guess what is targeting: the decision before may have
+/// been an activation of a different permanent than the one it remembers, and
+/// a trigger's targets read like any other's. The engine already carries the
+/// answer — the cast or activation in progress (`WaitingFor::pending_cast_ref`,
+/// or `GameState::pending_cast` while mana is being paid) and the triggering
+/// source and its text — so it is named here.
+pub fn describe_decision(state: &GameState) -> String {
+    let base = describe_waiting_for(&state.waiting_for);
+    let described = match decision_subject(state) {
+        Some(subject) => format!("{base} for {subject}"),
+        None => base,
+    };
+    match optional_cost_progress(state) {
+        Some(progress) => one_line(&format!("{described} — {progress}")),
+        None => one_line(&described),
+    }
+}
+
+/// `offered: squad {3}, paid 2 times so far` for an optional-cost prompt.
+///
+/// CR 601.2b + CR 702.157a: a cost that may be paid any number of times is
+/// offered again after each payment, and the offer looks the same every
+/// time; without the count a seat cannot tell its first payment from its
+/// fifth.
+fn optional_cost_progress(state: &GameState) -> Option<String> {
+    let WaitingFor::OptionalCostChoice {
+        cost,
+        times_kicked,
+        origin,
+        gift_kind,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let offered = offered_cost(state, cost, *origin, gift_kind.as_ref())?;
+    if !repeatable(cost) {
+        return Some(format!("offered: {offered}"));
+    }
+    Some(match times_kicked {
+        0 => format!("offered: {offered}, not paid yet"),
+        1 => format!("offered: {offered}, paid 1 time so far"),
+        count => format!("offered: {offered}, paid {count} times so far"),
+    })
+}
+
+/// The cost an optional-cost prompt offers, named as its options name it.
+/// `None` for a kicker prompt with no live cost, which offers nothing.
+fn offered_cost(
+    state: &GameState,
+    cost: &engine::types::ability::AdditionalCost,
+    origin: engine::types::ability::AdditionalCostOrigin,
+    gift_kind: Option<&engine::types::keywords::GiftKind>,
+) -> Option<String> {
+    use engine::types::ability::{AdditionalCost, AdditionalCostOrigin};
+
+    // CR 702.174a: a gift is promised to an opponent, and what is promised is
+    // the choice; its cost to the caster is nothing ({0}).
+    if origin == AdditionalCostOrigin::Gift {
+        return Some(match gift_kind {
+            Some(kind) => format!("gift {}", gift_text(kind)),
+            None => "a gift".to_string(),
+        });
+    }
+    let keyword = cost_keyword(cost, origin);
+    let options = engine::game::optional_cost_options(cost);
+    let mut paid = paid_costs(&options);
+    Some(match cost {
+        // CR 601.2b: "[cost A] or [cost B]": every option pays its own cost.
+        AdditionalCost::Choice(_) => paid
+            .map(|cost| ability_cost_text(state, cost))
+            .collect::<Vec<_>>()
+            .join(" or "),
+        // One live cost, paid or not. CR 702.33b: "kicker [cost 1] and/or
+        // [cost 2]" is two kicker costs, offered one at a time.
+        AdditionalCost::Optional { .. }
+        | AdditionalCost::Kicker { .. }
+        | AdditionalCost::Required(_) => optional_cost_label(state, keyword, paid.next()?),
+    })
+}
+
+/// The costs an optional-cost prompt's options pay, in the engine's option
+/// order.
+fn paid_costs(
+    options: &[engine::game::OptionalCostOption],
+) -> impl Iterator<Item = &engine::types::ability::AbilityCost> {
+    use engine::game::OptionalCostOption;
+
+    options.iter().filter_map(|option| match option {
+        OptionalCostOption::Pay(cost) => Some(cost),
+        OptionalCostOption::Decline => None,
+    })
+}
+
+/// CR 702.174a: "Gift a [something]" — the [something].
+fn gift_text(kind: &engine::types::keywords::GiftKind) -> &'static str {
+    use engine::types::keywords::GiftKind;
+
+    match kind {
+        GiftKind::Card => "a card",
+        GiftKind::Treasure => "a Treasure",
+        GiftKind::Food => "a Food",
+        GiftKind::TappedFish => "a tapped Fish",
+        GiftKind::ExtraTurn => "an extra turn",
+    }
+}
+
+/// CR 601.2b: an optional additional cost is announced pay-or-not. The flag
+/// alone ("Pay: true") says neither which cost nor, for a cost that may be paid
+/// any number of times (squad, multikicker), that paying again is a further
+/// payment on top of those already made. `None` for every other action, or
+/// when the engine is not waiting on an optional-cost choice.
+///
+/// What each index does is read from the engine's option list
+/// (`engine::game::optional_cost_options`), the one its candidates, its
+/// validation and its handler read; an index outside it falls back to the
+/// generic label.
+fn describe_optional_cost_choice(state: &GameState, action: &GameAction) -> Option<String> {
+    use engine::game::OptionalCostOption;
+    use engine::types::ability::{AdditionalCost, AdditionalCostOrigin};
+
+    let GameAction::DecideOptionalCost { index } = action else {
+        return None;
+    };
+    let WaitingFor::OptionalCostChoice {
+        cost,
+        times_kicked,
+        origin,
+        gift_kind,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let options = engine::game::optional_cost_options(cost);
+    let option = options.get(*index)?;
+    match cost {
+        // CR 601.2b: "[cost A] or [cost B]": each option pays its own cost.
+        AdditionalCost::Choice(_) => {
+            return match option {
+                OptionalCostOption::Pay(chosen) => {
+                    let text = ability_cost_text(state, chosen);
+                    Some(if is_instruction(None, chosen) {
+                        text
+                    } else {
+                        format!("Pay {text}")
+                    })
+                }
+                // The engine offers no decline of a choice of costs.
+                OptionalCostOption::Decline => None,
+            };
+        }
+        // One live cost, paid or declined.
+        AdditionalCost::Optional { .. }
+        | AdditionalCost::Kicker { .. }
+        | AdditionalCost::Required(_) => {}
+    }
+    let keyword = cost_keyword(cost, *origin);
+    let live = paid_costs(&options).next()?;
+    let offered = offered_cost(state, cost, *origin, gift_kind.as_ref())?;
+    // CR 702.33c + CR 702.157a: only a cost that may be paid any number of
+    // times (multikicker, squad) is offered again after a payment. A
+    // once-only cost offered after another one was paid ("kicker {B}
+    // and/or {R}" after {B}) is a first offer of ITS cost.
+    let again = repeatable(cost) && *times_kicked > 0;
+    if *origin == AdditionalCostOrigin::Gift {
+        return Some(match option {
+            OptionalCostOption::Pay(_) => format!("Promise {offered}"),
+            OptionalCostOption::Decline => format!("Don't promise {offered}"),
+        });
+    }
+    // A cost whose text is already an instruction ("Pay 2 life", "Sacrifice
+    // ...") is not prefixed with "Pay".
+    Some(match (option, again, is_instruction(keyword, live)) {
+        (OptionalCostOption::Pay(_), true, true) => format!("{offered} again"),
+        (OptionalCostOption::Pay(_), false, true) => offered,
+        (OptionalCostOption::Decline, true, true) => format!("Stop: {offered}"),
+        (OptionalCostOption::Decline, false, true) => format!("Decline: {offered}"),
+        (OptionalCostOption::Pay(_), true, false) => format!("Pay {offered} again"),
+        (OptionalCostOption::Pay(_), false, false) => format!("Pay {offered}"),
+        (OptionalCostOption::Decline, true, false) => format!("Stop paying {offered}"),
+        (OptionalCostOption::Decline, false, false) => format!("Don't pay {offered}"),
+    })
+}
+
+/// Whether a cost's text reads as the instruction to pay it ("Pay 2 life",
+/// "Discard this card"), rather than as symbols paid ("{2}") or a keyword's
+/// cost ("kicker {2}").
+fn is_instruction(keyword: Option<&str>, cost: &engine::types::ability::AbilityCost) -> bool {
+    use engine::types::ability::AbilityCost;
+
+    if keyword.is_some() {
+        return false;
+    }
+    match cost {
+        // Symbols paid, or parts each named on their own.
+        AbilityCost::Mana { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Composite { .. } => false,
+        AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(..)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => true,
+    }
+}
+
+fn repeatable(cost: &engine::types::ability::AdditionalCost) -> bool {
+    use engine::types::ability::{AdditionalCost, AdditionalCostRepeatability};
+
+    match cost {
+        AdditionalCost::Optional { repeatability, .. }
+        | AdditionalCost::Kicker { repeatability, .. } => match repeatability {
+            AdditionalCostRepeatability::Repeatable => true,
+            AdditionalCostRepeatability::Once => false,
+        },
+        AdditionalCost::Choice(..) | AdditionalCost::Required(_) => false,
+    }
+}
+
+fn optional_cost_label(
+    state: &GameState,
+    keyword: Option<&str>,
+    cost: &engine::types::ability::AbilityCost,
+) -> String {
+    let cost = ability_cost_text(state, cost);
+    match keyword {
+        Some(keyword) => format!("{keyword} {cost}"),
+        None => cost,
+    }
+}
+
+fn cost_keyword(
+    cost: &engine::types::ability::AdditionalCost,
+    origin: engine::types::ability::AdditionalCostOrigin,
+) -> Option<&'static str> {
+    use engine::types::ability::{
+        AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability,
+    };
+
+    match cost {
+        AdditionalCost::Kicker { repeatability, .. } => {
+            return Some(match repeatability {
+                AdditionalCostRepeatability::Repeatable => "multikicker",
+                AdditionalCostRepeatability::Once => "kicker",
+            });
+        }
+        AdditionalCost::Optional { .. }
+        | AdditionalCost::Choice(_)
+        | AdditionalCost::Required(_) => {}
+    }
+    match origin {
+        AdditionalCostOrigin::Kicker => Some("kicker"),
+        AdditionalCostOrigin::Casualty => Some("casualty"),
+        AdditionalCostOrigin::Offspring => Some("offspring"),
+        AdditionalCostOrigin::Squad => Some("squad"),
+        AdditionalCostOrigin::Replicate => Some("replicate"),
+        AdditionalCostOrigin::Bargain => Some("bargain"),
+        AdditionalCostOrigin::Teamwork => Some("teamwork"),
+        AdditionalCostOrigin::Gift => Some("gift"),
+        AdditionalCostOrigin::Conspire => Some("conspire"),
+        AdditionalCostOrigin::Printed | AdditionalCostOrigin::Other => None,
+    }
+}
+
+fn ability_text(ability: &engine::types::ability::AbilityDefinition) -> Option<String> {
+    ability
+        .description
+        .as_deref()
+        .map(one_line)
+        .filter(|text| !text.is_empty())
+}
+
+/// A granted activated ability with no rules text, named by its keyword (or
+/// effect), its cost and the zone it is activated from: "Equip ({1})",
+/// "Cycling ({2}, Discard this card) from your hand".
+fn granted_ability_label(
+    state: &GameState,
+    ability: &engine::types::ability::AbilityDefinition,
+) -> Option<String> {
+    let name = match &ability.ability_tag {
+        // The engine's keyword word for the tag ("equip", "power-up").
+        Some(tag) => capitalized(tag.keyword_str()),
+        None => serde_json::to_value(ability.effect.as_ref())
+            .ok()?
+            .get("type")
+            .and_then(Value::as_str)
+            .map(humanize_identifier)?,
+    };
+    let mut label = name;
+    if let Some(cost) = &ability.cost {
+        label.push_str(&format!(" ({})", ability_cost_text(state, cost)));
+    }
+    match ability.activation_zone {
+        Some(Zone::Hand) => label.push_str(" from your hand"),
+        Some(Zone::Graveyard) => label.push_str(" from your graveyard"),
+        Some(Zone::Library) => label.push_str(" from the top of your library"),
+        Some(Zone::Exile) => label.push_str(" from exile"),
+        Some(Zone::Command) => label.push_str(" from the command zone"),
+        Some(Zone::Battlefield | Zone::Stack) | None => {}
+    }
+    Some(label)
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+fn ability_cost_text(state: &GameState, cost: &engine::types::ability::AbilityCost) -> String {
+    use engine::types::ability::AbilityCost;
+
+    match cost {
+        AbilityCost::Mana { cost } => {
+            let printed = mana_cost_text(cost);
+            if printed.is_empty() {
+                "its mana cost".to_string()
+            } else {
+                printed
+            }
+        }
+        AbilityCost::Tap => "{T}".to_string(),
+        AbilityCost::Untap => "{Q}".to_string(),
+        // CR 602.1a: an activation cost of several parts is printed as its
+        // parts in order ("{2}, Discard this card").
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .map(|cost| ability_cost_text(state, cost))
+            .collect::<Vec<_>>()
+            .join(", "),
+        AbilityCost::Discard {
+            self_scope: engine::types::ability::DiscardSelfScope::SourceCard,
+            ..
+        } => "Discard this card".to_string(),
+        AbilityCost::PayLife {
+            amount: engine::types::ability::QuantityExpr::Fixed { value },
+        } => format!("Pay {value} life"),
+        // Described from the cost's own fields.
+        other @ (AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(..)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. }) => serde_json::to_value(other)
+            .map(|value| describe_tagged(state, &value))
+            .unwrap_or_else(|_| "a cost".to_string()),
+    }
+}
+
+/// `Volatile Fault's activated ability: Destroy target ...` for the spell,
+/// ability or trigger a decision belongs to: the cast or activation in
+/// progress, the trigger choosing targets, or the source of the spell or
+/// ability resolving. `None` for a decision that belongs to none (priority,
+/// combat declarations).
+fn decision_subject(state: &GameState) -> Option<String> {
+    use engine::types::game_state::WaitingFor;
+
+    let pending = match &state.waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            source_id,
+            description,
+            ..
+        } => {
+            // CR 111.7 + CR 400.7: a token (or a copy) whose trigger is
+            // choosing targets may already have ceased to exist. The name
+            // latched as it triggered still says whose trigger it is
+            // (CR 113.7a), and the trigger's latched text says what it does
+            // even with no name at all.
+            let source = source_id
+                .and_then(|id| constructing_source_name(state, id))
+                .filter(|name| !name.is_empty());
+            if source.is_none() && description.is_none() {
+                return None;
+            }
+            let subject = match source {
+                Some(source) => format!("{source}'s triggered ability"),
+                None => "a triggered ability".to_string(),
+            };
+            return Some(with_text(subject, description.as_deref()));
+        }
+        // CR 602.2b + CR 700.2a: an activated ability's modes are chosen as it
+        // is activated, before the activation holds a pending cast; a
+        // triggered ability's as it is put on the stack (CR 603.3c).
+        WaitingFor::AbilityModeChoice {
+            source_id,
+            is_activated,
+            ability_index,
+            ..
+        } => {
+            let name = constructing_source_name(state, *source_id)?;
+            return Some(match (*is_activated, *ability_index) {
+                (true, Some(index)) => {
+                    activated_ability_subject(state, &name, *source_id, index, None)
+                }
+                (true, None) => format!("{name}'s activated ability"),
+                (false, _) => format!("{name}'s triggered ability"),
+            });
+        }
+        // CR 601.2g + CR 601.2h: mana payment does not embed its cast; the cast being
+        // paid for is the state's pending cast. A Phyrexian mana choice (CR 107.4f)
+        // is made while paying it, as is an assist (CR 702.132a).
+        WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::PhyrexianPayment { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. } => state.pending_cast.as_deref()?,
+        // CR 601.2d: a division among announced targets is announced as the
+        // spell is cast; CR 603.3d: a triggered ability announces it as it is
+        // put on the stack, with no pending cast.
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        } => match (state.pending_cast.as_deref(), state.pending_trigger.as_deref()) {
+            (Some(pending), _) => pending,
+            (None, Some(trigger)) => {
+                let subject = match constructing_source_name(state, trigger.source_id) {
+                    Some(source) => format!("{source}'s triggered ability"),
+                    None => "a triggered ability".to_string(),
+                };
+                return Some(with_text(subject, trigger.description.as_deref()));
+            }
+            (None, None) => return None,
+        },
+        // CR 608.2d: a division among candidates the resolving ability found.
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::ResolutionCandidates { pending_effect },
+            ..
+        } => return resolving_source_name(state, pending_effect.source_id),
+        // A cost paid for a spell or ability, by what it is paid for.
+        WaitingFor::PayCost { resume, .. } => match resume {
+            CostResume::Spell { spell } | CostResume::SpellCost { spell, .. } => spell.as_ref(),
+            CostResume::ManaAbility { mana_ability } => {
+                return mana_ability_subject(state, mana_ability)
+            }
+            CostResume::TeamTapPayment { ability, .. } => {
+                return resolving_source_name(state, ability.source_id)
+            }
+            // CR 116.2b: turning a face-down permanent face up.
+            CostResume::TurnFaceUp { source, .. } => {
+                return known_name(state, source.object_id)
+            }
+            // The resolving spell or ability is not recorded with the cost.
+            CostResume::Resolution => return None,
+        },
+        // CR 701.59a: evidence is collected for what records it.
+        WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_ref() {
+            CollectEvidenceResume::Casting { pending_cast, .. } => pending_cast.as_ref(),
+            CollectEvidenceResume::Effect { pending_ability } => {
+                return resolving_source_name(state, pending_ability.source_id)
+            }
+            CollectEvidenceResume::Resolution { source_id } => {
+                return resolving_source_name(state, *source_id)
+            }
+            CollectEvidenceResume::ManaAbility {
+                pending_mana_ability,
+            } => return mana_ability_subject(state, pending_mana_ability),
+        },
+        // CR 701.42a: meld is an instruction of one card in the pair.
+        WaitingFor::MeldPairChoice { choices, .. } => {
+            return choices
+                .first()
+                .and_then(|choice| resolving_source_name(state, choice.source_id))
+        }
+        WaitingFor::MeldAttackTargetChoice { context, .. } => {
+            return resolving_source_name(state, context.source_id)
+        }
+        // The prompts the engine classifies as carrying a cast in progress.
+        WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::SpliceOffer { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. } => state.waiting_for.pending_cast_ref()?,
+        // CR 601.2a + CR 601.2b: the card being cast chooses its face, its
+        // permanent type, its alternative cost or its casting variant before the
+        // cast holds a pending cast. CR 702.94a: a miracle card is revealed as
+        // it is drawn.
+        WaitingFor::ChoosePermanentTypeSlot { object_id, .. }
+        | WaitingFor::ModalFaceChoice { object_id, .. }
+        | WaitingFor::AlternativeCastChoice { object_id, .. }
+        | WaitingFor::CastingVariantChoice { object_id, .. }
+        | WaitingFor::MiracleReveal { object_id, .. } => return known_name(state, *object_id),
+        // CR 602.2b + CR 601.2h: mana-ability costs are paid during activation.
+        // CR 605.3b: the ability resolves immediately afterward. The source
+        // identifies both its payment prompts and its resolution prompts.
+        WaitingFor::PayManaAbilityMana {
+            pending_mana_ability,
+            ..
+        }
+        | WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability,
+            ..
+        }
+        | WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ManaAbility(pending_mana_ability),
+            ..
+        } => return mana_ability_subject(state, pending_mana_ability),
+        WaitingFor::RevealChoice {
+            pending_mana_ability,
+            ..
+        } => {
+            return pending_mana_ability
+                .as_deref()
+                .and_then(|pending| mana_ability_subject(state, pending))
+        }
+        WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ResolvingEffect(ability),
+            ..
+        } => return resolving_source_name(state, ability.source_id),
+        // CR 702.6a + CR 702.122a + CR 702.171a + CR 702.184a: equip, crew,
+        // saddle and station are activated abilities of the permanent that
+        // asks for the creatures or the target.
+        WaitingFor::EquipTarget {
+            equipment_id: source_id,
+            ..
+        }
+        | WaitingFor::CrewVehicle {
+            vehicle_id: source_id,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            mount_id: source_id,
+            ..
+        }
+        | WaitingFor::StationTarget {
+            spacecraft_id: source_id,
+            ..
+        }
+        // CR 701.43a + CR 702.154a: an attacker is exerted, or enlists, as it
+        // attacks.
+        | WaitingFor::ExertChoice {
+            attacker: source_id,
+            ..
+        }
+        | WaitingFor::EnlistChoice {
+            attacker: source_id,
+            ..
+        }
+        // CR 510.1a: each attacking or blocking creature assigns its own
+        // combat damage.
+        | WaitingFor::AssignCombatDamage {
+            attacker_id: source_id,
+            ..
+        }
+        | WaitingFor::AssignBlockerDamage {
+            blocker_id: source_id,
+            ..
+        }
+        // CR 702.140c + CR 702.99a: a mutating spell merges as it resolves; a
+        // cipher spell encodes itself as it resolves.
+        | WaitingFor::MutateMergeChoice {
+            merging_id: source_id,
+            ..
+        }
+        | WaitingFor::CipherEncodeChoice {
+            card_id: source_id,
+            ..
+        }
+        // CR 310.9a: a battle's controller chooses its protector as it enters.
+        | WaitingFor::BattleProtectorChoice {
+            battle_id: source_id,
+            ..
+        }
+        | WaitingFor::ChooseRoomDoor {
+            object_id: source_id,
+            ..
+        }
+        | WaitingFor::SpecializeColor {
+            object_id: source_id,
+            ..
+        }
+        | WaitingFor::SecretAgendaChoice {
+            object_id: source_id,
+            ..
+        }
+        | WaitingFor::HeroEventChoice {
+            event_id: source_id,
+            ..
+        } => return known_name(state, *source_id),
+        // CR 608.2g: a cast offered mid-resolution (Toshiro Umezawa's) belongs to
+        // the resolving ability's source.
+        WaitingFor::CastOffer { kind, .. } => {
+            return cast_offer_source(kind).and_then(|id| resolving_source_name(state, id))
+        }
+        // CR 608.2: a choice made while a spell or ability resolves belongs to
+        // its source.
+        WaitingFor::CopyTargetChoice { source_id, .. }
+        | WaitingFor::ExploreChoice { source_id, .. }
+        | WaitingFor::ReturnAsAuraTarget { source_id, .. }
+        | WaitingFor::ChooseTokenHost { source_id, .. }
+        | WaitingFor::RippleRevealChoice { source_id, .. }
+        | WaitingFor::RippleBottomOrder { source_id, .. }
+        | WaitingFor::RevealUntilBottomOrder { source_id, .. }
+        | WaitingFor::DigBottomOrder { source_id, .. }
+        | WaitingFor::SearchPartitionChoice { source_id, .. }
+        | WaitingFor::OutsideGameChoice { source_id, .. }
+        | WaitingFor::ChooseFromZoneChoice { source_id, .. }
+        | WaitingFor::EmpowerJaceChoice { source_id, .. }
+        | WaitingFor::MemberOrderChoice { source_id, .. }
+        | WaitingFor::ChooseOneOfBranch { source_id, .. }
+        | WaitingFor::ConniveDiscard { source_id, .. }
+        | WaitingFor::DiscardChoice { source_id, .. }
+        | WaitingFor::EffectZoneChoice { source_id, .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { source_id, .. }
+        | WaitingFor::ManifestDreadChoice { source_id, .. }
+        | WaitingFor::SpellbookDraft { source_id, .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { source_id, .. }
+        | WaitingFor::PairChoice { source_id, .. }
+        | WaitingFor::TributeChoice { source_id, .. }
+        | WaitingFor::RevealUntilKeptChoice { source_id, .. }
+        | WaitingFor::PopulateChoice { source_id, .. }
+        | WaitingFor::PhysicalContest { source_id, .. }
+        | WaitingFor::VoteChoice { source_id, .. }
+        | WaitingFor::SeparatePilesChooseOpponent { source_id, .. }
+        | WaitingFor::SeparatePilesPartition { source_id, .. }
+        | WaitingFor::SeparatePilesChoice { source_id, .. }
+        | WaitingFor::CategoryChoice { source_id, .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { source_id, .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { source_id, .. }
+        | WaitingFor::KeepExactPermanentsChoice { source_id, .. }
+        | WaitingFor::PayAmountChoice { source_id, .. } => {
+            return resolving_source_name(state, *source_id)
+        }
+        // CR 113.7a: a triggered ability exists independently of its source.
+        // The name the engine latched as the prompt was raised still names it
+        // after the source changed (a Clone that copied Solemn Simulacrum is
+        // Clone again in the graveyard). The engine says when the source has
+        // no name (CR 708.2a) and when its visible name stands in for one the
+        // viewer can't see (CR 400.2, a pregame offer from a hand, CR 103.6).
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        }
+        | WaitingFor::OpponentMayChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
+            use engine::game::triggers::StackSourceName;
+            return match engine::game::triggers::optional_prompt_source_name(
+                state,
+                *source_id,
+                source_display_name.get().as_deref(),
+            ) {
+                StackSourceName::Named(name) => {
+                    Some(one_line(name)).filter(|name| !name.is_empty())
+                }
+                StackSourceName::Nameless => None,
+                StackSourceName::Unrecorded => known_name(state, *source_id),
+            };
+        }
+        WaitingFor::DigChoice { source_id, .. }
+        | WaitingFor::DigRestSplitChoice { source_id, .. }
+        | WaitingFor::CopyRetarget {
+            effect_source_id: source_id,
+            ..
+        } => return source_id.and_then(|id| resolving_source_name(state, id)),
+        // CR 608.2: the resolving ability these prompts hold names their source.
+        WaitingFor::MultiTargetSelection {
+            pending_ability: ability,
+            ..
+        }
+        | WaitingFor::RemoveCountersChoice {
+            pending_effect: ability,
+            ..
+        }
+        // CR 122.5 + CR 608.2d: its `source_id` is the creature the counters
+        // move from; the ability moving them is the held one.
+        | WaitingFor::MoveCountersDistribution {
+            pending_effect: ability,
+            ..
+        }
+        | WaitingFor::RepeatDecision { ability, .. }
+        | WaitingFor::ClashChooseOpponent { ability, .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. } => {
+            return resolving_source_name(state, ability.source_id)
+        }
+        // CR 118.12a + CR 702.21a: "unless" costs (Mana Leak, ward) belong to the ability that
+        // imposes them.
+        WaitingFor::UnlessPayment { pending_effect, .. }
+        | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
+        | WaitingFor::WardDiscardChoice { pending_effect, .. }
+        | WaitingFor::UnlessBlightChoice { pending_effect, .. }
+        | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+        | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
+            return resolving_source_name(state, pending_effect.ability.source_id)
+        }
+        // The source's name, latched as the prompt was raised (Conspiracy's
+        // "as this enchantment enters, choose a creature type").
+        WaitingFor::NamedChoice { source, .. } => {
+            return source
+                .as_ref()
+                .map(|source| one_line(&source.prompt.display_name))
+        }
+        WaitingFor::OpponentGuess { source, .. } => {
+            return Some(one_line(&source.prompt.display_name))
+        }
+        // One source's optional ("you may") replacement offered as accept or
+        // decline (Clone's "you may have this creature enter as a copy").
+        WaitingFor::ReplacementChoice {
+            kind: ReplacementChoiceKind::OptionalBranch,
+            candidates,
+            ..
+        } => {
+            return candidates
+                .first()
+                .and_then(|candidate| known_name(state, candidate.source_id))
+        }
+        // Decisions that record no spell, ability or object asking for them:
+        // turn structure, game setup and combat declarations, choices a game
+        // rule asks for (the legend rule, a commander's zone), and choices
+        // whose prompt holds only the objects it moves or offers (scry,
+        // surveil, search, top or bottom, entering attacking).
+        WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::GameOver { .. }
+        // CR 616.1: replacements from several sources, ordered or chosen
+        // between, each named by its own option.
+        | WaitingFor::ReplacementChoice {
+            kind:
+                ReplacementChoiceKind::Order
+                | ReplacementChoiceKind::SearchFoundDestination
+                | ReplacementChoiceKind::DamageBatch,
+            ..
+        }
+        // CR 614.9: a shared damage redirect divided among the damage it
+        // replaces, each row naming its own source.
+        | WaitingFor::DistributeAmong {
+            scope: DistributionScope::DamageReplacement { .. },
+            ..
+        }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. } => return None,
+    };
+    // CR 400.7 + CR 602.2a: a source that left its zone mid-cast (sacrificed as
+    // a cost) still names the ability by the incarnation it was announced from,
+    // else by its last known name.
+    let name = pinned_source_name(
+        state,
+        pending.object_id,
+        pending
+            .ability
+            .announced_source_incarnation
+            .or(pending.ability.source_incarnation),
+    )?;
+    match pending.activation_ability_index {
+        Some(index) => Some(activated_ability_subject(
+            state,
+            &name,
+            pending.object_id,
+            index,
+            pending.ability.description.as_deref(),
+        )),
+        None => Some(with_text(name, pending.ability.description.as_deref())),
+    }
+}
+
+/// CR 113.7a + CR 603.3c + CR 603.3d: the source of a triggered ability being
+/// put on the stack is named by the name latched as it triggered (a Clone that
+/// copied Perilous Myr and died is Clone again in the graveyard); any other
+/// source by its known name.
+fn constructing_source_name(state: &GameState, source_id: ObjectId) -> Option<String> {
+    use engine::game::triggers::StackSourceName;
+    match engine::game::triggers::constructing_trigger_source_name(state, source_id) {
+        StackSourceName::Named(name) => Some(one_line(name)).filter(|name| !name.is_empty()),
+        // CR 708.2a: triggered face down, it has no name to borrow from its face.
+        StackSourceName::Nameless => None,
+        StackSourceName::Unrecorded => known_name(state, source_id),
+    }
+}
+
+/// CR 113.7a: the source of a resolving triggered ability is named by the
+/// name it latched as it triggered; of a resolving activated ability, by the
+/// source incarnation it was announced from, live or last known (CR 400.7 +
+/// CR 608.2h). Either way a Clone that copied Toshiro Umezawa or Merfolk
+/// Looter and died is named by the card it copied, though it is Clone again
+/// in the graveyard. Any other source is named by its known name.
+fn resolving_source_name(state: &GameState, source_id: ObjectId) -> Option<String> {
+    use engine::game::triggers::StackSourceName;
+    match engine::game::triggers::resolving_stack_source_name(state, source_id) {
+        StackSourceName::Named(name) => Some(one_line(name)).filter(|name| !name.is_empty()),
+        // CR 708.2a + CR 708.9: activated face down, and still face down or since
+        // departed, it has no name to borrow from its face. Turned face up in
+        // place it is still that object, and the engine names it (CR 708.8).
+        StackSourceName::Nameless => None,
+        StackSourceName::Unrecorded => known_name(state, source_id),
+    }
+}
+
+/// CR 602.2: `name`'s activated ability at `index`, with the text the
+/// activation records or else its definition's.
+fn activated_ability_subject(
+    state: &GameState,
+    name: &str,
+    source_id: ObjectId,
+    index: usize,
+    recorded_text: Option<&str>,
+) -> String {
+    let ability = engine::game::casting::activated_ability_definitions(state, source_id)
+        .into_iter()
+        .find_map(|(position, ability)| (position == index).then_some(ability));
+    let text = recorded_text
+        .map(str::to_string)
+        .or_else(|| ability.as_ref().and_then(ability_text));
+    let kind = match ability
+        .as_ref()
+        .filter(|_| text.is_none())
+        .and_then(|ability| granted_ability_label(state, ability))
+    {
+        Some(label) => format!("{name}'s {label} ability"),
+        None => format!("{name}'s activated ability"),
+    };
+    with_text(kind, text.as_deref())
+}
+
+/// CR 400.7 + CR 602.2a: an activation's source, named by the incarnation it
+/// was announced from (live while that incarnation is current, else its last
+/// known name), or else by its known name.
+fn pinned_source_name(
+    state: &GameState,
+    source_id: ObjectId,
+    incarnation: Option<u64>,
+) -> Option<String> {
+    use engine::game::triggers::StackSourceName;
+    match incarnation.map(|incarnation| {
+        engine::game::triggers::incarnation_display_name(state, source_id, incarnation)
+    }) {
+        Some(StackSourceName::Named(name)) => Some(one_line(name)).filter(|name| !name.is_empty()),
+        // CR 708.2a + CR 708.9: announced face down, and still face down or since
+        // departed, it has no name to borrow from its face (CR 708.8 aside).
+        Some(StackSourceName::Nameless) => None,
+        Some(StackSourceName::Unrecorded) | None => known_name(state, source_id),
+    }
+}
+
+/// A mana ability being activated, named by its source as it was announced
+/// (CR 113.7a + CR 400.7: a source sacrificed to pay for it keeps that name)
+/// and, when the activation recorded its definition, its text.
+fn mana_ability_subject(state: &GameState, pending: &PendingManaAbility) -> Option<String> {
+    let name = pinned_source_name(
+        state,
+        pending.source_id,
+        pending.announced_source_incarnation,
+    )?;
+    let recorded_text = pending
+        .ability_snapshot
+        .as_ref()
+        .and_then(|ability| ability.description.as_deref());
+    Some(match pending.ability_index {
+        Some(index) => {
+            activated_ability_subject(state, &name, pending.source_id, index, recorded_text)
+        }
+        None => with_text(format!("{name}'s mana ability"), recorded_text),
+    })
+}
+
+/// The object a cast offer comes from: the card whose own ability offers it
+/// (adventure, miracle, madness), the spell whose cascade, discover or ripple
+/// found the card, or (CR 608.2g) the spell or ability whose resolution lets
+/// its controller cast (Invoke Calamity's free-cast window, Toshiro Umezawa's
+/// graveyard cast). A paradigm offer comes from no one source.
+fn cast_offer_source(kind: &CastOfferKind) -> Option<ObjectId> {
+    match kind {
+        CastOfferKind::Adventure { object_id, .. }
+        | CastOfferKind::Miracle { object_id, .. }
+        | CastOfferKind::Madness { object_id, .. } => Some(*object_id),
+        CastOfferKind::Cascade { source_id, .. }
+        | CastOfferKind::Discover { source_id, .. }
+        | CastOfferKind::Ripple { source_id, .. } => Some(*source_id),
+        CastOfferKind::FreeCastWindow { face_policy, .. } => Some(face_policy.source_id),
+        CastOfferKind::GraveyardPaidCast { cleanup, .. } => Some(cleanup.source_id),
+        CastOfferKind::Paradigm { .. } => None,
+    }
+}
+
+/// Characters of ability text kept in one decision line.
+const ABILITY_TEXT_BUDGET: usize = 320;
+
+fn with_text(subject: String, text: Option<&str>) -> String {
+    match text.map(one_line).filter(|text| !text.is_empty()) {
+        Some(text) => format!("{subject}: {}", clamp_text(&text, ABILITY_TEXT_BUDGET)),
+        None => subject,
     }
 }
 
@@ -1357,6 +2382,531 @@ mod tests {
         assert_eq!(
             humanize_identifier("card_instance_ids"),
             "Card Instance IDs"
+        );
+    }
+
+    /// CR 702.66a: a delve payment exiles a graveyard card. It must not read
+    /// as convoke, which taps a permanent.
+    #[test]
+    fn a_delve_payment_reads_as_delve_and_a_convoke_tap_as_convoke() {
+        use engine::game::create_object;
+        use engine::types::mana::ManaType;
+
+        let mut state = empty_state();
+        let fuel = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Urban Evolution".to_string(),
+            Zone::Graveyard,
+        );
+        let elf = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Llanowar Elves".to_string(),
+            Zone::Battlefield,
+        );
+        let tap = |object_id| GameAction::TapForConvoke {
+            object_id,
+            mana_type: ManaType::Colorless,
+        };
+        let delve = describe_action(&state, PlayerId(0), &tap(fuel));
+        assert_eq!(
+            delve,
+            "Exile Urban Evolution (graveyard, owned by You) for delve (pays {1})"
+        );
+        assert!(!delve.contains("Convoke"), "{delve}");
+        assert!(describe_action(&state, PlayerId(0), &tap(elf)).starts_with("Tap For Convoke"));
+    }
+
+    /// A target choice names what is choosing the targets: the activation in
+    /// progress, or the trigger and its text.
+    #[test]
+    fn a_target_choice_names_the_ability_it_is_for() {
+        use engine::game::create_object;
+        use engine::types::ability::{AbilityDefinition, AbilityKind, Effect, ResolvedAbility};
+        use engine::types::game_state::{PendingCast, WaitingFor};
+        use engine::types::mana::ManaCost;
+        use engine::types::player::PlayerId;
+        use std::sync::Arc;
+
+        let mut state = empty_state();
+        assert_eq!(
+            describe_decision(&state),
+            describe_waiting_for(&state.waiting_for)
+        );
+
+        let fault = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Volatile Fault".to_string(),
+            Zone::Battlefield,
+        );
+        let text =
+            "{1}, {T}, Sacrifice this land: Destroy target nonbasic land an opponent controls. \
+             That player may search their library for a basic land card, put it onto the \
+             battlefield, then shuffle. You create a Treasure token.";
+        let mut definition = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+        );
+        definition.description = Some(text.to_string());
+        state.objects.get_mut(&fault).expect("created").abilities = Arc::new(vec![definition]);
+        let ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            fault,
+            PlayerId(0),
+        );
+        let mut pending = PendingCast::new(fault, CardId(1), ability, ManaCost::zero());
+        pending.activation_ability_index = Some(0);
+        state.waiting_for = WaitingFor::TargetSelection {
+            player: PlayerId(0),
+            pending_cast: Box::new(pending),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            selection: Default::default(),
+        };
+        assert_eq!(
+            describe_decision(&state),
+            format!("Target Selection for Volatile Fault's activated ability: {text}")
+        );
+
+        let roc = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Aetherstorm Roc".to_string(),
+            Zone::Battlefield,
+        );
+        state.waiting_for = WaitingFor::TriggerTargetSelection {
+            player: PlayerId(0),
+            trigger_controller: None,
+            trigger_event: None,
+            trigger_events: Vec::new(),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            target_constraints: Vec::new(),
+            selection: Default::default(),
+            source_id: Some(roc),
+            description: Some(
+                "Whenever this creature attacks, you may pay {E}{E}. If you do, put a +1/+1 \
+                 counter on it and tap up to one target creature defending player controls."
+                    .to_string(),
+            ),
+        };
+        assert_eq!(
+            describe_decision(&state),
+            "Trigger Target Selection for Aetherstorm Roc's triggered ability: Whenever this \
+             creature attacks, you may pay {E}{E}. If you do, put a +1/+1 counter on it and tap \
+             up to one target creature defending player controls."
+        );
+    }
+
+    /// A token's dies trigger chooses its targets after the token has ceased
+    /// to exist (CR 111.7): the trigger's own text still names what is
+    /// choosing targets.
+    #[test]
+    fn a_trigger_from_a_vanished_token_still_names_its_text() {
+        use engine::game::create_object;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::player::PlayerId;
+
+        let mut state = empty_state();
+        let token = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Devil".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.remove(&token);
+        state.lki_cache.remove(&token);
+        state.waiting_for = WaitingFor::TriggerTargetSelection {
+            player: PlayerId(0),
+            trigger_controller: None,
+            trigger_event: None,
+            trigger_events: Vec::new(),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            target_constraints: Vec::new(),
+            selection: Default::default(),
+            source_id: Some(token),
+            description: Some("When this token dies, it deals 1 damage to any target.".to_string()),
+        };
+        assert_eq!(
+            decision_subject(&state).as_deref(),
+            Some("a triggered ability: When this token dies, it deals 1 damage to any target.")
+        );
+    }
+
+    /// CR 601.2b + CR 702.157a: a repeatable optional cost says which cost,
+    /// how many times it has been paid, and what each answer does.
+    #[test]
+    fn an_optional_cost_prompt_names_the_cost_and_the_payments_so_far() {
+        use engine::game::create_object;
+        use engine::types::ability::{
+            AbilityCost, AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability, Effect,
+            ResolvedAbility,
+        };
+        use engine::types::game_state::{PendingCast, WaitingFor};
+        use engine::types::mana::ManaCost;
+        use engine::types::player::PlayerId;
+
+        let mut state = empty_state();
+        let squadron = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Securitron Squadron".to_string(),
+            Zone::Stack,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            squadron,
+            PlayerId(0),
+        );
+        let squad = AbilityCost::Mana {
+            cost: ManaCost::generic(3),
+        };
+        let prompt = |times_kicked| WaitingFor::OptionalCostChoice {
+            player: PlayerId(0),
+            cost: AdditionalCost::Optional {
+                cost: squad.clone(),
+                repeatability: AdditionalCostRepeatability::Repeatable,
+                printed_additional_cost_ordinal: None,
+            },
+            times_kicked,
+            origin: AdditionalCostOrigin::Squad,
+            gift_kind: None,
+            pending_cast: Box::new(PendingCast::new(
+                squadron,
+                CardId(1),
+                ability.clone(),
+                ManaCost::generic(5),
+            )),
+        };
+        let pay = GameAction::DecideOptionalCost { index: 0 };
+        let skip = GameAction::DecideOptionalCost { index: 1 };
+
+        state.waiting_for = prompt(0);
+        assert_eq!(
+            describe_decision(&state),
+            "Optional Cost Choice for Securitron Squadron — offered: squad {3}, not paid yet"
+        );
+        assert_eq!(describe_action(&state, PlayerId(0), &pay), "Pay squad {3}");
+        assert_eq!(
+            describe_action(&state, PlayerId(0), &skip),
+            "Don't pay squad {3}"
+        );
+
+        state.waiting_for = prompt(2);
+        assert_eq!(
+            describe_decision(&state),
+            "Optional Cost Choice for Securitron Squadron — offered: squad {3}, paid 2 times so far"
+        );
+        assert_eq!(
+            describe_action(&state, PlayerId(0), &pay),
+            "Pay squad {3} again"
+        );
+        assert_eq!(
+            describe_action(&state, PlayerId(0), &skip),
+            "Stop paying squad {3}"
+        );
+    }
+
+    fn optional_cost_prompt(
+        state: &mut GameState,
+        name: &str,
+        cost: engine::types::ability::AdditionalCost,
+        origin: engine::types::ability::AdditionalCostOrigin,
+        gift_kind: Option<engine::types::keywords::GiftKind>,
+    ) {
+        use engine::game::create_object;
+        use engine::types::ability::{Effect, ResolvedAbility};
+        use engine::types::game_state::{PendingCast, WaitingFor};
+        use engine::types::mana::ManaCost;
+
+        let spell = create_object(state, CardId(1), PlayerId(0), name.to_string(), Zone::Stack);
+        let ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            spell,
+            PlayerId(0),
+        );
+        state.waiting_for = WaitingFor::OptionalCostChoice {
+            player: PlayerId(0),
+            cost,
+            times_kicked: 0,
+            origin,
+            gift_kind,
+            pending_cast: Box::new(PendingCast::new(
+                spell,
+                CardId(1),
+                ability,
+                ManaCost::generic(1),
+            )),
+        };
+    }
+
+    /// CR 702.174a: a gift is promised, and the prompt names what is
+    /// promised rather than its {0} cost.
+    #[test]
+    fn a_gift_prompt_names_the_promised_gift() {
+        use engine::types::ability::{
+            AbilityCost, AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability,
+        };
+        use engine::types::keywords::GiftKind;
+        use engine::types::mana::ManaCost;
+
+        let mut state = empty_state();
+        optional_cost_prompt(
+            &mut state,
+            "Into the Flood Maw",
+            AdditionalCost::Optional {
+                cost: AbilityCost::Mana {
+                    cost: ManaCost::zero(),
+                },
+                repeatability: AdditionalCostRepeatability::Once,
+                printed_additional_cost_ordinal: None,
+            },
+            AdditionalCostOrigin::Gift,
+            Some(GiftKind::TappedFish),
+        );
+        assert_eq!(
+            describe_decision(&state),
+            "Optional Cost Choice for Into the Flood Maw — offered: gift a tapped Fish"
+        );
+        let decide = |index| {
+            describe_action(
+                &state,
+                PlayerId(0),
+                &GameAction::DecideOptionalCost { index },
+            )
+        };
+        assert_eq!(decide(0), "Promise gift a tapped Fish");
+        assert_eq!(decide(1), "Don't promise gift a tapped Fish");
+    }
+
+    /// CR 601.2b: "[cost A] or [cost B]" offers each cost at its own index,
+    /// and a required cost offers only its payment.
+    #[test]
+    fn choice_and_required_costs_name_each_payment() {
+        use engine::types::ability::{
+            AbilityCost, AdditionalCost, AdditionalCostOrigin, QuantityExpr,
+        };
+        use engine::types::mana::ManaCost;
+
+        let life = |value| AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value },
+        };
+        let mana = AbilityCost::Mana {
+            cost: ManaCost::generic(2),
+        };
+        let mut state = empty_state();
+        // Redirect Lightning: "pay 5 life or pay {2}".
+        optional_cost_prompt(
+            &mut state,
+            "Redirect Lightning",
+            AdditionalCost::Choice(vec![life(5), mana]),
+            AdditionalCostOrigin::Printed,
+            None,
+        );
+        let decide = |state: &GameState, index| {
+            describe_action(
+                state,
+                PlayerId(0),
+                &GameAction::DecideOptionalCost { index },
+            )
+        };
+        assert_eq!(decide(&state, 0), "Pay 5 life");
+        assert_eq!(decide(&state, 1), "Pay {2}");
+        assert!(
+            describe_decision(&state).ends_with("— offered: Pay 5 life or {2}"),
+            "{}",
+            describe_decision(&state)
+        );
+
+        // The engine pays a required additional cost without prompting, so no
+        // printed card reaches this prompt today; Fumarole's "pay 3 life" is
+        // the nearest printed cost. The label still covers the shape.
+        optional_cost_prompt(
+            &mut state,
+            "Fumarole",
+            AdditionalCost::Required(life(3)),
+            AdditionalCostOrigin::Printed,
+            None,
+        );
+        assert_eq!(decide(&state, 0), "Pay 3 life");
+        assert!(
+            !decide(&state, 1).starts_with("Pay"),
+            "{}",
+            decide(&state, 1)
+        );
+    }
+
+    /// CR 602.1: a granted activated ability with no rules text (Equip from a
+    /// keyword) is named by its keyword and cost, never by its index.
+    #[test]
+    fn a_granted_activation_is_named_by_its_keyword_and_cost() {
+        use engine::game::create_object;
+        use engine::types::ability::{AbilityCost, DiscardSelfScope, QuantityExpr};
+        use engine::types::keywords::Keyword;
+        use engine::types::mana::ManaCost;
+
+        let mut state = empty_state();
+        let sword = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Bonesplitter".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&sword)
+            .expect("created")
+            .keywords
+            .push(Keyword::Equip(ManaCost::generic(1)));
+        let index = state.objects[&sword].abilities.len();
+        let equip = GameAction::ActivateAbility {
+            source_id: sword,
+            ability_index: index,
+            payment_mode: Default::default(),
+        };
+        let described = describe_action(&state, PlayerId(0), &equip);
+        assert!(described.contains("Equip ({1})"), "{described}");
+        assert!(
+            !described.contains(&format!("Ability Index: {index}")),
+            "{described}"
+        );
+
+        // Cycling's synthesized cost reads as printed.
+        let cycling = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(2),
+                },
+                AbilityCost::Discard {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    filter: None,
+                    selection: Default::default(),
+                    self_scope: DiscardSelfScope::SourceCard,
+                },
+            ],
+        };
+        assert_eq!(
+            ability_cost_text(&state, &cycling),
+            "{2}, Discard this card"
+        );
+    }
+
+    /// CR 601.2g + CR 601.2h: mana payment names the activation it pays for,
+    /// a granted ability with no text by its keyword and cost (CR 702.6a),
+    /// and a source that has left its zone by its last known name (CR 400.7).
+    #[test]
+    fn mana_payment_names_the_activation_it_pays_for() {
+        use engine::game::create_object;
+        use engine::types::ability::{Effect, ResolvedAbility};
+        use engine::types::game_state::{PendingCast, WaitingFor};
+        use engine::types::keywords::Keyword;
+        use engine::types::mana::ManaCost;
+
+        let mut state = empty_state();
+        let sword = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Bonesplitter".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&sword)
+            .expect("created")
+            .keywords
+            .push(Keyword::Equip(ManaCost::generic(1)));
+        let ability = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+            Vec::new(),
+            sword,
+            PlayerId(0),
+        );
+        let mut pending = PendingCast::new(sword, CardId(1), ability, ManaCost::generic(1));
+        pending.activation_ability_index = Some(state.objects[&sword].abilities.len());
+        state.pending_cast = Some(Box::new(pending));
+        state.waiting_for = WaitingFor::ManaPayment {
+            player: PlayerId(0),
+            convoke_mode: None,
+        };
+        let base = describe_waiting_for(&state.waiting_for);
+        assert_eq!(
+            describe_decision(&state),
+            format!("{base} for Bonesplitter's Equip ({{1}}) ability")
+        );
+
+        let snapshot = state.objects[&sword].snapshot_public_characteristics();
+        state.objects.remove(&sword);
+        state.lki_cache.insert(sword, snapshot);
+        assert_eq!(
+            describe_decision(&state),
+            format!("{base} for Bonesplitter's activated ability")
+        );
+    }
+
+    /// CR 702.29a: a keyword ability activated outside the battlefield says
+    /// where it is activated from.
+    #[test]
+    fn a_granted_ability_names_the_zone_it_is_activated_from() {
+        use engine::types::ability::{
+            AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, DiscardSelfScope, Effect,
+            QuantityExpr,
+        };
+        use engine::types::mana::ManaCost;
+
+        let mut cycling = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+        );
+        cycling.ability_tag = Some(AbilityTag::Cycling);
+        cycling.activation_zone = Some(Zone::Hand);
+        cycling.cost = Some(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(2),
+                },
+                AbilityCost::Discard {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    filter: None,
+                    selection: Default::default(),
+                    self_scope: DiscardSelfScope::SourceCard,
+                },
+            ],
+        });
+        assert_eq!(
+            granted_ability_label(&empty_state(), &cycling).as_deref(),
+            Some("Cycling ({2}, Discard this card) from your hand")
         );
     }
 
