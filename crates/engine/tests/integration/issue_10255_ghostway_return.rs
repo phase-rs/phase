@@ -401,6 +401,38 @@ fn yorion_choosing_nothing_does_not_return_an_earlier_spells_cards() {
     assert_zones(&runner, &[unchosen, yorion], Zone::Battlefield);
 }
 
+/// CR 603.7c + CR 400.7: a permanent Yorion exiled that left exile and was
+/// exiled again before the end step is a new object, so only the untouched
+/// exile arrival returns.
+#[test]
+fn yorion_return_skips_a_card_exiled_again() {
+    let mut scenario = main_phase();
+    let yorion = add_yorion(&mut scenario);
+    let (pull, cremate) = add_reexile_spells(&mut scenario);
+    let stays_exiled = scenario.add_vanilla(P0, 2, 2);
+    let reexiled = scenario.add_vanilla(P0, 3, 3);
+    let mut runner = scenario.build();
+
+    let mut offered = cast_yorion_to_choice(&mut runner, yorion);
+    offered.sort();
+    assert_eq!(offered, [stays_exiled, reexiled]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![stays_exiled, reexiled],
+        })
+        .expect("exile both chosen permanents");
+    assert_zones(&runner, &[stays_exiled, reexiled], Zone::Exile);
+    assert_zones(&runner, &[yorion], Zone::Battlefield);
+
+    reexile_via_pull_and_cremate(&mut runner, pull, cremate, reexiled);
+
+    resolve_end_step_return(&mut runner);
+
+    assert_returned_under(&runner, stays_exiled, P0);
+    assert_zones(&runner, &[reexiled], Zone::Exile);
+    assert_zones(&runner, &[yorion], Zone::Battlefield);
+}
+
 /// CR 608.2c + CR 603.7c: Eerie Interlude's exiled targets return, except the
 /// one that was exiled again; an untargeted creature never moves.
 #[test]
