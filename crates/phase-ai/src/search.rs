@@ -18573,11 +18573,15 @@ mod tests {
 
     fn arc_lightning_under_torment() -> (GameScenario, ObjectId) {
         let (mut scenario, spell) = arc_lightning_scenario();
+        add_everlasting_torment(&mut scenario);
+        (scenario, spell)
+    }
+
+    fn add_everlasting_torment(scenario: &mut GameScenario) {
         scenario.add_enchantment_from_oracle(
             P0, "Everlasting Torment",
             "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
         );
-        (scenario, spell)
     }
 
     fn choose_arc_lightning_split(
@@ -19350,6 +19354,7 @@ mod tests {
             }
         });
         if x == 97 {
+            assert_eq!(full.preview_index_reuses, 2);
             assert_eq!(
                 full.pipeline_entries,
                 validation.pipeline_entries + previews.pipeline_entries
@@ -19371,6 +19376,181 @@ mod tests {
         runner.resolve_top();
         assert!(runner.state().stack.is_empty());
         distribution
+    }
+
+    /// CR 702.111b + CR 120.3d: each menace attacker needs a gang and
+    /// the first strike against those blockers puts counters on them.
+    #[test]
+    fn first_strike_block_decision_bounds_discovery() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::replacement::measure_replacement_work;
+
+        for count in [1, 8, 16] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain).with_life(P1, 1);
+            add_everlasting_torment(&mut scenario);
+            let attacks: Vec<_> = (0..count)
+                .map(|_| {
+                    let sire = scenario
+                        .add_creature_from_oracle(
+                            P0,
+                            "Sire of Seven Deaths",
+                            7,
+                            7,
+                            "Reach, first strike\nVigilance, menace\nTrample, lifelink\nWard—Pay 7 life.",
+                        )
+                        .id();
+                    (sire, AttackTarget::Player(P1))
+                })
+                .collect();
+            for _ in 0..(count * 4 + 4) {
+                scenario.add_creature(P1, "Wolf", 2, 2);
+            }
+            let mut runner = scenario.build();
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&attacks)
+                .expect("attack with the Sires");
+            for _ in 0..4 {
+                if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                    break;
+                }
+                runner.pass_holding_team().expect("pass attack priority");
+            }
+            let state = runner.state();
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::DeclareBlockers { player: P1, .. }
+                ),
+                "expected P1 to block, got {:?}",
+                state.waiting_for
+            );
+            let contract = test_contract(state);
+            let session = AiSession::arc_from_game(state);
+            let (choice, work) = measure_replacement_work(|| {
+                choose_action_with_issued_contract(
+                    state,
+                    &AiConfig::default(),
+                    &mut SmallRng::seed_from_u64(42),
+                    &session,
+                    &contract,
+                )
+                .expect("choose blockers")
+            });
+            assert!(contract.contains_action(state, &choice));
+            assert!(
+                matches!(&choice, GameAction::DeclareBlockers { assignments } if assignments.len() >= 2),
+                "{choice:?}"
+            );
+            runner.act(choice).expect("submit legal blocks");
+            assert!((1..=32).contains(&work.first_step_previews), "{work:?}");
+            if count >= 8 {
+                assert_eq!(work.first_step_previews, 32, "{work:?}");
+            }
+            assert!(work.legacy_object_scans <= 32 * 16, "{work:?}");
+            assert!(work.static_walks <= 32 * 24 + 32, "{work:?}");
+            assert!(work.index_rebuilds <= 32 * 16 + 1, "{work:?}");
+        }
+    }
+
+    /// CR 601.2d + CR 704.5a: reserve the winning share before the
+    /// individual wither forecasts can consume the player probe budget.
+    #[test]
+    fn rolling_thunder_wins_through_torment() {
+        use engine::game::combat::AttackTarget;
+
+        let (mut scenario, master) = master_scenario(P0, 65);
+        add_everlasting_torment(&mut scenario);
+        let spell = add_rolling_thunder(&mut scenario);
+        let mut runner = scenario.build();
+        let mut targets = wolf_targets(&mut runner, 64);
+        let mut attacks = vec![(master, AttackTarget::Player(P1))];
+        for target in targets.iter().take(7) {
+            let TargetRef::Object(wolf) = target else {
+                unreachable!()
+            };
+            attacks.push((*wolf, AttackTarget::Player(P1)));
+        }
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&attacks)
+            .expect("attack for seventeen");
+        for _ in 0..16 {
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { player: P0 }
+                    if runner.state().phase == Phase::PostCombatMain =>
+                {
+                    break
+                }
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass combat priority");
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner.declare_blockers(&[]).expect("no blockers");
+                }
+                other => panic!("unexpected combat prompt {other:?}"),
+            }
+        }
+        assert_eq!(runner.state().phase, Phase::PostCombatMain);
+        assert_eq!(runner.life(P1), 3);
+        targets.push(TargetRef::Player(P1));
+        let distribution = resolve_wide_rolling_thunder(&mut runner, spell, 130, &targets);
+        assert_eq!(distribution.last(), Some(&(TargetRef::Player(P1), 3)));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P0) }
+        ));
+    }
+
+    /// CR 601.2d: the required complete answer survives exhaustion of the
+    /// optional comparison budget, including at the server publication boundary.
+    #[test]
+    fn wide_division_bounds_optional_discovery() {
+        use engine::ai_support::{
+            candidate_actions, legal_actions_full, CandidateFilter, SimulationFilter,
+        };
+        use engine::game::replacement::measure_replacement_work;
+
+        for count in [129, 192] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = add_rolling_thunder(&mut scenario);
+            let targets: Vec<_> = (0..count)
+                .map(|_| TargetRef::Object(scenario.add_creature(P1, "Grizzly Bears", 2, 2).id()))
+                .collect();
+            let mut runner = scenario.build();
+            announce_rolling_thunder(&mut runner, spell, count + 32, &targets);
+            let state = runner.state();
+            let ((published, _, _), full) = measure_replacement_work(|| legal_actions_full(state));
+            let candidates = candidate_actions(state);
+            let ((), validation) = measure_replacement_work(|| {
+                for candidate in &candidates {
+                    assert!(SimulationFilter.accept(state, candidate));
+                }
+            });
+            let mut offers = published
+                .into_iter()
+                .filter(|action| matches!(action, GameAction::DistributeAmong { .. }));
+            let choice = offers.next().expect("one published offer");
+            assert!(offers.next().is_none());
+            runner.act(choice).expect("submit the published allocation");
+            assert_eq!(runner.state().stack.last().unwrap().id, spell);
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(runner.battlefield_count(P1), count as usize - 32);
+            assert!(
+                full.index_rebuilds <= validation.index_rebuilds + 1,
+                "{full:?} vs {validation:?}"
+            );
+            assert!(full.legacy_object_scans <= validation.legacy_object_scans + 2);
+            assert!(full.static_walks <= validation.static_walks + 1);
+            assert_eq!(full.pipeline_entries, validation.pipeline_entries);
+        }
     }
 
     /// CR 601.2d + CR 704.5g: the 32 points left after covering every

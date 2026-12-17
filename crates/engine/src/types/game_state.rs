@@ -33786,12 +33786,26 @@ pub struct ReplacementIndexEntry {
     pub ordinal: usize,
 }
 
+/// A speculative index is valid only for this exact, shared object-map root.
+#[derive(Debug)]
+pub(crate) struct PreviewObjectRoot(pub(crate) ObjectMap);
+
+impl PartialEq for PreviewObjectRoot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for PreviewObjectRoot {}
+
 /// CR 614.1: Derived candidate pre-filter for replacement effects. The index is
 /// an optional acceleration over the legacy active-replacement scan: it stores
 /// only `ReplacementId`s plus their legacy scan ordinal, never replacement
 /// definitions, so consults re-read live object state and preserve CR 616 order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReplacementIndex {
+    /// Consumed at the first pipeline entry on a speculative division board.
+    pub(crate) preview_root: Option<Box<PreviewObjectRoot>>,
     pub initialized: bool,
     pub dirty: bool,
     pub pipeline_active: bool,
@@ -33801,6 +33815,7 @@ pub struct ReplacementIndex {
 impl Default for ReplacementIndex {
     fn default() -> Self {
         Self {
+            preview_root: None,
             initialized: false,
             dirty: true,
             pipeline_active: false,

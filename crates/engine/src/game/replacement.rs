@@ -13949,6 +13949,7 @@ fn object_replacement_candidates_on_entry_board(
 }
 
 fn rebuild_replacement_index(state: &mut GameState) {
+    state.replacement_index.preview_root = None;
     count_replacement_work(|work| work.index_rebuilds += 1);
     let mut by_event: im::HashMap<ReplacementEvent, im::Vector<ReplacementIndexEntry>> =
         im::HashMap::new();
@@ -13972,9 +13973,40 @@ fn rebuild_replacement_index(state: &mut GameState) {
     state.replacement_index.by_event = by_event;
 }
 
+/// CR 614.1: projecting a spell can change zones and layers. Reuse discovery
+/// only if the projection retained every input of `active_replacements`.
+pub(crate) fn prepare_division_preview_index(state: &mut GameState, prepared: &GameState) {
+    if state.objects.ptr_eq(&prepared.objects) {
+        debug_assert!(prepared.replacement_index.initialized && !prepared.replacement_index.dirty);
+        state.replacement_index.by_event = prepared.replacement_index.by_event.clone();
+    } else {
+        rebuild_replacement_index(state);
+    }
+}
+
+pub(crate) fn division_preview_copy(prepared: &GameState) -> Box<GameState> {
+    use crate::types::game_state::PreviewObjectRoot;
+
+    let mut copy = Box::new(prepared.clone());
+    copy.replacement_index.by_event = prepared.replacement_index.by_event.clone();
+    copy.replacement_index.preview_root =
+        Some(Box::new(PreviewObjectRoot(prepared.objects.clone())));
+    copy
+}
+
 fn prepare_replacement_index_for_pipeline(state: &mut GameState) {
-    state.replacement_index.dirty = true;
-    rebuild_replacement_index(state);
+    if state
+        .replacement_index
+        .preview_root
+        .take()
+        .is_some_and(|root| root.0.ptr_eq(&state.objects))
+    {
+        count_replacement_work(|work| work.preview_index_reuses += 1);
+        state.replacement_index.initialized = true;
+        state.replacement_index.dirty = false;
+    } else {
+        rebuild_replacement_index(state);
+    }
     state.replacement_index.pipeline_active = true;
 }
 
@@ -15399,6 +15431,10 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReplacementWork {
+    /// Speculative first-strike resolutions, including those that pause.
+    pub first_step_previews: u64,
+    /// Initial pipeline entries served by an unchanged preview board's index.
+    pub preview_index_reuses: u64,
     /// Game-wide active-static iterations, including those outside the pipeline.
     pub static_walks: u64,
     /// Whole-board replacement discovery outside an indexed pipeline.
@@ -21902,6 +21938,10 @@ pub(crate) struct PreparedDamageReplacements<'a> {
 }
 
 impl<'a> PreparedDamageReplacements<'a> {
+    pub(crate) fn original(&self) -> &'a GameState {
+        self.original
+    }
+
     pub(crate) fn new(original: &'a GameState) -> Self {
         Self {
             original,

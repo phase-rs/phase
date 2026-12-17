@@ -8,7 +8,6 @@ use engine::game::combat::{
     collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
     BlockRestrictions, CombatTaxPosture,
 };
-use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::game_object::GameObject;
@@ -847,23 +846,11 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                             return (id, None);
                         }
                         sizes
-                            .map(|n| {
-                                engine::game::combat_damage::combat_damage_to_defender(
-                                    state,
-                                    id,
-                                    &by_toughness[..n],
-                                )
-                            })
+                            .map(|n| damage.damage_to_defender(id, &by_toughness[..n]))
                             .reduce(|best, next| Some(best?.min(next?)))
-                            .unwrap_or_else(|| {
-                                engine::game::combat_damage::combat_damage_to_defender(
-                                    state,
-                                    id,
-                                    &[],
-                                )
-                            })
+                            .unwrap_or_else(|| damage.damage_to_defender(id, &[]))
                     } else {
-                        engine::game::combat_damage::combat_damage_to_defender(state, id, &[])
+                        damage.damage_to_defender(id, &[])
                     };
                     (id, damage)
                 })
@@ -1538,20 +1525,14 @@ fn expanded_multiplayer_choice(
             let attacker_blocked_damage = if damage_prevented {
                 Some(0)
             } else {
-                engine::game::combat_damage::combat_damage_to_defender(
-                    state,
-                    attacker_id,
-                    damage_blockers,
-                )
+                damage.damage_to_defender(attacker_id, damage_blockers)
             };
             let Some(attacker_blocked_damage) = attacker_blocked_damage else {
                 complete = false;
                 break;
             };
             if !damage_prevented {
-                let Some(attacker_open_damage) =
-                    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, &[])
-                else {
+                let Some(attacker_open_damage) = damage.damage_to_defender(attacker_id, &[]) else {
                     complete = false;
                     break;
                 };
@@ -2220,8 +2201,10 @@ fn choose_blocker_declaration_ungated(
         .iter()
         .map(|attacker| attacker.object_id)
         .collect();
-    let proposed = choose_blockers_with_profile(
+    let mut forecast = CombatDamageForecast::new(state);
+    let proposed = choose_blockers_with_forecast(
         state,
+        &mut forecast,
         player,
         &attacker_ids,
         profile,
@@ -2256,7 +2239,7 @@ fn choose_blocker_declaration_ungated(
         .collect();
     let defender = &state.players[player.0 as usize];
     let poison = players::poison_loss_measure(state, defender);
-    let survives = |assignments: &[(ObjectId, ObjectId)]| {
+    let mut survives = |assignments: &[(ObjectId, ObjectId)]| {
         let mut life = i64::from(defender.life);
         let mut poison = poison;
         let mut blockers = Vec::new();
@@ -2267,7 +2250,7 @@ fn choose_blocker_declaration_ungated(
                     .iter()
                     .filter_map(|&(blocker, target)| (target == attacker).then_some(blocker)),
             );
-            let Some(damage) = forecast_defender_damage(state, attacker, &blockers, player) else {
+            let Some(damage) = forecast.defender_damage(attacker, &blockers, player) else {
                 return false;
             };
             life -= i64::from(damage.life_loss);
@@ -2293,6 +2276,24 @@ fn choose_blocker_declaration_ungated(
 
 pub fn choose_blockers_with_profile(
     state: &GameState,
+    player: PlayerId,
+    attacker_ids: &[ObjectId],
+    profile: &AiProfile,
+    valid_block_targets: Option<&HashMap<ObjectId, Vec<ObjectId>>>,
+) -> Vec<(ObjectId, ObjectId)> {
+    choose_blockers_with_forecast(
+        state,
+        &mut CombatDamageForecast::new(state),
+        player,
+        attacker_ids,
+        profile,
+        valid_block_targets,
+    )
+}
+
+fn choose_blockers_with_forecast(
+    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     player: PlayerId,
     attacker_ids: &[ObjectId],
     profile: &AiProfile,
@@ -2445,7 +2446,6 @@ pub fn choose_blockers_with_profile(
     // costs life on top of the exchange (handled per-attacker below).
     let incoming_power = sum_power(state, attacker_ids);
     let p_life = state.players[player.0 as usize].life;
-    let mut damage = CombatDamageForecast::new(state);
     let favorable_kill_targets: HashMap<ObjectId, Vec<ObjectId>> = if matches!(
         objective,
         CombatObjective::Race | CombatObjective::Stabilize
@@ -2473,8 +2473,7 @@ pub fn choose_blockers_with_profile(
                             return None;
                         }
                         let attacker = state.objects.get(&aid)?;
-                        let (kills, survives) =
-                            evaluate_block_outcome(&mut damage, blocker, attacker)?;
+                        let (kills, survives) = evaluate_block_outcome(damage, blocker, attacker)?;
                         if !kills {
                             return None;
                         }
@@ -2542,7 +2541,7 @@ pub fn choose_blockers_with_profile(
             .filter_map(|&bid| {
                 let blocker = state.objects.get(&bid)?;
                 let (kills, survives) =
-                    evaluate_block_outcome(&mut damage, blocker, attacker).unwrap_or_default();
+                    evaluate_block_outcome(damage, blocker, attacker).unwrap_or_default();
                 // Prefer: survives and kills > survives > kills > neither
                 let priority = (survives as u8) * 2 + (kills as u8);
                 // This blocker can only chump here, but it kills a still-unblocked
@@ -2617,7 +2616,8 @@ pub fn choose_blockers_with_profile(
             // CR 903.10a: Skip chumps that don't actually save under commander damage
             // (e.g. 1/1 in front of a 12/12 trample commander with 3 cmd-damage headroom).
             let chump_unsafe = priority == 0
-                && commander_chump_unsafe(state, player, attacker_id, &[blocker_id]) != Some(false);
+                && commander_chump_unsafe(state, damage, player, attacker_id, &[blocker_id])
+                    != Some(false);
             let favorable_trade =
                 priority != 1 || selected_blocker_value <= attacker_value + damage_prevented as f64;
             if !chump_unsafe
@@ -2685,7 +2685,7 @@ pub fn choose_blockers_with_profile(
                 state
                     .objects
                     .get(&bid)
-                    .and_then(|b| evaluate_block_outcome(&mut damage, b, attacker))
+                    .and_then(|b| evaluate_block_outcome(damage, b, attacker))
                     .is_some_and(|(kills, _)| kills)
             })
         {
@@ -2810,9 +2810,7 @@ pub fn choose_blockers_with_profile(
         // deathtouch (CR 702.2c). Every one of those interacts, and the AI's previous
         // hand-rolled single-step estimate got the double-strike case wrong by a
         // whole second strike.
-        let damage_through = |set: &[ObjectId]| {
-            engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, set)
-        };
+        let mut damage_through = |set: &[ObjectId]| damage.damage_to_defender(attacker_id, set);
         // The no-block baseline, read from the same authority so the comparison below
         // is like for like. NOT `attacker_power`: that is one damage step's worth,
         // while `damage_through` reports the whole combat phase, so a double striker
@@ -2823,8 +2821,8 @@ pub fn choose_blockers_with_profile(
         // becomes of the blockers. Otherwise it has to get the player under lethal
         // AND actually prevent something worth the creatures — the same
         // `damage_prevented >= 2` floor the single-blocker pass applies.
-        let averts_lethal = |set: &[ObjectId]| -> bool {
-            damage_through(set).is_some_and(|through| {
+        let mut averts_lethal = |set: &[ObjectId]| {
+            damage_through(set).map(|through| {
                 through < effective_life
                     && (through == 0 || unblocked_damage.is_some_and(|open| open - through >= 2))
             })
@@ -2845,7 +2843,10 @@ pub fn choose_blockers_with_profile(
         // a value-ordered walk spends several 1/1s where one 6/6 would do. Against a
         // nontrampler any legal block already prevents everything (CR 510.1c), so the
         // cheapest bodies are correct there and the existing value order stands.
-        let survival_gang: Option<Vec<ObjectId>> = if floor_stabilize_route {
+        let mut find_survival_gang = || -> Option<Vec<ObjectId>> {
+            if !floor_stabilize_route {
+                return None;
+            }
             let mut pool: Vec<(ObjectId, f64)> = gang_candidates
                 .iter()
                 .map(|&(bid, _, value)| (bid, value))
@@ -2865,11 +2866,11 @@ pub fn choose_blockers_with_profile(
                 });
             }
             let mut set: Vec<ObjectId> = Vec::new();
-            for &(bid, _) in &pool {
-                if set.len() >= needed_blockers && averts_lethal(&set) {
-                    break;
-                }
-                set.push(bid);
+            let mut pool = pool.into_iter();
+            // An unknown forecast cannot certify survival. Stop growing the
+            // set instead of retrying after the decision has spent its budget.
+            while set.len() < needed_blockers || !averts_lethal(&set)? {
+                set.push(pool.next()?.0);
             }
 
             // The walk above adds by *static* absorption, which cannot see what a
@@ -2890,20 +2891,17 @@ pub fn choose_blockers_with_profile(
             while index < set.len() && set.len() > needed_blockers {
                 let mut trial = set.clone();
                 trial.remove(index);
-                if averts_lethal(&trial) {
-                    set = trial;
-                } else {
-                    index += 1;
+                match averts_lethal(&trial) {
+                    Some(true) => set = trial,
+                    Some(false) => index += 1,
+                    // Keep the last gang already known to survive.
+                    None => break,
                 }
             }
 
-            (set.len() >= needed_blockers
-                && set.len() <= remaining_allowance
-                && averts_lethal(&set))
-            .then_some(set)
-        } else {
-            None
+            (set.len() <= remaining_allowance).then_some(set)
         };
+        let survival_gang = find_survival_gang();
 
         // CR 509.1b + CR 704.5a: Survival override, restricted to attackers that a
         // minimum-blocker floor routes here. Such an attacker is skipped by BOTH
@@ -2945,28 +2943,23 @@ pub fn choose_blockers_with_profile(
             && !reflects_damage(&gang_set)
             && !effective_candidates.iter().any(|&(bid, power, _)| {
                 gang_set.contains(&bid)
-                    && BlockStats::for_exchange(
-                        &mut damage,
-                        &state.objects[&bid],
-                        attacker_id,
-                        None,
-                    )
-                    .and_then(|stats| {
-                        combat_hit_counter_placement_can_change(
-                            &mut damage,
-                            &stats,
-                            attacker_id,
-                            power,
-                        )
-                    })
-                    .unwrap_or(true)
+                    && BlockStats::for_exchange(damage, &state.objects[&bid], attacker_id, None)
+                        .and_then(|stats| {
+                            combat_hit_counter_placement_can_change(
+                                damage,
+                                &stats,
+                                attacker_id,
+                                power,
+                            )
+                        })
+                        .unwrap_or(true)
             });
 
         // The survival route already proved its own set legal and lethal-averting;
         // it only remains to reject the two shapes that save nothing.
         let stabilizing_gang = survival_gang.filter(|set| {
             !reflects_damage(set)
-                && commander_chump_unsafe(state, player, attacker_id, set) == Some(false)
+                && commander_chump_unsafe(state, damage, player, attacker_id, set) == Some(false)
         });
 
         // Gang-block to kill when the trade is worth it, else to survive. Never below
@@ -3097,7 +3090,7 @@ pub fn choose_blockers_with_profile(
                 if !can_block_with_engine_map(state, bid, attacker_id, valid_block_targets) {
                     return false;
                 }
-                commander_chump_unsafe(state, player, attacker_id, &[bid]) == Some(false)
+                commander_chump_unsafe(state, damage, player, attacker_id, &[bid]) == Some(false)
             });
             if let Some(&blocker_id) = safe_blocker {
                 assignments.push((blocker_id, attacker_id));
@@ -3128,6 +3121,7 @@ pub fn choose_blockers_with_profile(
 /// chump (trample-through = 3, lethal = 1 due to deathtouch).
 fn commander_chump_unsafe(
     state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
     defender: PlayerId,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
@@ -3141,7 +3135,8 @@ fn commander_chump_unsafe(
     // a single blocker's toughness and replaced it with 1 under deathtouch (CR
     // 702.2c), which is right for one chump blocker and throws away a whole gang's
     // absorption when handed one, rejecting legal blocks that do prevent lethality.
-    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, blockers)
+    damage
+        .damage_to_defender(attacker_id, blockers)
         .map(|damage| damage as u32 >= headroom)
 }
 

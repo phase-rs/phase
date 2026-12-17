@@ -1164,6 +1164,28 @@ fn sba_death_may_pause(state: &GameState, death: CreatureDeathSba) -> bool {
     }
 }
 
+/// CR 704.5g + CR 704.5h: lethal damage causes source-free destruction
+/// that can be replaced by regeneration.
+fn lethal_destruction_event(object_id: ObjectId) -> ProposedEvent {
+    ProposedEvent::Destroy {
+        object_id,
+        source: None,
+        cant_regenerate: false,
+        applied: HashSet::new(),
+    }
+}
+
+/// CR 702.89a: consult virtual replacements such as umbra armor even
+/// when the indexed Destroy bucket is empty.
+pub(crate) fn lethal_destruction_replaced(state: &GameState, object_id: ObjectId) -> bool {
+    !replacement::find_applicable_replacements(
+        state,
+        &lethal_destruction_event(object_id),
+        replacement::replacement_registry(),
+    )
+    .is_empty()
+}
+
 fn perform_creature_deaths(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1235,12 +1257,7 @@ fn perform_creature_deaths(
                 continue;
             }
 
-            let proposed = ProposedEvent::Destroy {
-                object_id: id,
-                source: None,
-                cant_regenerate: false,
-                applied: HashSet::new(),
-            };
+            let proposed = lethal_destruction_event(id);
 
             match replacement::replace_event(state, proposed, events) {
                 ReplacementResult::Execute(ProposedEvent::Destroy {
@@ -1362,12 +1379,7 @@ fn perform_creature_deaths(
             *any_performed = true;
             continue;
         }
-        let proposed = ProposedEvent::Destroy {
-            object_id: id,
-            source: None,
-            cant_regenerate: false,
-            applied: HashSet::new(),
-        };
+        let proposed = lethal_destruction_event(id);
 
         match replacement::replace_event(state, proposed, events) {
             ReplacementResult::Execute(event) => {

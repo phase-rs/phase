@@ -29767,8 +29767,35 @@ pub fn preview_announced_damage_division(
     state: &GameState,
     distribution: &[(TargetRef, u32)],
 ) -> Option<Box<GameState>> {
-    use crate::types::events::StackResolutionOutcome;
-    use crate::types::game_state::{DistributionScope, DistributionUnit, StackEntryKind};
+    resolve_announced_damage_preview(announced_damage_board(state)?, distribution)
+}
+
+/// One pristine projection shared by the optional whole-division comparisons.
+pub(crate) struct AnnouncedDamagePreview(Box<GameState>);
+
+impl AnnouncedDamagePreview {
+    pub(crate) fn new(
+        state: &GameState,
+        damage: &mut deal_damage::DivisionDamage<'_>,
+    ) -> Option<Self> {
+        let mut board = announced_damage_board(state)?;
+        super::replacement::prepare_division_preview_index(
+            &mut board,
+            damage.prepared_replacements(),
+        );
+        Some(Self(board))
+    }
+
+    pub(crate) fn resolve(&self, distribution: &[(TargetRef, u32)]) -> Option<Box<GameState>> {
+        resolve_announced_damage_preview(
+            super::replacement::division_preview_copy(&self.0),
+            distribution,
+        )
+    }
+}
+
+fn announced_damage_board(state: &GameState) -> Option<Box<GameState>> {
+    use crate::types::game_state::{DistributionScope, DistributionUnit};
 
     let WaitingFor::DistributeAmong {
         unit: DistributionUnit::Damage,
@@ -29782,7 +29809,7 @@ pub fn preview_announced_damage_division(
     // caller of this speculative resolution.
     let _lifecycle = super::lifecycle::enter_action_frame();
     let _capture = DamageDeliveryScope::enter(None);
-    let mut board = if let Some(cast) = state
+    let board = if let Some(cast) = state
         .pending_cast
         .as_ref()
         .filter(|cast| cast.activation_ability_index.is_none())
@@ -29798,6 +29825,18 @@ pub fn preview_announced_damage_division(
     } else {
         Box::new(state.clone())
     };
+    Some(board)
+}
+
+fn resolve_announced_damage_preview(
+    mut board: Box<GameState>,
+    distribution: &[(TargetRef, u32)],
+) -> Option<Box<GameState>> {
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::StackEntryKind;
+
+    let _lifecycle = super::lifecycle::enter_action_frame();
+    let _capture = DamageDeliveryScope::enter(None);
     let activation = if let Some(mut cast) = board.pending_cast.take() {
         cast.ability.distribution = Some(distribution.to_vec());
         if cast.activation_ability_index.is_some() {

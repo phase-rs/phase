@@ -7501,6 +7501,9 @@ pub const MAX_DIVISION_SHARES: usize = 128;
 /// A wide prompt can publish only one answer. Compare at most three whole
 /// allocations internally, independently of the per-share forecast budget.
 const MAX_WIDE_DIVISION_PREVIEWS: usize = 3;
+/// Reserve at most two full publication budgets for optional comparisons.
+/// Each share can enter both damage delivery and subsequent death processing.
+const MAX_WIDE_PREVIEW_SHARES: usize = 2 * MAX_DIVISION_SHARES;
 
 /// CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5i: rank actual eliminations
 /// above creature losses, planeswalker losses, then net life and loyalty lost.
@@ -7520,10 +7523,17 @@ pub fn preview_announced_division_score(
     distribution: &[(TargetRef, u32)],
     chooser: PlayerId,
 ) -> Option<impl Ord> {
+    let after = crate::game::effects::preview_announced_damage_division(before, distribution)?;
+    Some(announced_division_score(before, &after, chooser))
+}
+
+fn announced_division_score(
+    before: &GameState,
+    after: &GameState,
+    chooser: PlayerId,
+) -> AnnouncedResults {
     use crate::game::game_object::ObjectIdentityBindingExt;
     use crate::types::identifiers::ObjectIdentityBinding;
-
-    let after = crate::game::effects::preview_announced_damage_division(before, distribution)?;
 
     let sign = |player| {
         if crate::game::players::is_opponent(before, chooser, player) {
@@ -7551,7 +7561,7 @@ pub fn preview_announced_division_score(
             continue;
         }
         let side = sign(object.controller);
-        let survived = ObjectIdentityBinding::from_object(object).is_current(&after);
+        let survived = ObjectIdentityBinding::from_object(object).is_current(after);
         if !survived {
             if creature {
                 results.creatures += side;
@@ -7569,7 +7579,7 @@ pub fn preview_announced_division_score(
                 * (i64::from(object.loyalty(Reader::Outside).unwrap_or(0)) - i64::from(remaining));
         }
     }
-    Some(results)
+    results
 }
 
 fn announced_division_limit(target_count: usize) -> usize {
@@ -7632,6 +7642,19 @@ fn announced_division_distributions(
         };
         (Reverse(value), target)
     });
+    // Player forecasts have a bounded discovery window. Reserve any winning
+    // share before probing distinct creature recipients can close that window.
+    let opponent_first = match (limit, &mut damage) {
+        (1, Some((chooser, damage))) => lethal_first_distribution(
+            state,
+            total,
+            targets,
+            &recipients,
+            Some(damage),
+            Some(*chooser),
+        ),
+        _ => None,
+    };
     let lethal = lethal_first_distribution(
         state,
         total,
@@ -7645,8 +7668,7 @@ fn announced_division_distributions(
             shares[recipients[0]] += remainder;
             targets.iter().cloned().zip(shares).collect::<Vec<_>>()
         };
-        // Preserve the previous fallback: lethal-first if a top-up was
-        // possible, otherwise even. Keep it first for ties and unknowns.
+        // Keep the previous tie order for complete comparisons.
         let mut options = Vec::with_capacity(MAX_WIDE_DIVISION_PREVIEWS);
         if let Some(fill) = lethal.filter(|(_, rest)| *rest < total - count) {
             options.push(complete(fill));
@@ -7655,20 +7677,19 @@ fn announced_division_distributions(
         if !options.contains(&even) {
             options.push(even);
         }
-        if let Some(fill) = lethal_first_distribution(
-            state,
-            total,
-            targets,
-            &recipients,
-            Some(&mut damage),
-            Some(chooser),
-        ) {
+        let fallback = if let Some(fill) = opponent_first {
             let answer = complete(fill);
-            if !options.contains(&answer) {
-                options.push(answer);
-            }
-        }
-        let best = best_wide_division(state, chooser, &options).unwrap_or(0);
+            options
+                .iter()
+                .position(|option| option == &answer)
+                .unwrap_or_else(|| {
+                    options.push(answer);
+                    options.len() - 1
+                })
+        } else {
+            0
+        };
+        let best = best_wide_division(state, chooser, &options, &mut damage).unwrap_or(fallback);
         return vec![options.swap_remove(best)];
     }
     let mut fills = vec![(vec![even; targets.len()], extra)];
@@ -7706,13 +7727,22 @@ fn best_wide_division(
     state: &GameState,
     chooser: PlayerId,
     options: &[Vec<(TargetRef, u32)>],
+    damage: &mut DivisionDamage<'_>,
 ) -> Option<usize> {
     if options.len() <= 1 || options.len() > MAX_WIDE_DIVISION_PREVIEWS {
         return None;
     }
+    // Preflight the entire comparison. Never rank a partial set of outcomes.
+    options
+        .iter()
+        .try_fold(MAX_WIDE_PREVIEW_SHARES, |left, answer| {
+            left.checked_sub(answer.len())
+        })?;
+    let preview = crate::game::effects::AnnouncedDamagePreview::new(state, damage)?;
     let mut best = None;
     for (index, answer) in options.iter().enumerate() {
-        let score = preview_announced_division_score(state, answer, chooser)?;
+        let after = preview.resolve(answer)?;
+        let score = announced_division_score(state, &after, chooser);
         if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
             best = Some((score, index));
         }

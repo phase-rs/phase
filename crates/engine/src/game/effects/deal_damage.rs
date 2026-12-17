@@ -702,7 +702,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
 /// CR 120.4b + CR 614.6: a gated or replaceable event does not guarantee
 /// delivery of the proposed amount to this recipient.
 pub(crate) fn damage_is_not_fixed(
-    state: &GameState,
+    replacements: &replacement::PreparedDamageReplacements<'_>,
     context: &DamageContext,
     target: &TargetRef,
     amount: u32,
@@ -713,12 +713,12 @@ pub(crate) fn damage_is_not_fixed(
     }
 
     let DamageGateOutcome::Proposed(proposed) =
-        pre_replacement_damage_gate(state, context, target, amount, is_combat)
+        pre_replacement_damage_gate(replacements.board(), context, target, amount, is_combat)
     else {
         return true;
     };
 
-    event_has_replacement(state, &proposed)
+    replacements.damage_has_replacement(&proposed)
 }
 
 fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
@@ -1713,7 +1713,16 @@ impl<'a> CombatDamageForecast<'a> {
         }
     }
 
-    /// Charge a hypothetical board before cloning it for an animated blocker.
+    pub(crate) fn original(&self) -> &'a GameState {
+        self.replacements.original()
+    }
+
+    pub(crate) fn prepare(&mut self) -> &replacement::PreparedDamageReplacements<'a> {
+        self.replacements.prepare();
+        &self.replacements
+    }
+
+    /// Charge a hypothetical board before cloning it for animation or combat resolution.
     pub fn reserve_projection(&mut self) -> Option<()> {
         self.probes_left = self.probes_left.checked_sub(1)?;
         Some(())
@@ -7712,6 +7721,10 @@ impl<'a> DivisionDamage<'a> {
         }
     }
 
+    pub(crate) fn prepared_replacements(&mut self) -> &GameState {
+        self.replacements.prepare()
+    }
+
     /// Bind a live dealer while its spell or ability is selecting targets.
     pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
         Self::new(state, DamageContext::from_source(state, source_id))
@@ -8046,7 +8059,7 @@ impl<'a> DivisionDamage<'a> {
             return None;
         };
         if self.replacements.damage_has_replacement(&proposed)
-            || lethal_destruction_replaced(state, *id)
+            || crate::game::sba::lethal_destruction_replaced(state, *id)
         {
             return None;
         }
@@ -8114,21 +8127,6 @@ impl<'a> DivisionDamage<'a> {
     }
 }
 
-/// CR 704.5g + CR 704.5h + CR 702.89a: destruction from lethal damage
-/// has no source. Include virtual candidates such as attached umbra armor
-/// even when the indexed Destroy bucket is empty.
-fn lethal_destruction_replaced(state: &GameState, object_id: ObjectId) -> bool {
-    event_has_replacement(
-        state,
-        &ProposedEvent::Destroy {
-            object_id,
-            source: None,
-            cant_regenerate: false,
-            applied: HashSet::new(),
-        },
-    )
-}
-
 impl CreatureDamageForecast {
     /// CR 704.5f + CR 613.11: exclude creatures already at zero toughness
     /// and use the live rule for determining lethal marked damage.
@@ -8158,7 +8156,7 @@ impl CreatureDamageForecast {
                 self.deathtouch,
                 &[],
             )
-            && !lethal_destruction_replaced(state, object.id)
+            && !crate::game::sba::lethal_destruction_replaced(state, object.id)
     }
 }
 

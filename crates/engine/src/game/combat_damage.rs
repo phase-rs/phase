@@ -6,8 +6,8 @@ use crate::game::effects::deal_damage::{
     apply_damage_after_replacement, combat_object_damage_result_chooser, damage_is_not_fixed,
     damage_results_in_counters, delivery_group, owed_toxic_poison, pre_replacement_damage_gate,
     settle_parked_player_damage_results, split_damage_recipient, tally_map_from_record_entries,
-    wither_infect_post_counter_core, DamageContext, DamageGateOutcome, DamagePostLossDrainOutcome,
-    DamageResult, PostCounterFlow,
+    wither_infect_post_counter_core, CombatDamageForecast, DamageContext, DamageGateOutcome,
+    DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
 };
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
@@ -862,21 +862,6 @@ fn combatant_has_regeneration_shield(object: &GameObject) -> bool {
         .any(|replacement| replacement.shield_kind == ShieldKind::Regeneration)
 }
 
-fn lethal_destruction_is_not_fixed(state: &GameState, object_id: ObjectId) -> bool {
-    let proposed = ProposedEvent::Destroy {
-        object_id,
-        source: None,
-        cant_regenerate: false,
-        applied: Default::default(),
-    };
-    !replacement::find_applicable_replacements(
-        state,
-        &proposed,
-        replacement::replacement_registry(),
-    )
-    .is_empty()
-}
-
 #[allow(dead_code)] // Reachable only through the deferred crate-visible assessment API.
 fn survives_marked_damage(
     state: &GameState,
@@ -1022,14 +1007,16 @@ pub(crate) fn assess_combat_impact(
         attacker_to_blocker: combat_damage_amount(attacker_object),
         blocker_to_attacker: combat_damage_amount(blocker_object),
     };
+    let mut forecast = CombatDamageForecast::new(state);
+    let replacements = forecast.prepare();
     if damage_is_not_fixed(
-        state,
+        replacements,
         &attacker_context,
         &TargetRef::Object(blocker.object_id),
         damage.attacker_to_blocker,
         true,
     ) || damage_is_not_fixed(
-        state,
+        replacements,
         &blocker_context,
         &TargetRef::Object(attacker.object_id),
         damage.blocker_to_attacker,
@@ -1044,8 +1031,10 @@ pub(crate) fn assess_combat_impact(
     ) else {
         return CombatImpact::Indeterminate;
     };
-    if (!attacker_survives && lethal_destruction_is_not_fixed(state, attacker.object_id))
-        || (!blocker_survives && lethal_destruction_is_not_fixed(state, blocker.object_id))
+    if (!attacker_survives
+        && sba::lethal_destruction_replaced(replacements.board(), attacker.object_id))
+        || (!blocker_survives
+            && sba::lethal_destruction_replaced(replacements.board(), blocker.object_id))
     {
         return CombatImpact::Indeterminate;
     }
@@ -1813,9 +1802,7 @@ pub fn combat_damage_to_defender(
     attacker_id: ObjectId,
     blockers: &[ObjectId],
 ) -> Option<i32> {
-    let mut total = 0;
-    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount)
-        .then_some(total as i32)
+    CombatDamageForecast::new(state).damage_to_defender(attacker_id, blockers)
 }
 
 /// The immediate player results of an attacker's projected combat damage.
@@ -1836,31 +1823,57 @@ pub fn forecast_defender_damage(
     blockers: &[ObjectId],
     defender: PlayerId,
 ) -> Option<DefenderDamageForecast> {
-    let mut result = DefenderDamageForecast::default();
-    let determinate = visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
-        if amount == 0 {
-            return;
-        }
-        let Some(context) = DamageContext::from_source(step_state, attacker_id) else {
-            return;
-        };
-        result.damage += amount;
-        if damage_results_in_counters(step_state, &context, &TargetRef::Player(defender)) {
-            result.poison += amount;
-        } else {
-            result.life_loss += amount;
-        }
-        result.poison += owed_toxic_poison(&context, amount, true);
-    });
-    determinate.then_some(result)
+    CombatDamageForecast::new(state).defender_damage(attacker_id, blockers, defender)
+}
+
+impl CombatDamageForecast<'_> {
+    /// Like [`combat_damage_to_defender`], sharing discovery and speculative
+    /// resolution work across the decision. Exhaustion leaves the result unknown.
+    pub fn damage_to_defender(
+        &mut self,
+        attacker_id: ObjectId,
+        blockers: &[ObjectId],
+    ) -> Option<i32> {
+        let mut total = 0;
+        visit_defender_damage(self, attacker_id, blockers, |_, amount| total += amount)
+            .then_some(total as i32)
+    }
+
+    /// The decision-scoped version of [`forecast_defender_damage`].
+    pub fn defender_damage(
+        &mut self,
+        attacker_id: ObjectId,
+        blockers: &[ObjectId],
+        defender: PlayerId,
+    ) -> Option<DefenderDamageForecast> {
+        let mut result = DefenderDamageForecast::default();
+        let determinate =
+            visit_defender_damage(self, attacker_id, blockers, |step_state, amount| {
+                if amount == 0 {
+                    return;
+                }
+                let Some(context) = DamageContext::from_source(step_state, attacker_id) else {
+                    return;
+                };
+                result.damage += amount;
+                if damage_results_in_counters(step_state, &context, &TargetRef::Player(defender)) {
+                    result.poison += amount;
+                } else {
+                    result.life_loss += amount;
+                }
+                result.poison += owed_toxic_poison(&context, amount, true);
+            });
+        determinate.then_some(result)
+    }
 }
 
 fn visit_defender_damage(
-    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
     mut record_step: impl FnMut(&GameState, u32),
 ) -> bool {
+    let state = forecast.original();
     let Some(attacker) = state.objects.get(&attacker_id) else {
         return true;
     };
@@ -1975,7 +1988,7 @@ fn visit_defender_damage(
                 },
             )
         }));
-        match preview_first_step(state, attacker, blockers, &assignments) {
+        match preview_first_step(forecast, attacker, blockers, &assignments) {
             Ok(result) => preview = result,
             Err(()) => return false,
         }
@@ -2143,28 +2156,32 @@ struct PredictedHit {
 /// Return the resulting state and the attacker's starting combat participation.
 /// If no preview is needed, estimate from the assigned amounts. A choice leaves the forecast unknown.
 fn preview_first_step(
-    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
     attacker: &GameObject,
     blockers: &[ObjectId],
     assignments: &[(ObjectId, DamageAssignment)],
 ) -> Result<Option<(GameState, CombatParticipation)>, ()> {
-    let needs_preview = assignments.iter().any(|(source, assignment)| {
+    let state = forecast.original();
+    let mut needs_preview = false;
+    for (source, assignment) in assignments {
         if assignment.amount == 0 {
-            return false;
+            continue;
         }
         let target = match assignment.target {
             DamageTarget::Object(id) => TargetRef::Object(id),
             DamageTarget::Player(id) => TargetRef::Player(id),
         };
-        let damage_can_change = DamageContext::from_source(state, *source).is_some_and(|context| {
-            damage_is_not_fixed(state, &context, &target, assignment.amount, true)
-                || damage_results_in_counters(state, &context, &target)
+        let damage_can_change = if let Some(context) = DamageContext::from_source(state, *source) {
+            damage_is_not_fixed(forecast.prepare(), &context, &target, assignment.amount, true)
+                || forecast.results_in_counters(*source, &target, None).ok_or(())?
                 // CR 702.15b: a double striker's own lifelink gain, from damage to a blocker
                 // or the attack target, can change what it assigns in the regular step.
                 || (*source == attacker.id
                     && context.has_lifelink
                     && attacker.has_keyword(&Keyword::DoubleStrike))
-        });
+        } else {
+            false
+        };
         // CR 704.5g + CR 704.5h: only a creature is destroyed by lethal damage; an attacked
         // planeswalker loses loyalty instead (CR 120.3c).
         let destruction_can_change = matches!(assignment.target, DamageTarget::Object(id)
@@ -2173,12 +2190,17 @@ fn preview_first_step(
                     .card_types
                     .core_types
                     .contains(&crate::types::card_type::CoreType::Creature)
-            }) && lethal_destruction_is_not_fixed(state, id));
-        damage_can_change || destruction_can_change
-    });
+            }) && sba::lethal_destruction_replaced(forecast.prepare().board(), id));
+        if damage_can_change || destruction_can_change {
+            needs_preview = true;
+            break;
+        }
+    }
     if !needs_preview {
         return Ok(None);
     }
+    forecast.reserve_projection().ok_or(())?;
+    replacement::count_replacement_work(|work| work.first_step_previews += 1);
     let mut preview = state.clone();
     seed_forecast_combat(&mut preview, attacker, blockers);
     let before = CombatParticipation::capture(&preview, attacker.id);
