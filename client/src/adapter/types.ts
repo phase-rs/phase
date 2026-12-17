@@ -4540,6 +4540,18 @@ export interface ArchenemyView {
   scheme_deck_count: number;
   active_scheme_ids?: ObjectId[];
   hero_player_ids?: PlayerId[];
+  /** Every scheme set in motion this game, most recent first. Snapshotted by
+   *  the engine when each scheme turned face up, so it stays readable after a
+   *  non-ongoing scheme returns face down to the scheme deck. */
+  scheme_history?: SchemeHistoryEntry[];
+}
+
+/** Mirrors `engine::game::archenemy::SchemeHistoryEntry`. */
+export interface SchemeHistoryEntry {
+  name: string;
+  printed_ref?: PrintedCardRef | null;
+  printing?: CardPrinting | null;
+  turn_number: number;
 }
 
 /**

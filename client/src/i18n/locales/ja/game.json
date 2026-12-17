@@ -2965,7 +2965,15 @@
     "none": "なし",
     "noScheme": "計略なし",
     "deckCount": "デッキに{{count}}枚",
-    "heroCount": "英雄{{count}}人"
+    "heroCount": "英雄{{count}}人",
+    "openScheme": "{{name}}を表示",
+    "viewSchemes": "計略を見る（{{count}}）",
+    "dialogEyebrow": "アーチエネミー",
+    "dialogTitle": "計略",
+    "activeSchemes": "現在の計略",
+    "history": "計略の履歴（新しい順）",
+    "noHistory": "まだ実行された計略はありません。",
+    "turnLabel": "ターン{{turn}}"
   },
   "debugPanel": {
     "checkpointOutsideActiveGame": "この保存地点は現在のゲームのものではありません。",

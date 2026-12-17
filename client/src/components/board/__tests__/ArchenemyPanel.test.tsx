@@ -12,6 +12,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
 import { ArchenemyPanel } from "../ArchenemyPanel.tsx";
+import { SchemesDialog } from "../SchemesDialog.tsx";
 
 function schemeObject(overrides: Partial<GameObject> = {}): GameObject {
   return buildGameObject({
@@ -144,5 +145,86 @@ describe("ArchenemyPanel hover preview", () => {
     fireEvent.pointerEnter(hoverTarget("Fear My Authority"), { pointerType: "mouse" });
 
     expect(useUiStore.getState().inspectedObjectId).toBe(78);
+  });
+});
+
+describe("ArchenemyPanel scheme dialog", () => {
+  beforeEach(() => {
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ schemesDialogOpen: false });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useGameStore.setState({ gameState: null });
+    useUiStore.setState({ schemesDialogOpen: false });
+  });
+
+  function stateWithHistory() {
+    return stateWithArchenemy({
+      derived: {
+        archenemy: {
+          archenemy: 0,
+          scheme_deck_count: 18,
+          active_scheme_ids: [77],
+          hero_player_ids: [1, 2],
+          scheme_history: [
+            { name: "Your Puny Minds Cannot Fathom", turn_number: 5 },
+            { name: "Feed the Machine", turn_number: 3 },
+          ],
+        },
+      },
+    });
+  }
+
+  it("opens the scheme dialog when the active scheme is clicked", () => {
+    useGameStore.setState({ gameState: stateWithHistory() });
+
+    render(<ArchenemyPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "View Your Puny Minds Cannot Fathom" }));
+
+    expect(useUiStore.getState().schemesDialogOpen).toBe(true);
+  });
+
+  it("opens the scheme dialog from the history button", () => {
+    useGameStore.setState({ gameState: stateWithHistory() });
+
+    render(<ArchenemyPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "View schemes (2)" }));
+
+    expect(useUiStore.getState().schemesDialogOpen).toBe(true);
+  });
+
+  it("renders the active scheme and the engine-provided history in order", () => {
+    useGameStore.setState({ gameState: stateWithHistory() });
+    useUiStore.setState({ schemesDialogOpen: true });
+
+    render(<SchemesDialog />);
+
+    expect(screen.getByText("Active schemes")).toBeInTheDocument();
+    expect(screen.getByText("Scheme history (most recent first)")).toBeInTheDocument();
+    const historyItems = screen.getAllByRole("listitem");
+    expect(historyItems).toHaveLength(2);
+    expect(historyItems[0]).toHaveTextContent("Turn 5");
+    expect(historyItems[1]).toHaveTextContent("Turn 3");
+    expect(screen.getByRole("img", { name: "Feed the Machine" })).toBeInTheDocument();
+  });
+
+  it("closes the dialog from its close control", () => {
+    useGameStore.setState({ gameState: stateWithHistory() });
+    useUiStore.setState({ schemesDialogOpen: true });
+
+    render(<SchemesDialog />);
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(useUiStore.getState().schemesDialogOpen).toBe(false);
+  });
+
+  it("does not render while closed", () => {
+    useGameStore.setState({ gameState: stateWithHistory() });
+
+    const { container } = render(<SchemesDialog />);
+
+    expect(container).toBeEmptyDOMElement();
   });
 });
