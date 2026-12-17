@@ -96,7 +96,7 @@ const SPELLS = [
 
 function handState(seats: number) {
   const state = boardState(seats, 3, 3);
-  const objects = state.objects as Record<number, any>;
+  const objects = state.objects as unknown as Record<number, Record<string, unknown>>;
   state.players[0].hand.forEach((id: number, i: number) => {
     const spell = i === handCount - 1 ? undefined : SPELLS[i % SPELLS.length];
     if (!spell) return;
