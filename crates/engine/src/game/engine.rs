@@ -24802,6 +24802,13 @@ const LATCHABLE_DURATION_EVENTS: [DurationEvent; 2] = [
 /// count; when it is absent (it occurred in an earlier action) or the holder
 /// has none (CR 610.3a: an activated ability), every event counts. A holder
 /// whose ability bounds no zone change is never searched.
+/// CR 610.3: whether `ability` holds a duration that `check_exile_returns` latches.
+pub(super) fn holds_latchable_duration(ability: &ResolvedAbility) -> bool {
+    LATCHABLE_DURATION_EVENTS
+        .into_iter()
+        .any(|duration_event| ability.contains_duration_event(duration_event))
+}
+
 fn duration_events_after_trigger(
     state: &GameState,
     events: &[GameEvent],

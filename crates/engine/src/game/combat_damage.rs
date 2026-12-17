@@ -255,10 +255,18 @@ fn return_exiled_before_combat_batch(
         return;
     }
     let returns_before = all_events.len();
-    let first_pending = state.deferred_triggers.len();
-    triggers::defer_pending(state, std::mem::take(pending));
-    super::engine::check_exile_returns(state, all_events);
-    *pending = triggers::withdraw_deferred(state, |index, _| index >= first_pending);
+    // Only an ability with such a duration needs to wait in the queue to learn of it.
+    if pending
+        .iter()
+        .any(|context| super::engine::holds_latchable_duration(&context.pending.ability))
+    {
+        let first_pending = state.deferred_triggers.len();
+        triggers::defer_pending(state, std::mem::take(pending));
+        super::engine::check_exile_returns(state, all_events);
+        *pending = triggers::withdraw_deferred(state, |index, _| index >= first_pending);
+    } else {
+        super::engine::check_exile_returns(state, all_events);
+    }
     if all_events.len() == returns_before {
         return;
     }
