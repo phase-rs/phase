@@ -2989,9 +2989,21 @@ fn component_arrangement_admission(
     })
 }
 
+/// CR 701.44b: the completion that classifies a batch's kind. A settled
+/// explore that wraps its disposition's own completion is classified by that
+/// completion, recursively; a bare settled explore classifies as itself.
+fn batch_kind_completion(completion: Option<&BatchCompletion>) -> Option<&BatchCompletion> {
+    match completion {
+        Some(BatchCompletion::ExploreSettled {
+            then: Some(inner), ..
+        }) => batch_kind_completion(Some(inner)),
+        completion => completion,
+    }
+}
+
 fn is_state_based_death_batch(owner: &PendingBatchDeliveries) -> bool {
     matches!(
-        owner.completion.as_ref(),
+        batch_kind_completion(owner.completion.as_ref()),
         Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. })
     )
 }
@@ -2999,7 +3011,7 @@ fn is_state_based_death_batch(owner: &PendingBatchDeliveries) -> bool {
 fn staged_segment_collector(
     owner: &PendingBatchDeliveries,
 ) -> crate::game::triggers::EntryOccurrenceCollector {
-    match owner.completion.as_ref() {
+    match batch_kind_completion(owner.completion.as_ref()) {
         Some(
             BatchCompletion::DestroyPopulationSettled { .. }
             | BatchCompletion::DestroyEventsOnlySettled,
@@ -7504,20 +7516,57 @@ fn record_staged_terminals_for_settlement<'e>(
     }
 }
 
-/// CR 603.10a: which trigger collectors a settled batch's delivery events are
-/// consumed for, by the completion that batch carries. `single_merged_destroy`
-/// is the caller's sole-event-time-collector test for a one-member merged
-/// destruction.
-fn consumed_trigger_event_scope(
-    completion: Option<&BatchCompletion>,
-    single_merged_destroy: bool,
-) -> crate::game::triggers::ConsumedTriggerEventScope {
-    match completion {
-        // CR 701.44b + CR 603.10a: a settled explore defers to the disposition
-        // cleanup it wraps; with none, its own events reach every collector.
-        Some(BatchCompletion::ExploreSettled { then, .. }) => {
-            consumed_trigger_event_scope(then.as_deref(), single_merged_destroy)
-        }
+/// CR 603.10a + CR 603.7b: how a settled batch's delivery events are consumed
+/// before priority: which trigger collectors have handled them, and which
+/// delayed watchers are offered the departures. Classified by the batch's
+/// kind ([`batch_kind_completion`]), so a settled explore that wraps a
+/// completion is consumed as that completion is.
+fn settled_batch_trigger_consumption(
+    state: &GameState,
+    pending: &PendingBatchDeliveries,
+    events: &[GameEvent],
+) -> (
+    crate::game::triggers::ConsumedTriggerEventScope,
+    crate::game::triggers::DelayedDepartureHandoff,
+) {
+    let batch_kind = batch_kind_completion(pending.completion.as_ref());
+    // CR 603.10a: SBA and scalar merged destruction are sole event-time
+    // collectors, including installed delayed watchers under pre-event suppressors.
+    let single_merged_destroy = pending
+        .staged
+        .as_ref()
+        .is_some_and(|staged| staged.members.len() == 1)
+        && matches!(
+            batch_kind,
+            Some(
+                BatchCompletion::DestroyPopulationSettled { .. }
+                    | BatchCompletion::DestroyEventsOnlySettled
+            )
+        )
+        && pending.staged.as_ref().is_some_and(|staged| {
+            let members: HashSet<_> = staged
+                .members
+                .iter()
+                .map(|member| member.identity.object_id)
+                .collect();
+            staged
+                .members
+                .iter()
+                .any(|member| member.merged_departure.is_some())
+                || events.iter().any(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id,
+                        from: None,
+                        ..
+                    } => state
+                        .objects
+                        .get(object_id)
+                        .and_then(|object| object.split_from_merge_survivor)
+                        .is_some_and(|survivor| members.contains(&survivor.object_id)),
+                    _ => false,
+                })
+        });
+    let consumed_scope = match batch_kind {
         Some(BatchCompletion::StateBasedDestroyPopulationSettled { .. }) => {
             crate::game::triggers::ConsumedTriggerEventScope::AllCollectors
         }
@@ -7532,11 +7581,14 @@ fn consumed_trigger_event_scope(
             | BatchCompletion::DestroyPopulationSettled { .. }
             | BatchCompletion::DestroyEventsOnlySettled,
         ) => crate::game::triggers::ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // CR 701.44b: only a bare settled explore reaches here; its own events
+        // reach every collector.
         None
         | Some(
             BatchCompletion::CounterDelivery { .. }
             | BatchCompletion::RecordInstructionZoneResult { .. }
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
+            | BatchCompletion::ExploreSettled { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
             | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
             | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
@@ -7575,17 +7627,22 @@ fn consumed_trigger_event_scope(
             | BatchCompletion::MilledDeliveryComplete { .. }
             | BatchCompletion::HordeMillFromLossDeliveryComplete { .. },
         ) => crate::game::triggers::ConsumedTriggerEventScope::AllCollectors,
-    }
+    };
+    let delayed_handoff = if single_merged_destroy || is_state_based_death_batch(pending) {
+        crate::game::triggers::DelayedDepartureHandoff::AllWatchers
+    } else {
+        crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
+    };
+    (consumed_scope, delayed_handoff)
 }
 
 #[cfg(test)]
-mod consumed_trigger_event_scope_tests {
-    use super::consumed_trigger_event_scope;
-    use crate::game::triggers::ConsumedTriggerEventScope;
-    use crate::types::game_state::{BatchCompletion, DigDeliveryStage, ExploreCompletion};
-    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
-    use crate::types::player::PlayerId;
-    use crate::types::zones::Zone;
+mod settled_batch_trigger_consumption_tests {
+    use super::*;
+    use crate::game::triggers::{ConsumedTriggerEventScope, DelayedDepartureHandoff};
+    use crate::game::zones::create_object;
+    use crate::types::game_state::{DigDeliveryStage, ExploreCompletion};
+    use crate::types::identifiers::CardId;
 
     fn settled_explore(then: Option<BatchCompletion>) -> BatchCompletion {
         BatchCompletion::ExploreSettled {
@@ -7621,41 +7678,83 @@ mod consumed_trigger_event_scope_tests {
         }
     }
 
-    /// CR 701.44b + CR 603.10a: a settled explore is classified by the
-    /// completion its `then` wraps, guard included; with no `then` its events
-    /// reach every collector.
+    /// A one-member staged batch owner settling `completion`; `prepare`
+    /// shapes the member (e.g. a merged permanent's departure, CR 730.3).
+    fn staged_owner(
+        prepare: impl FnOnce(&mut StagedBatchMember),
+        completion: BatchCompletion,
+    ) -> (GameState, PendingBatchDeliveries) {
+        let mut state = GameState::new_two_player(42);
+        let creature = create_object(
+            &mut state,
+            CardId(91101),
+            PlayerId(0),
+            "Destroyed creature".to_string(),
+            Zone::Battlefield,
+        );
+        let reqs = vec![ZoneMoveRequest::effect(creature, Zone::Graveyard, creature)];
+        let mut staged = new_staged_batch(&state, &reqs, Vec::new());
+        prepare(&mut staged.members[0]);
+        let group = crate::game::triggers::allocate_logical_zone_change_group(&mut state, &[]);
+        let mut owner = new_staged_owner(&state, &reqs, group, staged, None);
+        owner.completion = Some(completion);
+        (state, owner)
+    }
+
+    fn merged_departure(member: &mut StagedBatchMember) {
+        member.merged_departure = Some(member.identity);
+    }
+
+    fn unmerged(_: &mut StagedBatchMember) {}
+
+    fn consumption(
+        prepare: fn(&mut StagedBatchMember),
+        completion: BatchCompletion,
+    ) -> (ConsumedTriggerEventScope, DelayedDepartureHandoff) {
+        let (state, owner) = staged_owner(prepare, completion);
+        settled_batch_trigger_consumption(&state, &owner, &[])
+    }
+
+    /// CR 701.44b + CR 603.10a: a settled explore is consumed as the
+    /// completion its `then` wraps, the single-merged-destroy guard included;
+    /// with no `then` its events reach every collector.
     #[test]
-    fn explore_settled_classifies_as_the_completion_its_then_wraps() {
-        for single_merged_destroy in [false, true] {
-            let inner = BatchCompletion::DestroyEventsOnlySettled;
-            assert_eq!(
-                consumed_trigger_event_scope(
-                    Some(&settled_explore(Some(inner.clone()))),
-                    single_merged_destroy
-                ),
-                consumed_trigger_event_scope(Some(&inner), single_merged_destroy),
-                "single_merged_destroy={single_merged_destroy}"
-            );
-        }
-        // Reach-guard: the wrapped ordinary-only classification is really taken.
+    fn explore_settled_is_consumed_as_the_completion_its_then_wraps() {
+        let destroy = BatchCompletion::DestroyEventsOnlySettled;
+        // Reach-guard: the bare one-member merged destruction takes the
+        // sole-event-time-collector arm.
         assert_eq!(
-            consumed_trigger_event_scope(
-                Some(&settled_explore(Some(
-                    BatchCompletion::DestroyEventsOnlySettled
-                ))),
-                false
-            ),
-            ConsumedTriggerEventScope::OrdinaryCollectorsOnly
+            consumption(merged_departure, destroy.clone()),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllWatchers
+            )
         );
         assert_eq!(
-            consumed_trigger_event_scope(Some(&settled_explore(None)), false),
-            ConsumedTriggerEventScope::AllCollectors,
+            consumption(merged_departure, settled_explore(Some(destroy.clone()))),
+            consumption(merged_departure, destroy.clone()),
+            "a wrapped merged destruction is a sole event-time collector too"
+        );
+        // Without a merged member, the wrapped destruction is ordinary-only.
+        assert_eq!(
+            consumption(unmerged, settled_explore(Some(destroy.clone()))),
+            (
+                ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+                DelayedDepartureHandoff::PinnedOnly
+            )
+        );
+        assert_eq!(
+            consumption(unmerged, settled_explore(None)),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::PinnedOnly
+            ),
             "a settled explore alone reaches every collector"
         );
         // Today's only producer wraps the rest-pile cleanup: same as bare.
         assert_eq!(
-            consumed_trigger_event_scope(Some(&settled_explore(Some(rest_pile_cleanup()))), false),
-            consumed_trigger_event_scope(Some(&rest_pile_cleanup()), false)
+            consumption(unmerged, settled_explore(Some(rest_pile_cleanup()))),
+            consumption(unmerged, rest_pile_cleanup())
         );
     }
 }
@@ -7680,7 +7779,7 @@ fn settle_batch_owner(
     // ChangeZone's simultaneous entry effects require a whole-entry-group
     // handoff. Destroy instead leaves each replacement-created entry to the
     // ordinary instruction-aware collector while retaining its departures.
-    let collector = match completion.as_ref() {
+    let collector = match batch_kind_completion(completion.as_ref()) {
         Some(BatchCompletion::ChangeZonePopulationSettled { tail, .. }) => {
             let action_events: Vec<GameEvent> = deferred_events
                 .iter()
@@ -7755,49 +7854,9 @@ fn settle_batch_owner(
             events,
         );
     }
-    // CR 603.10a: SBA and scalar merged destruction are sole event-time
-    // collectors, including installed delayed watchers under pre-event suppressors.
-    let single_merged_destroy = pending
-        .staged
-        .as_ref()
-        .is_some_and(|staged| staged.members.len() == 1)
-        && matches!(
-            completion.as_ref(),
-            Some(
-                BatchCompletion::DestroyPopulationSettled { .. }
-                    | BatchCompletion::DestroyEventsOnlySettled
-            )
-        )
-        && pending.staged.as_ref().is_some_and(|staged| {
-            let members: HashSet<_> = staged
-                .members
-                .iter()
-                .map(|member| member.identity.object_id)
-                .collect();
-            staged
-                .members
-                .iter()
-                .any(|member| member.merged_departure.is_some())
-                || events.iter().any(|event| match event {
-                    GameEvent::ZoneChanged {
-                        object_id,
-                        from: None,
-                        ..
-                    } => state
-                        .objects
-                        .get(object_id)
-                        .and_then(|object| object.split_from_merge_survivor)
-                        .is_some_and(|survivor| members.contains(&survivor.object_id)),
-                    _ => false,
-                })
-        });
-    let consumed_scope = consumed_trigger_event_scope(completion.as_ref(), single_merged_destroy);
     if component_delivery_parent.is_none() && !retain_only_state_based {
-        let delayed_handoff = if single_merged_destroy || state_based_deaths {
-            crate::game::triggers::DelayedDepartureHandoff::AllWatchers
-        } else {
-            crate::game::triggers::DelayedDepartureHandoff::PinnedOnly
-        };
+        let (consumed_scope, delayed_handoff) =
+            settled_batch_trigger_consumption(state, &pending, events);
         crate::game::triggers::mark_logical_zone_events_consumed_before_priority_for(
             state,
             &pending.logical_zone_change_group,
