@@ -5,13 +5,15 @@
 //! at an empty declaration.
 //!
 //! Oracle text of Dour Port-Mage, Glorious Anthem, Zulaport Cutthroat, Extractor
-//! Demon, Frenzy Sliver, Archangel of Tithes and Giant Spider verified against
+//! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet and Guardian
+//! of the Gateless verified against
 //! `data/mtgjson/AtomicCards.json`.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     AutoPassRequest, FirstPass, StackEntryKind, TurnBoundary, WaitingFor,
 };
@@ -48,6 +50,18 @@ fn add_frenzy_sliver(scenario: &mut GameScenario) -> ObjectId {
     let mut sliver = scenario.add_creature_from_oracle(P0, "Frenzy Sliver", 1, 1, FRENZY_SLIVER);
     sliver.with_subtypes(vec!["Sliver"]);
     sliver.id()
+}
+
+fn add_guardian(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(
+            controller,
+            "Guardian of the Gateless",
+            3,
+            3,
+            GUARDIAN_OF_THE_GATELESS,
+        )
+        .id()
 }
 
 fn tap(runner: &mut GameRunner, object: ObjectId) {
@@ -374,4 +388,171 @@ fn pass_turn_on_an_emptied_attack_places_the_departure_trigger() {
         WaitingFor::Priority { .. }
     ));
     assert_trigger_on_stack(&runner, mage);
+}
+
+const BLOOD_PET: &str = "Sacrifice this creature: Add {B}.";
+const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
+const ZULAPORT_CUTTHROAT: &str = "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
+
+/// CR 603.3b + CR 509.2a: the departure's trigger and the block's own trigger
+/// wait for the same priority, so they go on the stack together, the active
+/// player's first. Departure observer for P0, "whenever this creature blocks" for
+/// P1.
+#[test]
+fn departure_and_block_triggers_are_one_batch_in_turn_order() {
+    for players in [3, 4] {
+        let mut scenario = GameScenario::new_n_player(players, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let mage = add_port_mage(&mut scenario, P0);
+        scenario.add_creature(P2, "Lent", 1, 1).controlled_by(P0);
+        let guardian = add_guardian(&mut scenario, P1);
+        let attacker = scenario.add_vanilla(P0, 1, 1);
+        let mut runner = scenario.build();
+        attack(&mut runner, &[(attacker, P1)]);
+
+        concede(&mut runner, P2);
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: vec![(guardian, attacker)],
+            })
+            .expect("P1 declares");
+
+        assert_active_player_priority(&runner);
+        assert_eq!(trigger_sources(&runner), vec![mage, guardian]);
+    }
+}
+
+/// CR 603.3b: one player's departure trigger and block trigger are one batch that
+/// player orders.
+#[test]
+fn departure_and_block_triggers_of_one_player_are_ordered_together() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mage = add_port_mage(&mut scenario, P1);
+    scenario.add_creature(P2, "Lent", 1, 1).controlled_by(P1);
+    let guardian = add_guardian(&mut scenario, P1);
+    let attacker = scenario.add_vanilla(P0, 1, 1);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(attacker, P1)]);
+
+    concede(&mut runner, P2);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(guardian, attacker)],
+        })
+        .expect("P1 declares");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OrderTriggers { player: P1, .. }
+        ),
+        "expected P1 to order two triggers, got {:?}; stack {:?}",
+        runner.state().waiting_for,
+        trigger_sources(&runner)
+    );
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P1 orders the two triggers");
+    assert_active_player_priority(&runner);
+    let sources = trigger_sources(&runner);
+    assert!(sources.len() == 2 && sources.contains(&mage) && sources.contains(&guardian));
+}
+
+/// CR 117.5 + CR 704.3: state-based actions come before any waiting trigger is
+/// put on the stack, so a creature that dies to them as the block is made
+/// triggers in the same batch, under P1's block trigger.
+#[test]
+fn death_at_the_declaration_joins_the_batch_in_turn_order() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_enchantment_from_oracle(P2, "Glorious Anthem", "Creatures you control get +1/+1.")
+        .controlled_by(P0);
+    let damaged = scenario
+        .add_creature(P0, "Damaged Creature", 1, 1)
+        .with_damage_marked(1)
+        .id();
+    let cutthroat = scenario
+        .add_creature_from_oracle(P0, "Zulaport Cutthroat", 1, 1, ZULAPORT_CUTTHROAT)
+        .id();
+    let guardian = add_guardian(&mut scenario, P1);
+    let attacker = scenario.add_vanilla(P0, 1, 1);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[(attacker, P1)]);
+
+    concede(&mut runner, P2);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(guardian, attacker)],
+        })
+        .expect("P1 declares");
+
+    assert_eq!(runner.state().objects[&damaged].zone, Zone::Graveyard);
+    assert_active_player_priority(&runner);
+    assert_eq!(trigger_sources(&runner), vec![cutthroat, guardian]);
+}
+
+/// CR 509.1f + CR 509.2a: what triggers while the block's cost is paid is ordered
+/// with the block's own triggers. In Two-Headed Giant (CR 805.10d) the payment is
+/// provisional until the whole team has declared, and both wait for that.
+#[test]
+fn block_cost_and_block_triggers_are_ordered_together() {
+    for (format, players, defender) in [
+        (FormatConfig::standard(), 2, P1),
+        (FormatConfig::two_headed_giant(), 4, P2),
+    ] {
+        let mut scenario = GameScenario::new_with_format(format, players, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let cutthroat = scenario
+            .add_creature_from_oracle(defender, "Zulaport Cutthroat", 1, 1, ZULAPORT_CUTTHROAT)
+            .id();
+        let pet = scenario
+            .add_creature_from_oracle(defender, "Blood Pet", 1, 1, BLOOD_PET)
+            .id();
+        let guardian = add_guardian(&mut scenario, defender);
+        let archangel = scenario
+            .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+            .id();
+        let mut runner = scenario.build();
+        for _ in 0..32 {
+            match runner.state().waiting_for {
+                WaitingFor::DeclareBlockers { .. } => break,
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner
+                        .act(GameAction::DeclareAttackers {
+                            attacks: vec![(archangel, AttackTarget::Player(defender))],
+                            bands: vec![],
+                        })
+                        .expect("the attack is declared");
+                }
+                _ => {
+                    runner.pass_holding_team().expect("the holder passes");
+                }
+            }
+        }
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: vec![(guardian, archangel)],
+            })
+            .expect("the block is offered with its tax");
+        runner
+            .act(GameAction::PayCombatTax { accept: true })
+            .expect("Blood Pet pays");
+
+        assert_eq!(runner.state().objects[&pet].zone, Zone::Graveyard);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::OrderTriggers { player, .. } if player == defender
+            ),
+            "{players} players: expected {defender:?} to order two triggers, got {:?}; stack {:?}",
+            runner.state().waiting_for,
+            trigger_sources(&runner)
+        );
+        runner
+            .act(GameAction::OrderTriggers { order: vec![0, 1] })
+            .expect("the defender orders the two triggers");
+        let sources = trigger_sources(&runner);
+        assert!(sources.len() == 2 && sources.contains(&cutthroat) && sources.contains(&guardian));
+    }
 }
