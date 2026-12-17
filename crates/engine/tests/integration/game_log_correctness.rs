@@ -62,7 +62,7 @@ fn is_move_line(
             LogSegment::Zone(logged_from),
             LogSegment::Text(_),
             LogSegment::Zone(logged_to),
-        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to && expected_name.map_or(true, |n| name == n)
+        ] if *object_id == id && moves == " moves from " && *logged_from == from && *logged_to == to && expected_name.is_none_or(|n| name == n)
     )
 }
 
