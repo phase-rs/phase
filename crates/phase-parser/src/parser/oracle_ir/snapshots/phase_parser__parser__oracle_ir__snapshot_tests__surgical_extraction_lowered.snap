@@ -1,0 +1,147 @@
+---
+source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
+expression: "&lowered"
+---
+{
+  "abilities": [
+    {
+      "kind": "Spell",
+      "effect": {
+        "type": "TargetOnly",
+        "target": {
+          "type": "And",
+          "filters": [
+            {
+              "type": "Typed",
+              "type_filters": [
+                "Card"
+              ],
+              "controller": null,
+              "properties": [
+                {
+                  "type": "InZone",
+                  "zone": "Graveyard"
+                }
+              ]
+            },
+            {
+              "type": "Not",
+              "filter": {
+                "type": "Typed",
+                "type_filters": [
+                  "Land"
+                ],
+                "controller": null,
+                "properties": [
+                  {
+                    "type": "HasSupertype",
+                    "value": "Basic"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "declares_chosen_group": 0,
+      "cost": null,
+      "sub_ability": {
+        "kind": "Spell",
+        "effect": {
+          "type": "SearchLibrary",
+          "source_zones": [
+            "Graveyard",
+            "Hand",
+            "Library"
+          ],
+          "filter": {
+            "type": "Typed",
+            "type_filters": [],
+            "controller": null,
+            "properties": [
+              {
+                "type": "SameNameAsParentTarget"
+              }
+            ]
+          },
+          "count": {
+            "type": "UpTo",
+            "max": {
+              "type": "Fixed",
+              "value": 2147483647
+            }
+          },
+          "reveal": false,
+          "target_player": {
+            "type": "Typed",
+            "type_filters": [],
+            "controller": "ParentTargetOwner",
+            "properties": []
+          }
+        },
+        "cost": null,
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "ChangeZone",
+            "origin": null,
+            "destination": "Exile",
+            "target": {
+              "type": "Any"
+            },
+            "owner_library": false,
+            "enter_transformed": false,
+            "enter_tapped": false,
+            "enters_attacking": false
+          },
+          "cost": null,
+          "sub_ability": {
+            "kind": "Spell",
+            "effect": {
+              "type": "Shuffle",
+              "target": {
+                "type": "ParentTargetOwner"
+              }
+            },
+            "cost": null,
+            "sub_ability": null,
+            "duration": null,
+            "description": null,
+            "target_prompt": null,
+            "condition": null,
+            "optional_targeting": false,
+            "optional": false,
+            "forward_result": false,
+            "sub_link": "SequentialSibling"
+          },
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "sub_link": "SequentialSibling"
+      },
+      "duration": null,
+      "description": "Choose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false
+    }
+  ],
+  "triggers": [],
+  "statics": [],
+  "replacements": [],
+  "extractedKeywords": []
+}

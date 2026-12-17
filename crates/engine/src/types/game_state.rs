@@ -37676,6 +37676,16 @@ declare_game_state! {
     #[serde(skip)]
     pub last_parent_target_missing_reason: Option<crate::types::ability::ParentTargetMissingReason>,
 
+    /// CR 701.23a + CR 608.2c: The player whose zones the search instruction
+    /// just resolved examined, from `search_library::prepare_effective_search`.
+    /// Written by `search_library::resolve`, taken by `effects::resolve_chain_body`
+    /// right after that dispatch to bind a synchronously completed search's
+    /// "that player" readers (a paused search binds from
+    /// `active_search_decision_controls` at its handoff).
+    /// Transient resolution bookkeeping — not serialized.
+    #[serde(skip)]
+    pub(crate) last_searched_zone_owner: Option<PlayerId>,
+
     /// CR 701.20e: Cards the controller is privately "looking at" during the
     /// current resolution — the looker-scoped peek window of a bare
     /// "look at the top card of your library" (Dig with `keep_count == 0`,
@@ -48947,6 +48957,7 @@ impl GameState {
             scoped_reveal_sets: HashMap::new(),
             tracked_set_publication_generation: 0,
             last_parent_target_missing_reason: None,
+            last_searched_zone_owner: None,
             private_look_ids: Vec::new(),
             private_look_player: None,
             last_zone_changed_ids: Vec::new(),
@@ -53619,6 +53630,7 @@ impl GameState {
             last_revealed_ids: _,
             revealed_publications: _,
             last_parent_target_missing_reason: _,
+            last_searched_zone_owner: _,
             private_look_ids: _,
             private_look_player: _,
             last_zone_changed_ids: _,
@@ -55062,6 +55074,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_revealed_ids: _,
         revealed_publications: _,
         last_parent_target_missing_reason: _,
+        last_searched_zone_owner: _,
         private_look_ids: _,
         private_look_player: _,
         last_zone_changed_ids: _,

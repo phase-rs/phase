@@ -693,7 +693,6 @@ per-player target announcement.
 - Stroke of Luck
 - Strong Back
 - Strongarm Tactics
-- Surgical Extraction
 - Sweet-Gum Recluse
 - Tariel, Reckoner of Souls
 - Tato Farmer
