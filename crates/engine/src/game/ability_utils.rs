@@ -36034,12 +36034,14 @@ mod tests {
         assert!(!prefix.is_structurally_valid());
     }
 
-    /// CR 115.7d + CR 115.7e + CR 608.2c: synthetic two-group fixture (no
-    /// printed card declares two separate player groups in one spell chain;
-    /// the nearest printed witness is The Fall of Kroog, which declares one
-    /// player group). When a spell declares two distinct player groups, a
-    /// dependent filter reading the second group (`G2`) widens and validates
-    /// strictly against `G2`, not the first player target (`G1`).
+    /// CR 115.7d + CR 115.7e + CR 608.2c: synthetic fixture combining two
+    /// player declarations with a land target that reads the second one. The
+    /// two declarations have a printed analogue in Cruel Entertainment
+    /// ("Choose target player and another target player"), and the land that
+    /// depends on a declared player has one in The Fall of Kroog ("Destroy
+    /// target land that player controls"); no printed card combines both.
+    /// A dependent filter reading the second group (`G2`) widens and
+    /// validates strictly against `G2`, not the first player target (`G1`).
     #[test]
     fn retarget_multi_group_declared_player_reads_its_own_group() {
         use crate::game::effects::change_targets::derive_slot_pools;
