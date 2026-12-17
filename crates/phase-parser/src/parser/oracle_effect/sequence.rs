@@ -11571,8 +11571,8 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         // CR 608.2d: "Choose/You choose/An opponent chooses one/two/N of them/those"
         // after ChangeZone, ExileTop, RevealTop, RevealHand, or a search whose found
         // cards wait in the library → ChooseFromZone building block. The targeted
-        // form ("Target opponent chooses …", CR 115.1a + CR 601.2c) announces its
-        // chooser as a target, so it is lowered as a subject clause
+        // form ("Target opponent chooses …", CR 115.1a / CR 115.1c / CR 115.1d +
+        // CR 601.2c) announces its chooser as a target, so it is lowered as a subject clause
         // (`lower_targeted_pool_chooser`), never collapsed into `Chooser::Opponent`.
         Effect::ChangeZone { .. }
         | Effect::ExileTop { .. }

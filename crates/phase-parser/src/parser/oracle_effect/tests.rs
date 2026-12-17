@@ -119349,8 +119349,8 @@ const INTUITION_ORACLE: &str = "Search your library for three cards and reveal t
 const GIFTS_UNGIVEN_ORACLE: &str = "Search your library for up to four cards with different names and reveal them. Target opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.";
 const THRAN_TOME_ORACLE: &str = "{5}, {T}: Reveal the top three cards of your library. Target opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
 
-/// CR 115.1a + CR 601.2c + CR 608.2c: a targeted chooser of an anaphoric pool
-/// announces the opponent as a target (a `TargetOnly` root declaring a player
+/// CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: a targeted chooser of an
+/// anaphoric pool announces the opponent as a target (a `TargetOnly` root declaring a player
 /// group) and the pool choice beneath it belongs to that announced player —
 /// the bare count (Intuition), the counted anaphor after a search (Gifts
 /// Ungiven) and after a reveal (Thran Tome) alike.

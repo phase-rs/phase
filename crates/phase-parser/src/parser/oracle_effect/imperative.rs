@@ -8492,8 +8492,8 @@ fn parse_choose_anaphoric(lower: &str) -> Option<(u32, Chooser, CardSelectionMod
 
     // Determine chooser from prefix: "an opponent chooses" → Opponent,
     // "you choose" / bare "choose" → Controller. The targeted form ("target
-    // opponent chooses", CR 115.1a + CR 601.2c) announces its chooser as a
-    // target; the subject lowering binds it (`lower_targeted_pool_chooser`).
+    // opponent chooses", CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c)
+    // announces its chooser as a target; the subject lowering binds it (`lower_targeted_pool_chooser`).
     let (rest, chooser) = alt((
         value(Chooser::Opponent, tag::<_, _, E>("an opponent chooses ")),
         value(

@@ -37162,9 +37162,10 @@ fn is_tracked_pool_choice(effect: &Effect) -> bool {
     )
 }
 
-/// CR 115.1a + CR 601.2c + CR 608.2c: "target opponent chooses N [of those
-/// cards]". The subject declares the targeted player (a `TargetOnly` root,
-/// announced as the spell is cast) and the pool choice beneath it belongs to
+/// CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c + CR 608.2c: "target
+/// opponent chooses N [of those cards]". The subject declares the targeted
+/// player (a `TargetOnly` root, announced as the spell or ability is put on the
+/// stack) and the pool choice beneath it belongs to
 /// that announced player, named through the clause's declared-player group
 /// rather than "an opponent" picked at resolution. The same group protocol as
 /// `lower_targeted_opponent_causative`.
@@ -37778,11 +37779,12 @@ fn lower_subject_predicate_ast_body(
                     return clause;
                 }
             }
-            // CR 115.1a + CR 601.2c + CR 608.2c: "target opponent chooses one
-            // [of those cards]" (Intuition, Gifts Ungiven, The Karst, Enchanted,
-            // Thran Tome) — the targeted form of the anaphoric pool choice. The
-            // subject is announced as a target when the spell is cast, and the
-            // choice belongs to that announced player.
+            // CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: "target opponent
+            // chooses one [of those cards]" (Intuition, Gifts Ungiven, The Karst,
+            // Enchanted, Thran Tome) — the targeted form of the anaphoric pool
+            // choice. The subject is announced as a target when the spell or
+            // ability is put on the stack, and the choice belongs to that
+            // announced player.
             if let Some(player_target) = subject
                 .target
                 .as_ref()

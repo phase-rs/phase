@@ -626,7 +626,7 @@ fn gifts_ungiven_binds_the_announced_opponent_among_several() {
 const THRAN_TOME: &str = "{5}, {T}: Reveal the top three cards of your library. Target \
 opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
 
-/// CR 115.1a + CR 608.2c: Thran Tome's announced opponent chooses among the
+/// CR 115.1c + CR 608.2c: Thran Tome's announced opponent chooses among the
 /// three revealed cards; that card goes to the graveyard and the controller
 /// then draws the other two.
 #[test]
