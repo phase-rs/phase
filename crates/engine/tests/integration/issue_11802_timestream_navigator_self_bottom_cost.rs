@@ -377,8 +377,10 @@ fn tapped_navigator_not_offered() {
 }
 
 /// V5c + V12: CR 601.2h + CR 118.3, with only {U}{U} the Navigator is not
-/// offered but is read out as a resource shortfall, while a structurally
-/// refused effect cost on the same board is not.
+/// offered but is read out as a resource shortfall, and Crackleburr's typed
+/// Untap cost is likewise read out as a resource shortfall (its {Q} source is
+/// untapped and no tapped blue creatures exist), not asserted absent as a
+/// structural refusal.
 #[test]
 fn navigator_short_on_mana_is_read_out_not_offered() {
     let Some(Board {
@@ -409,9 +411,10 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     // Crackleburr's {Q} ability (ability index 1), verbatim Oracle text:
     // "{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return
     // target creature to its owner's hand."
-    // F3 — CR 107.6 + CR 701.26b: the control is real only while slot 1 exists
-    // with its structural legs: the untap symbol and the untap-two-creatures
-    // effect cost.
+    // CR 107.6 + CR 701.26b: the control is real only while slot 1 exists
+    // with its typed legs: the {Q} untap symbol and the TapCreatures
+    // { direction: Untap, Count(2), blue creature you control } leg (the old
+    // EffectCost{SetTapState} misparse is gone).
     let definitions = activated_ability_definitions(runner.state(), crackleburr);
     let (_, control) = definitions
         .iter()
@@ -443,9 +446,12 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
         )),
         "the typed Untap two tapped blue creatures cost leg is present; got {costs:?}"
     );
+    let crackleburr_read_out = read_out(&map, crackleburr);
     assert!(
-        !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 1),
-        "the structurally refused effect cost is not read out"
+        crackleburr_read_out.contains(&(1, AbilityBlockKind::CostNotPayableNow)),
+        "reach guard: Crackleburr's typed Untap cost is read out as a resource \
+         shortfall on this board (untapped {{Q}} source, no tapped blue creatures); got \
+         {crackleburr_read_out:?}"
     );
 }
 

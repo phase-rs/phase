@@ -12,8 +12,8 @@ use crate::types::ability::{
     ModalSelectionCondition, NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance,
     PlayWindow, PlayerFilter, PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef,
     ResolvedAbility, RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition,
-    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TapStateChange, TargetFilter,
-    TargetRef, TypeFilter, TypedFilter,
+    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TapCreaturesSelectionMode,
+    TapStateChange, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -34804,7 +34804,8 @@ fn untap_leg_eligible_count(
 /// become tapped through legal controlled mana abilities' costs during the
 /// CR 601.2g mana-ability window (the candidate's own `{T}`, or a
 /// `TapCreatures { direction: Tap, .. }`/composite cost such as Springleaf
-/// Drum), then confirm the activation's structural payability on that board.
+/// Drum), crediting the mana those simulated activations produce, then confirm
+/// the activation's full structural and mana payability on that board.
 /// Only used when the current board already cannot cover the leg's count, so
 /// a pure mana shortfall keeps its normal verdict.
 fn manual_activation_untap_window_witness(
@@ -34814,106 +34815,410 @@ fn manual_activation_untap_window_witness(
     ability_index: Option<usize>,
     cost: &AbilityCost,
 ) -> Option<GameState> {
+    const MAX_WITNESS_FRONTIER: usize = 32;
+
     let (requirement, filter, direction) = find_tap_creatures_cost(cost)?;
     if !direction.is_untap() {
         return None;
     }
     let count = requirement.fixed_count()? as usize;
-    if count == 0 || activation_mana_component(cost).is_without_paying_mana() {
+    let mana_cost = activation_mana_component(cost);
+    if count == 0 || mana_cost.is_without_paying_mana() {
         return None;
     }
     if untap_leg_eligible_count(state, player, source_id, ability_index, cost, filter) >= count {
         // The shortfall is not tap-state; do not bypass the normal window verdict.
         return None;
     }
-    let mut witness = state.clone();
-    let attempts = witness.battlefield.len().saturating_add(2);
+    let reached = |witness: &GameState| {
+        untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter) >= count
+            && cost.is_payable_for_activation(witness, player, source_id, ability_index)
+            && witness_mana_payment_possible(
+                witness,
+                player,
+                source_id,
+                ability_index,
+                cost,
+                &mana_cost,
+            )
+    };
+    let mut frontier = vec![state.clone()];
+    let attempts = count.saturating_add(2);
     for _ in 0..attempts {
-        if untap_leg_eligible_count(&witness, player, source_id, ability_index, cost, filter)
-            >= count
-        {
-            break;
+        if let Some(found) = frontier.iter().find(|witness| reached(witness)) {
+            return Some((*found).clone());
         }
-        let mut advanced = false;
-        let mut next = witness.clone();
-        'mana_abilities: for &src in &witness.battlefield {
-            let Some(obj) = witness.objects.get(&src) else {
+        let mut next_frontier = Vec::new();
+        let mut seen = HashSet::new();
+        for witness in &frontier {
+            let before =
+                untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter);
+            for successor in manual_activation_untap_witness_successors(
+                witness,
+                player,
+                source_id,
+                ability_index,
+                filter,
+                &mana_cost,
+            ) {
+                let after = untap_leg_eligible_count(
+                    &successor,
+                    player,
+                    source_id,
+                    ability_index,
+                    cost,
+                    filter,
+                );
+                if after <= before {
+                    continue;
+                }
+                if reached(&successor) {
+                    return Some(successor);
+                }
+                if seen.insert(witness_state_signature(&successor, player))
+                    && next_frontier.len() < MAX_WITNESS_FRONTIER
+                {
+                    next_frontier.push(successor);
+                }
+            }
+        }
+        if next_frontier.is_empty() {
+            return None;
+        }
+        // Prefer states that have already tapped more matching permanents and
+        // produced more mana, so the bounded frontier keeps the promising routes.
+        next_frontier.sort_by_key(|witness| {
+            let tapped =
+                untap_leg_eligible_count(witness, player, source_id, ability_index, cost, filter);
+            let mana = witness
+                .players
+                .get(player.0 as usize)
+                .map_or(0, |player_state| player_state.mana_pool.total());
+            (std::cmp::Reverse(tapped), std::cmp::Reverse(mana))
+        });
+        next_frontier.truncate(MAX_WITNESS_FRONTIER);
+        frontier = next_frontier;
+    }
+    None
+}
+
+/// CR 601.2g + CR 118.3: the witness's full mana check — the cost's mana
+/// component must be payable from the simulated activations' credited mana
+/// (already in the witness pool) plus the remaining untapped sources.
+fn witness_mana_payment_possible(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_index: Option<usize>,
+    cost: &AbilityCost,
+    mana_cost: &ManaCost,
+) -> bool {
+    if mana_cost.is_without_paying_mana() {
+        return true;
+    }
+    let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
+    can_pay_ability_mana_cost_after_auto_tap_excluding(
+        state,
+        player,
+        source_id,
+        ability_index,
+        mana_cost,
+        &excluded_sources,
+    )
+}
+
+/// CR 601.2g + CR 701.26b: one legal-continuation step of the witness search:
+/// activate a controlled mana ability through the real mana-ability authority,
+/// settle its tap-selection and color prompts, and return resulting boards.
+fn manual_activation_untap_witness_successors(
+    witness: &GameState,
+    player: PlayerId,
+    outer_source: ObjectId,
+    outer_ability_index: Option<usize>,
+    outer_filter: &TargetFilter,
+    mana_cost: &ManaCost,
+) -> Vec<GameState> {
+    let mut successors = Vec::new();
+    for &src in &witness.battlefield {
+        let Some(obj) = witness.objects.get(&src) else {
+            continue;
+        };
+        if obj.controller != player || obj.zone != Zone::Battlefield {
+            continue;
+        }
+        let abilities = obj.abilities.clone();
+        for (index, def) in abilities.iter().enumerate() {
+            if !super::mana_abilities::is_mana_ability(def) {
+                continue;
+            }
+            let Some(ability_cost) = def.cost.as_ref() else {
                 continue;
             };
-            if obj.controller != player || obj.zone != Zone::Battlefield {
+            let mut tap_legs = Vec::new();
+            collect_tap_creature_tap_legs(ability_cost, &mut tap_legs);
+            if !ability_cost_has_tap_leaf(ability_cost) && tap_legs.is_empty() {
                 continue;
             }
-            let abilities = obj.abilities.clone();
-            for (index, def) in abilities.iter().enumerate() {
-                if !super::mana_abilities::is_mana_ability(def) {
-                    continue;
-                }
-                let Some(ability_cost) = def.cost.as_ref() else {
-                    continue;
-                };
-                let mut tap_targets = Vec::new();
-                if ability_cost_has_tap_leaf(ability_cost) {
-                    let source_can_tap = witness.objects.get(&src).is_some_and(|object| {
-                        !object.tapped && !super::restrictions::object_cant_tap(&witness, src)
-                    });
-                    if source_can_tap {
-                        tap_targets.push(src);
-                    }
-                }
-                let mut tap_legs = Vec::new();
-                collect_tap_creature_tap_legs(ability_cost, &mut tap_legs);
-                for (leg_requirement, leg_filter) in tap_legs {
-                    let Some(leg_count) = leg_requirement.fixed_count() else {
-                        continue;
-                    };
-                    tap_targets.extend(
-                        find_eligible_tap_creatures_for_cost(
-                            &witness,
-                            player,
-                            src,
-                            def.granting_object,
-                            ability_cost,
-                            leg_filter,
-                            TapStateChange::Tap,
-                        )
-                        .into_iter()
-                        .take(leg_count as usize),
-                    );
-                }
-                if tap_targets.is_empty() {
-                    continue;
-                }
-                if !super::mana_abilities::can_activate_mana_ability_now(
-                    &witness, player, src, index, def,
-                ) {
-                    continue;
-                }
-                let mut changed = false;
-                for id in tap_targets {
-                    if let Some(object) = next.objects.get_mut(&id) {
-                        if !object.tapped {
-                            object.tapped = true;
-                            changed = true;
-                        }
-                    }
-                }
-                if changed {
-                    advanced = true;
-                    break 'mana_abilities;
-                }
+            if !super::mana_abilities::can_activate_mana_ability_now(
+                witness, player, src, index, def,
+            ) {
+                continue;
+            }
+            crate::game::perf_counters::record_state_clone_for_legality();
+            let mut next = witness.clone();
+            let mut events = Vec::new();
+            let Ok(waiting) = super::mana_abilities::activate_mana_ability(
+                &mut next,
+                src,
+                player,
+                index,
+                def,
+                &mut events,
+                ManaAbilityResume::Priority,
+                None,
+            ) else {
+                continue;
+            };
+            let mut settled = Vec::new();
+            settle_witness_mana_ability(
+                next,
+                waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                4,
+                &mut settled,
+            );
+            for mut state in settled {
+                state.waiting_for = witness.waiting_for.clone();
+                successors.push(state);
             }
         }
-        if !advanced {
-            witness = next;
-            break;
+    }
+    successors
+}
+
+/// CR 601.2g + CR 605.3b: settle the production prompts of one simulated
+/// witness mana ability through the real handlers, branching only over mana
+/// colors the activation's mana cost can actually use.
+#[allow(clippy::too_many_arguments)]
+fn settle_witness_mana_ability(
+    mut state: GameState,
+    waiting: WaitingFor,
+    player: PlayerId,
+    outer_source: ObjectId,
+    outer_ability_index: Option<usize>,
+    outer_filter: &TargetFilter,
+    mana_cost: &ManaCost,
+    depth: u8,
+    out: &mut Vec<GameState>,
+) {
+    if depth == 0 {
+        return;
+    }
+    match waiting {
+        WaitingFor::Priority { .. } => out.push(state),
+        WaitingFor::PayCost {
+            kind: PayCostKind::TapCreatures { mode, direction },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } => {
+            if direction != TapStateChange::Tap
+                || mode != TapCreaturesSelectionMode::Fixed
+                || count == 0
+                || choices.len() < count
+            {
+                return;
+            }
+            let granting_object =
+                activated_ability_granting_object(&state, outer_source, outer_ability_index);
+            let ctx =
+                super::filter::FilterContext::from_source_with_controller(outer_source, player)
+                    .with_granting_object(granting_object);
+            let mut preferred = Vec::new();
+            let mut other = Vec::new();
+            for &id in &choices {
+                let joins_untap_filter = state.objects.get(&id).is_some_and(|object| {
+                    !object.tapped
+                        && !super::replacement::untap_would_be_prevented(&state, id)
+                        && super::filter::matches_target_filter(&state, id, outer_filter, &ctx)
+                });
+                if joins_untap_filter {
+                    preferred.push(id);
+                } else {
+                    other.push(id);
+                }
+            }
+            preferred.extend(other);
+            let chosen: Vec<ObjectId> = preferred.into_iter().take(count).collect();
+            if chosen.len() != count {
+                return;
+            }
+            let mut events = Vec::new();
+            let Ok(next_waiting) = super::mana_abilities::handle_tap_creatures_for_mana_ability(
+                &mut state,
+                min_count,
+                count,
+                mode,
+                direction,
+                &choices,
+                &mana_ability,
+                &chosen,
+                &mut events,
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                mana_cost,
+                depth - 1,
+                out,
+            );
         }
-        witness = next;
+        WaitingFor::ChooseManaColor {
+            choice,
+            context: ManaChoiceContext::ManaAbility(pending),
+            ..
+        } => match &choice {
+            ManaChoicePrompt::SingleColor { options } => {
+                let useful: Vec<ManaType> = options
+                    .iter()
+                    .copied()
+                    .filter(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
+                    .collect();
+                for color in useful {
+                    let mut next = state.clone();
+                    let mut events = Vec::new();
+                    let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
+                        &mut next,
+                        &pending,
+                        &choice,
+                        ManaChoice::SingleColor(color),
+                        &mut events,
+                    ) else {
+                        continue;
+                    };
+                    settle_witness_mana_ability(
+                        next,
+                        next_waiting,
+                        player,
+                        outer_source,
+                        outer_ability_index,
+                        outer_filter,
+                        mana_cost,
+                        depth - 1,
+                        out,
+                    );
+                }
+            }
+            ManaChoicePrompt::Combination { options } => {
+                let useful: Vec<Vec<ManaType>> = options
+                    .iter()
+                    .filter(|combo| {
+                        combo
+                            .iter()
+                            .any(|&color| witness_mana_cost_accepts_mana_type(mana_cost, color))
+                    })
+                    .cloned()
+                    .collect();
+                for combo in useful {
+                    let mut next = state.clone();
+                    let mut events = Vec::new();
+                    let Ok(next_waiting) = super::mana_abilities::handle_choose_mana_color(
+                        &mut next,
+                        &pending,
+                        &choice,
+                        ManaChoice::Combination(combo),
+                        &mut events,
+                    ) else {
+                        continue;
+                    };
+                    settle_witness_mana_ability(
+                        next,
+                        next_waiting,
+                        player,
+                        outer_source,
+                        outer_ability_index,
+                        outer_filter,
+                        mana_cost,
+                        depth - 1,
+                        out,
+                    );
+                }
+            }
+            ManaChoicePrompt::AnyCombination { .. } => {}
+        },
+        _ => {}
     }
-    if untap_leg_eligible_count(&witness, player, source_id, ability_index, cost, filter) < count {
-        return None;
+}
+
+/// CR 106.4 + CR 601.2g: whether a simulated mana ability's produced color can
+/// pay any part of the activation's mana component.
+fn witness_mana_cost_accepts_mana_type(mana_cost: &ManaCost, mana_type: ManaType) -> bool {
+    use super::mana_payment::ShardRequirement;
+    let ManaCost::Cost { shards, generic } = mana_cost else {
+        return true;
+    };
+    if *generic > 0 {
+        return true;
     }
-    cost.is_payable_for_activation(&witness, player, source_id, ability_index)
-        .then_some(witness)
+    shards.iter().any(
+        |&shard| match super::mana_payment::shard_to_mana_type(shard) {
+            ShardRequirement::Single(needed) | ShardRequirement::Phyrexian(needed) => {
+                mana_type == needed
+            }
+            ShardRequirement::Hybrid(first, second)
+            | ShardRequirement::HybridPhyrexian(first, second) => {
+                mana_type == first || mana_type == second
+            }
+            ShardRequirement::TwoGenericHybrid(needed)
+            | ShardRequirement::TwoGenericHybridPhyrexian(needed) => {
+                mana_type == needed || mana_type == ManaType::Colorless
+            }
+            ShardRequirement::ColorlessHybrid(needed) => {
+                mana_type == ManaType::Colorless || mana_type == needed
+            }
+            ShardRequirement::TwoOrMoreColorSource => mana_type != ManaType::Colorless,
+            ShardRequirement::Snow | ShardRequirement::X => true,
+        },
+    )
+}
+
+/// CR 601.2g: bounded witness-frontier deduplication key — the tapped state of
+/// every battlefield permanent plus the player's pool counts.
+fn witness_state_signature(state: &GameState, player: PlayerId) -> (Vec<(u64, bool)>, Vec<u32>) {
+    let mut tapped: Vec<(u64, bool)> = state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(|object| (id.0, object.tapped)))
+        .collect();
+    tapped.sort_unstable_by_key(|(id, _)| *id);
+    let mut pool = Vec::with_capacity(6);
+    if let Some(player_state) = state.players.get(player.0 as usize) {
+        for mana_type in [
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+            ManaType::Colorless,
+        ] {
+            pool.push(
+                u32::try_from(player_state.mana_pool.count_color(mana_type)).unwrap_or(u32::MAX),
+            );
+        }
+    }
+    (tapped, pool)
 }
 
 /// CR 601.2g + CR 701.26b: whether a manual activation's verdict can defer to

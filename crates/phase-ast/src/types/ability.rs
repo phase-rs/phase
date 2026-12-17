@@ -13295,9 +13295,10 @@ pub enum ReassembleControlMode {
     GainControl,
 }
 
-/// CR 701.26a (tap) / CR 701.26b (untap): Direction of an `Effect::SetTapState`.
-/// Parameterizes the tap/untap axis so a single effect variant covers both
-/// keyword actions.
+/// CR 701.26a (tap) / CR 701.26b (untap): Shared direction of the three
+/// direction-bearing surfaces — `Effect::SetTapState`,
+/// `AbilityCost::TapCreatures`, and `PayCostKind::TapCreatures`.
+/// Parameterizes the tap/untap axis so each surface covers both directions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum TapStateChange {

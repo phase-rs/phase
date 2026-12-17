@@ -65439,3 +65439,115 @@ fn rider_zone_authority_index_reads_only_budgeted_normal_cost_grants() {
         "a spent budget no longer authorizes a cast"
     );
 }
+
+/// CR 601.2g + CR 701.26b + CR 118.3: the manual Untap-cost route witness must
+/// prove BOTH matching tap-state production AND that the simulated mana
+/// abilities produce mana able to pay the cost's mana component.
+#[test]
+fn manual_activation_untap_route_witness_proves_tap_and_mana_payment() {
+    const HALO_ORACLE: &str = "{W}, {T}, Untap a tapped creature you control: Create a 1/1 green and white Citizen creature token.\n{W}{W}, {T}, Untap two tapped creatures you control: Draw a card.\n{W}{W}{W}{W}{W}, {T}, Untap fifteen tapped creatures you control: You win the game.";
+    const PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+    const LLANOWAR_ORACLE: &str = "{T}: Add {G}.";
+    const DRUM_ORACLE: &str =
+        "{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    let mut white_scenario = GameScenario::new();
+    white_scenario.at_phase(Phase::PreCombatMain);
+    let halo = white_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let pilgrim = white_scenario
+        .add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, PILGRIM_ORACLE)
+        .id();
+    let white_runner = white_scenario.build();
+    let cost = activation_ability_definition(white_runner.state(), halo, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(white_runner.state(), P0, halo, 0),
+        "white-producing {{T}} dork is a legal manual window route"
+    );
+    let witness =
+        manual_activation_untap_window_witness(white_runner.state(), P0, halo, Some(0), &cost)
+            .expect("white dork route yields a witness board");
+    assert!(
+        witness.objects[&pilgrim].tapped,
+        "the witness actually activated the mana dork's tap ability"
+    );
+    assert_eq!(
+        witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness credits the simulated mana ability's produced white mana"
+    );
+
+    // Wrong-color dork: tapping Llanowar Elves makes a tapped creature to
+    // untap, but it only produces {G}, so the {W} component cannot be paid.
+    let mut green_scenario = GameScenario::new();
+    green_scenario.at_phase(Phase::PreCombatMain);
+    let halo_green = green_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    green_scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ORACLE);
+    let green_runner = green_scenario.build();
+    let green_cost = activation_ability_definition(green_runner.state(), halo_green, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        !manual_activation_untap_window_retry_possible(green_runner.state(), P0, halo_green, 0),
+        "a green-only mana dork cannot pay Halo's white mana cost"
+    );
+    assert!(
+        manual_activation_untap_window_witness(
+            green_runner.state(),
+            P0,
+            halo_green,
+            Some(0),
+            &green_cost,
+        )
+        .is_none(),
+        "the witness must reject the wrong-color mana route"
+    );
+
+    // Composite TapCreatures Tap-direction mana ability (Springleaf Drum) route:
+    // the witness drives the real selection/color prompts and credits white mana.
+    let mut drum_scenario = GameScenario::new();
+    drum_scenario.at_phase(Phase::PreCombatMain);
+    let halo_drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Halo Fountain", HALO_ORACLE)
+        .id();
+    let drum = drum_scenario
+        .add_artifact_from_oracle(P0, "Springleaf Drum", DRUM_ORACLE)
+        .id();
+    let creature = drum_scenario
+        .add_creature_from_oracle(P0, "Savannah Lions", 2, 1, "")
+        .id();
+    let drum_runner = drum_scenario.build();
+    let drum_cost = activation_ability_definition(drum_runner.state(), halo_drum, 0)
+        .and_then(|def| def.cost)
+        .expect("Halo's first ability has a cost");
+    assert!(
+        manual_activation_untap_window_retry_possible(drum_runner.state(), P0, halo_drum, 0),
+        "Springleaf Drum's composite tap cost is a legal manual window route"
+    );
+    let drum_witness = manual_activation_untap_window_witness(
+        drum_runner.state(),
+        P0,
+        halo_drum,
+        Some(0),
+        &drum_cost,
+    )
+    .expect("composite TapCreatures route yields a witness board");
+    assert!(
+        drum_witness.objects[&drum].tapped && drum_witness.objects[&creature].tapped,
+        "the witness activated Springleaf Drum, tapping its source and the matching creature"
+    );
+    assert_eq!(
+        drum_witness.players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "the witness chose the white color needed by Halo's cost"
+    );
+}

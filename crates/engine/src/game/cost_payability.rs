@@ -4442,3 +4442,310 @@ mod dandan_read_sweep_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod untap_direction_payability_tests {
+    use super::*;
+    use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use crate::types::ability::{
+        ControllerRef, TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter,
+        TypedFilter,
+    };
+    use crate::types::mana::ManaColor;
+    use crate::types::phase::Phase;
+
+    const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.";
+
+    fn set_tapped(runner: &mut GameRunner, id: ObjectId, tapped: bool) {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = tapped;
+    }
+
+    fn opponent_land_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::new(TypeFilter::Land).controller(ControllerRef::Opponent))
+    }
+
+    fn controlled_creature_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::You))
+    }
+
+    /// R4 unit eligibility: the shared direction-aware candidates require a
+    /// tapped, filter-matching, un-prevented permanent; own tapped and opponent
+    /// untapped lands and a prevented tapped creature are excluded.
+    #[test]
+    fn untap_direction_candidates_respect_tapped_filter_and_prevention() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_artifact_from_oracle(P0, "Powerstone", "").id();
+        let own = scenario.add_basic_land(P0, ManaColor::Green);
+        let opp_tapped = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opp_untapped = scenario.add_basic_land(P1, ManaColor::Red);
+        let mut runner = scenario.build();
+        set_tapped(&mut runner, own, true);
+        set_tapped(&mut runner, opp_tapped, true);
+
+        let filter = opponent_land_filter();
+        let candidates: Vec<ObjectId> = tap_creature_candidates(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &filter,
+            TapStateChange::Untap,
+            false,
+            ManaActivationPurpose::Planning,
+        )
+        .collect();
+        assert_eq!(candidates, vec![opp_tapped]);
+        assert!(!candidates.contains(&own));
+        assert!(!candidates.contains(&opp_untapped));
+        assert!(has_enough_tap_creatures(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &TapCreaturesRequirement::count(1),
+            &filter,
+            TapStateChange::Untap,
+            false,
+            ManaActivationPurpose::Planning,
+        ));
+        assert!(!has_enough_tap_creatures(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &TapCreaturesRequirement::count(2),
+            &filter,
+            TapStateChange::Untap,
+            false,
+            ManaActivationPurpose::Planning,
+        ));
+
+        // CR 614.17b: a tapped creature that can't become untapped is not a
+        // candidate. Dryad Arbor is a real printed land creature so Blossombind
+        // (verbatim Oracle text) can enchant the land.
+        let mut prevented_scenario = GameScenario::new();
+        prevented_scenario.at_phase(Phase::PreCombatMain);
+        let artifact_source = prevented_scenario
+            .add_artifact_from_oracle(P0, "Powerstone", "")
+            .id();
+        let plain = prevented_scenario.add_creature(P0, "Plain Bear", 2, 2).id();
+        let blocked = prevented_scenario
+            .add_creature(P0, "Dryad Arbor", 1, 1)
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .id();
+        let aura = prevented_scenario
+            .add_enchantment_from_oracle(P0, "Blossombind", BLOSSOMBIND_ORACLE)
+            .id();
+        let mut prevented_runner = prevented_scenario.build();
+        {
+            let state = prevented_runner.state_mut();
+            let object = state.objects.get_mut(&blocked).unwrap();
+            object
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+            object
+                .base_card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+        }
+        set_tapped(&mut prevented_runner, plain, true);
+        set_tapped(&mut prevented_runner, blocked, true);
+        {
+            let state = prevented_runner.state_mut();
+            state
+                .objects
+                .get_mut(&blocked)
+                .unwrap()
+                .attachments
+                .push(aura);
+            state.objects.get_mut(&aura).unwrap().attached_to = Some(blocked.into());
+        }
+        crate::game::layers::flush_layers(prevented_runner.state_mut());
+        let creature_filter = controlled_creature_filter();
+        let creature_candidates: Vec<ObjectId> = tap_creature_candidates(
+            prevented_runner.state(),
+            P0,
+            artifact_source,
+            None,
+            &creature_filter,
+            TapStateChange::Untap,
+            false,
+            ManaActivationPurpose::Planning,
+        )
+        .collect();
+        assert_eq!(
+            creature_candidates,
+            vec![plain],
+            "CR 614.17b excludes only the prevented permanent"
+        );
+    }
+
+    /// R4 unit joint-payment/source-reservation: two Untap legs need distinct
+    /// tapped permanents, and a source committed to `{Q}` (or `{T}` in the Tap
+    /// direction) is reserved and excluded from the matching selected-set leg.
+    #[test]
+    fn untap_joint_payment_and_source_reservation_cover_both_directions() {
+        let untap_leg = || AbilityCost::TapCreatures {
+            requirement: TapCreaturesRequirement::count(1),
+            filter: opponent_land_filter(),
+            direction: TapStateChange::Untap,
+        };
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario.add_artifact_from_oracle(P0, "Powerstone", "").id();
+        let land_a = scenario.add_basic_land(P1, ManaColor::Blue);
+        let land_b = scenario.add_basic_land(P1, ManaColor::Red);
+        let mut runner = scenario.build();
+        set_tapped(&mut runner, land_a, true);
+        set_tapped(&mut runner, land_b, true);
+        let two_legs = AbilityCost::Composite {
+            costs: vec![untap_leg(), untap_leg()],
+        };
+        assert!(activation_tap_selection_leaves_joint_payment(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &two_legs,
+            &[],
+        ));
+        assert!(activation_tap_selection_leaves_joint_payment(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &two_legs,
+            &[land_a],
+        ));
+        // With only one tapped opponent land, two legs cannot be paid distinctly.
+        {
+            let state = runner.state_mut();
+            state.battlefield.retain(|id| *id != land_b);
+            state.objects.remove(&land_b);
+        }
+        assert!(!activation_tap_selection_leaves_joint_payment(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &two_legs,
+            &[],
+        ));
+        assert!(!activation_tap_selection_leaves_joint_payment(
+            runner.state(),
+            P0,
+            source,
+            None,
+            &two_legs,
+            &[land_a],
+        ));
+
+        // Reservable Untap legs reserve presence, not untapped state.
+        let mut reserve_scenario = GameScenario::new();
+        reserve_scenario.at_phase(Phase::PreCombatMain);
+        let reserve_source = reserve_scenario
+            .add_artifact_from_oracle(P0, "Powerstone", "")
+            .id();
+        let reserve_land = reserve_scenario.add_basic_land(P1, ManaColor::Blue);
+        let mut reserve_runner = reserve_scenario.build();
+        set_tapped(&mut reserve_runner, reserve_land, true);
+        let reservable =
+            reservable_battlefield_legs(reserve_runner.state(), P0, reserve_source, &[untap_leg()]);
+        assert_eq!(reservable.len(), 1);
+        assert!(matches!(
+            reservable[0].reserved_use,
+            crate::game::casting::ReservedUse::Present
+        ));
+        assert_eq!(reservable[0].candidates, vec![reserve_land]);
+
+        // Source reservation: {Q} source must be tapped and is excluded from
+        // the Untap selected-set leg.
+        let mut source_scenario = GameScenario::new();
+        source_scenario.at_phase(Phase::PreCombatMain);
+        let source_creature = source_scenario
+            .add_creature(P0, "Crackleburr source", 2, 2)
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let other_creature = source_scenario
+            .add_creature(P0, "Other Blue", 2, 2)
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let mut source_runner = source_scenario.build();
+        set_tapped(&mut source_runner, source_creature, true);
+        set_tapped(&mut source_runner, other_creature, true);
+        let untap_direction_cost = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Untap,
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::count(1),
+                    filter: controlled_creature_filter(),
+                    direction: TapStateChange::Untap,
+                },
+            ],
+        };
+        assert!(activation_tap_selection_leaves_joint_payment(
+            source_runner.state(),
+            P0,
+            source_creature,
+            None,
+            &untap_direction_cost,
+            &[],
+        ));
+        // Only the source is left tapped: excluded by {Q} source reservation.
+        set_tapped(&mut source_runner, other_creature, false);
+        assert!(!activation_tap_selection_leaves_joint_payment(
+            source_runner.state(),
+            P0,
+            source_creature,
+            None,
+            &untap_direction_cost,
+            &[],
+        ));
+        // Untapped source cannot pay {Q} at all, even with another tapper.
+        set_tapped(&mut source_runner, other_creature, true);
+        set_tapped(&mut source_runner, source_creature, false);
+        assert!(!activation_tap_selection_leaves_joint_payment(
+            source_runner.state(),
+            P0,
+            source_creature,
+            None,
+            &untap_direction_cost,
+            &[],
+        ));
+
+        // Tap direction sibling: {T} source must be untapped and is excluded
+        // from the Tap selected-set leg.
+        set_tapped(&mut source_runner, source_creature, true);
+        set_tapped(&mut source_runner, other_creature, false);
+        let tap_direction_cost = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Tap,
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::count(1),
+                    filter: controlled_creature_filter(),
+                    direction: TapStateChange::Tap,
+                },
+            ],
+        };
+        assert!(!activation_tap_selection_leaves_joint_payment(
+            source_runner.state(),
+            P0,
+            source_creature,
+            None,
+            &tap_direction_cost,
+            &[],
+        ));
+        set_tapped(&mut source_runner, source_creature, false);
+        assert!(activation_tap_selection_leaves_joint_payment(
+            source_runner.state(),
+            P0,
+            source_creature,
+            None,
+            &tap_direction_cost,
+            &[],
+        ));
+    }
+}

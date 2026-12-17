@@ -4044,6 +4044,7 @@ fn pay_mana_ability_cost_component(
     pending: PendingManaAbility,
     cursor: &mut ManaAbilityCostCursor,
     cost: &AbilityCost,
+    enclosing_cost: Option<&AbilityCost>,
     events: &mut Vec<GameEvent>,
     cost_event_start: usize,
 ) -> Result<ManaAbilityPaymentProgress, EngineError> {
@@ -4279,6 +4280,7 @@ fn pay_mana_ability_cost_component(
                 pending.player,
                 pending.ability_index,
                 &Some(cost.clone()),
+                enclosing_cost,
                 events,
                 &mut tappers,
                 &mut discards,
@@ -5533,12 +5535,14 @@ fn continue_mana_ability_cost_payment_in_node(
             }
         }
     }
+    let enclosing_cost = ability_def.cost.clone();
     while let Some(cost) = cursor.remaining.first().cloned() {
         match pay_mana_ability_cost_component(
             state,
             pending.clone(),
             &mut cursor,
             &cost,
+            enclosing_cost.as_ref(),
             events,
             cost_event_start,
         )? {
@@ -5665,6 +5669,7 @@ fn pay_mana_ability_cost_with_choices<I, J, L>(
     player: PlayerId,
     ability_index: Option<usize>,
     cost: &Option<AbilityCost>,
+    enclosing_cost: Option<&AbilityCost>,
     events: &mut Vec<GameEvent>,
     chosen_tappers: &mut I,
     chosen_discards: &mut J,
@@ -5746,7 +5751,10 @@ where
             let count = requirement.fixed_count().ok_or_else(|| {
                 EngineError::InvalidAction("Mana ability tap cost must have a bound count".into())
             })?;
-            let exclude_source = cost.as_ref().is_some_and(|whole| {
+            // CR 107.5 / CR 107.6 + CR 118.3: source commitment comes from the
+            // enclosing ability cost, not the flattened leaf, so a composite
+            // `{T}`+Tap or `{Q}`+Untap cost cannot let the source satisfy both.
+            let exclude_source = enclosing_cost.is_some_and(|whole| {
                 super::casting::tap_creatures_cost_excludes_source(whole, *direction)
             });
             for _ in 0..count {
@@ -19201,6 +19209,7 @@ mod tests {
                 PlayerId(0),
                 Some(0),
                 &cost,
+                cost.as_ref(),
                 &mut Vec::new(),
                 &mut tap_iter,
                 &mut discards,
@@ -19602,5 +19611,470 @@ mod tests {
             &mut Vec::new(),
         )
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod untap_mana_ability_cost_tests {
+    use super::*;
+    use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, Effect, ManaContribution, ManaProduction, TapStateChange,
+    };
+    use crate::types::events::GameEvent;
+    use crate::types::game_state::{CostResume, PayCostKind, WaitingFor};
+    use crate::types::identifiers::ObjectId;
+    use crate::types::mana::{ManaColor, ManaType, ManaUnit};
+    use crate::types::phase::Phase;
+
+    const BENTHIC_ORACLE: &str =
+        "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+    const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature can't become untapped and can't have counters put on it.";
+    const CRACKLEBURR_ORACLE: &str = "{U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature deals 3 damage to any target.\n{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return target creature to its owner's hand. ({Q} is the untap symbol.)";
+    const JASPERA_SENTINEL_ORACLE: &str =
+        "Reach\n{T}, Tap an untapped creature you control: Add one mana of any color.";
+
+    /// The verbatim-parsed Benthic Explorers cost. Only the effect is a minimal
+    /// mana fixture: Benthic's "that land could produce" lowering is
+    /// DEFERRED(phase 2), while its cost and Phase-1 direction transport are
+    /// what this unit pins.
+    fn benthic_cost() -> AbilityCost {
+        let parsed = crate::parser::parse_oracle_text(
+            BENTHIC_ORACLE,
+            "Benthic Explorers",
+            &[],
+            &["Creature".to_string()],
+            &["Merfolk".to_string(), "Scout".to_string()],
+        );
+        let cost = parsed
+            .abilities
+            .iter()
+            .find_map(|ability| ability.cost.clone())
+            .expect("Benthic Explorers' cost parses");
+        assert!(
+            matches!(
+                &cost,
+                AbilityCost::Composite { costs }
+                    if costs.iter().any(|leg| matches!(
+                        leg,
+                        AbilityCost::TapCreatures {
+                            direction: TapStateChange::Untap,
+                            ..
+                        }
+                    ))
+            ),
+            "reach guard: verbatim Benthic cost parses a typed Untap leg, got {cost:?}"
+        );
+        cost
+    }
+
+    fn benthic_mana_ability_fixture() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::Fixed {
+                    colors: vec![ManaColor::Blue],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(benthic_cost())
+    }
+
+    fn crackleburr_q_cost() -> AbilityCost {
+        let parsed = crate::parser::parse_oracle_text(
+            CRACKLEBURR_ORACLE,
+            "Crackleburr",
+            &[],
+            &["Creature".to_string()],
+            &["Elemental".to_string()],
+        );
+        parsed
+            .abilities
+            .iter()
+            .find_map(|ability| {
+                let cost = ability.cost.clone()?;
+                match &cost {
+                    AbilityCost::Composite { costs }
+                        if costs.iter().any(|leg| {
+                            matches!(
+                                leg,
+                                AbilityCost::TapCreatures {
+                                    direction: TapStateChange::Untap,
+                                    ..
+                                }
+                            )
+                        }) =>
+                    {
+                        Some(cost)
+                    }
+                    _ => None,
+                }
+            })
+            .expect("Crackleburr's {Q} ability cost parses with a typed Untap leg")
+    }
+
+    fn set_tapped(runner: &mut GameRunner, id: ObjectId, tapped: bool) {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = tapped;
+    }
+
+    fn attach_aura(runner: &mut GameRunner, aura: ObjectId, host: ObjectId) {
+        {
+            let state = runner.state_mut();
+            state.objects.get_mut(&host).unwrap().attachments.push(aura);
+            state.objects.get_mut(&aura).unwrap().attached_to = Some(host.into());
+        }
+        crate::game::layers::flush_layers(runner.state_mut());
+    }
+
+    /// R10: the Untap branch of the shared mana-ability cost-choice authority
+    /// delegates to the direction-aware candidate set: an opponent's tapped
+    /// land is eligible while own tapped, opponent untapped, and prevented
+    /// opponent lands are excluded.
+    #[test]
+    fn mana_ability_untap_cost_choice_selects_tapped_opponent_land() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario
+            .add_creature(P0, "Benthic Explorers", 2, 4)
+            .with_ability_definition(benthic_mana_ability_fixture())
+            .id();
+        let opp_tapped = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opp_untapped = scenario.add_basic_land(P1, ManaColor::Red);
+        let own_tapped = scenario.add_basic_land(P0, ManaColor::Green);
+        let prevented = scenario
+            .add_creature(P1, "Dryad Arbor", 1, 1)
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .id();
+        let aura = scenario
+            .add_enchantment_from_oracle(P0, "Blossombind", BLOSSOMBIND_ORACLE)
+            .id();
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            let object = state.objects.get_mut(&prevented).unwrap();
+            object
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+            object
+                .base_card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+        }
+        for id in [opp_tapped, own_tapped, prevented] {
+            set_tapped(&mut runner, id, true);
+        }
+        attach_aura(&mut runner, aura, prevented);
+
+        let cost = Some(benthic_cost());
+        let (min, max, choices, mode, direction) =
+            tap_creature_cost_choice(runner.state(), P0, source, None, &cost, &[])
+                .expect("parsed Benthic cost has a fixed Untap selection choice");
+        assert_eq!((min, max), (1, 1));
+        assert_eq!(mode, TapCreaturesSelectionMode::Fixed);
+        assert_eq!(direction, TapStateChange::Untap);
+        assert!(
+            choices.contains(&opp_tapped),
+            "the opponent's tapped land is offered, got {choices:?}"
+        );
+        assert!(
+            !choices.contains(&opp_untapped),
+            "an untapped opponent land is not a tapped cost resource"
+        );
+        assert!(
+            !choices.contains(&own_tapped),
+            "own tapped land is excluded by the opponent-control filter"
+        );
+        assert!(
+            !choices.contains(&prevented),
+            "CR 614.17b: a prevented untap is not an eligible cost resource"
+        );
+    }
+
+    /// R10: drive the production prompt/payment path for the parsed verbatim
+    /// Benthic cost with the minimal mana effect fixture, asserting the emitted
+    /// `WaitingFor::PayCost { kind: TapCreatures { direction: Untap, .. } }`
+    /// prompt and the untap payment result.
+    #[test]
+    fn mana_ability_untap_cost_prompt_and_payment_untap_land() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario
+            .add_creature(P0, "Benthic Explorers", 2, 4)
+            .with_ability_definition(benthic_mana_ability_fixture())
+            .id();
+        let opp_tapped = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opp_untapped = scenario.add_basic_land(P1, ManaColor::Green);
+        let own_tapped = scenario.add_basic_land(P0, ManaColor::Red);
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .summoning_sick = false;
+        set_tapped(&mut runner, opp_tapped, true);
+        set_tapped(&mut runner, own_tapped, true);
+
+        let def = runner.state().objects[&source]
+            .abilities
+            .first()
+            .expect("Benthic fixture ability exists")
+            .clone();
+        assert!(is_mana_ability(&def));
+        let mut events = Vec::new();
+        let waiting = activate_mana_ability(
+            runner.state_mut(),
+            source,
+            P0,
+            0,
+            &def,
+            &mut events,
+            ManaAbilityResume::Priority,
+            None,
+        )
+        .expect("parsed Benthic-cost mana ability surfaces its Untap selection prompt");
+        let WaitingFor::PayCost {
+            kind: PayCostKind::TapCreatures { mode, direction },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } = waiting
+        else {
+            panic!("expected TapCreatures PayCost prompt, got {waiting:?}");
+        };
+        assert_eq!(mode, TapCreaturesSelectionMode::Fixed);
+        assert_eq!(direction, TapStateChange::Untap);
+        assert_eq!((min_count, count), (1, 1));
+        assert!(choices.contains(&opp_tapped));
+        assert!(!choices.contains(&opp_untapped));
+        assert!(!choices.contains(&own_tapped));
+
+        let mut events = Vec::new();
+        let waiting = handle_tap_creatures_for_mana_ability(
+            runner.state_mut(),
+            min_count,
+            count,
+            mode,
+            direction,
+            &choices,
+            &mana_ability,
+            &[opp_tapped],
+            &mut events,
+        )
+        .expect("select the opponent's tapped land to pay the mana cost");
+        assert!(
+            matches!(waiting, WaitingFor::Priority { .. }),
+            "mana ability resolves inline after payment, got {waiting:?}"
+        );
+        assert!(
+            !runner.state().objects[&opp_tapped].tapped,
+            "CR 701.26b: the opponent's land untapped as the mana cost"
+        );
+        assert!(
+            runner.state().objects[&source].tapped,
+            "the {{T}} source paid its own cost"
+        );
+        assert!(events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == opp_tapped)
+        ));
+        assert_eq!(
+            runner.state().players[P0.0 as usize]
+                .mana_pool
+                .count_color(ManaColor::Blue),
+            1,
+            "the minimal mana effect produced one blue mana"
+        );
+    }
+
+    /// CR 107.5 + CR 118.3: a composite `{T}` + Tap-direction cost cannot let
+    /// the source satisfy both the tap symbol and the selected tap leg, even
+    /// through a restored/hostile pending selection. Real card: Jaspera
+    /// Sentinel (`Reach` / `{T}, Tap an untapped creature you control: Add one
+    /// mana of any color.`).
+    #[test]
+    fn composite_tap_symbol_and_tap_creatures_mana_cost_rejects_source_as_tapper() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let source = scenario
+            .add_creature_from_oracle(P0, "Jaspera Sentinel", 1, 2, JASPERA_SENTINEL_ORACLE)
+            .id();
+        let other = scenario
+            .add_creature_from_oracle(P0, "Savannah Lions", 2, 1, "")
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&source)
+            .unwrap()
+            .summoning_sick = false;
+        let (index, def) = runner.state().objects[&source]
+            .abilities
+            .iter()
+            .enumerate()
+            .find(|(_, ability)| is_mana_ability(ability))
+            .map(|(index, ability)| (index, ability.clone()))
+            .expect("Jaspera Sentinel parses its composite tap mana ability");
+        let mut events = Vec::new();
+        let waiting = activate_mana_ability(
+            runner.state_mut(),
+            source,
+            P0,
+            index,
+            &def,
+            &mut events,
+            ManaAbilityResume::Priority,
+            None,
+        )
+        .expect("composite {{T}}+Tap mana ability surfaces its tap selection");
+        let WaitingFor::PayCost {
+            kind:
+                PayCostKind::TapCreatures {
+                    direction: TapStateChange::Tap,
+                    ..
+                },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } = waiting
+        else {
+            panic!("expected TapCreatures Tap PayCost prompt, got {waiting:?}");
+        };
+        assert_eq!((min_count, count), (1, 1));
+        assert!(
+            choices.contains(&other),
+            "reach guard: another creature is offered for the tap leg"
+        );
+        assert!(
+            !choices.contains(&source),
+            "the source committed to {{T}} is not offered for the TapCreatures leg"
+        );
+
+        let mut hostile = *mana_ability;
+        hostile.chosen_tappers = Some(vec![source]);
+        let mut events = Vec::new();
+        let error = advance_mana_ability_activation(runner.state_mut(), hostile, &mut events)
+            .expect_err("hostile selection must reject the source satisfying both tap costs");
+        let EngineError::ActionNotAllowed(message) = error else {
+            panic!("expected ActionNotAllowed, got {error:?}");
+        };
+        assert!(
+            message.contains("Source cannot satisfy both tap costs"),
+            "CR 107.5 + CR 118.3: source commitment guard must reject, got {message:?}"
+        );
+    }
+
+    /// CR 107.6 + CR 118.3: a composite `{Q}` + Untap-direction cost cannot
+    /// let the source satisfy both the untap symbol and the selected untap
+    /// leg. No printed mana ability has this shape; the cost is parsed
+    /// verbatim from the nearest printed card Crackleburr while the effect is a
+    /// minimal mana fixture so the mana-ability payment path is exercised.
+    #[test]
+    fn composite_untap_symbol_and_untap_creatures_mana_cost_rejects_source_as_tapper() {
+        let ability = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced: ManaProduction::Fixed {
+                    colors: vec![ManaColor::Blue],
+                    contribution: ManaContribution::Base,
+                },
+                restrictions: vec![],
+                grants: vec![],
+                expiry: None,
+                target: None,
+            },
+        )
+        .cost(crackleburr_q_cost());
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]),
+            ],
+        );
+        let source = scenario
+            .add_creature(P0, "Crackleburr (mana fixture)", 2, 2)
+            .with_color(vec![ManaColor::Blue, ManaColor::Red])
+            .with_ability_definition(ability)
+            .id();
+        let other_a = scenario
+            .add_creature(P0, "Blue A", 2, 2)
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let other_b = scenario
+            .add_creature(P0, "Blue B", 2, 2)
+            .with_color(vec![ManaColor::Blue])
+            .id();
+        let mut runner = scenario.build();
+        for id in [source, other_a, other_b] {
+            let object = runner.state_mut().objects.get_mut(&id).unwrap();
+            object.tapped = true;
+            object.summoning_sick = false;
+        }
+        let def = runner.state().objects[&source]
+            .abilities
+            .first()
+            .expect("Crackleburr fixture ability exists")
+            .clone();
+        assert!(is_mana_ability(&def));
+        let mut events = Vec::new();
+        let waiting = activate_mana_ability(
+            runner.state_mut(),
+            source,
+            P0,
+            0,
+            &def,
+            &mut events,
+            ManaAbilityResume::Priority,
+            None,
+        )
+        .expect("composite {{Q}}+Untap mana ability surfaces its untap selection");
+        let WaitingFor::PayCost {
+            kind:
+                PayCostKind::TapCreatures {
+                    direction: TapStateChange::Untap,
+                    ..
+                },
+            choices,
+            count,
+            min_count,
+            resume: CostResume::ManaAbility { mana_ability },
+            ..
+        } = waiting
+        else {
+            panic!("expected TapCreatures Untap PayCost prompt, got {waiting:?}");
+        };
+        assert_eq!((min_count, count), (2, 2));
+        assert!(choices.contains(&other_a) && choices.contains(&other_b));
+        assert!(
+            !choices.contains(&source),
+            "the {{Q}} source is not offered for the Untap TapCreatures leg"
+        );
+
+        let mut hostile = *mana_ability;
+        hostile.chosen_tappers = Some(vec![source]);
+        hostile.chosen_mana_payment = Some(vec![ManaType::Blue, ManaType::Blue]);
+        let mut events = Vec::new();
+        let error = advance_mana_ability_activation(runner.state_mut(), hostile, &mut events)
+            .expect_err("hostile selection must reject the source satisfying both untap costs");
+        let EngineError::ActionNotAllowed(message) = error else {
+            panic!("expected ActionNotAllowed, got {error:?}");
+        };
+        assert!(
+            message.contains("Source cannot satisfy both untap costs"),
+            "CR 107.6 + CR 118.3: source commitment guard must reject, got {message:?}"
+        );
     }
 }

@@ -17,9 +17,13 @@
 //! - Avacyn's Pilgrim: `{T}: Add {W}.`
 
 use engine::ai_support::legal_actions;
+use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{TapStateChange, TargetRef};
+use engine::types::ability::{
+    AbilityCost, ControllerRef, TapCreaturesRequirement, TapStateChange, TargetFilter, TargetRef,
+    TypeFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -35,6 +39,7 @@ const BLOSSOMBIND_ORACLE: &str = "Enchant creature\nWhen this Aura enters, tap e
 const SPRINGLEAF_DRUM_ORACLE: &str =
     "{T}, Tap an untapped creature you control: Add one mana of any color.";
 const AVACYN_PILGRIM_ORACLE: &str = "{T}: Add {W}.";
+const LLANOWAR_ELVES_ORACLE: &str = "{T}: Add {G}.";
 
 fn white_mana(n: usize) -> Vec<ManaUnit> {
     (0..n)
@@ -308,6 +313,15 @@ fn halo_fountain_manual_mana_before_cost_can_untap_mana_creature() {
         .id();
     let mut runner = scenario.build();
     assert!(!tapped(&runner, pilgrim));
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 0, payment_mode: CastPaymentMode::Manual }
+                if *source_id == halo
+        )),
+        "Avacyn's Pilgrim is a legal CR 601.2g route; legal actions: {actions:?}"
+    );
 
     let result = runner
         .act(GameAction::ActivateAbility {
@@ -405,6 +419,64 @@ fn halo_fountain_manual_without_mana_route_is_rejected_and_not_offered() {
 }
 
 #[test]
+fn halo_fountain_manual_wrong_color_mana_dork_is_rejected_and_not_offered() {
+    // CR 118.3 + CR 601.2g: Llanowar Elves taps for {G}, never the {W} Halo's
+    // first ability requires, so the mana window cannot pay the cost even
+    // though tapping the Elf would produce a tapped creature to untap.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halo = add_halo(&mut scenario);
+    scenario.add_creature_from_oracle(P0, "Llanowar Elves", 1, 1, LLANOWAR_ELVES_ORACLE);
+    let mut runner = scenario.build();
+    let actions = legal_actions(runner.state());
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, ability_index: 0, payment_mode: CastPaymentMode::Manual }
+                if *source_id == halo
+        )),
+        "a green-only mana dork is not a CR 601.2g route for Halo's {{W}} cost; legal actions: {actions:?}"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: halo,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .is_err(),
+        "direct manual activation is rejected with only a wrong-color mana dork"
+    );
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+
+    // Paired positive on the same board shape with a white-producing dork.
+    let mut positive = GameScenario::new();
+    positive.at_phase(Phase::PreCombatMain);
+    let halo_positive = add_halo(&mut positive);
+    positive.add_creature_from_oracle(P0, "Avacyn's Pilgrim", 1, 1, AVACYN_PILGRIM_ORACLE);
+    let mut positive_runner = positive.build();
+    assert!(
+        offers(&positive_runner, halo_positive, 0),
+        "the white-producing Avacyn's Pilgrim route is offered"
+    );
+    let result = positive_runner
+        .act(GameAction::ActivateAbility {
+            source_id: halo_positive,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("white-producing route opens the manual mana window");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
+}
+
+#[test]
 fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -430,8 +502,11 @@ fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
             payment_mode: CastPaymentMode::Manual,
         })
         .expect("manual Halo activation opens the mana window");
-    assert!(matches!(result.waiting_for, WaitingFor::ManaPayment { .. }));
-    // Activating the Drum in the window taps its source and a chosen creature.
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "expected the CR 601.2g ManaPayment window, got {:?}",
+        result.waiting_for
+    );
     let drum_actions = legal_actions(runner.state());
     assert!(
         drum_actions.iter().any(|action| matches!(
@@ -440,45 +515,121 @@ fn halo_fountain_manual_springleaf_drum_route_taps_creature_for_untap() {
         )),
         "Springleaf Drum is activatable during the mana window"
     );
-    runner
+    let result = runner
         .act(GameAction::ActivateAbility {
             source_id: drum,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate Springleaf Drum, tapping a creature");
-    // Answer any cost selection for the Drum, then complete the flow.
-    for _ in 0..8 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::PayCost {
-                kind:
-                    PayCostKind::TapCreatures {
-                        direction: TapStateChange::Tap,
-                        ..
-                    },
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Tap,
                 ..
-            } => {
-                runner
-                    .act(GameAction::SelectCards {
-                        cards: vec![creature],
-                    })
-                    .expect("select the creature for the Drum tap cost");
-            }
-            WaitingFor::ChooseManaColor { .. } => {
-                runner
-                    .act(GameAction::ChooseManaColor {
-                        choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::White),
-                        count: 1,
-                    })
-                    .expect("choose white mana from the Drum");
-            }
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            _ => break,
-        }
-    }
-    let _ = creature;
+            },
+        choices,
+        count,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Springleaf Drum's tap-creature cost prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(*count, 1);
+    assert!(
+        choices.contains(&creature),
+        "the creature is a legal Springleaf Drum tap cost choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("select the creature for the Drum tap cost");
+    let WaitingFor::ChooseManaColor {
+        choice: engine::types::game_state::ManaChoicePrompt::SingleColor { options },
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "expected Springleaf Drum's any-color prompt, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(options.contains(&ManaType::White));
+    assert!(tapped(&runner, drum), "Drum paid its own {{T}}");
+    assert!(
+        tapped(&runner, creature),
+        "the creature was tapped for Drum"
+    );
+    let result = runner
+        .act(GameAction::ChooseManaColor {
+            choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::White),
+            count: 1,
+        })
+        .expect("choose white mana from the Drum");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::ManaPayment { player, .. } if player == P0),
+        "after Drum produces white mana the Halo mana window resumes, got {:?}",
+        result.waiting_for
+    );
+    assert_eq!(
+        runner.state().players[0]
+            .mana_pool
+            .count_color(ManaType::White),
+        1,
+        "Springleaf Drum produced the white mana Halo's cost needs"
+    );
+    let result = runner
+        .act(GameAction::PassPriority)
+        .expect("finalize the manual Halo mana payment");
+    let WaitingFor::PayCost {
+        kind:
+            PayCostKind::TapCreatures {
+                direction: TapStateChange::Untap,
+                ..
+            },
+        choices,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "after the mana window Halo's Untap cost prompt is surfaced, got {:?}",
+            result.waiting_for
+        );
+    };
+    assert!(
+        choices.contains(&creature),
+        "the creature tapped for the Drum is a legal untap choice"
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("select the creature to untap for Halo's cost");
+    assert!(
+        result.events.iter().any(
+            |event| matches!(event, GameEvent::PermanentUntapped { object_id } if *object_id == creature)
+        ),
+        "paying the untap cost emits PermanentUntapped"
+    );
+    assert!(!tapped(&runner, creature), "the creature untapped");
+    assert!(tapped(&runner, halo), "Halo's {{T}} cost tapped it");
+    assert!(
+        matches!(result.waiting_for, WaitingFor::Priority { .. }),
+        "Halo's ability reached the stack at priority, got {:?}",
+        result.waiting_for
+    );
+    resolve_priority(&mut runner);
+    assert!(runner.state().stack.is_empty(), "the stack is empty");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "resolution returned to priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(citizen_count(&runner), 1, "Halo created the Citizen token");
 }
 
 // ── R5: stun-counter replacement and prevented untap ───────────────────────
@@ -594,6 +745,39 @@ fn halo_fountain_prevented_candidate_not_offered_and_no_partial_payment() {
 // ── R7: Crackleburr end-to-end ─────────────────────────────────────────────
 
 #[test]
+fn crackleburr_q_requires_two_other_tapped_blue_creatures() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let crackleburr = add_crackleburr(&mut scenario);
+    let blue_a = add_blue_creature(&mut scenario, "Blue A");
+    let blue_b = add_blue_creature(&mut scenario, "Blue B");
+    scenario.with_mana_pool(P0, blue_mana(2));
+    let mut runner = scenario.build();
+    tap(&mut runner, crackleburr);
+    tap(&mut runner, blue_a);
+    assert!(
+        !offers(&runner, crackleburr, 1),
+        "only one other tapped blue creature cannot pay 'Untap two'"
+    );
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: crackleburr,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "the {{Q}} ability is rejected with one other tapped blue creature"
+    );
+    // Paired positive: tapping the second other blue creature makes it offered.
+    tap(&mut runner, blue_b);
+    assert!(
+        offers(&runner, crackleburr, 1),
+        "two other tapped blue creatures satisfy the Untap cost"
+    );
+}
+
+#[test]
 fn crackleburr_q_ability_untaps_two_other_blue_creatures() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -654,6 +838,14 @@ fn crackleburr_q_ability_untaps_two_other_blue_creatures() {
     assert!(
         !choices.contains(&untapped_blue),
         "only tapped blue creatures are offered"
+    );
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![crackleburr],
+            })
+            .is_err(),
+        "selecting the {{Q}} source for the untap leg is rejected"
     );
 
     let result = runner
@@ -811,9 +1003,10 @@ fn crackleburr_q_targeted_auto_pays_mana_before_untap_prompt() {
 
 #[test]
 fn benthic_cost_eligibility_is_opponent_land_only() {
-    // R4 building-block coverage of the opponent-land filter: an own tapped
-    // land is not eligible, an opponent's tapped land is. The card's effect is
-    // intentionally unsupported in Phase 1; activation is not claimed.
+    // R4 building-block coverage of the opponent-land filter. Benthic's
+    // effect is intentionally unsupported in Phase 1 (DEFERRED(phase 2)), so
+    // this exercises the shared cost/candidate authority directly on the
+    // verbatim-parsed typed Benthic cost rather than a synthetic filter.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let benthic = scenario
@@ -828,21 +1021,60 @@ fn benthic_cost_eligibility_is_opponent_land_only() {
     let own_land = scenario.add_basic_land(P0, ManaColor::Green);
     let opp_land = scenario.add_basic_land(P1, ManaColor::Blue);
     let mut runner = scenario.build();
-    tap(&mut runner, own_land);
-    tap(&mut runner, opp_land);
     engine::game::layers::flush_layers(runner.state_mut());
     let ability = runner.state().objects[&benthic]
         .abilities
         .first()
         .expect("Benthic ability parsed")
         .clone();
-    let Some(engine::types::ability::AbilityCost::TapCreatures { direction, .. }) = &ability.cost
-    else {
+    let Some(AbilityCost::Composite { costs }) = &ability.cost else {
         panic!(
-            "Benthic cost must be typed TapCreatures, got {:?}",
+            "Benthic cost must be a Composite with {{T}} and typed Untap leg, got {:?}",
             ability.cost
         );
     };
-    assert_eq!(*direction, TapStateChange::Untap);
-    let _ = own_land;
+    let (requirement, filter) = costs
+        .iter()
+        .find_map(|leg| match leg {
+            AbilityCost::TapCreatures {
+                requirement,
+                filter,
+                direction,
+            } => {
+                assert_eq!(*direction, TapStateChange::Untap);
+                Some((requirement.clone(), filter.clone()))
+            }
+            _ => None,
+        })
+        .expect("Benthic cost carries a typed TapCreatures Untap leg");
+    assert_eq!(requirement, TapCreaturesRequirement::Count { count: 1 });
+    let TargetFilter::Typed(typed) = &filter else {
+        panic!("Benthic untap cost filter must be Typed, got {filter:?}");
+    };
+    assert!(
+        typed.type_filters.contains(&TypeFilter::Land),
+        "Benthic untap cost filters lands, got {typed:?}"
+    );
+    assert_eq!(
+        typed.controller,
+        Some(ControllerRef::Opponent),
+        "Benthic untap cost requires a land an opponent controls, got {typed:?}"
+    );
+
+    let cost = ability.cost.as_ref().expect("Benthic ability has a cost");
+    // Negative: own tapped land + untapped opponent land -> not payable. This
+    // discriminates both controller-scope inversion (own land would satisfy)
+    // and missing tapped-state filtering (untapped opponent land would satisfy).
+    tap(&mut runner, own_land);
+    assert!(
+        !cost.is_payable_for_activation(runner.state(), P0, benthic, Some(0)),
+        "own tapped land and an untapped opponent land are both ineligible"
+    );
+    // Positive reach guard on the shared candidate authority: tapping the
+    // opponent's land makes the parsed cost payable.
+    tap(&mut runner, opp_land);
+    assert!(
+        cost.is_payable_for_activation(runner.state(), P0, benthic, Some(0)),
+        "the opponent's tapped land is an eligible untap cost resource"
+    );
 }
