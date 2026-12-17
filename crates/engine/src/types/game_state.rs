@@ -16512,6 +16512,97 @@ impl GameState {
         }
         Ok(())
     }
+
+    /// CR 601.2h + CR 602.2b: Save writers before `activation_cost_committed`
+    /// persisted it may have written an activation at its non-mana cost prompt
+    /// (its `cost` is NoCost) with the commit marker still false, even after a
+    /// positive mana leg was paid. Phase's withdrawal policy refuses
+    /// `CancelCast` only after a cost component is paid, so recover that marker
+    /// from the activation's locked cost snapshot:
+    /// - a locked cost with a positive payable mana leg, with no positive mana
+    ///   leg left in the unpaid residual (or an explicit prepaid/hoisted-mana
+    ///   remainder), commits the activation;
+    /// - a zero-obligation activation (no positive payable mana leg) stays
+    ///   uncommitted and cancellable;
+    /// - a save without the snapshot cannot prove which case it is, so restore
+    ///   refuses it rather than guessing (except the mana-free loyalty fast
+    ///   path, the one current production activation that carries no snapshot).
+    pub(crate) fn restore_or_refuse_legacy_activation_commitment(
+        &mut self,
+    ) -> Result<(), PersistedRestoreError> {
+        let check_or_repair = |pending: &mut PendingCast| -> Result<(), PersistedRestoreError> {
+            if pending.activation_ability_index.is_none()
+                || pending.activation_cost_committed
+                || !pending.cost.is_without_paying_mana()
+            {
+                return Ok(());
+            }
+            let Some(snapshot) = pending.activation_cost_snapshot.as_deref() else {
+                let free_loyalty_fast_path = pending
+                    .activation_cost
+                    .as_ref()
+                    .is_some_and(crate::types::ability::is_loyalty_ability_cost);
+                if !free_loyalty_fast_path {
+                    return Err(PersistedRestoreError::AmbiguousLegacyActivationCommitment {
+                        object_id: pending.object_id,
+                    });
+                }
+                return Ok(());
+            };
+            // An Open lock has not reached its fold: the snapshot still carries
+            // symbolic costs and a detour residual marker is pre-cost
+            // announcement state, not payment evidence. Leave it uncommitted.
+            if matches!(
+                snapshot.lock,
+                crate::types::casting_costs::ActivationCostLock::Open { .. }
+            ) {
+                return Ok(());
+            }
+            // Some paths preserve a prepaid spend counter or a hoisted-mana
+            // residual marker; root rebuilds drop the former, so the paid
+            // residual comparison below remains the main recovery evidence.
+            let payment_evidence = pending.prepaid_actual_mana_spent.is_some()
+                || matches!(
+                    pending.activation_residual,
+                    ActivationResidual::ManaLeg | ActivationResidual::XMana
+                );
+            if !crate::game::casting::activation_locked_cost_has_positive_mana_leg(
+                snapshot, pending,
+            ) {
+                return Ok(());
+            }
+            // The locked total demands mana. Unless the still-unpaid residual
+            // itself holds a mana leg, that positive obligation was already
+            // paid, so recover the commitment marker.
+            if payment_evidence
+                || !crate::game::casting::activation_remaining_cost_has_positive_mana_leg(pending)
+            {
+                pending.mark_activation_cost_committed();
+            }
+            Ok(())
+        };
+
+        for owner in PendingCastOwner::ALL {
+            self.edit_pending_cast_at(owner, check_or_repair)
+                .transpose()?;
+        }
+        if let Some(pending) = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|o| o.resume_after_ordering.as_deref_mut())
+            .and_then(WaitingFor::pending_cast_mut)
+        {
+            check_or_repair(pending)?;
+        }
+        if let Some(pending) = self
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|t| t.base_waiting_for.pending_cast_mut())
+        {
+            check_or_repair(pending)?;
+        }
+        Ok(())
+    }
 }
 
 /// CR 601.2b + CR 602.2a: whether a prompt can hold an activation root that
@@ -26346,6 +26437,14 @@ pub enum PersistedRestoreError {
     InvalidStagedScheduler(String),
     #[error("persisted legacy pending cast cannot be restored: {0}")]
     LegacyPendingCastNotRestorable(String),
+    /// CR 601.2h + CR 602.2b: a save written before `activation_cost_committed`
+    /// recorded an in-flight activation at a non-mana cost prompt (its `cost`
+    /// is NoCost) but lacks the `activation_cost_snapshot` needed to prove
+    /// whether that locked cost contained a positive mana obligation. The save
+    /// is refused rather than guessing whether the activation remains
+    /// cancellable.
+    #[error("RESTORE_INCOMPATIBLE_ACTIVATION_COMMITMENT: This saved game contains an in-flight activation for {object_id:?} at a non-mana cost prompt without its cost snapshot. The earlier writer did not record whether its locked cost included a positive mana payment, so Phase cannot tell whether the activation may still be withdrawn. Load a save from before the activation or start a new game.")]
+    AmbiguousLegacyActivationCommitment { object_id: ObjectId },
     /// CR 120.2a + CR 120.2b + CR 400.7: a save written before the per-kind
     /// damage latch cannot prove whether this object dealt combat damage in an
     /// earlier turn. The history is never inferred, so the save is refused
@@ -26887,6 +26986,7 @@ impl PersistedGameState {
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
+        state.restore_or_refuse_legacy_activation_commitment()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
@@ -26910,6 +27010,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
+            checkpoint
+                .state
+                .restore_or_refuse_legacy_activation_commitment()?;
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
@@ -31882,8 +31985,12 @@ impl WaitingFor {
             )
     }
 
-    /// CR 733.1 + CR 602.2b: Whether the current prompt permits withdrawing
-    /// the pending spell-cast or a pre-cost keyword-activation announcement.
+    /// Phase's withdrawal policy: whether the current prompt permits
+    /// withdrawing the pending spell-cast, a pre-cost keyword-activation
+    /// announcement, or a mana ability at its own payment window. Withdrawal
+    /// is a Phase affordance; once taken, the play is reversed and its
+    /// payments are canceled as CR 733.1 describes for an action that can't
+    /// be legally completed.
     /// Spell casts complete only after CR 601.2a-h, so an in-flight cast can
     /// still be withdrawn; keyword activations follow CR 601.2b-i (CR 602.2b),
     /// so their pre-cost target/crew-choice steps (Equip CR 702.6a, Crew
@@ -31892,7 +31999,28 @@ impl WaitingFor {
     /// `has_pending_cast`: a cast can be pending at a mandatory choice without
     /// granting a cancellation action. Keyword activations and turn-face-up
     /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
-    pub fn allows_cancel_cast(&self) -> bool {
+    pub fn allows_cancel_cast(&self, external_pending: Option<&PendingCast>) -> bool {
+        // Phase's withdrawal policy: a nested mana-ability withdrawal concerns
+        // the inner prompt and resumes the enclosing payment, so the enclosing
+        // activation's commitment cannot decide it. Phase reuses the CR 733.1
+        // reversal path for the withdrawn inner mana ability.
+        if matches!(self, WaitingFor::ManaAbilityManaPayment { .. }) {
+            return true;
+        }
+        if matches!(
+            self,
+            WaitingFor::CollectEvidenceChoice { resume, .. }
+                if matches!(resume.as_ref(), CollectEvidenceResume::ManaAbility { .. })
+        ) {
+            return true;
+        }
+        if self
+            .pending_cast_ref()
+            .is_some_and(|pending| pending.activation_cost_committed)
+            || external_pending.is_some_and(|pending| pending.activation_cost_committed)
+        {
+            return false;
+        }
         (self.has_pending_cast() && !matches!(self, WaitingFor::ManaSourceSelection { .. }))
             || self.is_turn_face_up_announcement()
             || matches!(
@@ -31904,6 +32032,19 @@ impl WaitingFor {
                     | WaitingFor::CrewVehicle { .. }
                     | WaitingFor::StationTarget { .. }
                     | WaitingFor::SaddleMount { .. }
+            )
+            // Phase's withdrawal policy: a spell-cast or legacy effect evidence
+            // prompt can be withdrawn; the engine accepts `CancelCast` for each
+            // and rejects it only for a resolving ability's mandatory choice
+            // (`handle_collect_evidence_cancel`).
+            || matches!(
+                self,
+                WaitingFor::CollectEvidenceChoice { resume, .. }
+                    if matches!(
+                        resume.as_ref(),
+                        CollectEvidenceResume::Casting { .. }
+                            | CollectEvidenceResume::Effect { .. }
+                    )
             )
     }
 
@@ -77979,7 +78120,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             convoke_mode: None,
         };
         assert!(source_selection.has_pending_cast());
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
     }
 
     #[test]
@@ -78187,7 +78328,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         };
         for state in [&equip, &crew, &station, &saddle] {
             assert!(
-                state.allows_cancel_cast(),
+                state.allows_cancel_cast(None),
                 "{state:?} must allow withdrawing the pre-cost announcement"
             );
             assert!(
@@ -78212,7 +78353,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 remaining_cost: None,
             },
         };
-        assert!(turn_face_up.allows_cancel_cast());
+        assert!(turn_face_up.allows_cancel_cast(None));
         assert!(!turn_face_up.has_pending_cast());
 
         let resolution = WaitingFor::PayCost {
@@ -78223,7 +78364,124 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             min_count: 1,
             resume: CostResume::Resolution,
         };
-        assert!(!resolution.allows_cancel_cast());
+        assert!(!resolution.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_refuses_committed_activation_root() {
+        let pending = |committed: bool| {
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            pending
+        };
+        let target_selection = |committed: bool| WaitingFor::TargetSelection {
+            player: PlayerId(0),
+            pending_cast: Box::new(pending(committed)),
+            target_slots: Vec::new(),
+            mode_labels: Vec::new(),
+            selection: TargetSelectionProgress::default(),
+        };
+        assert!(target_selection(false).allows_cancel_cast(None));
+        assert!(!target_selection(true).allows_cancel_cast(None));
+
+        let mana_payment = WaitingFor::ManaPayment {
+            player: PlayerId(0),
+            convoke_mode: None,
+        };
+        let uncommitted = pending(false);
+        let committed = pending(true);
+        assert!(mana_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(!mana_payment.allows_cancel_cast(Some(&committed)));
+        assert!(mana_payment.allows_cancel_cast(None));
+
+        let mana_ability_payment = WaitingFor::ManaAbilityManaPayment {
+            player: PlayerId(0),
+            pending_mana_ability: Box::new(
+                super::announcement_in_flight_recipient_tests::mana_pending(
+                    ManaAbilityResume::Priority,
+                ),
+            ),
+        };
+        assert!(mana_ability_payment.allows_cancel_cast(Some(&uncommitted)));
+        assert!(
+            mana_ability_payment.allows_cancel_cast(Some(&committed)),
+            "a nested mana-ability withdrawal resumes the enclosing payment"
+        );
+        assert!(mana_ability_payment.allows_cancel_cast(None));
+    }
+
+    #[test]
+    fn allows_cancel_cast_matches_collect_evidence_withdrawal() {
+        let mana_ability = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::ManaAbility {
+                pending_mana_ability: Box::new(
+                    super::announcement_in_flight_recipient_tests::mana_pending(
+                        ManaAbilityResume::Priority,
+                    ),
+                ),
+            }),
+        };
+        assert!(mana_ability.allows_cancel_cast(None));
+        let mut committed_outer = PendingCast::new(
+            ObjectId(1),
+            CardId(1),
+            ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+            ManaCost::NoCost,
+        );
+        committed_outer.activation_cost_committed = true;
+        assert!(
+            mana_ability.allows_cancel_cast(Some(&committed_outer)),
+            "a nested mana-ability evidence prompt is independent of the enclosing activation's commitment"
+        );
+
+        let effect = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Effect {
+                pending_ability: Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    Vec::new(),
+                    ObjectId(1),
+                    PlayerId(0),
+                )),
+            }),
+        };
+        assert!(effect.allows_cancel_cast(None));
+
+        let casting = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Casting {
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(1),
+                    CardId(1),
+                    ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                    ManaCost::NoCost,
+                )),
+                source: Default::default(),
+            }),
+        };
+        assert!(casting.allows_cancel_cast(None));
+
+        let resolution = WaitingFor::CollectEvidenceChoice {
+            player: PlayerId(0),
+            minimum_mana_value: 3,
+            cards: Vec::new(),
+            resume: Box::new(CollectEvidenceResume::Resolution {
+                source_id: ObjectId(1),
+            }),
+        };
+        assert!(!resolution.allows_cancel_cast(None));
     }
 
     /// The broadening flips exactly the four keyword states: Priority,
@@ -78234,14 +78492,14 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let priority = WaitingFor::Priority {
             player: PlayerId(0),
         };
-        assert!(!priority.allows_cancel_cast());
+        assert!(!priority.allows_cancel_cast(None));
 
         let source_selection = WaitingFor::ManaSourceSelection {
             player: PlayerId(0),
             options: Vec::new(),
             convoke_mode: None,
         };
-        assert!(!source_selection.allows_cancel_cast());
+        assert!(!source_selection.allows_cancel_cast(None));
 
         let ability_modes = WaitingFor::AbilityModeChoice {
             player: PlayerId(0),
@@ -78255,7 +78513,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             unavailable_modes: Vec::new(),
             activation_payment_mode: CastPaymentMode::Auto,
         };
-        assert!(!ability_modes.allows_cancel_cast());
+        assert!(!ability_modes.allows_cancel_cast(None));
 
         let modal_face = WaitingFor::ModalFaceChoice {
             player: PlayerId(0),
@@ -78264,7 +78522,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             payment_mode: CastPaymentMode::Auto,
             resolution_additional_cost: None,
         };
-        assert!(!modal_face.allows_cancel_cast());
+        assert!(!modal_face.allows_cancel_cast(None));
     }
 
     #[test]
@@ -85477,7 +85735,7 @@ mod announcement_in_flight_recipient_tests {
     }
 
     /// The exact field list the engine's own triggered-mana fixture uses.
-    fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
+    pub(super) fn mana_pending(resume: ManaAbilityResume) -> PendingManaAbility {
         PendingManaAbility {
             player: P1,
             source_id: ObjectId(1),

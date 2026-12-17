@@ -37,8 +37,8 @@ use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, CastingVariant, CombatDamageAssignmentMode,
     ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
     CounterRemovalResponse, GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
-    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PileSide, PtDirection,
-    ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
+    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PendingCast, PileSide,
+    PtDirection, ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{
@@ -2169,6 +2169,7 @@ fn mana_route_projection(
 fn mana_group_projection(
     waiting_for: &WaitingFor,
     expected_action: ManaGroupAction,
+    external_pending: Option<&PendingCast>,
 ) -> Result<Option<ManaGroupProjection>, InteractionReasonCode> {
     let projection = match waiting_for {
         WaitingFor::PayManaAbilityMana {
@@ -2305,7 +2306,7 @@ fn mana_group_projection(
                     .collect(),
                 candidates,
                 max_batch: 1,
-                allow_cancel: true,
+                allow_cancel: waiting_for.allows_cancel_cast(external_pending),
                 source_id: Some(*spell_object),
             }
         }
@@ -2681,7 +2682,12 @@ fn mana_payment_direct_actions(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
     actions.push(GameAction::PassPriority);
-    actions.push(GameAction::CancelCast);
+    if state
+        .waiting_for
+        .allows_cancel_cast(state.pending_cast.as_deref())
+    {
+        actions.push(GameAction::CancelCast);
+    }
     let mut undo_seen = HashSet::with_capacity(tapped_for_mana.len());
     actions.extend(
         tapped_for_mana
@@ -9381,12 +9387,15 @@ fn opportunity_for_slot(
             )
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection =
-                match mana_group_projection(&filtered_state.waiting_for, expected_action) {
-                    Ok(Some(projection)) => projection,
-                    Ok(None) => unreachable!("mana model requires mana projection"),
-                    Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
-                };
+            let projection = match mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            ) {
+                Ok(Some(projection)) => projection,
+                Ok(None) => unreachable!("mana model requires mana projection"),
+                Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
+            };
             let required = projection.groups.iter().map(|group| group.min).sum();
             let escape = projection
                 .allow_cancel
@@ -12825,8 +12834,12 @@ fn materialize_response(
             return materialize_combat_relation_response(interaction_id, &projection, response);
         }
         HumanResponseModel::ManaGroups(expected_action) => {
-            let projection = mana_group_projection(&filtered_state.waiting_for, expected_action)?
-                .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            let projection = mana_group_projection(
+                &filtered_state.waiting_for,
+                expected_action,
+                filtered_state.pending_cast.as_deref(),
+            )?
+            .ok_or(InteractionReasonCode::UnsupportedResponse)?;
             return materialize_mana_group_response(
                 interaction_id,
                 &projection,
@@ -13336,6 +13349,37 @@ mod tests {
                 serde_json::from_value::<InteractionManaRestriction>(wire).unwrap(),
                 projected
             );
+        }
+    }
+
+    /// Phase's withdrawal policy: the mana-payment direct action window offers
+    /// CancelCast only while the pending root has not committed an activation
+    /// cost. A cost component commits once it is paid during the activation's
+    /// total-cost payment (CR 601.2h + CR 602.2b).
+    #[test]
+    fn mana_payment_direct_actions_offer_cancel_only_before_activation_commit() {
+        let build = |committed: bool| {
+            let mut state = GameState::new_two_player(1);
+            state.waiting_for = WaitingFor::ManaPayment {
+                player: PlayerId(0),
+                convoke_mode: None,
+            };
+            let mut pending = PendingCast::new(
+                ObjectId(1),
+                crate::types::identifiers::CardId(1),
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0)),
+                crate::types::mana::ManaCost::NoCost,
+            );
+            pending.activation_cost_committed = committed;
+            state.pending_cast = Some(Box::new(pending));
+            state
+        };
+        for (committed, expect_cancel) in [(false, true), (true, false)] {
+            let state = build(committed);
+            let actions = mana_payment_direct_actions(&state, PlayerId(0), None)
+                .expect("empty board mana payment projects");
+            assert!(actions.contains(&GameAction::PassPriority));
+            assert_eq!(actions.contains(&GameAction::CancelCast), expect_cancel);
         }
     }
 
