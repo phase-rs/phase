@@ -47091,28 +47091,65 @@ fn back_face_entry_converted_control_outranks_later_bare_destination() {
 }
 
 #[test]
+fn back_face_entry_plural_owners_outranks_later_singular_owner() {
+    for word in ["converted", "transformed"] {
+        let rest = format!(
+            ", then return another card to the battlefield {word} under its owner's control"
+        );
+        let text = format!("them to the battlefield {word} under their owners' control{rest}");
+        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+        assert_eq!(target, "them", "{word}");
+        assert_eq!(remainder, rest, "{word}");
+        assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    }
+}
+
+#[test]
+fn back_face_entry_bare_outranks_later_tapped_under_your_control() {
+    for word in ["converted", "transformed"] {
+        let rest = format!(
+            ", then return another card to the battlefield tapped and {word} under your control"
+        );
+        let text = format!("it to the battlefield {word}{rest}");
+        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+        assert_eq!(target, "it", "{word}");
+        assert_eq!(remainder, rest, "{word}");
+        let dest = dest.unwrap();
+        assert!(dest.transformed);
+        assert!(!dest.enter_tapped);
+        assert_eq!(dest.control, None);
+    }
+}
+
+#[test]
 fn back_face_entry_last_of_equal_rank_wins() {
-    let prefix =
-        "it to the battlefield transformed under its owner's control, then return another card";
-    let rest = ", then return a third card to the battlefield transformed";
-    let text = format!("{prefix} to the battlefield transformed under its owner's control{rest}");
-    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-    assert_eq!(target, prefix);
-    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
-    assert_eq!(remainder, rest);
+    for word in ["transformed", "converted"] {
+        let prefix = format!(
+            "it to the battlefield {word} under its owner's control, then return another card"
+        );
+        let rest = format!(", then return a third card to the battlefield {word}");
+        let text = format!("{prefix} to the battlefield {word} under its owner's control{rest}");
+        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+        assert_eq!(target, prefix);
+        assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+        assert_eq!(remainder, rest);
+    }
 }
 
 #[test]
 fn back_face_entry_tapped_owner_outranks_later_your_control() {
-    let rest = ", then return another card to the battlefield transformed under your control";
-    let text =
-        format!("it to the battlefield tapped and transformed under its owner's control{rest}");
-    let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
-    assert_eq!(target, "it");
-    let dest = dest.unwrap();
-    assert!(dest.enter_tapped);
-    assert_eq!(dest.control, Some(ControlClausePossessor::Owner));
-    assert_eq!(remainder, rest);
+    for word in ["transformed", "converted"] {
+        let rest =
+            format!(", then return another card to the battlefield {word} under your control");
+        let text =
+            format!("it to the battlefield tapped and {word} under its owner's control{rest}");
+        let (target, dest, remainder) = strip_return_destination_ext_with_remainder(&text);
+        assert_eq!(target, "it");
+        let dest = dest.unwrap();
+        assert!(dest.enter_tapped);
+        assert_eq!(dest.control, Some(ControlClausePossessor::Owner));
+        assert_eq!(remainder, rest);
+    }
 }
 
 #[test]

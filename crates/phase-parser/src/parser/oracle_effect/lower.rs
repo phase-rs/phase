@@ -11551,41 +11551,73 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         // intentionally NOT handled here. They require PutAtLibraryPosition (positional
         // placement without shuffling), not ChangeZone (which auto-shuffles).
     ];
-    // Preserve the former row order, taking the last match within each rank.
-    // Only a control clause immediately after the riders affects precedence.
-    let preferred = (0..=3).find_map(|rank| {
-        nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
-            &lower,
-            |i| {
-                let (tail, _) = tag("to the battlefield").parse(i)?;
-                let (rest, riders) = strip_trailing_battlefield_riders(tail);
-                if !riders.transformed {
-                    return Err(oracle_err(i));
-                }
-                let (rest, control) = opt(parse_leading_control_clause).parse(rest)?;
-                let priority = match (riders.enter_tapped, control) {
-                    (true, Some(ControlClausePossessor::Owner)) => 0,
-                    (false, Some(ControlClausePossessor::You)) => 1,
-                    (false, Some(ControlClausePossessor::Owner)) => 2,
-                    _ => 3,
-                };
-                if priority != rank {
-                    return Err(oracle_err(i));
-                }
-                Ok((rest, (control, riders)))
-            },
-            |offset| offset > 0 && lower.as_bytes()[offset - 1] == b' ',
+    // Match contiguous prefixes before folding riders into flags. A face-down
+    // splice would conflict with back-face-up entry (CR 708.2a + CR 712.14a),
+    // so face-down destinations stay on the ordinary path.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BackFaceRow {
+        TappedIts,
+        Your,
+        Their,
+        Its,
+        His,
+        Her,
+        Bare,
+    }
+    use BackFaceRow::{Bare, Her, His, Its, TappedIts, Their, Your};
+
+    fn parse_back_face_row(input: &str) -> OracleResult<'_, BackFaceRow> {
+        let (input, tapped) = preceded(
+            tag("to the battlefield "),
+            terminated(opt(tag("tapped and ")), parse_back_face_entry_adverb),
         )
-        .map(|(pos, (control, riders), rest)| {
-            (
+        .parse(input)?;
+        let (rest, possessor) = opt(delimited(
+            tag(" under "),
+            alt((
+                value(Your, tag("your")),
+                value(Their, tag("their owners'")),
+                value(Its, tag("its owner's")),
+                value(His, tag("his owner's")),
+                value(Her, tag("her owner's")),
+            )),
+            tag(" control"),
+        ))
+        .parse(input)?;
+        match (tapped, possessor) {
+            (Some(_), Some(Its)) => Ok((rest, TappedIts)),
+            (Some(_), _) => Err(oracle_err(input)),
+            (None, row) => Ok((rest, row.unwrap_or(Bare))),
+        }
+    }
+
+    // First matching legacy row wins, with the last occurrence breaking ties.
+    let preferred = [TappedIts, Your, Their, Its, His, Her, Bare]
+        .into_iter()
+        .find_map(|row| {
+            let (pos, _, rest) = nom_primitives::scan_last_valid_at_word_boundaries_with_offset(
+                &lower,
+                |i| verify(parse_back_face_row, |parsed| *parsed == row).parse(i),
+                |offset| offset > 0 && lower.as_bytes()[offset - 1] == b' ',
+            )?;
+            let control = match row {
+                Your => Some(ControlClausePossessor::You),
+                TappedIts | Their | Its | His | Her => Some(ControlClausePossessor::Owner),
+                Bare => None,
+            };
+            let riders = BattlefieldRiders {
+                enter_tapped: row == TappedIts,
+                transformed: true,
+                ..Default::default()
+            };
+            Some((
                 pos,
                 lower.len() - rest.len(),
                 Zone::Battlefield,
                 control,
                 riders,
-            )
-        })
-    });
+            ))
+        });
 
     // CR 708.3: "face down" is turned on before the permanent enters the
     // battlefield, so the word sits immediately after "the battlefield" (and
