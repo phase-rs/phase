@@ -6696,9 +6696,11 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
     ) || is_negated_adjective_prefix_prop(prop)
 }
 
-/// CR 406.3 + CR 508.1k + CR 509.1g + CR 903.3: negated adjective prefixes
-/// ("face-up", "noncommander", "nonattacking", "nonblocking") qualify only the
-/// noun they precede.
+/// CR 406.3 + CR 508.1k + CR 509.1g: negated adjective prefixes ("face-up",
+/// "nonattacking", "nonblocking") qualify only the noun they precede.
+/// `FilterProp::IsCommander` stays excluded because postnominal `"except for
+/// commanders"` (e.g. Slash the Ranks) also lowers to `Not(IsCommander)` and
+/// must distribute across `Or` legs.
 fn is_negated_adjective_prefix_prop(prop: &FilterProp) -> bool {
     matches!(
         prop,
@@ -6706,7 +6708,6 @@ fn is_negated_adjective_prefix_prop(prop: &FilterProp) -> bool {
             if matches!(
                 &**prop,
                 FilterProp::FaceDown
-                    | FilterProp::IsCommander
                     | FilterProp::Attacking { defender: None, .. }
                     | FilterProp::Blocking
             )
@@ -21531,13 +21532,57 @@ mod tests {
         let not_blocking = FilterProp::Not {
             prop: Box::new(FilterProp::Blocking),
         };
+        let not_face_down = FilterProp::Not {
+            prop: Box::new(FilterProp::FaceDown),
+        };
         let not_commander = FilterProp::Not {
             prop: Box::new(FilterProp::IsCommander),
         };
-        for prop in [&not_attacking, &not_blocking, &not_commander] {
+        for prop in [&not_attacking, &not_blocking, &not_face_down] {
             assert!(
                 is_adjective_prefix_prop(prop),
                 "{prop:?} must stay leg-local in is_adjective_prefix_prop"
+            );
+        }
+        assert!(
+            !is_adjective_prefix_prop(&not_commander),
+            "{not_commander:?} must remain distributable so postnominal \"except for commanders\" reaches all Or legs"
+        );
+
+        // Slash the Ranks: trailing postnominal "except for commanders" must
+        // distribute Not(IsCommander) across both Creature and Planeswalker legs.
+        let slash = crate::parser::parse_oracle_text(
+            "Destroy all creatures and planeswalkers except for commanders.",
+            "Slash the Ranks",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let crate::types::Effect::DestroyAll { target, .. } = &*slash.abilities[0].effect else {
+            panic!(
+                "Slash the Ranks: expected DestroyAll effect, got {:?}",
+                slash.abilities[0].effect
+            );
+        };
+        let TargetFilter::Or { filters } = target else {
+            panic!("Slash the Ranks: expected Or target filter, got {target:?}");
+        };
+        assert_eq!(filters.len(), 2, "Slash the Ranks: expected 2 Or legs");
+        for expected_type in [TypeFilter::Creature, TypeFilter::Planeswalker] {
+            let matching_leg = filters
+                .iter()
+                .find_map(|f| match f {
+                    TargetFilter::Typed(tf) if tf.type_filters.contains(&expected_type) => Some(tf),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Slash the Ranks: expected Typed leg with {expected_type:?} in {filters:?}"
+                    )
+                });
+            assert!(
+                matching_leg.properties.contains(&not_commander),
+                "Slash the Ranks: {expected_type:?} leg must carry Not(IsCommander): {matching_leg:?}"
             );
         }
     }
