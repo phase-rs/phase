@@ -1,5 +1,6 @@
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { Phase, PhaseStopScope } from "../../adapter/types";
@@ -99,7 +100,7 @@ export function MobilePhaseChip({
           />
         )}
       </button>
-      {sheetOpen && <PhaseStopSheet onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && createPortal(<PhaseStopSheet onClose={() => setSheetOpen(false)} />, document.body)}
     </>
   );
 }

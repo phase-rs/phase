@@ -3068,7 +3068,10 @@ fn trigger_firing_groups(
             let total = received_damage_total(&members);
             threshold
                 .comparator
-                .evaluate(total as i32, threshold.threshold as i32)
+                .evaluate(
+                    crate::game::arithmetic::u32_to_i32_saturating(total),
+                    crate::game::arithmetic::u32_to_i32_saturating(threshold.threshold),
+                )
                 .then(|| FiringGroup::with_damage_total(state, members, total))
         })
         .collect()
@@ -11490,6 +11493,7 @@ fn ring_level_two_ability(source_id: ObjectId, controller: PlayerId) -> Resolved
             selection: crate::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         vec![],
         source_id,
@@ -16191,6 +16195,15 @@ fn reveal_causing_card(ability: &ResolvedAbility) -> Option<ObjectId> {
 /// fire the in-flight entry or fire siblings out of order.
 pub(crate) fn is_pending_trigger_construction_active(state: &GameState) -> bool {
     state.pending_trigger_entry.is_some()
+}
+
+/// CR 603.3 + CR 603.3c + CR 603.3d: the triggered ability currently being
+/// put on the stack — the topmost stack entry named by the construction
+/// cursor (`GameState::pending_trigger_entry`). `None` when no construction
+/// is active or the cursor no longer names the stack top.
+pub(crate) fn trigger_entry_under_construction(state: &GameState) -> Option<&StackEntry> {
+    let entry_id = state.pending_trigger_entry?;
+    state.stack.back().filter(|entry| entry.id == entry_id)
 }
 
 /// CR 603.3c + CR 603.3d: A triggered ability's mode, target and division
@@ -63323,6 +63336,7 @@ pub mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             syphon_id,

@@ -1768,6 +1768,7 @@ fn player_scope_rewrite_reaches_modal_mode_abilities() {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )
     .player_scope(PlayerFilter::All);
@@ -53255,6 +53256,7 @@ fn effect_target_player_discards_for_each_basic_land_type_you_control() {
             selection: crate::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     );
 }
@@ -76750,6 +76752,7 @@ fn monomania_choose_and_discard_rest_routes_to_discard() {
         selection,
         unless_filter,
         filter,
+        min_count: _,
     } = effect
     else {
         panic!("expected Effect::Discard, got {effect:?}");
@@ -114252,6 +114255,7 @@ fn discard_all_matching_cards_lowers_to_a_filtered_census_discard() {
                 selection,
                 unless_filter,
                 filter,
+                min_count: _,
             } = &*discard.effect
             else {
                 panic!(
@@ -114463,6 +114467,7 @@ fn card_name_characteristic_record_gates_the_all_discard() {
         up_to: false,
         unless_filter: None,
         filter: Some(filter),
+        min_count: 0,
     };
     assert_eq!(
         imperative::parse_targeted_action_ast(discard, discard, &mut ParseContext::default()),
@@ -122622,6 +122627,206 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
             "a {width}-space run must read as the same amount and audience"
         );
     }
+}
+
+// ── "discard one or more" floor (from the card text) ─────────────────────────
+
+/// Every `Effect::Discard` a card's parse produces, in walk order.
+fn card_discard_effects(parsed: &crate::parser::oracle::ParsedAbilities) -> Vec<Effect> {
+    all_card_defs(parsed)
+        .into_iter()
+        .filter(|def| matches!(&*def.effect, Effect::Discard { .. }))
+        .map(|def| (*def.effect).clone())
+        .collect()
+}
+
+fn discard_up_to_hand_size() -> QuantityExpr {
+    QuantityExpr::up_to(QuantityExpr::Ref {
+        qty: QuantityRef::HandSize {
+            player: PlayerScope::Controller,
+        },
+    })
+}
+
+/// Loamcrafter Faun: "you may discard one or more land cards" lowers to a
+/// chosen up-to discard of land cards with floor 1, and the reflexive "When you
+/// do" return keeps its `EventContextAmount` cap. No node is Unimplemented.
+#[test]
+fn loamcrafter_faun_discard_one_or_more_land_cards_carries_floor_one() {
+    let text = "When this creature enters, you may discard one or more land cards. When you do, return up to that many target nonland permanent cards from your graveyard to your hand.";
+    let parsed = parse_oracle_text(
+        text,
+        "Loamcrafter Faun",
+        &[],
+        &["Creature".to_string()],
+        &["Satyr".to_string(), "Druid".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let trigger = &parsed.triggers[0];
+    assert!(trigger.optional, "the discard is a \"may\"");
+    let execute = trigger.execute.as_deref().expect("ETB trigger body");
+    assert!(
+        !crate::parser::oracle::has_unimplemented(execute),
+        "no Unimplemented node: {execute:?}"
+    );
+    // The land filter is the same one "any number of land cards" (Nantuko
+    // Cultivator) produces; only the floor differs.
+    let any_number = parse_effect("discard any number of land cards");
+    let Effect::Discard {
+        filter: land_filter,
+        min_count: any_number_floor,
+        ..
+    } = &any_number
+    else {
+        panic!("expected Discard, got {any_number:?}");
+    };
+    assert_eq!(*any_number_floor, 0);
+    assert!(land_filter.is_some(), "land filter: {any_number:?}");
+    assert_eq!(
+        *execute.effect,
+        Effect::Discard {
+            count: discard_up_to_hand_size(),
+            target: TargetFilter::Controller,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: land_filter.clone(),
+            min_count: 1,
+        }
+    );
+    let reflexive = execute.sub_ability.as_deref().expect("When you do return");
+    assert!(matches!(
+        reflexive.condition,
+        Some(crate::types::ability::AbilityCondition::WhenYouDo)
+    ));
+    assert!(matches!(&*reflexive.effect, Effect::ChangeZone { .. }));
+    let spec = reflexive.multi_target.as_ref().expect("up to that many");
+    assert_eq!(spec.min, QuantityExpr::Fixed { value: 0 });
+    assert_eq!(
+        spec.max,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount
+        })
+    );
+    // The serialized form carries the floor.
+    let json = serde_json::to_value(&*execute.effect).unwrap();
+    assert_eq!(json["min_count"], serde_json::json!(1));
+}
+
+/// Fail-closed and sibling shapes of the floor quantifier on the discard arm:
+/// no printed card discards "one or more ... at random" (a random discard has
+/// no choice to floor), an unfiltered "one or more cards" keeps floor 1 with no
+/// filter, and "any number of" keeps floor 0.
+#[test]
+fn discard_floor_quantifier_siblings() {
+    let random = parse_effect("discard one or more land cards at random");
+    assert!(
+        matches!(random, Effect::Unimplemented { .. }),
+        "random floored discard fails closed: {random:?}"
+    );
+    // Reach guard: the same quantifier without "at random" does parse.
+    assert_eq!(
+        parse_effect("discard one or more cards"),
+        Effect::Discard {
+            count: discard_up_to_hand_size(),
+            target: TargetFilter::Controller,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: None,
+            min_count: 1,
+        }
+    );
+    let Effect::Discard {
+        count, min_count, ..
+    } = parse_effect("discard any number of land cards")
+    else {
+        panic!("expected Discard");
+    };
+    assert_eq!(count, discard_up_to_hand_size());
+    assert_eq!(min_count, 0);
+}
+
+/// Floor-0 members of the class keep their serialized form: no `min_count` key.
+/// Flux (`player_scope` All, not optional), Fervent Mastery (an opponent
+/// discards any number; its trailing random discard is untouched) and Steal the
+/// Show mode 1 (target player discards any number).
+#[test]
+fn any_number_discard_class_serializes_without_min_count() {
+    let flux = parse_oracle_text(
+        "Each player discards any number of cards, then draws that many cards.\nDraw a card.",
+        "Flux",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let flux_head = &flux.abilities[0];
+    assert!(!flux_head.optional, "Flux's discard is not a \"may\"");
+    let flux_json = serde_json::to_value(flux_head).unwrap();
+    assert_eq!(flux_json["player_scope"]["type"], "All", "{flux_json}");
+
+    let fervent = parse_oracle_text(
+        "You may pay {2}{R}{R} rather than pay this spell's mana cost.\nIf the {2}{R}{R} cost was paid, an opponent discards any number of cards, then draws that many cards.\nSearch your library for up to three cards, put them into your hand, shuffle, then discard three cards at random.",
+        "Fervent Mastery",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let steal = parse_oracle_text(
+        "Choose one or both —\n• Target player discards any number of cards, then draws that many cards.\n• Steal the Show deals damage equal to the number of instant and sorcery cards in your graveyard to target creature or planeswalker.",
+        "Steal the Show",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    let flux_discards = card_discard_effects(&flux);
+    let fervent_discards = card_discard_effects(&fervent);
+    let steal_discards = card_discard_effects(&steal);
+    // Reach guards: each card produced its discard nodes.
+    assert_eq!(flux_discards.len(), 1, "{flux_discards:?}");
+    assert_eq!(fervent_discards.len(), 2, "{fervent_discards:?}");
+    assert_eq!(steal_discards.len(), 1, "{steal_discards:?}");
+
+    for effect in flux_discards
+        .iter()
+        .chain(&fervent_discards)
+        .chain(&steal_discards)
+    {
+        let json = serde_json::to_value(effect).unwrap();
+        assert!(
+            json.get("min_count").is_none(),
+            "floor-0 discard must not serialize min_count: {json}"
+        );
+    }
+    for effect in [&flux_discards[0], &fervent_discards[0], &steal_discards[0]] {
+        let Effect::Discard {
+            count,
+            selection,
+            min_count,
+            ..
+        } = effect
+        else {
+            unreachable!()
+        };
+        assert_eq!(*count, discard_up_to_hand_size());
+        assert!(selection.is_chosen());
+        assert_eq!(*min_count, 0);
+    }
+    // Fervent Mastery's "discard three cards at random" is unchanged.
+    let Effect::Discard {
+        count, selection, ..
+    } = &fervent_discards[1]
+    else {
+        unreachable!()
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 3 });
+    assert!(selection.is_random());
+    assert!(matches!(
+        &steal_discards[0],
+        Effect::Discard {
+            target: TargetFilter::Player,
+            ..
+        }
+    ));
 }
 
 #[test]

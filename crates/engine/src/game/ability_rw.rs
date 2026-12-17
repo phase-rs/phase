@@ -5530,7 +5530,7 @@ fn rw_effect(
             target,
             unless_filter: _,
             filter: _,
-            selection: _,
+            selection: _, min_count: _,
         } => {
             let mut p = ext_write(StateKind::HandLibrary);
             // CR 401/402 (+ CR 400.3 owner-keyed hand): the discarding player's
@@ -10493,6 +10493,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: CardSelectionMode::Chosen,
+            min_count: 0,
         };
         let put_at_lib = |t: TargetFilter| Effect::PutAtLibraryPosition {
             target: t,
@@ -11668,6 +11669,7 @@ mod tests {
             unless_filter: None,
             filter: None,
             selection: crate::types::ability::CardSelectionMode::Chosen,
+            min_count: 0,
         }
     }
     fn handsize(player: PlayerScope) -> QuantityExpr {

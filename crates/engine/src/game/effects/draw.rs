@@ -1677,6 +1677,7 @@ mod tests {
                 filter: None,
                 selection: crate::types::ability::CardSelectionMode::Random,
                 unless_filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),

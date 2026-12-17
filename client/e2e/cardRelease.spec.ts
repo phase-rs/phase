@@ -91,6 +91,7 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         animationSpeedMultiplier: 1,
       },
@@ -101,11 +102,6 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  // Sandbox tooltips can sit over the hand; they appear one after another.
-  for (let i = 0; i < 5; i++) {
-    await page.waitForTimeout(400);
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
-  }
   await expect(page.locator("[data-hand-card]")).toHaveCount(localHand.length);
 }
 
@@ -323,6 +319,9 @@ test("short desktop: the carried hand card paints above a selected higher-index 
 });
 
 test("4-player 4K: the moving return paints above the fan but below the overlapping slim bar", async ({ page }) => {
+  // Motion captures requestAnimationFrame on load. Run the real return one
+  // frame at a time so a busy 4K runner cannot skip the overlap with the bar.
+  await page.clock.install();
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadHand(page, 4);
   const [, , spell] = await shownHand(page);
@@ -356,6 +355,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   await page.mouse.move(from.x, from.y - 900, { steps: 12 });
   await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(500);
 
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const frames = await card.evaluateHandle((el, homeY) => {
     const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
     const face = el.querySelector("[data-hand-card-face]")!;
@@ -406,7 +406,19 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   }, before.y);
 
   await page.mouse.up();
-  await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
+  // Motion handles drag end on its next frame. The refusal shake uses the
+  // browser's native timeline, so let it finish before advancing the glide.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return card.evaluate(el => getComputedStyle(el).zIndex);
+  }).not.toBe("45");
+  await card.evaluate(async el => {
+    const shake = el.getAnimations().find(({ effect }) =>
+      effect instanceof KeyframeEffect && effect.getKeyframes().some(frame => "translate" in frame));
+    await shake?.finished;
+  });
+  await page.clock.runFor(1200);
+  expect(Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
   expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, wrongOrder: false });
 });
 
@@ -421,10 +433,11 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
-  // Only the card's top edge shows in a window this short. Aim after the hand has settled:
-  // a point taken while it is still moving is not on the card a moment later.
+  // At 178px the board scrolls to keep both rows usable. Bring the hand
+  // into view before finding a real hit on the resting card.
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");
@@ -450,9 +463,10 @@ test("short desktop: Alt replaces an open detail at full opacity in reduced moti
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
 
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(preview.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");

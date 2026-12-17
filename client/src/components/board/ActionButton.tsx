@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { getCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
+  combatDecisionKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
@@ -49,13 +50,39 @@ function getActionButtonMode(
   return "hidden";
 }
 
+function declarationKey(state: ReturnType<typeof useGameStore.getState>): string | null {
+  const prompt = state.waitingFor;
+  return prompt?.type === "DeclareAttackers" || prompt?.type === "DeclareBlockers"
+    ? combatDecisionKey(prompt, state.gameSessionGeneration, state.viewerInteraction, state.rewindCount)
+    : null;
+}
+
+function isLiveDeclaration(key: string | null) {
+  const game = useGameStore.getState();
+  return key !== null && game.pendingUndoId === null && key === declarationKey(game) && getCanActForWaitingState();
+}
+
+// The declaration owns the selection, not a particular mount of the rail.
+// Observe the prompt edge even if the rail is absent between two mounts.
+const unsubscribeCombat = useGameStore.subscribe((state, previous) => {
+  const before = previous.waitingFor;
+  if (before?.type !== "DeclareAttackers" && before?.type !== "DeclareBlockers") return;
+  const next = state.waitingFor;
+  if (next === before && state.gameSessionGeneration === previous.gameSessionGeneration
+    && state.viewerInteraction === previous.viewerInteraction && state.rewindCount === previous.rewindCount) return;
+  const ui = useUiStore.getState();
+  if (ui.combatMode === null) return;
+  if (declarationKey(previous) !== declarationKey(state)) ui.clearCombatSelection();
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribeCombat);
+
 // The corner's priority controls are solid and stacked: what a press arms or
 // resolves in bulk sits above, the pass itself is the large button below. Their
 // colours are local so the shared game-button tones stay as they are.
 const CORNER_TONE = {
   resolve: "[--corner-idle-fill:var(--color-emerald-600)] [--corner-edge:color-mix(in_oklab,var(--color-emerald-300)_50%,transparent)] [--corner-idle-ink:#c2c2c2] bg-[#006b48] text-white hover:bg-[#006f4a]",
   step: "[--corner-idle-fill:var(--color-blue-600)] [--corner-edge:color-mix(in_oklab,var(--color-blue-300)_50%,transparent)] [--corner-idle-ink:#a4a4a4] [--corner-hint-opacity:.92] bg-blue-600 text-white hover:bg-[#246ad6]",
-  nextTurn: "[--corner-idle-fill:var(--color-amber-600)] [--corner-edge:color-mix(in_oklab,var(--color-amber-200)_60%,transparent)] [--corner-idle-ink:#c4c4c4] bg-[#934a00] text-white hover:bg-[#8c5500]",
+  amber: "[--corner-idle-fill:var(--color-amber-600)] [--corner-edge:color-mix(in_oklab,var(--color-amber-200)_60%,transparent)] [--corner-idle-ink:#c4c4c4] bg-[#934a00] text-white hover:bg-[#8c5500]",
   secondary: "[--corner-idle-fill:var(--color-slate-700)] [--corner-edge:color-mix(in_oklab,white_20%,transparent)] [--corner-idle-ink:#858891] bg-slate-700 text-slate-50 hover:bg-slate-600",
   stop: "[--corner-idle-fill:var(--color-orange-600)] [--corner-edge:color-mix(in_oklab,var(--color-orange-200)_60%,transparent)] [--corner-idle-ink:#a3a3a3] bg-[#cf3f00] text-white hover:bg-[#c65100]",
 } as const;
@@ -101,11 +128,11 @@ export function ActionButton() {
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
+  const combatMode = useUiStore((s) => s.combatMode);
   const clearCombatSelection = useUiStore((s) => s.clearCombatSelection);
   const setCombatMode = useUiStore((s) => s.setCombatMode);
   const setCombatClickHandler = useUiStore((s) => s.setCombatClickHandler);
   const pendingBlocker = useUiStore((s) => (offer ? s.pendingBlocker : null));
-  const setPendingBlocker = useUiStore((s) => s.setPendingBlocker);
 
   const blockerPairs = useMemo(
     () => blockerAssignmentPairs(blockerAssignments),
@@ -146,11 +173,14 @@ export function ActionButton() {
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
 
   // Skip-confirm state for No Attacks / No Blocks
-  const [skipArmed, setSkipArmed] = useState<"attackers" | "blockers" | null>(null);
+  const [skipKey, setSkipKey] = useState<string | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Attack target picker visibility (multiplayer)
-  const [showTargetPicker, setShowTargetPicker] = useState(false);
+  const [pickerKey, setPickerKey] = useState<string | null>(null);
+  const declaration = useGameStore(declarationKey);
+  const decision = mode === "combat-attackers" ? declaration : offer?.key ?? null;
+  const skipArmed = decision !== null && skipKey === decision;
   // The picker returns focus here on Cancel even when Safari's pointer
   // activation left the button unfocused.
   const confirmAttackersRef = useRef<HTMLButtonElement>(null);
@@ -161,28 +191,23 @@ export function ActionButton() {
   // Reset skip-confirm when mode changes, or when the declaration decision it was armed
   // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
   // decision, so the first tap must not carry over to it).
-  const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
-    setSkipArmed(null);
-    if (skipTimerRef.current) {
-      clearTimeout(skipTimerRef.current);
-      skipTimerRef.current = null;
-    }
-  }, [mode, blockOfferKey]);
-
-  // Set combat mode and register click handlers
-  useEffect(() => {
-    if (mode === "combat-attackers") {
-      setCombatMode("attackers");
-    } else if (mode === "combat-blockers") {
-      setCombatMode("blockers");
-    }
+    setSkipKey(null);
+    setPickerKey(null);
     return () => {
-      if (mode === "combat-attackers" || mode === "combat-blockers") {
-        clearCombatSelection();
-      }
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+      skipTimerRef.current = null;
     };
-  }, [mode, setCombatMode, clearCombatSelection]);
+  }, [mode, decision]);
+
+  // Local authorization can change without a new engine prompt. Only the
+  // click handler below needs to be detached when the widget unmounts.
+  useEffect(() => {
+    const next = mode === "combat-attackers" ? "attackers" : mode === "combat-blockers" ? "blockers" : null;
+    if (combatMode === next) return;
+    if (combatMode === "attackers") clearCombatSelection();
+    setCombatMode(next);
+  }, [mode, combatMode, setCombatMode, clearCombatSelection]);
 
   // The offer binding owns the whole blocker draft lifecycle, the picked blocker
   // included: a different decision (another prompt, acting seat, engine
@@ -214,11 +239,6 @@ export function ActionButton() {
     };
   }, [mode, handleBlockerClick, setCombatClickHandler]);
 
-  // Reset pending blocker on mode change
-  useEffect(() => {
-    setPendingBlocker(null);
-  }, [mode, setPendingBlocker]);
-
   // Valid attacker IDs from engine
   const validAttackerIds =
     waitingFor?.type === "DeclareAttackers"
@@ -228,13 +248,14 @@ export function ActionButton() {
   // -- Handlers --
 
   function handleSkipConfirm(skipType: "attackers" | "blockers") {
-    if (skipArmed === skipType) {
+    if (!isLiveDeclaration(decision)) return;
+    if (skipArmed) {
       // Second tap: dispatch
       if (skipTimerRef.current) {
         clearTimeout(skipTimerRef.current);
         skipTimerRef.current = null;
       }
-      setSkipArmed(null);
+      setSkipKey(null);
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
@@ -242,17 +263,18 @@ export function ActionButton() {
       }
     } else {
       // First tap: arm
-      setSkipArmed(skipType);
+      setSkipKey(decision);
       skipTimerRef.current = setTimeout(() => {
-        setSkipArmed(null);
+        setSkipKey(null);
         skipTimerRef.current = null;
       }, 1200);
     }
   }
 
   function handleConfirmAttackers() {
+    if (!isLiveDeclaration(decision)) return;
     if (isMultiTarget) {
-      setShowTargetPicker(true);
+      setPickerKey(decision);
       return;
     }
     const attacks = buildAttacks(
@@ -265,7 +287,7 @@ export function ActionButton() {
       // selectable targets. Keep the complete selection in the picker rather
       // than silently sending a shortened declaration; only the engine decides
       // whether an eventual full declaration is accepted.
-      setShowTargetPicker(true);
+      setPickerKey(decision);
       return;
     }
     dispatchAction({
@@ -275,7 +297,8 @@ export function ActionButton() {
   }
 
   function handleTargetPickerConfirm(attacks: [ObjectId, AttackTarget][]) {
-    setShowTargetPicker(false);
+    setPickerKey(null);
+    if (!attacks.length || !isLiveDeclaration(pickerKey)) return;
     dispatchAction({ type: "DeclareAttackers", data: { attacks } });
   }
 
@@ -436,7 +459,7 @@ export function ActionButton() {
         key="companion"
         disabled={actionBlocked}
         onClick={() => dispatchAction({ type: "CompanionToHand" })}
-        className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
+        className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
         title={companionLabel}
       >
         <span className="corner-action-offer-label corner-action-offer-plain inline-flex min-w-0 items-center gap-0.5">
@@ -453,7 +476,7 @@ export function ActionButton() {
           key={offer.data.group}
           disabled={actionBlocked}
           onClick={() => dispatchAction(offer)}
-          className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
+          className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
           title={label}
         >
           <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-1">
@@ -487,7 +510,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("attackers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed === "attackers"
+                {skipArmed
                   ? t("actionButton.attackWithNoneConfirm")
                   : t("actionButton.attackWithNone")}
               </button>
@@ -497,7 +520,7 @@ export function ActionButton() {
                 <button
                   disabled={actionBlocked}
                   onClick={handleClearAttackers}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   {t("actionButton.clearAttackers")}
                 </button>
@@ -505,7 +528,7 @@ export function ActionButton() {
                 <button
                   disabled={actionBlocked}
                   onClick={() => selectAllAttackers(validAttackerIds)}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   {t("actionButton.attackWithAll")}
                 </button>
@@ -541,7 +564,7 @@ export function ActionButton() {
                 onClick={() => handleSkipConfirm("blockers")}
                 className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {skipArmed === "blockers"
+                {skipArmed
                   ? t("actionButton.blockWithNoneConfirm")
                   : t("actionButton.blockWithNone")}
               </button>
@@ -562,7 +585,7 @@ export function ActionButton() {
               onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
               aria-describedby={showIdle ? undefined : priorityDescriptionId}
               className={cornerButtonClass(
-                showIdle ? "secondary" : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "nextTurn" : "step",
+                showIdle ? "secondary" : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "amber" : "step",
                 "primary",
                 primaryBlocked,
                 attentionClass,
@@ -590,14 +613,14 @@ export function ActionButton() {
         {!showPriorityPanel && showCancelButton && cancelAutoPassButton}
       </div>
 
-      {showTargetPicker && (
+      {pickerKey !== null && pickerKey === decision && selectedAttackers.length > 0 && (
         <AttackTargetPicker
           validTargets={validAttackTargets}
           validTargetsByAttacker={validAttackTargetsByAttacker}
           selectedAttackers={selectedAttackers}
           openerRef={confirmAttackersRef}
           onConfirm={handleTargetPickerConfirm}
-          onCancel={() => setShowTargetPicker(false)}
+          onCancel={() => setPickerKey(null)}
         />
       )}
     </>

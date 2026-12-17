@@ -12477,7 +12477,12 @@ fn pt_value_from_pair(stat: PtStat, power: Option<i32>, toughness: Option<i32>) 
     match stat {
         PtStat::Power => power.unwrap_or(0),
         PtStat::Toughness => toughness.unwrap_or(0),
-        PtStat::TotalPowerToughness => power.unwrap_or(0) + toughness.unwrap_or(0),
+        // CR 107.1 + CR 208.1: a total past the engine's i32 range saturates
+        // instead of wrapping below a "N or less" threshold.
+        PtStat::TotalPowerToughness => crate::game::arithmetic::sum_saturating_i32([
+            power.unwrap_or(0),
+            toughness.unwrap_or(0),
+        ]),
     }
 }
 
@@ -14803,12 +14808,16 @@ fn shared_quality_values(
         SharedQuality::Toughness => source
             .toughness
             .map_or_else(HashSet::new, |value| HashSet::from([value.to_string()])),
-        SharedQuality::TotalPowerToughness => source
-            .power
-            .zip(source.toughness)
-            .map_or_else(HashSet::new, |(power, toughness)| {
-                HashSet::from([(power + toughness).to_string()])
-            }),
+        SharedQuality::TotalPowerToughness => {
+            source
+                .power
+                .zip(source.toughness)
+                .map_or_else(HashSet::new, |(power, toughness)| {
+                    // CR 107.1: the exact total, so two different totals past the
+                    // i32 range are never the same quality.
+                    HashSet::from([(i64::from(power) + i64::from(toughness)).to_string()])
+                })
+        }
         SharedQuality::CreatureType => {
             if source
                 .keywords

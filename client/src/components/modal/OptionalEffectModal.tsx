@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
+import type { ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
@@ -14,11 +15,20 @@ type OptionalEffectWaitingFor = Extract<
 
 interface OptionalEffectModalProps {
   waitingFor: OptionalEffectWaitingFor;
+  presentation?: ChoicePresentation;
+  promptIdentity?: string;
   objects?: GameState["objects"];
   dispatch: (action: GameAction) => void | Promise<void>;
 }
 
-export function OptionalEffectModalContent({
+export function OptionalEffectModalContent(props: OptionalEffectModalProps) {
+  const occurrence = props.presentation?.interaction_id ?? props.promptIdentity;
+  return <OptionalEffectPrompt key={occurrence} {...props} />;
+}
+
+function OptionalEffectPrompt({
+  presentation,
+  promptIdentity,
   waitingFor,
   objects,
   dispatch,
@@ -28,16 +38,21 @@ export function OptionalEffectModalContent({
   const [remember, setRemember] = useState(false);
   const [sameCard, setSameCard] = useState(false);
 
+  // Legacy prompts have no occurrence ID. A single source can fire several
+  // different triggers, so start each new waitingFor with both boxes clear.
+  const legacyPrompt = (presentation?.interaction_id ?? promptIdentity) == null ? waitingFor : undefined;
   useEffect(() => {
     setRemember(false);
     setSameCard(false);
-  }, [waitingFor]);
+  }, [legacyPrompt]);
 
-  const sourceObj = objects?.[waitingFor.data.source_id];
+  const sourceId = presentation ? presentation.source?.object_id : waitingFor.data.source_id;
+  const sourceObj = sourceId == null ? undefined : objects?.[sourceId];
   // Use the source name recorded by the engine. The copied dies trigger is
   // detected using the source's characteristics before it left the battlefield
   // (CR 603.10a). The recorded name survives the card returning to its printed name.
   const sourceName =
+    presentation?.source?.name ??
     waitingFor.data.source_display_name ??
     sourceObj?.name ??
     t("optionalEffect.sourceFallback");
@@ -46,9 +61,56 @@ export function OptionalEffectModalContent({
       ? undefined
       : objects?.[waitingFor.data.decision_subject_id];
   const previewObj = decisionSubjectObj ?? sourceObj;
-  const rawDescription = waitingFor.data.description;
+  const question = presentation?.question;
+  const rawDescription = question
+    ? question.type === "Generic" ? question.description : undefined
+    : waitingFor.data.description;
+  const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
+  const questionText = (() => {
+    switch (question?.type) {
+      case "ShuffleLibrary":
+        return question.library.type === "You"
+          ? t("choicePrompt.shuffleQuestion")
+          : t("choicePrompt.shufflePlayerQuestion", { player: seat(question.library.id) });
+      case "DrawCards":
+        return question.player.type === "You"
+          ? t("choicePrompt.drawQuestion", { count: question.count })
+          : t("choicePrompt.drawPlayerQuestion", { player: seat(question.player.id), count: question.count });
+      case "Generic":
+      case undefined:
+        return t("optionalEffect.title", { name: sourceName });
+    }
+  })();
+  const labelText = (label: ChoiceOutcomeLabel) => {
+    switch (label.type) {
+      case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
+      case "ShuffleLibrary":
+        return label.library.type === "You"
+          ? t("choicePrompt.shuffle")
+          : t("choicePrompt.shufflePlayer", { player: seat(label.library.id) });
+      case "AlwaysShuffleLibrary":
+        return label.library.type === "You"
+          ? t("choicePrompt.alwaysShuffle")
+          : t("choicePrompt.alwaysShufflePlayer", { player: seat(label.library.id) });
+      case "NeverShuffle": return t("choicePrompt.neverShuffle");
+      case "DrawCards":
+        return label.player.type === "You"
+          ? t("choicePrompt.draw", { count: label.count })
+          : t("choicePrompt.drawPlayer", { player: seat(label.player.id), count: label.count });
+      case "AlwaysDraw":
+        return label.player.type === "You"
+          ? t("choicePrompt.alwaysDraw", { count: label.count })
+          : t("choicePrompt.alwaysDrawPlayer", { player: seat(label.player.id), count: label.count });
+      case "DontDraw": return t("choicePrompt.dontDraw");
+      case "NeverDraw": return t("choicePrompt.neverDraw");
+      case "Accept": return t("optionalEffect.yes");
+      case "Decline": return t("optionalEffect.no");
+      case "AlwaysAccept": return t("choicePrompt.alwaysAccept");
+      case "AlwaysDecline": return t("choicePrompt.alwaysDecline");
+    }
+  };
   const descriptionSourceName =
-    waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
+    presentation?.source?.name ?? waitingFor.data.source_display_name ?? sourceObj?.name ?? "this";
   const description = rawDescription
     ? renderDescription(rawDescription, descriptionSourceName)
     : undefined;
@@ -66,23 +128,36 @@ export function OptionalEffectModalContent({
 
   return (
     <ChoiceModal
-      title={t("optionalEffect.title", { name: sourceName })}
+      title={questionText}
+      header={presentation && {
+        sourceName: presentation.source?.name,
+        steps: [
+          ...presentation.trigger_events.map(({ label }) => ({ label, state: "done" as const })),
+          { label: questionText, state: "current" },
+        ],
+      }}
+      defaultOptionId={presentation?.default_answer?.type}
+      trapFocus={presentation?.default_answer != null}
       subtitle={description}
       previewCardName={previewObj?.name}
       previewObjectId={previewObj?.id}
       layout={isShortLandscape ? "columns" : "stacked"}
-      options={[
-        { id: "accept", label: t("optionalEffect.yes") },
-        { id: "decline", label: t("optionalEffect.no") },
+      options={presentation?.outcomes.map(({ answer, label, remembered_label, tone }) => ({
+        id: answer.type,
+        label: labelText(remember && remembered_label ? remembered_label : label),
+        tone,
+      })) ?? [
+        { id: "Accept", label: t("optionalEffect.yes") },
+        { id: "Decline", label: t("optionalEffect.no") },
       ]}
       onChoose={(id) => {
-        const accept = id === "accept";
+        const accept = id === "Accept";
         if (remember && canRemember) {
           dispatch({
             type: "DecideOptionalEffectAndRemember",
             data: {
               choice: { type: accept ? "Accept" : "Decline" },
-              scope: { type: sameCard ? "SameCard" : "ExactInstance" },
+              scope: { type: sameCardAvailable && sameCard ? "SameCard" : "ExactInstance" },
             },
           });
           return;
