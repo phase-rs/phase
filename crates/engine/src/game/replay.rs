@@ -3549,6 +3549,22 @@ mod tests {
         Graveyard,
     }
 
+    /// Whether P1 controls graveyard-redirecting permanents: none, or Rest in
+    /// Peace and Leyline of the Void.
+    #[derive(Clone, Copy)]
+    enum GraveyardRedirects {
+        Absent,
+        RestInPeaceAndLeyline,
+    }
+
+    /// How many explores the redirected Scalelord fixture performs: one, or two
+    /// with Topography Tracker doubling it.
+    #[derive(Clone, Copy)]
+    enum Explores {
+        Once,
+        TwiceUnderTracker,
+    }
+
     /// One recorded step: the live state it began from, the authoritative
     /// events its `apply` returned, and the live state it left.
     struct ExploreStep {
@@ -3729,13 +3745,14 @@ mod tests {
 
     /// P0's `creatures` on the battlefield, Merfolk Branchwalker in P0's hand
     /// (its mana cost zeroed: payment is not under test), and `library` on top
-    /// of P0's library, first card on top. With `redirects`, P1 controls Rest in
-    /// Peace and Leyline of the Void. Returns the board and the creatures' ids.
+    /// of P0's library, first card on top. `redirects` says whether P1 controls
+    /// Rest in Peace and Leyline of the Void. Returns the board and the
+    /// creatures' ids.
     fn branchwalker_board(
         mut scenario: GameScenario,
         creatures: &[OracleCreature],
         library: &[LibraryCard],
-        redirects: bool,
+        redirects: GraveyardRedirects,
     ) -> (GameState, ObjectId, Vec<ObjectId>) {
         use crate::game::scenario::{P0, P1};
         use crate::types::mana::ManaCost;
@@ -3749,9 +3766,16 @@ mod tests {
                     .id()
             })
             .collect();
-        if redirects {
-            scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
-            scenario.add_enchantment_from_oracle(P1, "Leyline of the Void", LEYLINE_OF_THE_VOID);
+        match redirects {
+            GraveyardRedirects::Absent => {}
+            GraveyardRedirects::RestInPeaceAndLeyline => {
+                scenario.add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE);
+                scenario.add_enchantment_from_oracle(
+                    P1,
+                    "Leyline of the Void",
+                    LEYLINE_OF_THE_VOID,
+                );
+            }
         }
         for card in library.iter().rev() {
             match card {
@@ -3795,7 +3819,7 @@ mod tests {
     fn branchwalker_recording(
         creatures: &[OracleCreature],
         library: &[LibraryCard],
-        redirects: bool,
+        redirects: GraveyardRedirects,
         dig: DigAnswer,
     ) -> (ExploreRecording, Vec<ObjectId>) {
         let (initial, branchwalker, ids) =
@@ -3811,7 +3835,7 @@ mod tests {
         branchwalker_recording(
             &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
             &[LibraryCard::GrizzlyBears],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
     }
@@ -3821,7 +3845,7 @@ mod tests {
         branchwalker_recording(
             &[TOPOGRAPHY_TRACKER],
             &[LibraryCard::GrizzlyBears],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
         .0
@@ -3832,7 +3856,7 @@ mod tests {
         branchwalker_recording(
             &[WILDGROWTH_WALKER],
             &[LibraryCard::Forest],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
     }
@@ -3842,7 +3866,7 @@ mod tests {
         branchwalker_recording(
             &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
             &[LibraryCard::Forest, LibraryCard::Forest],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
         .0
@@ -3860,7 +3884,7 @@ mod tests {
             GameScenario::new(),
             &[WILDGROWTH_WALKER, TOPOGRAPHY_TRACKER],
             &[LibraryCard::Forest, LibraryCard::Forest],
-            false,
+            GraveyardRedirects::Absent,
         );
         let mut setup = cast_branchwalker(initial, branchwalker);
         setup.drive(DigAnswer::PutBack, |state| {
@@ -3998,7 +4022,7 @@ mod tests {
         branchwalker_recording(
             &[WILDGROWTH_WALKER],
             &[LibraryCard::GrizzlyBears],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
         .0
@@ -4010,7 +4034,7 @@ mod tests {
         branchwalker_recording(
             &[WILDGROWTH_WALKER, NICANZIL_CURRENT_CONDUCTOR],
             &[LibraryCard::Forest],
-            false,
+            GraveyardRedirects::Absent,
             DigAnswer::PutBack,
         )
         .0
@@ -4018,25 +4042,28 @@ mod tests {
 
     /// V8: Topography Tracker and Enduring Scalelord under P0, Rest in Peace and
     /// Leyline of the Void under P1, Lightning Bolt on Giant Growth, each
-    /// revealed card put into the graveyard (exiled instead). `tracker: false`
+    /// revealed card put into the graveyard (exiled instead). `Explores::Once`
     /// is the one-explore negative with Lightning Bolt alone.
-    fn redirected_scalelord_recording(tracker: bool) -> ExploreRecording {
-        if tracker {
-            branchwalker_recording(
-                &[TOPOGRAPHY_TRACKER, ENDURING_SCALELORD],
-                &[LibraryCard::LightningBolt, LibraryCard::GiantGrowth],
-                true,
-                DigAnswer::Graveyard,
-            )
-            .0
-        } else {
-            branchwalker_recording(
-                &[ENDURING_SCALELORD],
-                &[LibraryCard::LightningBolt],
-                true,
-                DigAnswer::Graveyard,
-            )
-            .0
+    fn redirected_scalelord_recording(explores: Explores) -> ExploreRecording {
+        match explores {
+            Explores::TwiceUnderTracker => {
+                branchwalker_recording(
+                    &[TOPOGRAPHY_TRACKER, ENDURING_SCALELORD],
+                    &[LibraryCard::LightningBolt, LibraryCard::GiantGrowth],
+                    GraveyardRedirects::RestInPeaceAndLeyline,
+                    DigAnswer::Graveyard,
+                )
+                .0
+            }
+            Explores::Once => {
+                branchwalker_recording(
+                    &[ENDURING_SCALELORD],
+                    &[LibraryCard::LightningBolt],
+                    GraveyardRedirects::RestInPeaceAndLeyline,
+                    DigAnswer::Graveyard,
+                )
+                .0
+            }
         }
     }
 
@@ -4050,7 +4077,7 @@ mod tests {
             scenario,
             &[TOPOGRAPHY_TRACKER],
             &[LibraryCard::GrizzlyBears, LibraryCard::GrizzlyBears],
-            false,
+            GraveyardRedirects::Absent,
         );
         let mut recording = cast_branchwalker(initial, branchwalker);
         recording.drive(DigAnswer::PutBack, explore_prompt_open);
@@ -4305,7 +4332,7 @@ mod tests {
     /// lost. No explore observer is present.
     #[test]
     fn a_format_11_paused_answer_that_queues_observers_is_rejected() {
-        let recording = redirected_scalelord_recording(true);
+        let recording = redirected_scalelord_recording(Explores::TwiceUnderTracker);
         let marker = recording.first_step("a replacement answer", |step| {
             matches!(
                 step.before.waiting_for,
@@ -4341,7 +4368,7 @@ mod tests {
     /// returns to priority, so the format 11 recording replays.
     #[test]
     fn a_format_11_staged_answer_that_settles_to_priority_replays() {
-        let recording = redirected_scalelord_recording(false);
+        let recording = redirected_scalelord_recording(Explores::Once);
         let answer = recording.first_step("a replacement answer", |step| {
             matches!(
                 step.before.waiting_for,
@@ -4448,8 +4475,8 @@ mod tests {
             departed_explorer_recording().0,
             walker_nonland_recording(),
             walker_nicanzil_land_recording(),
-            redirected_scalelord_recording(true),
-            redirected_scalelord_recording(false),
+            redirected_scalelord_recording(Explores::TwiceUnderTracker),
+            redirected_scalelord_recording(Explores::Once),
             explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(0)),
             explore_prompt_concession_recording(GameScenario::new_n_player(3, 7), PlayerId(2)),
             explore_prompt_concession_recording(GameScenario::new(), PlayerId(0)),
