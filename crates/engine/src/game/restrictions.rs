@@ -3127,18 +3127,19 @@ fn total_power_of_controlled_creatures(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
 ) -> i32 {
-    state
-        .battlefield
-        .iter()
-        .filter_map(|object_id| state.objects.get(object_id))
-        .filter(|obj| {
-            // CR 702.26b: phased-out creatures do not contribute to the total.
-            obj.controller == player
-                && obj.is_phased_in()
-                && obj.card_types.core_types.contains(&CoreType::Creature)
-        })
-        .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        state
+            .battlefield
+            .iter()
+            .filter_map(|object_id| state.objects.get(object_id))
+            .filter(|obj| {
+                // CR 702.26b: phased-out creatures do not contribute to the total.
+                obj.controller == player
+                    && obj.is_phased_in()
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+            })
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 fn player_hand_size(state: &crate::types::game_state::GameState, player: PlayerId) -> usize {

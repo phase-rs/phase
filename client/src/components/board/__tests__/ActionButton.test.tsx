@@ -696,6 +696,69 @@ describe("ActionButton", () => {
     });
   });
 
+  it("keeps a selected attack through a rail remount and clears it when the declaration ends", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor,
+    });
+    const rail = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    rail.unmount();
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+    const relocated = render(<ActionButton />);
+    expect(screen.getByRole("button", { name: "Confirm Attackers (1)" })).toBeEnabled();
+    relocated.unmount();
+    act(() => useGameStore.setState({ waitingFor: priorityPrompt() }));
+    expect(useUiStore.getState().selectedAttackers).toEqual([]);
+    expect(useUiStore.getState().combatMode).toBeNull();
+  });
+
+  it("resumes the second blocker click and retains assigned pairs across rail remounts", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    const rail = render(<ActionButton />);
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    rail.unmount();
+    expect(useUiStore.getState().combatClickHandler).toBeNull();
+    installPrompt("s.1.1");
+    const relocated = render(<ActionButton />);
+    expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    relocated.unmount();
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+    act(() => useGameStore.setState({ waitingFor: priorityPrompt() }));
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it.each(["eligibility", "interaction id"])("drops a selected attacker when %s changes with the rail absent", (change) => {
+    const prompt = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(prompt), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: prompt, viewerInteraction: viewAt("s.1.1"),
+    });
+    const rail = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    rail.unmount();
+    const copy = attackerPrompt();
+    useGameStore.setState({ waitingFor: copy, viewerInteraction: viewAt("s.1.1") });
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+    if (change === "interaction id") {
+      useGameStore.setState({ viewerInteraction: viewAt("s.1.2") });
+    } else {
+      useGameStore.setState({ waitingFor: {
+        type: "DeclareAttackers",
+        data: { player: 0, valid_attacker_ids: [], valid_attack_targets_by_attacker: {} },
+      } });
+    }
+    expect(useUiStore.getState().selectedAttackers).toEqual([]);
+    render(<ActionButton />);
+    expect(screen.queryByRole("button", { name: "Confirm Attackers (1)" })).not.toBeInTheDocument();
+  });
+
   // The engine's own identity for a blocker decision is its interaction id, bound
   // in the same snapshot as the prompt (the server rotates it on an approved
   // takeback). Two byte-equal prompts with different ids are different decisions.
@@ -718,6 +781,32 @@ describe("ActionButton", () => {
       });
     });
   }
+
+  it("keeps Distribute on an equal reissue and dismisses it on a new attack decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    const issue = (id: string) => {
+      const prompt = multiTargetAttackerPrompt();
+      act(() => useGameStore.setState({
+        gameState: { ...createGameState(prompt), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+        waitingFor: prompt, viewerInteraction: viewAt(id),
+      }));
+    };
+    issue("s.1.1");
+    useUiStore.setState({ selectedAttackers: [100] });
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
+    const picker = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    issue("s.1.1");
+    expect(picker).toBeInTheDocument();
+    issue("s.1.2");
+    expect(picker).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Declare 0 Attackers" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    issue("s.1.3");
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
 
   it("keeps the picked blocker and every staged edge across an equal re-issue of the same decision", () => {
     useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
@@ -810,6 +899,20 @@ describe("ActionButton", () => {
 
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+  });
+
+  it("rejects a second skip click delivered before React commits the replacement decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+    const skip = screen.getByRole("button", { name: "Block with None" });
+    fireEvent.click(skip);
+    act(() => {
+      useGameStore.setState({ viewerInteraction: viewAt("s.1.2") });
+      skip.click();
+    });
+    expect(dispatchAction).not.toHaveBeenCalled();
   });
 
   it("clears a pending blocker when the engine supplies a different declaration prompt", () => {

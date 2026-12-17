@@ -68,6 +68,7 @@ fn discard() -> Effect {
         selection: Default::default(),
         unless_filter: None,
         filter: None,
+        min_count: 0,
     }
 }
 

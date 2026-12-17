@@ -185,6 +185,7 @@ fn draw_two_then_discard() -> ReplacementDefinition {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )));
     individual_draw_replacement().execute(draw)

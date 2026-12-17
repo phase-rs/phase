@@ -318,12 +318,15 @@ pub(crate) fn compute_eligible_creatures(
         .collect()
 }
 
-/// CR 208.3: Combined power of the given objects (treating absent/empty power as 0).
+/// CR 107.1b: signed combined power of the given objects. CR 208.3: a
+/// noncreature permanent has no power; CR 107.2: a number that can't be
+/// determined is used as 0. CR 107.1: the total saturates at the engine's i32 limits.
 pub(crate) fn total_power(state: &GameState, ids: &[ObjectId]) -> i32 {
-    ids.iter()
-        .filter_map(|id| state.objects.get(id))
-        .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
-        .sum()
+    crate::game::arithmetic::sum_saturating_i32(
+        ids.iter()
+            .filter_map(|id| state.objects.get(id))
+            .map(|obj| obj.power(Reader::Ability).unwrap_or(0)),
+    )
 }
 
 /// CR 107.1c + CR 701.21a: Process the next player in the total-power keep flow.

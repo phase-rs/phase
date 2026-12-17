@@ -1745,12 +1745,15 @@ impl AbilityCostLegPayability for AbilityCost {
                         &cost.target,
                     );
                     let total_positive_power: i32 = match stat {
-                        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-                            .iter()
-                            .filter_map(|id| state.objects.get(id))
-                            .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
-                            .filter(|&p| p > 0)
-                            .sum(),
+                        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+                            crate::game::arithmetic::sum_saturating_i32(
+                                eligible
+                                    .iter()
+                                    .filter_map(|id| state.objects.get(id))
+                                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                                    .filter(|&p| p > 0),
+                            )
+                        }
                     };
                     comparator.evaluate(total_positive_power, *value)
                 }
@@ -2360,11 +2363,12 @@ fn has_enough_tap_creatures(
             // flag the parser never stamps on activatable costs.
             ..
         } => {
-            let total_positive_power: i32 = eligible
-                .filter_map(|id| state.objects.get(&id))
-                .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
-                .filter(|&p| p > 0)
-                .sum();
+            let total_positive_power = crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .filter_map(|id| state.objects.get(&id))
+                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                    .filter(|&p| p > 0),
+            );
             comparator.evaluate(total_positive_power, *value)
         }
     }

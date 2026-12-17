@@ -848,6 +848,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         named_card_name_this_resolution,
         placed_sticker_this_resolution,
         noted_numbers_this_resolution,
+        // DisplayOnly: evidence of a chosen library order affects prompt wording only.
+        arranged_libraries_this_resolution: _,
         last_chosen_damage_source,
         all_creature_types,
         all_card_names,
@@ -4563,7 +4565,7 @@ impl AdvanceOperands for KeywordAction {
                         *paid_creature_id,
                         Characteristic::Power,
                     )),
-                    ReadingRef::I32(snapshot_power),
+                    ReadingRef::U32(snapshot_power),
                 );
             }
         }
