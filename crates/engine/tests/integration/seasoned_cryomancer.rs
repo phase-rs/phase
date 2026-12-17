@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -201,7 +202,7 @@ fn resolve_cryomancer_with_leng(
 
 fn stun_count(runner: &GameRunner, creature: ObjectId) -> u32 {
     runner.state().objects[&creature]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or_default()

@@ -6711,23 +6711,23 @@ fn try_materialize_reflexive_trigger_inner(
     }
 
     if creates_reflexive_trigger {
-        // CR 603.12 + CR 603.3b + CR 608.2n: when another trigger from this
-        // resolution is already waiting in the shared queue, queue the targeted
-        // reflexive too so its controller orders them together before normal
-        // placement chooses its targets (e.g. Vivien's Invocation's reflexive
-        // and Craterhoof Behemoth's enters trigger). The queued `PendingTrigger`
-        // carries the pinned ability intact, including `DamageSource::Referent`
-        // and its `ObjectScope::SpecificObject` power/toughness bindings.
-        // With no coexisting queued trigger and a parent chain or active
-        // resolution carrier owning placement, keep the synchronous direct
-        // placement and target prompt so the reflexive's mandatory target
-        // choice opens immediately during its parent's resolution. A
-        // parent-less materialization outside any active carrier uses the
-        // standalone deferred-placement path.
-        if state.deferred_triggers.is_empty()
-            && (parent.is_some() || state.resolving_stack_entry.is_some())
+        let pending = build_reflexive_pending_trigger(state, reflexive, parent);
+        // CR 603.12 + CR 603.3b + CR 608.2n + CR 117.5: during a resolving
+        // spell or ability, queue the targeted reflexive in the shared
+        // pending-trigger queue so it is ordered with coexisting triggers
+        // (e.g. Vivien's Invocation's reflexive and Craterhoof Behemoth's
+        // enters trigger) and its target slots are built at the
+        // post-resolution placement boundary, after state-based actions and
+        // before priority is granted. The queued `PendingTrigger` carries the
+        // pinned ability intact, including `DamageSource::Referent` and its
+        // `ObjectScope::SpecificObject` power/toughness bindings.
+        if state.resolving_stack_entry.is_none()
+            && state.resolution_stack.is_empty()
+            && state.deferred_triggers.is_empty()
+            && state.pending_resolution_completion.is_none()
         {
-            let pending = build_reflexive_pending_trigger(state, reflexive, parent);
+            // A standalone direct-resolution caller has no parent resolution
+            // boundary to wait for; keep its direct construction prompt.
             let trigger_events =
                 crate::game::triggers::take_pending_trigger_event_batch(state, &pending);
             let pending_for_state = pending.clone();
@@ -6749,8 +6749,7 @@ fn try_materialize_reflexive_trigger_inner(
             }
             return Ok(Some(ResolutionProgress::Complete));
         }
-        let pending = build_reflexive_pending_trigger(state, reflexive, parent);
-        crate::game::triggers::defer_pending_trigger(state, pending);
+        crate::game::triggers::defer_pending_trigger_prompting_targets(state, pending);
         return Ok(Some(ResolutionProgress::Complete));
     }
 
@@ -16378,6 +16377,22 @@ fn node_references_scoped_player(node: &ResolvedAbility) -> bool {
             condition_tests_scoped_player(condition)
                 || condition_reads_filter_population(condition, &names_scoped_player)
         })
+}
+
+/// CR 608.2c + CR 109.5: which seat, if any, a settled-discard reader scopes
+/// to. A clause bound to a `player_scope` seat narrows to that seat only when
+/// the printed clause itself asks about that player (`node_references_scoped_player`,
+/// e.g. Strongarm Tactics's `ScopedPlayerMatches` "each player who didn't
+/// discard ..."). A bare "you discarded" on a seat-bound effect (Vohar's
+/// "each opponent loses 1 life"), an aggregate tail (Malfegor's "for each card
+/// discarded this way"), and a trigger-bound player (Mog's end-step trigger)
+/// read every seat's receipt.
+pub(crate) fn discard_receipt_reader_scope(node: &ResolvedAbility) -> Option<PlayerId> {
+    if bound_to_a_player_by_an_instruction(node) && node_references_scoped_player(node) {
+        node.scoped_player
+    } else {
+        None
+    }
 }
 
 /// CR 608.2c: True when an effect (or its quantity/target) reads the parent's
@@ -36920,16 +36935,17 @@ fn resolve_chain_body(
             // nothing — "when you do" never happened. Suppression routes
             // through the ordinary false path below, so an else branch and the
             // surviving sequential siblings keep their printed semantics.
-            let condition_met = evaluate_condition(condition, state, condition_ability)
-                && !when_you_do_mandatory_parent_did_nothing(
-                    condition,
-                    ability,
-                    &events[events_before..],
-                )
-                && !reflexive_occurrence_voided_by_parent(
-                    condition,
-                    state.last_parent_target_missing_reason,
-                );
+            let condition_met =
+                evaluate_condition_for_reader(condition, state, condition_ability, sub.as_ref())
+                    && !when_you_do_mandatory_parent_did_nothing(
+                        condition,
+                        ability,
+                        &events[events_before..],
+                    )
+                    && !reflexive_occurrence_voided_by_parent(
+                        condition,
+                        state.last_parent_target_missing_reason,
+                    );
             if !condition_met {
                 // CR 608.2c: This parent-side gate skips dispatching the sub
                 // entirely, so its own false-condition path cannot publish the
@@ -39256,6 +39272,7 @@ fn subject_dependent_condition_has_no_subject(
     condition: &AbilityCondition,
     state: &GameState,
     ability: &ResolvedAbility,
+    reader: &ResolvedAbility,
 ) -> bool {
     match condition {
         AbilityCondition::RevealedHasCardType { .. } => {
@@ -39275,17 +39292,17 @@ fn subject_dependent_condition_has_no_subject(
         }
         AbilityCondition::Not { condition }
         | AbilityCondition::ConditionInstead { inner: condition } => {
-            subject_dependent_condition_has_no_subject(condition, state, ability)
+            subject_dependent_condition_has_no_subject(condition, state, ability, reader)
         }
         // Undecided only when an operand lacks its subject and no present
         // operand already decides it false.
         AbilityCondition::And { conditions } => {
             conditions
                 .iter()
-                .any(|c| subject_dependent_condition_has_no_subject(c, state, ability))
+                .any(|c| subject_dependent_condition_has_no_subject(c, state, ability, reader))
                 && conditions.iter().all(|c| {
-                    subject_dependent_condition_has_no_subject(c, state, ability)
-                        || evaluate_condition(c, state, ability)
+                    subject_dependent_condition_has_no_subject(c, state, ability, reader)
+                        || evaluate_condition_for_reader(c, state, ability, reader)
                 })
         }
         // Undecided only when an operand lacks its subject and no present
@@ -39293,10 +39310,10 @@ fn subject_dependent_condition_has_no_subject(
         AbilityCondition::Or { conditions } => {
             conditions
                 .iter()
-                .any(|c| subject_dependent_condition_has_no_subject(c, state, ability))
+                .any(|c| subject_dependent_condition_has_no_subject(c, state, ability, reader))
                 && conditions.iter().all(|c| {
-                    subject_dependent_condition_has_no_subject(c, state, ability)
-                        || !evaluate_condition(c, state, ability)
+                    subject_dependent_condition_has_no_subject(c, state, ability, reader)
+                        || !evaluate_condition_for_reader(c, state, ability, reader)
                 })
         }
         _ => false,
@@ -39679,6 +39696,7 @@ fn zone_changed_this_way_matching_ids(
 fn zone_changed_this_way_count(
     state: &GameState,
     ability: &ResolvedAbility,
+    reader_scope: Option<PlayerId>,
     filter: &TargetFilter,
     destination: &Option<Zone>,
     arrival_controller: &Option<ControllerRef>,
@@ -39710,7 +39728,7 @@ fn zone_changed_this_way_count(
             return crate::game::filter::count_settled_discards_for_player(
                 state,
                 receipt,
-                ability.scoped_player,
+                reader_scope,
                 filter,
                 &ctx,
             );
@@ -39743,7 +39761,14 @@ fn reflexive_event_amount(
         return None;
     };
     Some(crate::game::arithmetic::usize_to_i32_saturating(
-        zone_changed_this_way_count(state, gate_ability, filter, destination, arrival_controller),
+        zone_changed_this_way_count(
+            state,
+            gate_ability,
+            discard_receipt_reader_scope(reflexive),
+            filter,
+            destination,
+            arrival_controller,
+        ),
     ))
 }
 
@@ -39755,6 +39780,20 @@ pub(crate) fn evaluate_condition(
     condition: &AbilityCondition,
     state: &GameState,
     ability: &ResolvedAbility,
+) -> bool {
+    evaluate_condition_for_reader(condition, state, ability, ability)
+}
+
+/// CR 608.2c: evaluate `condition` with `ability` as its context, while the
+/// printed clause naming the discard reader is `reader`. The two differ when a
+/// chain evaluates a continuation's condition against its parent instruction
+/// (where the parent carries the seat binding and the child carries the
+/// printed clause); the discard receipt reader scope must come from the clause.
+fn evaluate_condition_for_reader(
+    condition: &AbilityCondition,
+    state: &GameState,
+    ability: &ResolvedAbility,
+    reader: &ResolvedAbility,
 ) -> bool {
     match condition {
         AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn => {
@@ -40599,7 +40638,14 @@ pub(crate) fn evaluate_condition(
             destination,
             arrival_controller,
         } => {
-            zone_changed_this_way_count(state, ability, filter, destination, arrival_controller) > 0
+            zone_changed_this_way_count(
+                state,
+                ability,
+                discard_receipt_reader_scope(reader),
+                filter,
+                destination,
+                arrival_controller,
+            ) > 0
         }
         // CR 608.2k + CR 608.2h: the cost-paid object is a persistent untargeted
         // reference, so it reads CURRENT information while it is still in a
@@ -40629,7 +40675,9 @@ pub(crate) fn evaluate_condition(
         }
         // CR 608.2c: General "instead" — delegate to the wrapped inner condition.
         // The "instead" semantics are handled by the swap/guard in resolve_ability_chain.
-        AbilityCondition::ConditionInstead { inner } => evaluate_condition(inner, state, ability),
+        AbilityCondition::ConditionInstead { inner } => {
+            evaluate_condition_for_reader(inner, state, ability, reader)
+        }
         // CR 601.2c + CR 115.1 + CR 608.2c: True iff the anaphor that
         // `TargetMatchesFilter` and the rider effects would resolve has an
         // object antecedent. A declared object target is one; a declined
@@ -40656,17 +40704,17 @@ pub(crate) fn evaluate_condition(
         // CR 608.2c: Compound condition — all inner conditions must be true.
         AbilityCondition::And { conditions } => conditions
             .iter()
-            .all(|c| evaluate_condition(c, state, ability)),
+            .all(|c| evaluate_condition_for_reader(c, state, ability, reader)),
         // CR 608.2c: Compound condition — at least one inner condition must be true.
         AbilityCondition::Or { conditions } => conditions
             .iter()
-            .any(|c| evaluate_condition(c, state, ability)),
+            .any(|c| evaluate_condition_for_reader(c, state, ability, reader)),
         // CR 608.2c: Logical negation — true when the inner condition is false.
         AbilityCondition::Not { condition } => {
-            if subject_dependent_condition_has_no_subject(condition, state, ability) {
+            if subject_dependent_condition_has_no_subject(condition, state, ability, reader) {
                 return false;
             }
-            !evaluate_condition(condition, state, ability)
+            !evaluate_condition_for_reader(condition, state, ability, reader)
         }
         // CR 731.1: True when it's neither day nor night (the game starts with neither designation).
         AbilityCondition::DayNightIsNeither => state.day_night.is_none(),

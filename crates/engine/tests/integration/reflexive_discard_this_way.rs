@@ -1298,15 +1298,15 @@ fn narset_minus_two_public_nonland_discard_prompts_creature_or_planeswalker_and_
         Zone::Battlefield
     );
     assert_eq!(
-        fx_creature.runner.state().objects[&baloth_c].damage_marked,
+        fx_creature.runner.state().objects[&baloth_c].damage_marked(Reader::Outside),
         3
     );
     assert_eq!(
-        fx_creature.runner.state().objects[&chandra_c].loyalty,
+        fx_creature.runner.state().objects[&chandra_c].loyalty(Reader::Outside),
         Some(4)
     );
     assert_eq!(
-        fx_creature.runner.state().objects[&fx_creature.narset].loyalty,
+        fx_creature.runner.state().objects[&fx_creature.narset].loyalty(Reader::Outside),
         Some(2)
     );
 
@@ -1343,9 +1343,18 @@ fn narset_minus_two_public_nonland_discard_prompts_creature_or_planeswalker_and_
         fx_pw.runner.state().objects[&chandra_p].zone,
         Zone::Battlefield
     );
-    assert_eq!(fx_pw.runner.state().objects[&chandra_p].loyalty, Some(1));
-    assert_eq!(fx_pw.runner.state().objects[&baloth_p].damage_marked, 0);
-    assert_eq!(fx_pw.runner.state().objects[&fx_pw.narset].loyalty, Some(2));
+    assert_eq!(
+        fx_pw.runner.state().objects[&chandra_p].loyalty(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&baloth_p].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx_pw.runner.state().objects[&fx_pw.narset].loyalty(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 701.9c + CR 603.12: Discarding Murder to the top of the hidden library
@@ -1372,8 +1381,14 @@ fn narset_minus_two_hidden_library_of_leng_murder_creates_no_reflexive_trigger()
     assert_eq!(out.reflexive_on_stack, 0);
     assert_eq!(out.target_prompts, 0);
     assert!(out.damage_events.is_empty());
-    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 0);
-    assert_eq!(fx.runner.state().objects[&chandra].loyalty, Some(4));
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx.runner.state().objects[&chandra].loyalty(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 701.9c + CR 401.5 + CR 603.12: Library of Leng puts Murder on top of P0's
@@ -1417,7 +1432,10 @@ fn narset_minus_two_revealed_library_of_leng_murder_deals_mv_damage() {
         "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
         out.damage_events
     );
-    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// CR 701.9c + CR 401.5 + CR 603.12: starting empty-handed, Narset −2 draws
@@ -1464,7 +1482,10 @@ fn narset_minus_two_forced_revealed_library_of_leng_murder_deals_mv_damage() {
         "Narset must deal 3 damage (revealed Murder's MV) to Rumbling Baloth; got {:?}",
         out.damage_events
     );
-    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// Paired positive control for Library of Leng on Narset −2: declining Library
@@ -1490,7 +1511,10 @@ fn narset_minus_two_declined_library_of_leng_murder_still_triggers_reflexive() {
     assert!(out.damage_events.iter().any(|(src, tgt, amt)| {
         *src == fx.narset && *tgt == TargetRef::Object(baloth) && *amt == 3
     }));
-    assert_eq!(fx.runner.state().objects[&baloth].damage_marked, 3);
+    assert_eq!(
+        fx.runner.state().objects[&baloth].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// CR 603.12 + CR 608.2c: Discarding a public land (Forest) or declining the
@@ -1511,8 +1535,14 @@ fn narset_minus_two_land_discard_and_declined_discard_create_no_reflexive_trigge
     assert_eq!(out_land.reflexive_on_stack, 0);
     assert_eq!(out_land.target_prompts, 0);
     assert!(out_land.damage_events.is_empty());
-    assert_eq!(fx_land.runner.state().objects[&baloth_l].damage_marked, 0);
-    assert_eq!(fx_land.runner.state().objects[&chandra_l].loyalty, Some(4));
+    assert_eq!(
+        fx_land.runner.state().objects[&baloth_l].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        fx_land.runner.state().objects[&chandra_l].loyalty(Reader::Outside),
+        Some(4)
+    );
 
     // Declined optional discard.
     let mut fx_decline = build_narset_fixture(false);
@@ -1524,11 +1554,11 @@ fn narset_minus_two_land_discard_and_declined_discard_create_no_reflexive_trigge
     assert_eq!(out_decline.target_prompts, 0);
     assert!(out_decline.damage_events.is_empty());
     assert_eq!(
-        fx_decline.runner.state().objects[&baloth_d].damage_marked,
+        fx_decline.runner.state().objects[&baloth_d].damage_marked(Reader::Outside),
         0
     );
     assert_eq!(
-        fx_decline.runner.state().objects[&chandra_d].loyalty,
+        fx_decline.runner.state().objects[&chandra_d].loyalty(Reader::Outside),
         Some(4)
     );
 }
@@ -1665,5 +1695,101 @@ fn strongarm_tactics_public_creature_discard_avoids_four_life_loss() {
         life_total(&runner, P1),
         16,
         "empty-handed P1 still failed to discard a creature card"
+    );
+}
+
+/// CR 608.2c + CR 608.2f + CR 101.4: both players answer Strongarm Tactics's
+/// discard across the interactive pause and each reader sees only its own
+/// public discard. P0 discards a Forest (noncreature) and P1 discards a Grizzly
+/// Bears (creature), so P0 loses 4 life while P1 does not.
+#[test]
+fn strongarm_tactics_two_player_pause_keeps_both_seats_discards_for_their_own_readers() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let strongarm = scenario.add_real_card(P0, "Strongarm Tactics", Zone::Hand, db);
+    let p0_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let p0_forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let p1_bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
+    let p1_forest = scenario.add_real_card(P1, "Forest", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ]
+        .into_iter()
+        .collect(),
+    );
+
+    let mut runner = scenario.build();
+    drop(runner.cast(strongarm).commit());
+
+    let mut p0_discard_prompts = 0;
+    let mut p1_discard_prompts = 0;
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, cards, .. } => {
+                let choose = if player == P0 {
+                    assert!(
+                        cards.contains(&p0_bears) && cards.contains(&p0_forest),
+                        "reach guard: P0's discard pool holds both cards: {cards:?}"
+                    );
+                    p0_discard_prompts += 1;
+                    p0_forest
+                } else {
+                    assert_eq!(player, P1, "only P0 and P1 take part: {player:?}");
+                    assert!(
+                        cards.contains(&p1_bears) && cards.contains(&p1_forest),
+                        "reach guard: P1's discard pool holds both cards: {cards:?}"
+                    );
+                    p1_discard_prompts += 1;
+                    p1_bears
+                };
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![choose],
+                    })
+                    .expect("answer the player's discard choice");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => {
+                panic!("unexpected waiting state while resolving Strongarm Tactics: {other:?}")
+            }
+        }
+    }
+
+    assert_eq!(
+        p0_discard_prompts, 1,
+        "reach guard: P0 answered a discard pause"
+    );
+    assert_eq!(
+        p1_discard_prompts, 1,
+        "reach guard: P1 answered a discard pause"
+    );
+    assert_eq!(
+        runner.state().objects[&p0_forest].zone,
+        Zone::Graveyard,
+        "P0 publicly discarded the Forest, not the creature"
+    );
+    assert_eq!(runner.state().objects[&p0_bears].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().objects[&p1_bears].zone,
+        Zone::Graveyard,
+        "P1 publicly discarded the Grizzly Bears"
+    );
+    assert_eq!(runner.state().objects[&p1_forest].zone, Zone::Hand);
+    assert_eq!(
+        life_total(&runner, P0),
+        16,
+        "P0's own discard was a noncreature card, so P0 loses 4 life"
+    );
+    assert_eq!(
+        life_total(&runner, P1),
+        20,
+        "P1's own discard was a creature card, so P1 avoids the 4-life loss"
     );
 }

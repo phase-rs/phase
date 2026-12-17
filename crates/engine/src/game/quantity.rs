@@ -7057,7 +7057,7 @@ fn resolve_ref_exact(
                     crate::game::filter::count_settled_discards_for_player(
                         state,
                         results,
-                        ctx.scoped_player,
+                        ability.and_then(crate::game::effects::discard_receipt_reader_scope),
                         filter,
                         &filter_ctx,
                     ),

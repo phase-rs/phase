@@ -4996,6 +4996,7 @@ impl AdvanceOperands for PendingTriggerContext {
             batch_origin: _,
             firing,
             causes,
+            target_prompt_policy: _,
             placement_process: _,
         } = self;
         pending.operands(f);

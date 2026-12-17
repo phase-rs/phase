@@ -43,6 +43,11 @@ When this creature enters, creatures you control gain trample and get +X/+X unti
 /// Colossal Dreadmaw, verbatim from Scryfall.
 const COLOSSAL_DREADMAW_ORACLE: &str = "Trample";
 
+/// Elesh Norn, Grand Cenobite, verbatim from Scryfall.
+const ELESH_NORN_ORACLE: &str = "Vigilance\n\
+Other creatures you control get +2/+2.\n\
+Creatures your opponents control get -2/-2.";
+
 struct VivienFixture {
     runner: GameRunner,
     vivien: ObjectId,
@@ -445,20 +450,104 @@ fn vivien_invocation_reflexive_is_ordered_with_the_entering_creatures_etb_trigge
             out.damage_events
         );
         assert_eq!(
-            runner.state().objects[&craterhoof].power,
+            runner.state().objects[&craterhoof].power(Reader::Outside),
             Some(6),
             "Craterhoof's pump resolved in both orderings"
         );
         if reflexive_resolves_first {
             assert_eq!(runner.state().objects[&dreadmaw].zone, Zone::Battlefield);
             assert_eq!(
-        runner.state().objects[&dreadmaw].damage_marked(Reader::Outside),
-        5
-    );
+                runner.state().objects[&dreadmaw].damage_marked(Reader::Outside),
+                5
+            );
         } else {
             assert_eq!(runner.state().objects[&dreadmaw].zone, Zone::Graveyard);
         }
     }
+}
+
+/// CR 117.5 + CR 603.3d + CR 704.5f: Vivien's Invocation puts Elesh Norn,
+/// Grand Cenobite onto the battlefield while the opponent controls only a
+/// 2/2 Grizzly Bears. Elesh Norn's -2/-2 makes the Bears a 0/0, so state-based
+/// actions remove it before the reflexive trigger is put on the stack. The
+/// reflexive has no legal target and is removed; the Bears reaches the
+/// graveyard without ever opening a target prompt.
+#[test]
+fn vivien_invocation_elesh_norn_kills_only_target_before_target_prompt() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let vivien = scenario
+        .add_spell_to_hand_from_oracle(P0, "Vivien's Invocation", false, VIVIEN)
+        .id();
+    for _ in 0..6 {
+        scenario.add_land_to_library_top(P0, "Forest");
+    }
+    let elesh_norn = scenario
+        .add_creature_to_library_top(P0, "Elesh Norn, Grand Cenobite", 4, 7)
+        .with_subtypes(vec!["Praetor"])
+        .from_oracle_text(ELESH_NORN_ORACLE)
+        .id();
+    let bears = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let mut runner = scenario.build();
+    let mut out = VivienDrive::default();
+    let mut seen_reflexives = HashSet::new();
+
+    let card_id = runner.state().objects[&vivien].card_id;
+    let res = runner
+        .act(GameAction::CastSpell {
+            object_id: vivien,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Vivien's Invocation");
+    record_events(&mut out, &res.events);
+
+    for _ in 0..32 {
+        record_reflexive_stack_entries(&runner, vivien, &mut seen_reflexives, &mut out);
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { cards, .. } => {
+                assert!(cards.contains(&elesh_norn));
+                let res = runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![elesh_norn],
+                    })
+                    .expect("put Elesh Norn, Grand Cenobite onto the battlefield");
+                record_events(&mut out, &res.events);
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                panic!(
+                    "CR 117.5 + CR 603.3d: no target prompt may open after SBAs remove the Bears"
+                );
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                let res = runner.act(GameAction::PassPriority).expect("pass priority");
+                record_events(&mut out, &res.events);
+            }
+            other => panic!("unexpected waiting state: {other:?}"),
+        }
+    }
+
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&elesh_norn].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&bears].zone,
+        Zone::Graveyard,
+        "CR 704.5f: Elesh Norn's -2/-2 sends the 2/2 Bears to the graveyard"
+    );
+    assert_eq!(
+        out.reflexive_on_stack, 0,
+        "CR 603.3d: the reflexive has no legal target and is never put on the stack"
+    );
+    assert!(out.damage_events.is_empty());
 }
 
 /// CR 603.12 + CR 608.2c: Declining to put a creature onto the battlefield in
@@ -519,10 +608,7 @@ fn vivien_invocation_declined_dig_creates_no_reflexive_trigger() {
         Zone::Battlefield
     );
     assert_eq!(
-        fx.runner
-            .state()
-            .objects[&fx.hill_giant]
-            .damage_marked(Reader::Outside),
+        fx.runner.state().objects[&fx.hill_giant].damage_marked(Reader::Outside),
         0
     );
     assert_eq!(fx.runner.life(P0), life_before);
@@ -605,10 +691,7 @@ fn vivien_invocation_reflexive_is_suppressed_by_torpor_orb() {
         Zone::Battlefield
     );
     assert_eq!(
-        fx.runner
-            .state()
-            .objects[&fx.hill_giant]
-            .damage_marked(Reader::Outside),
+        fx.runner.state().objects[&fx.hill_giant].damage_marked(Reader::Outside),
         0
     );
     assert_eq!(fx.runner.life(P0), life_before);
