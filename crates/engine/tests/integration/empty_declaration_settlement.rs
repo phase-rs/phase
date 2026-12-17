@@ -6,7 +6,7 @@
 //!
 //! Oracle text of Dour Port-Mage, Glorious Anthem, Zulaport Cutthroat, Extractor
 //! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet, Propaganda,
-//! Loyal Sentry, Banisher Priest, Castle, Elvish Visionary, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
+//! Loyal Sentry, Theoretical Duplication, Banisher Priest, Castle, Elvish Visionary, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
 //! Heelcutter verified against
 //! `data/mtgjson/AtomicCards.json`.
 
@@ -712,6 +712,7 @@ const GOBLIN_HEELCUTTER: &str = "Whenever this creature attacks, target creature
 const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
 const BANISHER_PRIEST: &str = "When this creature enters, exile target creature an opponent controls until this creature leaves the battlefield.";
 const ELVISH_VISIONARY: &str = "When this creature enters, draw a card.";
+const THEORETICAL_DUPLICATION: &str = "Whenever a nontoken creature an opponent controls enters this turn, create a token that's a copy of that creature.";
 const LOYAL_SENTRY: &str =
     "When this creature blocks a creature, destroy that creature and this creature.";
 const ZULAPORT_CUTTHROAT: &str = "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
@@ -1124,4 +1125,64 @@ fn exiled_card_returns_before_the_damage_steps_target_prompt() {
     choose_player_target_as(&mut runner, P0, P1);
     assert_active_player_priority(&runner);
     assert_eq!(trigger_sources(&runner), vec![demon, visionary]);
+}
+
+/// CR 603.7 + CR 610.3: a delayed trigger made earlier in the turn sees the exiled card
+/// return, once, whether Banisher Priest dies as it attacks or to combat damage.
+#[test]
+fn delayed_trigger_sees_the_exiled_card_return_once() {
+    for dies_attacking in [true, false] {
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let duplication = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Theoretical Duplication",
+                true,
+                THEORETICAL_DUPLICATION,
+            )
+            .id();
+        if dies_attacking {
+            scenario.add_enchantment_from_oracle(
+                P0,
+                "Castle",
+                "Untapped creatures you control get +0/+2.",
+            );
+        }
+        let damage = if dies_attacking { 2 } else { 0 };
+        let (priest, visionary) = add_priest_holding_visionary(&mut scenario, damage);
+        let blocker = scenario.add_vanilla(P1, 2, 5);
+        let mut runner = scenario.build();
+        link_exile(&mut runner, priest, visionary);
+        runner.cast(duplication).resolve();
+        pass_until(&mut runner, |wait| {
+            matches!(wait, WaitingFor::DeclareAttackers { .. })
+        });
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![(priest, AttackTarget::Player(P1))],
+                bands: vec![],
+            })
+            .expect("the attack is declared");
+        if !dies_attacking {
+            pass_until(&mut runner, |wait| {
+                matches!(wait, WaitingFor::DeclareBlockers { .. })
+            });
+            runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![(blocker, priest)],
+                })
+                .expect("P1 blocks");
+            for _ in 0..2 {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("the players pass to combat damage");
+            }
+        }
+
+        assert_eq!(runner.state().objects[&priest].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&visionary].zone, Zone::Battlefield);
+        assert_active_player_priority(&runner);
+        assert_eq!(trigger_sources(&runner), vec![duplication, visionary]);
+    }
 }
