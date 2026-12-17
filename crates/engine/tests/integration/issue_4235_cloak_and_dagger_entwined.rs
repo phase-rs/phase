@@ -33,6 +33,7 @@
 //!    The reveal binds slot 0, and one optional zone choice unions a nonland
 //!    card in that opponent's hand with the chosen creature in slot 1.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -802,7 +803,10 @@ fn cloak_excludes_activated_figure_of_fable_through_progressive_and_bulk_selecti
             assert_settled(&runner);
             let object = &runner.state().objects[&figure];
             assert_eq!(
-                (object.power, object.toughness),
+                (
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside)
+                ),
                 (Some(power), Some(toughness))
             );
             assert_eq!(

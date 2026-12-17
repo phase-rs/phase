@@ -119,6 +119,21 @@ describe("DraftPodLobby", () => {
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   });
 
+  // A P2P cube refused at Start: the store keeps the engine's words as the
+  // lobby's error, and the lobby shows them, count and limit included.
+  it("shows a P2P cube's refused start in the engine's words", () => {
+    const message = "Failed to resolve addable cards: too many custom addable cards: 1001 (at most 1000)";
+    mocks.multiplayerState.error = message;
+    try {
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+      expect(screen.getByText(message)).toBeInTheDocument();
+      // The host may fix the cube and press Start again.
+      expect(screen.getByRole("button", { name: "Start Draft" })).toBeEnabled();
+    } finally {
+      mocks.multiplayerState.error = null;
+    }
+  });
+
   it("shows the host in the first seat and allows starting with bot fill", () => {
     render(<DraftPodLobby onLeave={vi.fn()} />);
 

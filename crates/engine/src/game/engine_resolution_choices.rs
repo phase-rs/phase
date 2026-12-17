@@ -13783,6 +13783,7 @@ fn propagate_targets_through_search_shuffle(ability: &mut ResolvedAbility, targe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
@@ -14268,7 +14269,10 @@ mod tests {
                     let QuantityExpr::Fixed { value } = quantity else {
                         unreachable!("fixture counters are fixed");
                     };
-                    assert_eq!(entered.counters.get(counter).copied(), Some(*value as u32));
+                    assert_eq!(
+                        entered.counters(Reader::Outside).get(counter).copied(),
+                        Some(*value as u32)
+                    );
                 }
             }
             let shuffles: Vec<_> = events
@@ -15411,10 +15415,10 @@ mod tests {
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
         object.mana_cost = crate::types::mana::ManaCost::zero();
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = object.power;
-        object.base_toughness = object.toughness;
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(object.power(Reader::Outside));
+        object.set_copiable_base_toughness(object.toughness(Reader::Outside));
         id
     }
 

@@ -45,6 +45,7 @@
 
 use std::collections::VecDeque;
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -378,7 +379,7 @@ fn finish_cultivator_with_no_land_counted(board: &mut Cultivator) {
     assert_eq!(state.objects[&board.forest].zone, Zone::Library);
     assert_eq!(
         state.objects[&board.cultivator]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -667,7 +668,11 @@ fn hypothesizzle_legacy_forced_library_of_leng_batch_restores_the_nonland_noun()
         );
         let state = runner.state();
         assert_eq!(state.objects[&sol_ring].zone, Zone::Library);
-        assert_eq!(state.objects[&kami].damage_marked, 0, "no \"When you do\"");
+        assert_eq!(
+            state.objects[&kami].damage_marked(Reader::Outside),
+            0,
+            "no \"When you do\""
+        );
     }
 }
 
@@ -801,7 +806,7 @@ fn borborygmos_legacy_restores_like_the_current_save(stop: Stop) {
         let state = runner.state();
         assert_eq!(state.objects[&forests[0]].zone, Zone::Library);
         assert_eq!(state.objects[&forests[1]].zone, Zone::Graveyard);
-        assert_eq!(state.objects[&kami].damage_marked, 4);
+        assert_eq!(state.objects[&kami].damage_marked(Reader::Outside), 4);
     }
 }
 
@@ -917,7 +922,10 @@ fn miasma_demon_legacy_save_restores_the_unrestricted_noun_from_its_instruction(
             answers.targets.is_empty(),
             "the reflexive offered its target: the unrevealed card counted"
         );
-        assert_eq!(runner.state().objects[&kami].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&kami].damage_marked(Reader::Outside),
+            0
+        );
     }
 }
 

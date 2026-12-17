@@ -5402,6 +5402,7 @@ fn spend_two_or_more_color_source_eligible(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -6138,8 +6139,14 @@ mod tests {
             runner.state().objects[&fixture.djinn].zone,
             Zone::Battlefield
         );
-        assert_eq!(runner.state().objects[&fixture.djinn].power, Some(3));
-        assert_eq!(runner.state().objects[&fixture.djinn].toughness, Some(5));
+        assert_eq!(
+            runner.state().objects[&fixture.djinn].power(Reader::Outside),
+            Some(3)
+        );
+        assert_eq!(
+            runner.state().objects[&fixture.djinn].toughness(Reader::Outside),
+            Some(5)
+        );
         let meta =
             crate::game::casting::build_spell_meta(runner.state(), P0, fixture.spell).unwrap();
         let context = PaymentContext::Spell(&meta);

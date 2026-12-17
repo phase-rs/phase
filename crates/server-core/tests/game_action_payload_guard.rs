@@ -7,6 +7,7 @@ use engine::analysis::decision_template::{
     TargetPin, TargetSchedule,
 };
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     Comparator, Effect, QuantityExpr, QuantityModification, ReplacementDefinition, TargetFilter,
@@ -791,7 +792,9 @@ fn compact_selector_removes_a_real_saved_key_larger_than_the_ast_wire_budget() {
     assert_eq!(record.id.0.len(), 65);
     // CR 616.1f: subtracting the initial counter reduces the count to zero,
     // leaving no other applicable replacements when the event is rescanned.
-    assert!(runner.state().objects[&target].counters.is_empty());
+    assert!(runner.state().objects[&target]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
@@ -815,6 +818,8 @@ fn compact_selector_removes_a_real_saved_key_larger_than_the_ast_wire_budget() {
     assert!(runner.state().replacement_auto_choices.is_empty());
     assert_eq!(runner.state().waiting_for, waiting_for);
     assert!(result.events.is_empty());
-    assert!(runner.state().objects[&target].counters.is_empty());
+    assert!(runner.state().objects[&target]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(runner.state().replacement_auto_choice_tail.is_none());
 }

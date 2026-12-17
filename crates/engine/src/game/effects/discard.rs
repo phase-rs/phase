@@ -2247,6 +2247,7 @@ mod characteristic_noun_tests {
 mod tests {
     use super::*;
     use crate::game::engine::apply_as_current;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCondition, AbilityDefinition, AbilityKind, CardSelectionMode, ChosenAttribute,
@@ -2797,7 +2798,7 @@ mod tests {
         assert!(!state.players[0].graveyard.contains(&card));
         assert_eq!(
             state.objects[&card]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2)
@@ -2839,7 +2840,7 @@ mod tests {
         assert!(state.players[0].graveyard.contains(&card));
         assert!(!state.battlefield.contains(&card));
         assert!(!state.objects[&card]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
     }
 

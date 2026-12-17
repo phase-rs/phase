@@ -26,6 +26,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::combat_damage::combat_damage_to_defender;
 use engine::game::coverage::unimplemented_mechanics;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::replacement::replacement_choice_waiting_for;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
@@ -181,7 +182,7 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn marked(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Attack P1 with `attackers`, declare `blocks` (`(blocker, attacker)`), then pass priority until
@@ -621,7 +622,7 @@ fn excess_damage_by_power_is_recorded_for_excess_readers() {
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
         .filter(|obj| obj.id != rith && obj.name == "Dragon" && obj.controller == P0)
-        .map(|obj| (obj.power, obj.toughness))
+        .map(|obj| (obj.power(Reader::Outside), obj.toughness(Reader::Outside)))
         .collect();
     assert_eq!(
         dragons,
@@ -1181,7 +1182,10 @@ fn zilortha_combat_forecast_drops_hydra_after_prevention_removes_its_counters() 
         WaitingFor::DeclareBlockers { player: P1, .. }
     ));
     runner.declare_blockers(&[(hydra, ghalta)]).unwrap();
-    assert_eq!(runner.state().objects[&hydra].toughness, Some(12));
+    assert_eq!(
+        runner.state().objects[&hydra].toughness(Reader::Outside),
+        Some(12)
+    );
     let forecast = combat_damage_to_defender(runner.state(), ghalta, &[hydra]);
 
     runner.act(GameAction::PassPriority).unwrap();
@@ -1641,9 +1645,13 @@ fn zilortha_forecast_preserves_planeswalker_damage_destination() {
     let mut runner = scenario.build();
     cast_at(&mut runner, mastery, malignus);
     cast_at(&mut runner, courage, malignus);
-    let loyalty_before = runner.state().objects[&karn].counters[&CounterType::Loyalty];
+    let loyalty_before =
+        runner.state().objects[&karn].counters(Reader::Outside)[&CounterType::Loyalty];
     assert_eq!(loyalty_before, 18);
-    assert_eq!(runner.state().objects[&malignus].power, Some(12));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(12)
+    );
 
     declare_attacks_and_blocks(
         &mut runner,
@@ -1656,9 +1664,13 @@ fn zilortha_forecast_preserves_planeswalker_damage_destination() {
     assign(&mut runner, bears, 2, 10).expect("Malignus assigns 2 to Bears and 10 to Karn");
     assert_eq!(zone(&runner, bears), Zone::Graveyard);
     assert_eq!(runner.life(P1), 20);
-    let loyalty_after_first = runner.state().objects[&karn].counters[&CounterType::Loyalty];
+    let loyalty_after_first =
+        runner.state().objects[&karn].counters(Reader::Outside)[&CounterType::Loyalty];
     assert_eq!(loyalty_after_first, 8);
-    assert_eq!(runner.state().objects[&malignus].power, Some(12));
+    assert_eq!(
+        runner.state().objects[&malignus].power(Reader::Outside),
+        Some(12)
+    );
 
     let outcome = runner.combat_damage();
     let regular_damage: u32 = outcome

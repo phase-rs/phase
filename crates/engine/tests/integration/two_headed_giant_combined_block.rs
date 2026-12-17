@@ -14,6 +14,7 @@ use engine::game::effects::attach::attach_to_with_events;
 use engine::game::effects::token::predefined_token_abilities;
 use engine::game::engine as game_engine;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -3435,7 +3436,7 @@ fn menace_gained_during_tax_payment_leaves_attacker_unblocked() {
         "P2's graveyard went 7->8 mid-payment"
     );
     assert_eq!(
-        runner.state().objects[&nimana].power,
+        runner.state().objects[&nimana].power(Reader::Outside),
         Some(4),
         "Nimana's threshold static is live (+1/+0 engaged at 8 cards)"
     );
@@ -3972,7 +3973,7 @@ fn default_completion_for_creatureless_teammate() {
         "P2's graveyard went 7->8 mid-payment"
     );
     assert_eq!(
-        runner.state().objects[&nimana].power,
+        runner.state().objects[&nimana].power(Reader::Outside),
         Some(4),
         "Nimana's threshold static is live (+1/+0 engaged at 8 cards)"
     );
@@ -4156,7 +4157,9 @@ fn tax_reopen_restores_spent_mining_counters() {
     // live split this reads the canonical state, as before.
     let staged_view = filter_state_for_viewer(runner.state(), P3);
     assert_eq!(
-        staged_view.objects[&mine].counters.get(&mining),
+        staged_view.objects[&mine]
+            .counters(Reader::Outside)
+            .get(&mining),
         Some(&2),
         "reach: payment spent one mining counter"
     );
@@ -4183,7 +4186,7 @@ fn tax_reopen_restores_spent_mining_counters() {
         "the reopen untaps the Mine for the re-declaration"
     );
     assert_eq!(
-        mine_object.counters.get(&mining),
+        mine_object.counters(Reader::Outside).get(&mining),
         Some(&3),
         "the reopen restores the spent mining counter"
     );
@@ -4251,7 +4254,7 @@ fn tax_reopen_refreshes_blocking_gated_power() {
     // live split this reads the canonical state, as before.
     let staged_view = filter_state_for_viewer(runner.state(), P3);
     assert_eq!(
-        staged_view.objects[&ace].power,
+        staged_view.objects[&ace].power(Reader::Outside),
         Some(2),
         "reach: the blocking Ace loses its bonus"
     );
@@ -4264,7 +4267,7 @@ fn tax_reopen_refreshes_blocking_gated_power() {
     )
     .expect("P3 declines the tax");
     assert_eq!(
-        runner.state().objects[&ace].power,
+        runner.state().objects[&ace].power(Reader::Outside),
         Some(4),
         "the reopened (unblocked) Ace regains its bonus"
     );
@@ -4638,9 +4641,10 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
                     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
                     obj.card_types.subtypes = vec!["Siege".to_string()];
                     obj.base_card_types = obj.card_types.clone();
-                    obj.defense = Some(3);
+                    obj.set_defense(Some(3));
                     obj.base_defense = Some(3);
-                    obj.counters.insert(CounterType::Defense, 3);
+                    obj.counters_mut(Reader::Outside)
+                        .insert(CounterType::Defense, 3);
                     siege = Some(id);
                 }
             }

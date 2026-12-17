@@ -1,5 +1,6 @@
 //! CR 702.138b–c: only a spell cast using Escape gets the Escape entry amount.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CopyTargetPurpose, Effect, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -189,7 +190,7 @@ fn assert_entry_counters(
     let object = &runner.state().objects[&entrant.object_id];
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -834,7 +835,7 @@ fn tizerus_charger_offers_its_counter_choice_only_when_it_escapes() {
         assert_entry_counters(&runner, pin, Zone::Stack, 0);
         assert_eq!(
             runner.state().objects[&charger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&flying)
                 .copied()
                 .unwrap_or_default(),
@@ -876,7 +877,12 @@ fn assert_polukranos_donor(runner: &GameRunner, donor: ObjectIncarnationRef) {
     assert_eq!(object.incarnation, donor.incarnation);
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!((object.owner, object.controller), (P1, P1));
-    assert_eq!(object.counters.get(&CounterType::Plus1Plus1), Some(&6));
+    assert_eq!(
+        object
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&6)
+    );
     assert!(!object.is_token);
 }
 
@@ -1166,6 +1172,11 @@ fn rite_of_replication_creates_a_polukranos_token_with_six_counters() {
     assert_eq!(token.zone, Zone::Battlefield);
     assert_eq!((token.owner, token.controller), (P0, P0));
     assert!(token.is_token);
-    assert_eq!(token.counters.get(&CounterType::Plus1Plus1), Some(&6));
+    assert_eq!(
+        token
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&6)
+    );
     assert_polukranos_donor(&runner, donor_pin);
 }

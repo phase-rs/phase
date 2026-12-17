@@ -1,5 +1,6 @@
 //! CR 701.34a + CR 608.2d: proliferating and choosing which recipients
 //! phase out are two independent, untargeted resolution choices.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -88,7 +89,7 @@ fn finish(r: &mut GameRunner, chosen: &[ObjectId], unchanged: &[ObjectId]) {
 }
 
 fn plus(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id].counters[&CounterType::Plus1Plus1]
+    r.state().objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1]
 }
 
 #[test]
@@ -358,7 +359,10 @@ fn strict_subset_excludes_other_controllers_players_and_earlier_placements() {
         assert_eq!(plus(&r, id), 2);
     }
     assert_eq!(plus(&r, earlier), 1);
-    assert_eq!(r.state().objects[&b].counters[&CounterType::Shield], 2);
+    assert_eq!(
+        r.state().objects[&b].counters(Reader::Outside)[&CounterType::Shield],
+        2
+    );
     assert_eq!(r.state().players[1].poison_counters, 2);
     pool(&r, &[a, b]);
     for bad in [vec![earlier], vec![other], vec![a, a]] {
@@ -368,7 +372,10 @@ fn strict_subset_excludes_other_controllers_players_and_earlier_placements() {
     finish(&mut r, &[b], &[a, other, earlier]);
     // CR 702.26d: phasing preserves both kinds of counters.
     assert_eq!(plus(&r, b), 2);
-    assert_eq!(r.state().objects[&b].counters[&CounterType::Shield], 2);
+    assert_eq!(
+        r.state().objects[&b].counters(Reader::Outside)[&CounterType::Shield],
+        2
+    );
 }
 
 #[test]
@@ -425,7 +432,7 @@ fn solemnity_excludes_prevented_placements() {
     proliferate(&mut r, &[a, walker]);
     assert_eq!(plus(&r, a), 1);
     assert_eq!(
-        r.state().objects[&walker].counters[&CounterType::Loyalty],
+        r.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
         4
     );
     pool(&r, &[walker]);
@@ -552,19 +559,34 @@ fn replacement_pause_and_repeated_actions_union_only_committed_objects() {
         "{:?}",
         r.state().waiting_for
     );
-    assert_eq!(r.state().objects[&before].counters[&charge], 3);
+    assert_eq!(
+        r.state().objects[&before].counters(Reader::Outside)[&charge],
+        3
+    );
     assert_eq!(plus(&r, middle), 1);
-    assert_eq!(r.state().objects[&after].counters[&charge], 1);
+    assert_eq!(
+        r.state().objects[&after].counters(Reader::Outside)[&charge],
+        1
+    );
     events.extend(
         r.act(GameAction::ChooseReplacement { index: 0 })
             .unwrap()
             .events,
     );
     assert!(matches!(plus(&r, middle), 4 | 5));
-    assert_eq!(r.state().objects[&after].counters[&charge], 3);
+    assert_eq!(
+        r.state().objects[&after].counters(Reader::Outside)[&charge],
+        3
+    );
     events.extend(proliferate(&mut r, &[second]));
-    assert_eq!(r.state().objects[&after].counters[&charge], 3);
-    assert_eq!(r.state().objects[&second].counters[&charge], 3);
+    assert_eq!(
+        r.state().objects[&after].counters(Reader::Outside)[&charge],
+        3
+    );
+    assert_eq!(
+        r.state().objects[&second].counters(Reader::Outside)[&charge],
+        3
+    );
     assert_eq!(
         events
             .iter()

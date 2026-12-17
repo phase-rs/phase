@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
@@ -593,7 +594,7 @@ fn r6_turn_window_counts_current_hits_and_clears_on_the_next_turn() {
     let mut runner = board.build();
     let counters = |runner: &GameRunner| {
         runner.state().objects[&fury]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
     };

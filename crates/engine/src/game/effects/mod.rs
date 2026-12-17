@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -5876,10 +5877,10 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
             lki: LKISnapshot {
                 name: subject.name.clone(),
                 token_image_ref: None,
-                power: subject.power,
-                toughness: subject.toughness,
-                base_power: subject.base_power,
-                base_toughness: subject.base_toughness,
+                power: (subject.power.read(Reader::Bookkeeping)).into(),
+                toughness: (subject.toughness.read(Reader::Bookkeeping)).into(),
+                base_power: (subject.base_power.read(Reader::Bookkeeping)).into(),
+                base_toughness: (subject.base_toughness.read(Reader::Bookkeeping)).into(),
                 mana_value: subject.mana_value,
                 controller: subject.controller,
                 owner: subject.owner,
@@ -5889,7 +5890,7 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 keywords: subject.keywords.clone(),
                 colors: subject.colors.clone(),
                 chosen_attributes: Vec::new(),
-                counters: subject.counters.clone(),
+                counters: (subject.counters.read(Reader::Bookkeeping).clone()).into(),
                 tapped: subject.tapped,
                 is_suspected: subject.is_suspected,
                 // The reveal subject carries no prepared designation — a
@@ -5941,13 +5942,13 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
     LKISnapshot {
         name: record.name.clone(),
         token_image_ref: None,
-        power: record.power,
-        toughness: record.toughness,
+        power: (record.power.read(Reader::Bookkeeping)).into(),
+        toughness: (record.toughness.read(Reader::Bookkeeping)).into(),
         // CR 208.4b + CR 613.4b: Carry the layer-7b base values from the
         // zone-change snapshot so a later `PtComparison { scope: Base }`
         // evaluation on this LKI reads the base, not the current, value.
-        base_power: record.base_power,
-        base_toughness: record.base_toughness,
+        base_power: (record.base_power.read(Reader::Bookkeeping)).into(),
+        base_toughness: (record.base_toughness.read(Reader::Bookkeeping)).into(),
         mana_value: record.mana_value,
         controller: record.controller,
         owner: record.owner,
@@ -33737,10 +33738,12 @@ fn resolve_chain_body(
                     // the domain rather than the effect so that it stays
                     // true if one ever does.
                     *domain != CounterKindDomain::OnTarget
-                        || state
-                            .objects
-                            .get(&id)
-                            .is_some_and(|object| object.counters.values().any(|count| *count > 0))
+                        || state.objects.get(&id).is_some_and(|object| {
+                            object
+                                .counters(Reader::Ability)
+                                .values()
+                                .any(|count| *count > 0)
+                        })
                 }))
             }
             _ => None,
@@ -38125,7 +38128,12 @@ pub(crate) fn resolved_unless_cost(
                 TargetFilter::SelfRef => state
                     .objects
                     .get(&ability.source_id)
-                    .map(|obj| obj.counters.get(counter).copied().unwrap_or(0))
+                    .map(|obj| {
+                        obj.counters(Reader::Ability)
+                            .get(counter)
+                            .copied()
+                            .unwrap_or(0)
+                    })
                     .unwrap_or(0),
                 other => {
                     // CR 702.24a: No current mechanic constructs a
@@ -49631,10 +49639,10 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.base_power = Some(2);
-        object.base_toughness = Some(2);
-        object.power = Some(2);
-        object.toughness = Some(2);
+        object.set_copiable_base_power(Some(2));
+        object.set_copiable_base_toughness(Some(2));
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
         id
     }
 
@@ -49943,8 +49951,8 @@ mod tests {
         crate::game::triggers::drain_deferred_trigger_queue(&mut state, &mut events);
 
         assert_eq!(state.stack.len(), 1);
-        assert!(state.objects[&a].counters.is_empty());
-        assert!(state.objects[&b].counters.is_empty());
+        assert!(state.objects[&a].counters(Reader::Outside).is_empty());
+        assert!(state.objects[&b].counters(Reader::Outside).is_empty());
         let StackEntryKind::TriggeredAbility { ability, .. } = &state.stack[0].kind else {
             panic!("expected random reflexive trigger on stack");
         };
@@ -50650,10 +50658,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
         }
         let events = vec![GameEvent::PermanentTapped {
             object_id: creature,
@@ -50664,7 +50672,7 @@ mod tests {
             .expect("a single tapped creature must be captured as the anaphoric referent");
         assert_eq!(referent.object_id, creature);
         assert_eq!(
-            referent.lki.power,
+            referent.lki.power.read(Reader::Outside),
             Some(3),
             "the referent snapshot carries the tapped creature's power"
         );
@@ -50834,10 +50842,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
         let events = vec![
             GameEvent::PermanentTapped {
@@ -50854,7 +50862,7 @@ mod tests {
         let referent = parent_referent_context_from_events(&state, &events, true)
             .expect("duplicate tap events for one creature still have a singular referent");
         assert_eq!(referent.object_id, creature);
-        assert_eq!(referent.lki.power, Some(4));
+        assert_eq!(referent.lki.power.read(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -51082,10 +51090,10 @@ mod tests {
             LKISnapshot {
                 name: "Choice Source".to_string(),
                 token_image_ref: None,
-                power: None,
-                toughness: None,
-                base_power: None,
-                base_toughness: None,
+                power: (None).into(),
+                toughness: (None).into(),
+                base_power: (None).into(),
+                base_toughness: (None).into(),
                 mana_value: 4,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -51095,7 +51103,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: vec![ChosenAttribute::Player(PlayerId(1))],
-                counters: HashMap::new(),
+                counters: (HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -51870,7 +51878,7 @@ mod tests {
             .objects
             .get_mut(&tidus)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let feasible = optional_stack_target_counter_move(
             tidus,
@@ -51918,7 +51926,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let controlled_creature = TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
@@ -52046,13 +52054,13 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         state
             .objects
             .get_mut(&destination)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state.current_trigger_event = Some(GameEvent::CounterAdded {
             object_id: destination,
@@ -52114,7 +52122,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let mut ability = ResolvedAbility::new(
@@ -52163,13 +52171,13 @@ mod tests {
         .expect("accepting the later member resolves its move");
         assert!(
             !state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "the later feasible member must move the source counter"
         );
         assert_eq!(
             state.objects[&destination]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -52195,7 +52203,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let mut prevention = ReplacementDefinition::new(ReplacementEvent::AddCounter);
         prevention.valid_card = Some(TargetFilter::SelfRef);
@@ -52226,7 +52234,7 @@ mod tests {
         .expect("accepting the replacement-sensitive move resolves through its pipeline");
         assert_eq!(
             state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -52234,7 +52242,7 @@ mod tests {
         );
         assert!(
             !state.objects[&destination]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "the replacement must prevent the destination counter placement"
         );
@@ -54107,7 +54115,7 @@ mod tests {
                 .objects
                 .get_mut(&source)
                 .expect("source exists")
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(crate::types::counter::CounterType::Age, 3);
             let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
             ability.unless_pay = Some(UnlessPayModifier {
@@ -54287,7 +54295,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("source object exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, 3);
 
         let mut ability = ResolvedAbility::new(
@@ -55520,10 +55528,10 @@ mod tests {
             let obj = state.objects.get_mut(&victim).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(4);
-            obj.toughness = Some(4);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
         }
         for i in 0..4 {
             create_object(
@@ -55819,10 +55827,10 @@ mod tests {
             crate::types::game_state::LKISnapshot {
                 name: "Sacrificed".to_string(),
                 token_image_ref: None,
-                power: Some(1),
-                toughness: Some(1),
-                base_power: Some(1),
-                base_toughness: Some(1),
+                power: (Some(1)).into(),
+                toughness: (Some(1)).into(),
+                base_power: (Some(1)).into(),
+                base_toughness: (Some(1)).into(),
                 mana_value: 5,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -56005,8 +56013,8 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.card_types.core_types.push(CoreType::Creature);
             object.base_card_types = object.card_types.clone();
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
         }
         (state, source, returned, other)
     }
@@ -57914,10 +57922,10 @@ mod tests {
             Zone::Graveyard,
         );
         creature_record.name = "Record Only".to_string();
-        creature_record.power = Some(1);
-        creature_record.toughness = Some(7);
-        creature_record.base_power = Some(1);
-        creature_record.base_toughness = Some(7);
+        creature_record.power = (Some(1)).into();
+        creature_record.toughness = (Some(7)).into();
+        creature_record.base_power = (Some(1)).into();
+        creature_record.base_toughness = (Some(7)).into();
         creature_record.core_types = vec![CoreType::Creature];
         creature_record.controller = PlayerId(1);
         creature_record.arrival.controller = PlayerId(1);
@@ -57954,7 +57962,7 @@ mod tests {
             .expect("cache-miss sacrifice must bind the same-span ZoneChanged record (not None)");
         assert_eq!(snapshot.object_id, sacrificed);
         assert_eq!(
-            snapshot.lki.toughness,
+            snapshot.lki.toughness.read(Reader::Outside),
             Some(7),
             "record-only fallback must carry the sacrificed creature's toughness"
         );
@@ -57986,10 +57994,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(1);
-            obj.toughness = Some(toughness);
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(toughness);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(toughness));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(toughness));
             obj.controller = PlayerId(1);
         }
 
@@ -58113,10 +58121,10 @@ mod tests {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(4);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(4);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(4));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(4));
             obj.controller = PlayerId(1);
         }
 
@@ -59022,9 +59030,11 @@ mod tests {
         {
             let battle = state.objects.get_mut(&battle_id).unwrap();
             battle.card_types.core_types.push(CoreType::Battle);
-            battle.defense = Some(5);
+            battle.set_defense(Some(5));
             battle.base_defense = Some(5);
-            battle.counters.insert(CounterType::Defense, 5);
+            battle
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 5);
         }
 
         let sub = ResolvedAbility::new(
@@ -59267,7 +59277,7 @@ mod tests {
             "the paid cost must CREATE the reflexive trigger"
         );
         assert!(
-            state.objects[&target].counters.is_empty(),
+            state.objects[&target].counters(Reader::Outside).is_empty(),
             "the reflexive must not put its counters on during the parent resolution"
         );
         assert!(
@@ -59288,7 +59298,7 @@ mod tests {
         }
         assert_eq!(
             state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -60951,7 +60961,7 @@ mod tests {
         for id in [first, second] {
             assert_eq!(
                 state.objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied(),
                 Some(1)
@@ -60962,7 +60972,7 @@ mod tests {
                 .any(|effect| effect.affected == TargetFilter::SpecificObject { id }));
         }
         assert!(!state.objects[&opponent]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
         assert!(!state
             .transient_continuous_effects
@@ -61026,10 +61036,10 @@ mod tests {
             let obj = state.objects.get_mut(&equipped).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let helm = create_object(
             &mut state,
@@ -61121,10 +61131,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             copied_sources.push(id);
         }
 
@@ -61189,10 +61199,10 @@ mod tests {
             let obj = state.objects.get_mut(&copied_source).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
             obj.base_card_types = obj.card_types.clone();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let source = create_object(
             &mut state,
@@ -61473,7 +61483,7 @@ mod tests {
         assert!(state.objects[&vampire].tapped);
         assert_eq!(
             state.objects[&vampire]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1)
@@ -61481,7 +61491,7 @@ mod tests {
         for id in [other_creature, land] {
             assert_eq!(
                 state.objects[&id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied(),
                 None,
@@ -62657,7 +62667,7 @@ mod tests {
             .objects
             .get_mut(&creature)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         // Simulate Expand the Sphere's Dig parent having published
@@ -62703,7 +62713,7 @@ mod tests {
         }
 
         *state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .unwrap_or(&0)
     }
@@ -64342,7 +64352,7 @@ mod tests {
             let obj = state.objects.get(&exiled).unwrap();
             assert_eq!(obj.zone, Zone::Exile);
             assert_eq!(
-                obj.counters
+                obj.counters(Reader::Outside)
                     .get(&CounterType::Generic("collection".to_string())),
                 Some(&1)
             );
@@ -65513,7 +65523,7 @@ mod tests {
             let tapped = |id: ObjectId| state.objects[&id].tapped;
             (
                 state.objects[&targeted]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -70358,8 +70368,8 @@ mod tests {
         for (id, toughness) in [(controller_creature, 40), (opponent_creature, 1)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(toughness);
-            obj.base_toughness = Some(toughness);
+            obj.set_toughness(Some(toughness));
+            obj.set_copiable_base_toughness(Some(toughness));
         }
 
         let condition = AbilityCondition::QuantityCheck {
@@ -70549,8 +70559,8 @@ mod tests {
             ConditionSubject::TargetPower(power) => {
                 let obj = state.objects.get_mut(&referent).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.power = Some(power);
-                obj.toughness = Some(power);
+                obj.set_power(Some(power));
+                obj.set_toughness(Some(power));
                 ability.targets = vec![TargetRef::Object(referent)];
             }
         }
@@ -71511,8 +71521,8 @@ mod tests {
                 (
                     object.owner,
                     object.controller,
-                    object.power,
-                    object.toughness,
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside),
                 )
             })
             .collect();
@@ -71676,8 +71686,8 @@ mod tests {
                 (
                     object.owner,
                     object.controller,
-                    object.power,
-                    object.toughness,
+                    object.power(Reader::Outside),
+                    object.toughness(Reader::Outside),
                 )
             })
             .collect();
@@ -71983,7 +71993,7 @@ mod tests {
             .objects
             .get_mut(&entering)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         state.current_trigger_event = Some(GameEvent::ZoneChanged {
             object_id: entering,
@@ -73788,7 +73798,7 @@ mod tests {
         assert_eq!(state.players[0].library.len(), 1, "N2 must not draw on N1");
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -73811,7 +73821,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -73834,7 +73844,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -73855,7 +73865,7 @@ mod tests {
         assert!(state.players[0].library.is_empty());
         assert_eq!(
             state.objects[&recipient]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -74502,7 +74512,9 @@ mod tests {
             "an empty-hand discard is neither offered nor followed by a reflexive target prompt, got {:?}",
             state.waiting_for
         );
-        assert!(state.objects[&attacker].counters.is_empty());
+        assert!(state.objects[&attacker]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// An optional `ChangeZone` of `target` onto the battlefield under P0's
@@ -76126,7 +76138,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_a).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let perm_b = create_object(
             &mut state,
@@ -76138,7 +76151,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_b).unwrap();
             obj.card_types.core_types.push(CoreType::Enchantment);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
 
         let filter = TargetFilter::Typed(TypedFilter {
@@ -76173,7 +76187,7 @@ mod tests {
                 .objects
                 .get(&source)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -76228,7 +76242,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_a).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
         }
         let perm_b = create_object(
             &mut state,
@@ -76240,7 +76255,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&perm_b).unwrap();
             obj.card_types.core_types.push(CoreType::Enchantment);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
         // OPPONENT perm with Stun counter — MUST be excluded (CR 109.4): if it
         // leaked in, there would be 3 prompts, not 2.
@@ -76254,7 +76270,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&opp).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Stun, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Stun, 1);
         }
 
         let filter = TargetFilter::Typed(TypedFilter {
@@ -76370,7 +76387,7 @@ mod tests {
         let src = state.objects.get(&source).unwrap();
         // Iteration 0 was DECLINED: NO +1/+1 counter was placed for that kind.
         assert_eq!(
-            src.counters
+            src.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -76380,7 +76397,10 @@ mod tests {
         // (b) Iteration 1 was ACCEPTED, dynamic branch on the Lore iteration: 1
         // LORE counter, proving rebind binds the iterated kind.
         assert_eq!(
-            src.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+            src.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0),
             1,
             "accepting the Lore kind's dynamic branch must place a LORE counter (rebind)"
         );
@@ -76499,8 +76519,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.counters.insert(CounterType::Plus1Plus1, 2);
-            obj.counters.insert(CounterType::Lore, 1);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Lore, 1);
         }
 
         let add_branch = AbilityDefinition {
@@ -76591,7 +76613,7 @@ mod tests {
         let obj = state.objects.get(&target).unwrap();
         // Plus1Plus1: started at 2, ADD one of THAT kind → 3 (rebind binds P1P1).
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -76600,7 +76622,10 @@ mod tests {
         );
         // Lore: started at 1, REMOVE one of THAT kind → 0 (rebind binds Lore).
         assert_eq!(
-            obj.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0),
             0,
             "removing the Lore iteration must remove a LORE counter (rebind)"
         );
@@ -76919,10 +76944,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&gy_card).unwrap();
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = obj.card_types.clone();
             obj.base_name = "Grizzly Bears".to_string();
         }
@@ -77604,10 +77629,10 @@ mod tests {
                 let obj = state.objects.get_mut(&id).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
                 obj.base_card_types = obj.card_types.clone();
-                obj.base_power = Some(1);
-                obj.base_toughness = Some(1);
-                obj.power = Some(1);
-                obj.toughness = Some(1);
+                obj.set_copiable_base_power(Some(1));
+                obj.set_copiable_base_toughness(Some(1));
+                obj.set_power(Some(1));
+                obj.set_toughness(Some(1));
                 obj.keywords.push(Keyword::Ascend);
                 obj.static_definitions.push(
                     StaticDefinition::continuous()
@@ -77630,7 +77655,7 @@ mod tests {
             state
                 .objects
                 .get(&ascend_permanent.unwrap())
-                .and_then(|obj| obj.power),
+                .and_then(|obj| obj.power(Reader::Outside)),
             Some(1),
             "the city's-blessing-gated continuous effect must be inactive before the grant"
         );
@@ -77679,7 +77704,7 @@ mod tests {
             state
                 .objects
                 .get(&ascend_permanent.unwrap())
-                .and_then(|obj| obj.power),
+                .and_then(|obj| obj.power(Reader::Outside)),
             Some(2),
             "CR 702.131d: continuous effects gated on the city's blessing must be \
              reapplied before the sub-ability condition/effect continues"
@@ -77881,10 +77906,10 @@ mod tests {
             let obj = state.objects.get_mut(&crewer).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.subtypes.push(subtype.to_string());
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             if counters_after_placement > 0 {
-                obj.counters
+                obj.counters_mut(Reader::Outside)
                     .insert(CounterType::Plus1Plus1, counters_after_placement);
             }
         }
@@ -77934,7 +77959,7 @@ mod tests {
         resolve_ability_chain(&mut state, &ability, &mut events, 0).unwrap();
 
         state.objects[&crewer]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -78682,7 +78707,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let mut ability = ResolvedAbility::new(
@@ -78708,7 +78733,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .remove(&CounterType::Stun);
         assert!(
             !optional_effect_is_infeasible(&state, &ability),
@@ -78726,7 +78751,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
         assert!(
             !optional_effect_is_infeasible(&state, &ability),
@@ -81168,7 +81193,7 @@ mod tests {
         let (mut state, source) = state_for_previous_amount_probe();
         // The source carries NO counters, so the removal removes zero.
         assert!(
-            state.objects[&source].counters.is_empty(),
+            state.objects[&source].counters(Reader::Outside).is_empty(),
             "reach guard: the probe object must start with no counters"
         );
         let drawn = previous_effect_amount_seen_by_next_clause(
@@ -81197,7 +81222,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("probe source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 2);
         let drawn = previous_effect_amount_seen_by_next_clause(
             &mut state,
@@ -81336,7 +81361,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("probe source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 2);
 
         // Clause 1 (anchor): remove all counters — X := 2.
@@ -81438,7 +81463,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .expect("probe source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         // `previous_effect_amount_seen_by_next_clause` prefixes `GainLife 7`,
         // so the relay's own quantity resolves to 7 while only 2 counters
@@ -82601,7 +82626,9 @@ mod entry_observation_settlement_tests {
         resolve_ability_chain(&mut state, &cast_parent(rider), &mut events, 0)
             .expect("the chain must resolve");
         assert_eq!(
-            state.objects[&id].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             Some(&1),
             "reach guard: the written instruction beneath the rider resolved"
         );
@@ -82609,9 +82636,9 @@ mod entry_observation_settlement_tests {
         assert_eq!(rows.len(), 1, "the earlier entrant is observed");
         assert_eq!(rows[0].identity.reference.object_id, id);
         assert!(
-            rows[0].lki.counters.is_empty(),
+            rows[0].lki.counters.read(Reader::Outside).is_empty(),
             "observed before the written instruction changed it: {:?}",
-            rows[0].lki.counters
+            rows[0].lki.counters.read(Reader::Outside)
         );
 
         // Pure metadata: the chain completes and no boundary settles the entry.
@@ -84930,8 +84957,8 @@ mod parser_oracle_effect_tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // A planeswalker on the battlefield.
@@ -85234,8 +85261,8 @@ mod parser_oracle_effect_tests {
         for (id, power) in [(weak, 1), (mid, 2), (strong, 3)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
 
         let ability_for = |target| {

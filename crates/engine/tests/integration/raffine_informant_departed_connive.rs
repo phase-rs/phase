@@ -9,6 +9,7 @@
 //! creature you control" against that last known controller.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
@@ -170,7 +171,9 @@ fn raffine_informant_connives_with_last_known_controller_after_leaving() {
         "CR 701.50b: the player who controlled it is its last controller"
     );
     assert!(
-        runner.state().objects[&informant].counters.is_empty(),
+        runner.state().objects[&informant]
+            .counters(Reader::Outside)
+            .is_empty(),
         "CR 701.50a: the card in the graveyard is not the conniving permanent"
     );
     assert!(matches!(

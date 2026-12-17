@@ -10,6 +10,7 @@
 //! Animate Dead beside Black Market, which gains a charge counter at each Dragon death.
 
 use engine::game::derived_views::{CounterRowView, DisplayMagnitude, ObjectCounterDisplay};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityKind;
@@ -34,7 +35,10 @@ fn charge_of(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Generic("charge".to_string())))
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Generic("charge".to_string()))
+        })
         .copied()
         .unwrap_or(0)
 }
@@ -241,7 +245,7 @@ fn plus1_of(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
         .copied()
         .unwrap_or(0)
 }
@@ -516,7 +520,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
         .objects
         .get_mut(&rider)
         .expect("the rider is still on the battlefield after the take")
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&CounterType::Plus1Plus1);
 
     // (RG-1) The bearer carries zero, or this is the nonzero sibling under another label.
@@ -631,11 +635,11 @@ fn two_seats_collapse_the_shared_pair_and_keep_the_distinct_one() {
     // "dedupe" that dropped rows and re-invented one from thin air cannot pass, and a collapse
     // that kept the wrong one of the two pairs cannot pass either.
     let charge = CounterType::Generic("charge".to_string());
-    let bearer_counters = &mut state
+    let bearer_counters = state
         .objects
         .get_mut(&bearer)
         .expect("the bearer is on the board")
-        .counters;
+        .counters_mut(Reader::Outside);
     bearer_counters.insert(CounterType::Plus1Plus1, 3);
     bearer_counters.insert(charge.clone(), 7);
 
@@ -785,10 +789,12 @@ fn unbounded_counter_row_dies_with_its_bearer_but_the_store_does_not() {
 
     // (4) THE POLARITY GUARD.
     assert!(
-        runner.state().objects[&rider].counters.is_empty(),
+        runner.state().objects[&rider]
+            .counters(Reader::Outside)
+            .is_empty(),
         "(4) `move_to_zone` — the single authority — is what cleared the counters; the \
          projection merely declined to invent rows. Got {:?}",
-        runner.state().objects[&rider].counters
+        runner.state().objects[&rider].counters(Reader::Outside)
     );
 }
 

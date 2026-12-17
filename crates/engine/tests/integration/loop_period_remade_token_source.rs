@@ -5,6 +5,7 @@
 //! board with detection off, driven by hand for as many cycles as the live board performed.
 //! A row that pins a refusal asks the certifier about frames driven by hand with detection off.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -635,9 +636,9 @@ fn reading(state: &GameState, tracked: ObjectId) -> Reading {
             .iter()
             .filter(|id| state.objects[*id].is_token && state.objects[*id].controller == P0)
             .count(),
-        damage: object.damage_marked,
+        damage: object.damage_marked(Reader::Outside),
         counters: object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -986,7 +987,7 @@ fn damage_marked_on_indestructible_smaug_is_no_breakpoint() {
     assert_eq!(
         frames
             .iter()
-            .map(|frame| frame.objects[&smaug].damage_marked)
+            .map(|frame| frame.objects[&smaug].damage_marked(Reader::Outside))
             .collect::<Vec<_>>(),
         [1, 2, 3]
     );
@@ -1197,7 +1198,7 @@ fn a_treasure_spent_earlier_in_the_step_does_not_delay_another_plays_offer() {
     assert_eq!(live.players[0].life, life + 2, "{mode:?}");
     let returned = &live.objects[&finks];
     assert_eq!(returned.zone, Zone::Battlefield, "{mode:?}");
-    assert!(returned.counters.is_empty(), "{mode:?}");
+    assert!(returned.counters(Reader::Outside).is_empty(), "{mode:?}");
 }
 
 /// The captured four-player game, one seat already eliminated, with Mirkwood Bats ("Whenever
@@ -1751,7 +1752,7 @@ fn two_treasures_sacrificed_before_the_stack_empties_are_offered_and_taken() {
     };
     cycle(&mut board);
     assert_eq!(
-        board.objects[&broodscale].counters[&CounterType::Plus1Plus1],
+        board.objects[&broodscale].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     let mode = LoopDetectionMode::Interactive;
@@ -1992,7 +1993,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
     let moved = |state: &GameState| {
         (
             state.players[0].mana_pool.count_color(ManaType::Red) as i32,
-            state.objects[&smaug].damage_marked as i32,
+            state.objects[&smaug].damage_marked(Reader::Outside) as i32,
             state.players[1].life,
         )
     };
@@ -2048,7 +2049,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
 
     let depth = live.stack.len();
     let hand_period = |state: &mut GameState| {
-        let damage = state.objects[&smaug].damage_marked;
+        let damage = state.objects[&smaug].damage_marked(Reader::Outside);
         pass_until(state, &answers, |state| {
             has_priority(state) && treasured(state) && state.stack.len() + 1 == depth
         });
@@ -2057,7 +2058,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
             has_priority(state)
                 && !treasured(state)
                 && state.stack.len() == depth
-                && state.objects[&smaug].damage_marked == damage + 1
+                && state.objects[&smaug].damage_marked(Reader::Outside) == damage + 1
         });
     };
     let (mana, damage, life) = moved(&live);

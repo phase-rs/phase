@@ -23,6 +23,7 @@
 //! that cast (CR 601.2b): accepting the offer pays the printed cost AND the
 //! {R}{R} — three Mountains for a Bolt. The parser used to drop the clause.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
@@ -65,7 +66,7 @@ fn power(
     id: engine::types::identifiers::ObjectId,
 ) -> Option<i32> {
     engine::game::layers::evaluate_layers(runner.state_mut());
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 /// CR 608.2g + CR 603.7: the instant is cast while the attack trigger resolves,

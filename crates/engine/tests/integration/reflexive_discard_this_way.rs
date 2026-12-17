@@ -102,6 +102,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -139,7 +140,7 @@ fn set_mv(runner: &mut GameRunner, id: ObjectId, generic: u32) {
 
 fn p1p1_on(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -212,7 +213,7 @@ fn cragganwick_cremator_damages_selected_player_not_discarded_card() {
         .objects
         .get_mut(&discarded)
         .unwrap()
-        .power = Some(6);
+        .set_power(Some(6));
 
     let def = parse_effect_chain(CRAGGANWICK_BODY, AbilityKind::Spell);
     let ability = ResolvedAbility {

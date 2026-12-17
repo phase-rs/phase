@@ -136,8 +136,8 @@ fn setup(
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.card_types.subtypes.push("Treasure".to_string());
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
         obj.is_token = true;
     }
 

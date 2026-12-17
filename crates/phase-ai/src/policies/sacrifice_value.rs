@@ -403,8 +403,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
         id
     }
 
@@ -690,8 +690,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&source).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(3);
-        object.toughness = Some(3);
+        object.set_power(Some(3));
+        object.set_toughness(Some(3));
 
         // Keep the accept branch engine-legal: drawing the payoff card must not
         // turn this policy regression into a draw-from-empty-library test.
@@ -799,8 +799,8 @@ mod tests {
         );
         let object = state.objects.get_mut(&fodder).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(1);
-        object.toughness = Some(1);
+        object.set_power(Some(1));
+        object.set_toughness(Some(1));
 
         assert!(matches!(
             optional_verdict(&state, true, &config),
@@ -865,8 +865,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
 
         let token_card_id = CardId(state.next_object_id);
         let token = create_object(
@@ -967,8 +967,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&big).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(8);
-        obj.toughness = Some(8);
+        obj.set_power(Some(8));
+        obj.set_toughness(Some(8));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {
@@ -1349,8 +1349,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&colossus).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(8);
-            obj.toughness = Some(8);
+            obj.set_power(Some(8));
+            obj.set_toughness(Some(8));
         }
 
         let config = AiConfig::default();

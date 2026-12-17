@@ -202,6 +202,7 @@ pub(crate) fn splitmix64(mut x: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use engine::game::zones::create_object;
     use engine::types::ability::StaticDefinition;
     use engine::types::card::CardFace;
@@ -645,7 +646,7 @@ mod tests {
             .objects
             .get_mut(&hidden)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(charge.clone(), 3);
 
         let sim = determinize_opponents(&state, PlayerId(0), &mut rng(10));
@@ -653,7 +654,7 @@ mod tests {
         assert_eq!(name_of(&sim, hidden), "Alpha");
         // Residual counter deliberately preserved (not reset by the primitive).
         assert_eq!(
-            sim.objects[&hidden].counters.get(&charge),
+            sim.objects[&hidden].counters(Reader::Outside).get(&charge),
             Some(&3),
             "determinizer must not defensively reset residual counters (F2)"
         );
