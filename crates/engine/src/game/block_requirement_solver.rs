@@ -379,8 +379,11 @@ impl BlockModel {
         };
         // An attacker that can't get enough blockers is never blocked, so its
         // requirements are worth nothing to anyone.
+        let blockable: Vec<bool> = (0..self.attackers.len())
+            .map(|attacker| self.can_be_blocked(attacker))
+            .collect();
         for (index, pair) in self.pairs.iter().enumerate() {
-            if !self.can_be_blocked(pair.attacker) {
+            if !blockable[pair.attacker] {
                 step.rules[index] = PairRule::Barred;
             }
         }
