@@ -8,7 +8,7 @@ import { COMBAT_STRIKE_BANDS } from "../../../animation/combatStrike.ts";
 import { director } from "../../../animation/director.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { StepLandings, stepLandings } from "../../../animation/stepLandings.ts";
-import { CARD_SLAM_FLIGHT_MS, GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, type StepEffect } from "../../../animation/types.ts";
+import { GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS, type StepEffect } from "../../../animation/types.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -188,20 +188,22 @@ function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1)
   };
 }
 
-/** Two unblocked Phantom Monsters hit the local seat. */
-function playTwoMonsters(frameMs: number, power = 3) {
+/** Two unblocked Phantom Monsters (3/3, "Flying") hit the local seat, 20 to 14. */
+function playTwoMonsters(frameMs: number) {
   const monsters = [11, 13].map((id) => gameObjectFactory.withId(id).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
-      power, keywords: ["Flying"], base_keywords: ["Flying"], card_types: { subtypes: ["Illusion"] },
+      keywords: ["Flying"], base_keywords: ["Flying"], card_types: { subtypes: ["Illusion"] },
     }).build());
-  const events = monsters.flatMap<GameEvent>(({ id }, index) => [
-    { type: "LifeChanged", data: { player_id: 0, amount: -power, new_total: { total: 20 - (index + 1) * power }, damage_source: id } },
-    { type: "DamageDealt", data: { source_id: id, target: { Player: 0 }, amount: power, is_combat: true } },
-  ]);
-  events.push({ type: "CombatDamageDealtToPlayer", data: {
-    player_id: 0, source_amounts: [[11, power], [13, power]], total_damage: 2 * power,
-  } });
-  return playCombatBatch(monsters, events, 20 - 2 * power, "rendered", { frameMs, spectator: true });
+  const events: GameEvent[] = [
+    { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: 17 }, damage_source: 11 } },
+    { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 3, is_combat: true } },
+    { type: "LifeChanged", data: { player_id: 0, amount: -3, new_total: { total: 14 }, damage_source: 13 } },
+    { type: "DamageDealt", data: { source_id: 13, target: { Player: 0 }, amount: 3, is_combat: true } },
+    { type: "CombatDamageDealtToPlayer", data: {
+      player_id: 0, source_amounts: [[11, 3], [13, 3]], total_damage: 6,
+    } },
+  ];
+  return playCombatBatch(monsters, events, 14, "rendered", { frameMs, spectator: true });
 }
 
 describe("LifeTotal effects pacing", () => {
@@ -326,30 +328,27 @@ describe("LifeTotal effects pacing", () => {
   });
 
   describe("slam whose contact outlasts its step", () => {
-    it("lands the hit's number, total and flash together on the late frame", async () => {
+    it("lands the first hit's number, total and flash together on the late frame", async () => {
       usePreferencesStore.setState({
         vfxQuality: "full",
-        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 1 / 3 },
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 0.1 },
       });
-      // A fixed noncombat slam contacts at its first frame, after the beat expires.
-      const frameMs = 400;
-      const attacker = gameObjectFactory.withId(11).named("Prodigal Pyromancer").creature(1, 1).ownedBy(1).build();
-      const events: GameEvent[] = [
-        { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: { total: 19 }, damage_source: 11 } },
-        { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 1, is_combat: false } },
-      ];
-      const { playback } = playCombatBatch([attacker], events, 19, "rendered", { frameMs });
+      // A slow frame: the first slam's contact frame (600 ms) comes after its
+      // 510 ms step has elapsed.
+      const frameMs = 600;
+      const { steps, playback } = playTwoMonsters(frameMs);
+      expect(steps).toHaveLength(2);
       const firstStep = useAnimationStore.getState().activeStep!;
       expect(firstStep.duration).toBeLessThan(frameMs);
-      expect(CARD_SLAM_FLIGHT_MS).toBeLessThan(firstStep.duration);
+      expect(COMBAT_STRIKE_BANDS.medium.flightMs).toBeLessThan(firstStep.duration);
       act(() => vi.advanceTimersByTime(frameMs - 1));
       // The Director holds the hit's step until its contact frame.
       expect(useAnimationStore.getState().activeStep).toBe(firstStep);
-      expect(screen.queryByText("-1")).toBeNull();
+      expect(screen.queryByText("-3")).toBeNull();
       expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
       act(() => vi.advanceTimersByTime(1));
-      expect(screen.queryByText("-1")).not.toBeNull();
-      expect(lifeTotal("19").classList.contains("bg-red-500/30")).toBe(true);
+      expect(screen.queryByText("-3")).not.toBeNull();
+      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
       expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
       act(() => vi.advanceTimersByTime(5000));
       await playback;
@@ -365,8 +364,8 @@ describe("LifeTotal effects pacing", () => {
       const { steps, playback } = playTwoMonsters(16);
       expect(steps).toHaveLength(2);
       const { flightMs, returnMs } = COMBAT_STRIKE_BANDS.medium;
-      // Faster pacing removes the pause after the swing, which still has a full return.
-      expect(steps[0].duration).toBe(flightMs + returnMs);
+      // The swing outlasts its step, so nothing timed to the swing's end fits inside it.
+      expect(flightMs + returnMs).toBeGreaterThan(steps[0].duration);
       act(() => vi.advanceTimersByTime(flightMs / 2));
       const strike = screen.getByTestId("strike-11");
       expect(strike.style.translate).not.toBe("");
@@ -395,31 +394,43 @@ describe("LifeTotal effects pacing", () => {
     });
   });
 
-  it("lets a buffed creature finish its return at the fastest combat pacing", async () => {
-    usePreferencesStore.setState({
-      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 0 },
-    });
-    const attacker = gameObjectFactory.withId(11).creature(3, 3).ownedBy(1)
-      .params({ power: 9 }).build();
-    const events: GameEvent[] = [
-      { type: "LifeChanged", data: { player_id: 0, amount: -9, new_total: { total: 11 }, damage_source: 11 } },
-      { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 9, is_combat: true } },
-    ];
-    const { steps, playback } = playCombatBatch([attacker], events, 11, "rendered", { frameMs: 16 });
-    const card = screen.getByTestId("strike-11");
+  describe("a buffed creature's swing at the fastest combat pacing", () => {
     const { flightMs, returnMs } = COMBAT_STRIKE_BANDS.colossal;
 
-    act(() => vi.advanceTimersByTime(flightMs + 32));
-    expect(lifeTotal("11")).toBeVisible();
-    expect(card.style.translate).not.toBe("");
+    /** A base 3/3 attacking at power 9, run until its only step has ended. */
+    async function playToDrain() {
+      usePreferencesStore.setState({
+        pacingMultipliers: { ...preferences.pacingMultipliers, effects: 1, combat: 0 },
+      });
+      const attacker = gameObjectFactory.withId(11).creature(3, 3).ownedBy(1).params({ power: 9 }).build();
+      const events: GameEvent[] = [
+        { type: "LifeChanged", data: { player_id: 0, amount: -9, new_total: { total: 11 }, damage_source: 11 } },
+        { type: "DamageDealt", data: { source_id: 11, target: { Player: 0 }, amount: 9, is_combat: true } },
+      ];
+      const { steps, playback } = playCombatBatch([attacker], events, 11, "rendered", { frameMs: 16 });
+      const step = steps[0].duration;
+      expect(step).toBeLessThan(flightMs + returnMs);
+      await act(async () => { await vi.advanceTimersByTimeAsync(step + 1); });
+      await playback;
+      expect(useAnimationStore.getState().activeStep).toBeNull();
+      const card = screen.getByTestId("strike-11");
+      expect(card.style.translate).not.toBe("");
+      return { card, step };
+    }
 
-    act(() => vi.advanceTimersByTime(returnMs * 0.75 - 32));
-    expect(card.style.translate).not.toBe("");
-    expect(steps[0].duration).toBe(flightMs + returnMs);
+    it("finishes its return after the step has ended", async () => {
+      const { card, step } = await playToDrain();
+      await act(async () => { await vi.advanceTimersByTimeAsync(flightMs + returnMs - step - 48); });
+      expect(card.style.translate).not.toBe("");
+      await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+      expect(card.style.translate).toBe("");
+    });
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(returnMs / 4 + 32); });
-    expect(card.style.translate).toBe("");
-    await playback;
+    it("ends at once when the presentation is cleared", async () => {
+      const { card } = await playToDrain();
+      act(() => useAnimationStore.getState().clearQueue());
+      expect(card.style.translate).toBe("");
+    });
   });
 
   describe("a hit cancelled before contact", () => {
@@ -820,20 +831,18 @@ describe("LifeTotal effects pacing", () => {
       pacingMultipliers: { ...preferences.pacingMultipliers, effects, combat: 0.1 },
     }));
     setEffects(1);
-    const frameMs = 16;
-    const { steps, playback } = playTwoMonsters(frameMs, 1);
-    const contactFrame = Math.ceil(COMBAT_STRIKE_BANDS.light.flightMs / frameMs) * frameMs;
+    const { playback } = playTwoMonsters(16);
     setEffects(2); // after the batch is timed, so the second contact falls inside the first flash
-    act(() => vi.advanceTimersByTime(contactFrame));
-    expect(lifeTotal("19").classList.contains("bg-red-500/30")).toBe(true);
+    act(() => vi.advanceTimersByTime(Math.ceil(COMBAT_STRIKE_BANDS.medium.flightMs / 16) * 16));
+    expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
 
     setEffects(0);
-    act(() => vi.advanceTimersByTime(steps[0].duration - contactFrame));
-    act(() => vi.advanceTimersByTime(contactFrame + frameMs));
+    act(() => vi.advanceTimersByTime(160)); // into the second hit's step, which then presents
+    act(() => vi.advanceTimersByTime(440));
     // The second hit landed at Effects 0; the first flash's 800 ms are not up.
-    expect(lifeTotal("18").classList.contains("bg-red-500/30")).toBe(false);
+    expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
     setEffects(2);
-    expect(lifeTotal("18").classList.contains("bg-red-500/30")).toBe(false);
+    expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     await playback;
   });

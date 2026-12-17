@@ -9,6 +9,7 @@ import { buildGameState } from "../../test/factories/gameStateFactory";
 import {
   COMBAT_STRIKE_BANDS,
   FIXED_SLAM,
+  combatStrikeDurationBonusMs,
   combatStrikeBandForEvent,
   combatStrikeBandForPower,
   type CombatStrikeBand,
@@ -126,25 +127,27 @@ describe("normalizeEvents combat strike timing", () => {
     expect(compileStepsToBeats(steps)[0].impactAtMs).toBe(band.flightMs);
   });
 
-  it("keeps the complete swing when combat pacing is shortened", () => {
+  it("keeps a step longer than its impact when combat pacing is shortened", () => {
     const band = COMBAT_STRIKE_BANDS.colossal;
     const [step] = normalizeEvents([combatHit(ATTACKER, { Player: PLAYER })], {
       preEventState: preState(8),
       pacingMultipliers: { effects: 1, combat: 0.25, banners: 1 },
     });
 
-    expect(step.duration).toBe(band.flightMs + band.returnMs);
+    expect(step.duration).toBe(
+      Math.round(EVENT_DURATIONS.DamageDealt * 0.25) + combatStrikeDurationBonusMs(band),
+    );
+    expect(step.duration).toBeGreaterThan(band.flightMs);
   });
 
-  it.each([0, 0.1, 0.25, 1, 2])("keeps the full strike at combat pacing %s", (combat) => {
+  it.each([0, 0.1, 0.25, 1, 2])("ends no strike step before its impact at combat pacing %s", (combat) => {
     for (const power of [1, 3, 5, 9]) {
       const [step] = normalizeEvents([combatHit(ATTACKER, { Object: DEFENDER })], {
         preEventState: preState(power),
         pacingMultipliers: { effects: 1, combat, banners: 1 },
       });
 
-      const band = combatStrikeBandForPower(power);
-      expect(step.duration).toBeGreaterThanOrEqual(band.flightMs + band.returnMs);
+      expect(step.duration).toBeGreaterThan(step.effects[0].strikeBand?.flightMs ?? Infinity);
     }
   });
 

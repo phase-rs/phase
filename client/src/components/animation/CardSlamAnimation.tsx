@@ -42,7 +42,13 @@ function pitchAnimation(
  * element's `translate`/`scale`. We animate it once; callers fall back to a
  * floating number for the rest (so every hit still shows a number).
  */
-const activeSlams = new WeakMap<HTMLElement, { sprite: HTMLElement; home?: DOMRect } | null>();
+interface ActiveSwing {
+  sprite: HTMLElement;
+  home?: DOMRect;
+  /** Set once the hit has landed: ends the return so the card can swing again. */
+  finish?: () => void;
+}
+const activeSlams = new WeakMap<HTMLElement, ActiveSwing | null>();
 
 /** Only the impact mask follows the moving copy. Normal lookups keep the original. */
 export function swingSprite(card: HTMLElement): HTMLElement | undefined {
@@ -65,8 +71,8 @@ const liveSwings = new Set<LiveSwing>();
 /**
  * Ends every lifted swing now: the copy leaves, its card is shown again and a
  * hit that has not landed is dropped. The animation host owns the run, so it
- * calls this when a queue is cleared, a session is replaced or the overlay
- * unmounts. A swing whose card leaves the document also ends itself, so a copy
+ * calls this when a presentation is cancelled, a session is replaced or the
+ * overlay unmounts, but not when the last step simply ends. A swing whose card leaves the document also ends itself, so a copy
  * can never outlive the card it copies.
  */
 export function cancelCardSlams(): void {
@@ -92,7 +98,7 @@ interface SwingSurface {
 }
 
 /** A scroll box that clips the cards it scrolls. Marked by the layout (the
- *  crowded-creature grid and the zone drawer), so a swing leaving one is lifted
+ *  crowded-creature grid, a scrolling creature row and the zone drawer), so a swing leaving one is lifted
  *  out of it instead of being cut off at its edge. */
 const SWING_CLIP_SELECTOR = "[data-card-swing-clip], [data-battlefield-clip]";
 
@@ -201,8 +207,9 @@ function swingSurface(card: HTMLElement): SwingSurface {
  *
  * Returns `true` if the swing started (and will fire `onImpact` unless its card
  * leaves the document or the presentation cancels it with `cancelCardSlams`),
- * or `false` if the element is already mid-slam — letting the caller show a
- * floating number instead of dropping the hit entirely.
+ * or `false` if the element is still on its way to a hit (or rocking from one),
+ * letting the caller show a floating number instead of dropping the hit
+ * entirely. A card that has landed its hit gives up the rest of its return.
  */
 export function applyCardSlam(
   element: HTMLElement,
@@ -214,12 +221,14 @@ export function applyCardSlam(
   strike?: CombatStrikeBand,
   onCancel?: () => void,
 ): boolean {
+  activeSlams.get(element)?.finish?.();
   if (activeSlams.has(element) || !element.isConnected) return false;
   const surface = swingSurface(element);
   const sprite = surface.element;
   const band = strike ?? FIXED_SLAM;
   const rect = sprite.getBoundingClientRect();
-  activeSlams.set(element, { sprite, home: sprite === element ? rect : undefined });
+  const active: ActiveSwing = { sprite, home: sprite === element ? rect : undefined };
+  activeSlams.set(element, active);
   const dx = targetX - (rect.x + rect.width / 2);
   const dy = targetY - (rect.y + rect.height / 2);
   const distance = Math.hypot(dx, dy);
@@ -305,6 +314,7 @@ export function applyCardSlam(
 
     if (!impactFired && elapsed >= impactMs) {
       impactFired = true;
+      active.finish = end;
       onImpact();
       // The impact may have ended the run synchronously (a queue clear from a
       // store subscriber); never write the swing back over the card then.
