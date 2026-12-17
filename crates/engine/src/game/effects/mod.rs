@@ -23835,6 +23835,14 @@ fn optional_instruction_is_infeasible(
         Effect::Draw { .. } | Effect::TargetOnly { .. } => {
             optional_draw_is_infeasible(state, ability)
         }
+        // CR 608.2b + CR 608.2d: if a targeted optional control handoff lost its
+        // recipient or its permanent (or an untargeted optional handoff's object
+        // left the battlefield), the choice is illegal/impossible and must not
+        // be offered.
+        Effect::GiveControl { .. } => {
+            let effective = hydrate_event_context_targets(state, ability);
+            gain_control::optional_give_control_is_infeasible(state, effective.as_ref())
+        }
         _ => false,
     }
 }
@@ -23865,14 +23873,6 @@ fn optional_draw_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> 
         // draw N cards" cannot be chosen when N exceeds the drawing player's
         // remaining allowance for the turn.
         Effect::TargetOnly { .. } => causative_optional_draw_is_infeasible(state, ability),
-        // CR 608.2b + CR 608.2d: if a targeted optional control handoff lost its
-        // recipient or its permanent (or an untargeted optional handoff's object
-        // left the battlefield), the choice is illegal/impossible and must not
-        // be offered.
-        Effect::GiveControl { .. } => {
-            let effective = hydrate_event_context_targets(state, ability);
-            gain_control::optional_give_control_is_infeasible(state, effective.as_ref())
-        }
         _ => false,
     }
 }
