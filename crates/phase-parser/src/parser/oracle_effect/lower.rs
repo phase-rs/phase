@@ -11552,7 +11552,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
         // placement without shuffling), not ChangeZone (which auto-shuffles).
     ];
     // Match contiguous prefixes before folding riders into flags. A face-down
-    // splice would conflict with back-face-up entry (CR 708.2a + CR 712.14a),
+    // splice would conflict with back-face-up entry (CR 708.3 + CR 712.14a),
     // so face-down destinations stay on the ordinary path.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum BackFaceRow {
