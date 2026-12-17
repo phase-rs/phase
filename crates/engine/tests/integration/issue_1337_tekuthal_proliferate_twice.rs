@@ -89,9 +89,12 @@ fn applier_doubles_controllers_proliferate() {
     let mut runner = scenario.build();
 
     let mut events = Vec::new();
-    let proposed = ProposedEvent::proliferate(P0, 1);
+    let proposed = ProposedEvent::proliferate(P0, ObjectId(42), 1);
     match replace_event(runner.state_mut(), proposed, &mut events) {
-        ReplacementResult::Execute(ProposedEvent::Proliferate { count, .. }) => {
+        ReplacementResult::Execute(ProposedEvent::Proliferate {
+            count, source_id, ..
+        }) => {
+            assert_eq!(source_id, ObjectId(42));
             assert_eq!(count, 2, "Tekuthal doubles proliferate");
         }
         other => panic!("expected Execute(Proliferate {{ count: 2 }}), got {other:?}"),

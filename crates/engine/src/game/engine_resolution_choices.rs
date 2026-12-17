@@ -391,6 +391,10 @@ pub(crate) fn settle_dig_choice_after_departure(
         .filter(in_library)
         .collect();
     let emptied = live_cards.is_empty();
+    // CR 800.4a: the original pile no longer exists.
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        frame.pending.pending_look = Default::default();
+    }
     state.edit_waiting_for(|waiting| {
         if let WaitingFor::DigChoice {
             cards,
@@ -413,7 +417,7 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// Is this node free of independent execution owners? The effect and the
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
-fn is_direct_optional_sacrifice_node(node: &ResolvedAbility) -> bool {
+pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -451,7 +455,7 @@ fn saved_optional_decline_bindings_are_complete(
     let mut node = decline;
     loop {
         let first = std::ptr::eq(node, decline);
-        if !is_direct_optional_sacrifice_node(node)
+        if !has_direct_execution(node)
             || node.source_id != root.source_id
             || node.controller != root.controller
             || node.optional
@@ -525,7 +529,7 @@ fn parked_optional_sacrifice_tail_matches(
             || parked.source_id != saved.source_id
             || parked.controller != saved.controller
             || parked.optional
-            || !is_direct_optional_sacrifice_node(parked)
+            || !has_direct_execution(parked)
             || !parked.context.optional_effect_performed
         {
             return false;
@@ -560,7 +564,7 @@ fn admitted_direct_optional_sacrifice_root(state: &GameState) -> Option<&Resolve
     if !effects::sacrifice::direct_optional_sacrifice_is_admitted(state, root)
         || root.source_id != entry.source_id
         || root.controller != entry.controller
-        || !is_direct_optional_sacrifice_node(root)
+        || !has_direct_execution(root)
         || !state
             .player_actions_this_way
             .contains(&(root.controller, PlayerActionKind::AcceptedOptionalEffect))
@@ -709,6 +713,7 @@ fn reconcile_direct_optional_sacrifice_after_departure(
         damage_total,
         return_result_occurrence,
         replacement_action,
+        completed_look: Default::default(),
         parked_poll: None,
         prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
     });
@@ -6329,6 +6334,17 @@ pub(super) fn handle_resolution_choice(
                 // being revealed). Close the window for the whole pile before
                 // the continuation resumes.
                 hide_dig_reveal_markers(state, player, &cards);
+                // CR 701.20e + CR 608.2c: only returning the entire original
+                // private pile to the top completes this simple look and reorder.
+                if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    let look = std::mem::take(&mut frame.pending.pending_look).into_inner();
+                    frame.pending.predecessor_look =
+                        crate::types::display_only::DisplayOnly::new(look.filter(|look| {
+                            look.library == library_owner
+                                && look.count as usize == cards.len()
+                                && kept.len() == cards.len()
+                        }));
+                }
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
                 ));
@@ -8105,6 +8121,31 @@ pub(super) fn handle_resolution_choice(
             }
             let events_after_move = events.len();
 
+            let is_may_cost_discard = state
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|pending| pending.may_cost_paid);
+            if effects::is_discard_effect_kind(effect_kind) && !is_may_cost_discard {
+                if matches!(
+                    occurrence_owner,
+                    Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction)
+                ) {
+                    effects::settle_discard_result_for_player_scope_seat(
+                        state,
+                        source_id,
+                        player,
+                        &events[events_before_effect..],
+                    );
+                } else {
+                    effects::settle_discard_result(
+                        state,
+                        source_id,
+                        &events[events_before_effect..],
+                    );
+                }
+            } else {
+                state.supersede_discard_zone_change_ledger();
+            }
             let completion =
                 crate::types::game_state::PendingDiscardBatchCompletion::DiscardChoice {
                     chosen: chosen_refs,
@@ -8134,11 +8175,7 @@ pub(super) fn handle_resolution_choice(
             // `may_cost_remaining`, and finishes entering the permanent. This
             // runs instead of the ordinary continuation drain (there is no
             // `Effect::PayCost` chain behind a replacement-originated discard).
-            if state
-                .pending_replacement
-                .as_ref()
-                .is_some_and(|pending| pending.may_cost_paid)
-            {
+            if is_may_cost_discard {
                 let waiting_for =
                     super::engine_replacement::handle_replacement_choice(state, 0, events)?;
                 if let Some(outcome) = batch_or_drain_observer_triggers(
@@ -10170,6 +10207,7 @@ pub(super) fn handle_resolution_choice(
                     _ => None,
                 })
                 .collect();
+            state.supersede_discard_zone_change_ledger();
 
             // Step B: resolve the reflexive `WhenYouDo` continuation (Grist's
             // `[-2]`). `waiting_for` is still `Priority` here, so
@@ -12951,6 +12989,7 @@ pub(crate) fn run_batch_completion(
             // Peace) correctly fails the gate without any extra bookkeeping
             // here.
             state.last_zone_changed_ids = graveyard_bound;
+            state.supersede_discard_zone_change_ledger();
             surveil_keep_on_top(state, player, &top_cards);
             finish_with_continuation(state, player, events);
             crate::game::zone_pipeline::BatchMoveResult::Done
@@ -13280,10 +13319,12 @@ pub(crate) fn run_batch_completion(
                 // ledger even when every kept move was prevented or redirected
                 // so a `ZoneChangedThisWay` rider cannot read stale data.
                 state.last_zone_changed_ids = kept_completed;
+                state.supersede_discard_zone_change_ledger();
             } else if rest_delivery.destination.is_some() {
                 // A non-Dig reveal-rest completion has no kept delivery, so its
                 // settled rest pile remains the resolution's event population.
                 state.last_zone_changed_ids = rest_completed;
+                state.supersede_discard_zone_change_ledger();
             }
             if let Some(source_id) = emit_reveal_until_resolved {
                 events.push(crate::types::events::GameEvent::EffectResolved {
@@ -13642,6 +13683,7 @@ pub(crate) fn run_batch_completion(
                 .iter()
                 .map(|record| record.object_id)
                 .collect();
+            state.supersede_discard_zone_change_ledger();
             // CR 608.2c: a population that paused is completed outside the producer's chain
             // driver, which published from the events of its own slice. A following instruction
             // that names "those creatures" reads the chain's tracked set, so the arrivals in the

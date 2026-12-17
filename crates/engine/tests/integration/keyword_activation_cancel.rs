@@ -430,7 +430,7 @@ fn crew_cancel_offered_exactly_once() {
         other => panic!("expected CrewVehicle, got {other:?}"),
     }
     assert!(
-        runner.state().waiting_for.allows_cancel_cast(),
+        runner.state().waiting_for.allows_cancel_cast(None),
         "CrewVehicle must allow cancel"
     );
     assert_eq!(
@@ -688,7 +688,7 @@ fn mana_color_prompt_offers_no_cancel() {
         other => panic!("expected ChooseManaColor, got {other:?}"),
     }
     assert!(
-        !runner.state().waiting_for.allows_cancel_cast(),
+        !runner.state().waiting_for.allows_cancel_cast(None),
         "ChooseManaColor must not allow cancel"
     );
     assert!(

@@ -2953,13 +2953,22 @@ fn handle_replacement_choice_inner(
                                 })
                                 .and_then(|post| post.damage_delivery_owner);
                             let start = events.len();
-                            effects::counters::apply_counter_addition(
+                            let receipt = effects::counters::commit_counter_placement(
                                 state,
                                 actor,
                                 object_id,
                                 counter_type,
                                 count,
                                 events,
+                            );
+                            let referent_set = state
+                                .active_counter_additions()
+                                .and_then(|queue| queue.completion.as_ref())
+                                .and_then(|completion| completion.proliferate_referent_set());
+                            effects::counters::publish_proliferate_receipt(
+                                state,
+                                referent_set,
+                                receipt,
                             );
                             return_damage_result_events(state, owner, events, start);
                         }
@@ -3168,12 +3177,23 @@ fn handle_replacement_choice_inner(
                     );
                 }
                 // CR 701.34a: Proliferate accepted after replacement choice.
-                proliferate @ ProposedEvent::Proliferate { .. } => {
-                    crate::game::effects::proliferate::apply_proliferate_after_replacement(
+                ProposedEvent::Proliferate {
+                    player_id,
+                    source_id,
+                    referent_set,
+                    count,
+                    ..
+                } => {
+                    if !effects::proliferate::drive_proliferate_actions(
                         state,
-                        proliferate,
+                        player_id,
+                        source_id,
+                        referent_set,
+                        count,
                         events,
-                    );
+                    ) {
+                        return Ok(state.waiting_for.clone());
+                    }
                 }
                 // CR 701.17a: Mill accepted after replacement choice — delegate
                 // to the shared helper so count clamping and library movement

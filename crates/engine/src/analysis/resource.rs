@@ -6320,24 +6320,56 @@ fn equalize_field<T: Clone + PartialEq>(into: &mut T, from: &T) -> bool {
     grew
 }
 
-/// A set of [`HistoryMember`]s.
+/// A set of [`HistoryMember`]s, plus a restore-time diagnostic bit for a typed
+/// AST reader of last-turn damage history (`GameState::damage_dealt_last_turn`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct HistoryReads(u64);
+pub(crate) struct HistoryReads {
+    members: u64,
+    last_turn_damage_history: bool,
+}
 
 impl HistoryReads {
-    pub(crate) const NONE: HistoryReads = HistoryReads(0);
-    pub(crate) const ALL: HistoryReads = HistoryReads(u64::MAX);
+    pub(crate) const NONE: HistoryReads = HistoryReads {
+        members: 0,
+        last_turn_damage_history: false,
+    };
+    /// Every member bit, with the diagnostic clear: the member enumerator is not
+    /// a last-turn damage-history reader.
+    pub(crate) const ALL: HistoryReads = HistoryReads {
+        members: u64::MAX,
+        last_turn_damage_history: false,
+    };
 
     pub(crate) const fn of(member: HistoryMember) -> HistoryReads {
-        HistoryReads(1 << member as u32)
+        HistoryReads {
+            members: 1 << member as u32,
+            last_turn_damage_history: false,
+        }
+    }
+
+    /// The diagnostic bit alone: the scanned AST reads
+    /// `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`.
+    pub(crate) const fn last_turn_damage_history() -> HistoryReads {
+        HistoryReads {
+            members: 0,
+            last_turn_damage_history: true,
+        }
     }
 
     pub(crate) const fn or(self, other: HistoryReads) -> HistoryReads {
-        HistoryReads(self.0 | other.0)
+        HistoryReads {
+            members: self.members | other.members,
+            last_turn_damage_history: self.last_turn_damage_history
+                || other.last_turn_damage_history,
+        }
     }
 
     pub(crate) const fn reads(self, member: HistoryMember) -> bool {
-        self.0 & HistoryReads::of(member).0 != 0
+        self.members & HistoryReads::of(member).members != 0
+    }
+
+    pub(crate) const fn reads_last_turn_damage_history(self) -> bool {
+        self.last_turn_damage_history
     }
 }
 
@@ -10065,6 +10097,11 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    // CR 732.2a: Pure turn-history ledger; erase before identity ranking so
+    // `canonicalize_loop_identities` neither pollutes canonical incarnation
+    // ranks with erased last-turn records nor increments
+    // `LOOP_DAMAGE_JOURNAL_VISITS` on projected frames.
+    s.damage_dealt_last_turn.clear();
     if !s.player_damage_history.is_empty() {
         s.player_damage_history = std::sync::Arc::new(
             lifetime_damage_witnesses(state)
@@ -10649,6 +10686,52 @@ mod tests {
     use crate::types::ability::TurnWindow;
     use crate::types::events::GameEvent;
     use crate::types::proposed_event::CounterCause;
+
+    /// CR 732.2a: the member bit set and the last-turn damage-history
+    /// diagnostic share one carrier but stay independent: `ALL` keeps every
+    /// member bit and leaves the diagnostic clear, the diagnostic constructor
+    /// sets no member bits, and `or` propagates both.
+    #[test]
+    fn history_reads_diagnostic_bit_ors_without_changing_member_semantics() {
+        use super::{HistoryMember, HistoryReads};
+        use strum::IntoEnumIterator;
+
+        let diagnostic = HistoryReads::last_turn_damage_history();
+        assert!(diagnostic.reads_last_turn_damage_history());
+        assert!(!HistoryReads::ALL.reads_last_turn_damage_history());
+        assert!(!HistoryReads::NONE.reads_last_turn_damage_history());
+        assert_eq!(diagnostic.or(HistoryReads::NONE), diagnostic);
+        assert_eq!(
+            diagnostic.or(HistoryReads::ALL),
+            HistoryReads::ALL.or(diagnostic)
+        );
+        assert!(diagnostic
+            .or(HistoryReads::NONE)
+            .reads_last_turn_damage_history());
+        for member in HistoryMember::iter() {
+            assert!(
+                HistoryReads::ALL.reads(member),
+                "ALL must keep every member bit: {member:?}"
+            );
+            assert!(
+                !diagnostic.reads(member),
+                "the diagnostic constructor sets no member bits: {member:?}"
+            );
+            let both = HistoryReads::of(member).or(diagnostic);
+            assert!(both.reads(member));
+            assert!(both.reads_last_turn_damage_history());
+            assert!(HistoryReads::ALL.or(diagnostic).reads(member));
+            assert_eq!(
+                HistoryReads::of(member).or(HistoryReads::of(member)),
+                HistoryReads::of(member)
+            );
+        }
+        let member = HistoryMember::iter().next().expect("at least one member");
+        let combined = HistoryReads::of(member).or(HistoryReads::last_turn_damage_history());
+        assert_ne!(combined, HistoryReads::of(member));
+        assert_ne!(combined, HistoryReads::last_turn_damage_history());
+        assert!(combined.reads(member) && combined.reads_last_turn_damage_history());
+    }
 
     /// The window enumerator over `state.stack` alone.
     fn stack_pin_slots(
@@ -11318,6 +11401,58 @@ mod tests {
             whole_path_visits <= journal_rows + 8 * projected.damage_dealt_this_turn.len(),
             "{whole_path_visits} whole-priority journal visits for {journal_rows} rows and {} retained keys; strict ranking must follow reduction",
             projected.damage_dealt_this_turn.len()
+        );
+    }
+
+    /// CR 732.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
+    /// `canonicalize_projected_recipient_relations` so erased last-turn records
+    /// neither pollute canonical incarnation ranks nor add to
+    /// `LOOP_DAMAGE_JOURNAL_VISITS`.
+    #[test]
+    fn project_out_resources_clears_damage_dealt_last_turn_before_ranking() {
+        use crate::types::game_state::LOOP_DAMAGE_JOURNAL_VISITS;
+
+        let mut base = GameState::new_two_player(42);
+        base.waiting_for = crate::types::WaitingFor::Priority {
+            player: base.active_player,
+        };
+        let mut with_last_turn = base.clone();
+        for i in 1..=50_u64 {
+            with_last_turn
+                .damage_dealt_last_turn
+                .push_back(DamageRecord {
+                    source_id: ObjectId(500 + i),
+                    source_controller: PlayerId(0),
+                    source_incarnation: Some(i),
+                    target: TargetRef::Object(ObjectId(900 + i)),
+                    target_controller: PlayerId(1),
+                    target_incarnation: Some(100 + i),
+                    amount: 2,
+                    is_combat: false,
+                    ..Default::default()
+                });
+        }
+        assert_eq!(with_last_turn.damage_dealt_last_turn.len(), 50);
+
+        LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(0));
+        let projected_base = project_out_resources(&base.normalize_for_loop_sample());
+        let base_visits = LOOP_DAMAGE_JOURNAL_VISITS.with(std::cell::Cell::get);
+
+        LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(0));
+        let projected_with = project_out_resources(&with_last_turn.normalize_for_loop_sample());
+        let with_visits = LOOP_DAMAGE_JOURNAL_VISITS.with(std::cell::Cell::get);
+
+        assert!(
+            projected_with.0.damage_dealt_last_turn.is_empty(),
+            "projected frame must clear damage_dealt_last_turn"
+        );
+        assert_eq!(
+            with_visits, base_visits,
+            "cleared damage_dealt_last_turn rows must add 0 LOOP_DAMAGE_JOURNAL_VISITS"
+        );
+        assert_eq!(
+            projected_with.0, projected_base.0,
+            "erased damage_dealt_last_turn must not perturb canonical projection"
         );
     }
 

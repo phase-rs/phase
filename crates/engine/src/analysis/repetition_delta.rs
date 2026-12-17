@@ -60,8 +60,9 @@ use crate::types::game_state::{
 use crate::types::game_state::{
     CostResume, DamageOption, DamageRow, DistributionScope, GameRng, GameState,
     InsertedPhaseResume, ManaAbilityResume, ManaChoiceContext, MayTriggerAutoChoiceKey,
-    PendingCast, PendingManaAbility, PendingTriggerSummary, ReplacementCandidateSummary,
-    ResolvingTriggerContext, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+    PendingCast, PendingCounterPostAction, PendingManaAbility, PendingTriggerSummary,
+    ReplacementCandidateSummary, ResolvingTriggerContext, TargetSelectionProgress,
+    TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
@@ -76,7 +77,7 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::{
     CapturedDeclarationPayload, OptionalEffectFrame, ParkedOpponentMayPoll, PendingDieRoll,
-    ResolutionFrame,
+    PendingProliferateActions, ResolutionFrame,
 };
 use crate::types::resolved_commands::{
     CastStamp, DrawnResult, ManaPaymentRecipient, ObjectProvenanceEdit, PoolUnitEdit,
@@ -783,6 +784,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired,
         battlefield_entries_this_turn,
         damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn,
         assassin_or_commander_dealt_combat_damage_this_turn,
@@ -958,6 +960,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_cast,
         legacy_unrouted_pending_casts,
         legacy_unmarked_placement_queue,
+        legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
         in_flight_spell_trigger_carrier,
         announcement_event_scope,
@@ -1031,6 +1034,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attacker_declarations_this_turn, created_tokens_this_turn, counter_added_this_turn,
         sacrificed_permanents_this_turn, zone_changes_this_turn, battlefield_entry_observations,
         instruction_boundary_marks, battlefield_entries_this_turn, damage_dealt_this_turn,
+        damage_dealt_last_turn,
         player_damage_history,
         creatures_exploited_this_turn, pending_spell_cost_reductions, pending_next_spell_modifiers,
         pending_etb_counters, stack_bound_reveals, product_knowledge_state, resolution_stack,
@@ -1121,7 +1125,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_damage_delivery_owner_id, next_attach_operation_id, pending_player_scope_reveal,
         scoped_reveal_sets,
         tracked_set_publication_generation, departed_triggered_abilities,
-        legacy_unmarked_placement_queue,
+        legacy_unmarked_placement_queue, legacy_unrecorded_damage_last_turn,
         missing_player_damage_history,
     );
     compare!(by_render:
@@ -3708,6 +3712,18 @@ impl AdvanceOperands for ResolutionFrame {
             // CR 706.3b + CR 608.2h: a parked roll keeps its source and the resolving trigger's
             // context, which name the repetition's objects.
             Self::DieRoll(frame) => frame.operands(f),
+            Self::Proliferate(frame) => frame.operands(f),
+            Self::CounterAdditions(queue) => {
+                if let Some(completion) = &mut queue.completion {
+                    for action in &mut completion.post_actions {
+                        if let PendingCounterPostAction::ContinueProliferateActions { pending } =
+                            action
+                        {
+                            pending.operands(f);
+                        }
+                    }
+                }
+            }
             Self::AbilityContinuation(_)
             | Self::RepeatFor(_)
             | Self::RepeatUntil(_)
@@ -3716,7 +3732,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::BatchDelivery(_)
             | Self::CounterMoves(_)
             | Self::CounterRemovals(_)
-            | Self::CounterAdditions(_)
             | Self::CopyToken(_)
             | Self::DebugCardEntries(_)
             | Self::EachPlayerCopyChosen(_)
@@ -3725,7 +3740,6 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PerPlayerZoneChoice(_)
             | Self::PerCategoryZoneChoice(_)
             | Self::CoinFlip(_)
-            | Self::Proliferate(_)
             | Self::MultiDraw(_)
             | Self::Discard(_)
             | Self::ConniveReentry(_)
@@ -3737,6 +3751,19 @@ impl AdvanceOperands for ResolutionFrame {
             | Self::PostReplacement(_)
             | Self::UnlessCompletion(_) => {}
         }
+    }
+}
+
+impl AdvanceOperands for PendingProliferateActions {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            actor: _,
+            source_id,
+            referent_set,
+            remaining: _,
+        } = self;
+        source_id.operands(f);
+        referent_set.operands(f);
     }
 }
 
@@ -3812,6 +3839,7 @@ impl AdvanceOperands for CapturedDeclarationPayload {
 impl AdvanceOperands for OptionalEffectFrame {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            completed_look: _,
             ability,
             trigger_event,
             trigger_events,
@@ -4981,6 +5009,7 @@ impl AdvanceOperands for PendingTriggerContext {
             batch_origin: _,
             firing,
             causes,
+            target_prompt_policy: _,
             placement_process: _,
         } = self;
         pending.operands(f);
