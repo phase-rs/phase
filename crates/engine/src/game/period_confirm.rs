@@ -1293,6 +1293,12 @@ impl Motion {
         self
     }
 
+    /// The motion without `seat`'s life, and that life.
+    fn without_life(mut self, seat: PlayerId) -> (Self, i64) {
+        let life = self.life.remove(&seat).unwrap_or(0);
+        (self, life)
+    }
+
     /// CR 601.2c + CR 115.2 + CR 800.4a: the motion as a take's repetition is held to it: the life
     /// of `victims` summed into one total, since a declaration names which of them each charged
     /// slot takes from, and every seat not in `seats` dropped.
@@ -1305,6 +1311,12 @@ impl Motion {
         self.energy.retain(|seat, _| seats.contains(seat));
         (self, charged)
     }
+}
+
+/// CR 401.2: whether `moved` is at most `edge`, the life with no hidden card firing a charging
+/// observer, and short of it by at most `charge`, the life those firings can take.
+fn within_charge(edge: i64, moved: i64, charge: i64) -> bool {
+    (edge.saturating_sub(charge)..=edge).contains(&moved)
 }
 
 /// CR 603.2c + CR 732.2a: what one repetition did that a judged take is held to: how often each
@@ -1329,10 +1341,10 @@ enum Judging {
     /// A holder's-view replay, recording its result as the reference.
     Reference(Option<RepetitionResult>),
     /// A judged take's live repetition, held to the reference and, where the offer states it, to
-    /// the motion the offer states for its index.
+    /// the motion the offer states for its index with that index's hidden-card charge.
     Against {
         reference: Result<RepetitionResult, ReferenceEnd>,
-        stated: Option<Motion>,
+        stated: Option<(Motion, i64)>,
     },
 }
 
@@ -1460,7 +1472,7 @@ impl Judge {
                 let held = match (stated.take(), ended) {
                     // CR 732.2a + CR 732.2c: a repetition that came round moves what the offer
                     // states for it on the seats still in the game, or the take ends before it.
-                    (Some(stated), None) => {
+                    (Some((stated, charge)), None) => {
                         let victims = (end.stated.as_ref())
                             .map_or(&[][..], |period| &period.declarable_victims[..]);
                         let seats = seats(replay);
@@ -1469,16 +1481,42 @@ impl Judge {
                         }) && (self.frame.as_ref()).is_some_and(|start| {
                             // CR 401.2: relieved as the statement is, by the certificate's caused
                             // amounts over this repetition's own frames.
-                            let moved = ResourceVector::published_period(start, replay, end.holder);
-                            stated.held_from(&self.start).projected(victims, &seats)
-                                == Motion::of(moved).projected(victims, &seats)
+                            let moved =
+                                ResourceVector::published_period(start, replay, end.holder).0;
+                            let (mut stated, mut stated_pooled) =
+                                stated.held_from(&self.start).projected(victims, &seats);
+                            let (mut live, mut live_pooled) =
+                                Motion::of(moved).projected(victims, &seats);
+                            // CR 401.2: the statement is a worst-case bound on the proposer's
+                            // life, which its certificate charges for hidden cards; every other
+                            // seat and axis is held to equality.
+                            let (stated_life, live_life) = if victims.contains(&end.holder) {
+                                (
+                                    std::mem::take(&mut stated_pooled),
+                                    std::mem::take(&mut live_pooled),
+                                )
+                            } else {
+                                (
+                                    stated.life.remove(&end.holder).unwrap_or(0),
+                                    live.life.remove(&end.holder).unwrap_or(0),
+                                )
+                            };
+                            within_charge(stated_life.saturating_add(charge), live_life, charge)
+                                && (stated, stated_pooled) == (live, live_pooled)
                         })
                     }
                     // CR 732.2a + CR 603.2c: the replay's result, how it ended included; a game
                     // that ends mid-repetition moves only part of a stated one.
-                    _ => reference
-                        .as_ref()
-                        .is_ok_and(|reference| *reference == result),
+                    // CR 401.2: the holder's-view reference fires nothing on hidden cards, so the
+                    // proposer's life may fall short of it by the statement's charge.
+                    (stated, _) => reference.as_ref().is_ok_and(|reference| {
+                        let charge = stated.map_or(0, |(_, charge)| charge);
+                        let (expected, edge) = reference.motion.clone().without_life(end.holder);
+                        let (live, moved) = result.motion.clone().without_life(end.holder);
+                        within_charge(edge, moved, charge)
+                            && (&reference.fired, reference.ended, expected)
+                                == (&result.fired, result.ended, live)
+                    }),
                 };
                 if held {
                     Ok(())
@@ -5141,7 +5179,8 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 ),
                 None => Default::default(),
             };
-            let grows = !repetition_growth.0.is_zero() || !repetition_growth.1.is_empty();
+            let grows = !repetition_growth.delta.is_zero()
+                || !repetition_growth.seat_life_charge.is_empty();
             let growth_read = grows
                 && verdict
                     == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
@@ -5317,7 +5356,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 let limit = repetition_budget(
                     frame,
                     &ResourceVector::period(&s_n, &s_n1),
-                    &repetition_growth.0,
+                    &repetition_growth.delta,
                     None,
                 );
                 let counted = count_by_replay(&choices, limit)
@@ -5430,11 +5469,15 @@ fn period_signature(
     second: Option<[&GameState; 2]>,
     holder: PlayerId,
 ) -> crate::analysis::resource::PeriodicDelta {
+    let (delta, hidden_charge) = ResourceVector::published_period(first[0], first[1], holder);
+    let growth = second
+        .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder))
+        .unwrap_or_default();
     crate::analysis::resource::PeriodicDelta {
-        delta: ResourceVector::published_period(first[0], first[1], holder),
-        growth: second
-            .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder).0)
-            .unwrap_or_default(),
+        delta,
+        growth: growth.delta,
+        hidden_charge,
+        hidden_charge_growth: growth.hidden_charge,
         instructed_mills: crate::analysis::resource::period_instructed_mills(
             state, first[0], first[1],
         ),
@@ -6664,8 +6707,13 @@ impl<'a> Repetition<'a> {
             (Frame::Live, Some(_)) => Judging::Against {
                 reference: self.reference(state, index),
                 // CR 732.2a: `index` counts from the offer, whose first repetition is 1.
-                stated: (self.run.0.stated.as_ref())
-                    .map(|period| Motion::of(period.repetition(index + 1).delta.clone())),
+                stated: (self.run.0.stated.as_ref()).map(|period| {
+                    let repetition = period.repetition(index + 1);
+                    (
+                        Motion::of(repetition.delta.clone()),
+                        repetition.hidden_charge,
+                    )
+                }),
             },
             (Frame::Live, None) | (Frame::HolderView, _) => Judging::Off,
         };

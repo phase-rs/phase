@@ -7952,30 +7952,30 @@ pub(crate) fn replay_bounded_offer(
     frames: &[GameState],
     choices: &[crate::analysis::decision_template::PinnedDecision],
     cleanup: Option<crate::analysis::resource::CleanupPair>,
-    growth: (
-        crate::analysis::resource::ResourceVector,
-        Vec<(PlayerId, i64)>,
-    ),
+    growth: crate::analysis::resource::RepetitionGrowth,
     measured: crate::analysis::resource::MeasuredTakes,
 ) -> Result<Option<super::period_confirm::BoundedOfferParts>, OfferRefusal> {
-    let (growth, seat_life_charge_growth) = growth;
     let (seat_takes, zero_lifetimes) = measured;
     let frames: Vec<&GameState> = frames.iter().collect();
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
+    let (delta, hidden_charge) =
+        crate::analysis::resource::ResourceVector::published_period(prior, current, caster);
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta: crate::analysis::resource::ResourceVector::published_period(prior, current, caster),
+        delta,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
         seat_life_charge: Vec::new(),
         cleanup,
         instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current),
-        growth,
-        seat_life_charge_growth,
+        growth: growth.delta,
+        seat_life_charge_growth: growth.seat_life_charge,
         seat_takes,
         zero_lifetimes,
+        hidden_charge,
+        hidden_charge_growth: growth.hidden_charge,
     };
     // CR 732.2a: the points are the game choices the replay answered.
     let points = pinned_decisions_to_points(choices, state, caster)
@@ -8120,6 +8120,8 @@ pub(crate) fn counted_offer(
     holder: PlayerId,
 ) -> super::period_confirm::BoundedOfferParts {
     let (prior, current) = (&frames[0], &frames[frames.len() - 1]);
+    let (delta, hidden_charge) =
+        crate::analysis::resource::ResourceVector::published_period(prior, current, holder);
     // CR 732.2a: every field states what the counting replay performed; one period's delta is
     // published as one repetition's and classifies nothing.
     let certificate = crate::analysis::loop_check::LoopCertificate {
@@ -8132,9 +8134,7 @@ pub(crate) fn counted_offer(
         per_cycle: Some(crate::analysis::resource::PeriodSignature {
             scope: crate::analysis::resource::SignatureScope::OneRepetition,
             period: crate::analysis::resource::PeriodicDelta {
-                delta: crate::analysis::resource::ResourceVector::published_period(
-                    prior, current, holder,
-                ),
+                delta,
                 victim_slot: Vec::new(),
                 declarable_victims: Vec::new(),
                 forced_aims: Vec::new(),
@@ -8145,6 +8145,8 @@ pub(crate) fn counted_offer(
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
+                hidden_charge,
+                hidden_charge_growth: 0,
             },
         }),
         period_objects: Default::default(),

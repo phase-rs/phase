@@ -645,6 +645,17 @@ pub struct PeriodicDelta {
     /// there, where it then stopped with no seat gone; a seat absent here keeps its zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zero_lifetimes: Vec<(PlayerId, u32)>,
+    /// CR 401.2: the proposer's life the first repetition's firings on hidden departed cards are
+    /// assumed to cost; `delta.life` already states that loss.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub hidden_charge: i64,
+    /// CR 401.2 + CR 732.2a: what each repetition adds to the one before it on `hidden_charge`.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub hidden_charge_growth: i64,
+}
+
+fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
 }
 
 /// What the confirmer measured for [`PeriodicDelta::seat_takes`] and
@@ -961,31 +972,42 @@ impl CleanupPair {
 type SeatDeparture = (u32, Option<usize>);
 
 /// CR 732.2a: what the second of two consecutive replayed repetitions adds to the first, given
-/// each one's frames (oldest first): on the endpoint delta, and on each seat's frame-wise life
-/// loss (CR 704.3), signed and sorted by seat; published as `proposer` offers it.
+/// each one's frames (oldest first): on the endpoint delta, on each seat's frame-wise life loss
+/// (CR 704.3), signed and sorted by seat, and on the hidden-card charge; published as `proposer`
+/// offers it.
 pub(crate) fn repetition_growth(
     first: &[&GameState],
     second: &[&GameState],
     proposer: PlayerId,
-) -> (ResourceVector, Vec<(PlayerId, i64)>) {
-    let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>) {
+) -> RepetitionGrowth {
+    let charge = |frames: &[&GameState]| -> (ResourceVector, BTreeMap<PlayerId, i64>, i64) {
         match (frames.first(), frames.last()) {
             (Some(&start), Some(&end)) => {
-                let delta = ResourceVector::published_period(start, end, proposer);
+                let (delta, hidden) = ResourceVector::published_period(start, end, proposer);
                 let frame_wise = delta.with_frame_wise_life_loss(frames).life;
-                (delta, frame_wise)
+                (delta, frame_wise, hidden)
             }
             _ => Default::default(),
         }
     };
-    let (first_delta, first_loss) = charge(first);
-    let (second_delta, second_loss) = charge(second);
+    let (first_delta, first_loss, first_hidden) = charge(first);
+    let (second_delta, second_loss, second_hidden) = charge(second);
     // Frame-wise entries are negative losses, so the loss grows by the first less the second.
     let loss_growth = map_delta(&second_loss, &first_loss).into_iter().collect();
-    (
-        ResourceVector::delta(&first_delta, &second_delta),
-        loss_growth,
-    )
+    RepetitionGrowth {
+        delta: ResourceVector::delta(&first_delta, &second_delta),
+        seat_life_charge: loss_growth,
+        hidden_charge: second_hidden - first_hidden,
+    }
+}
+
+/// What the second of two consecutive repetitions adds to the first, on the terms of
+/// [`PeriodicDelta`] its fields name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RepetitionGrowth {
+    pub(crate) delta: ResourceVector,
+    pub(crate) seat_life_charge: Vec<(PlayerId, i64)>,
+    pub(crate) hidden_charge: i64,
 }
 
 /// The states inside a certified segment's two measured repetitions at which some seat's life
@@ -1018,11 +1040,15 @@ impl PeriodicDelta {
         }
         let [s0, s1, s2] = frames;
         let second = walk(s1, &legs.second, s2);
-        let (growth, seat_life_charge_growth) = match &legs.first {
+        let RepetitionGrowth {
+            delta: growth,
+            seat_life_charge: seat_life_charge_growth,
+            hidden_charge: hidden_charge_growth,
+        } = match &legs.first {
             Some(first) => repetition_growth(&walk(s0, first, s1), &second, holder),
             None => Default::default(),
         };
-        let period = ResourceVector::published_period(s1, s2, holder);
+        let (period, hidden_charge) = ResourceVector::published_period(s1, s2, holder);
         let mut charge: BTreeMap<PlayerId, i64> = period
             .with_frame_wise_life_loss(&second)
             .seat_life_charges_at(&[], &[])
@@ -1038,6 +1064,8 @@ impl PeriodicDelta {
             instructed_mills: period_instructed_mills(s2, s1, s2),
             growth,
             seat_life_charge_growth,
+            hidden_charge: hidden_charge.saturating_add(hidden_charge_growth),
+            hidden_charge_growth,
             cleanup: None,
             ..PeriodicDelta::default()
         }
@@ -1062,13 +1090,17 @@ impl PeriodicDelta {
             delta: self.delta.advanced_by(&self.growth, steps),
             // CR 119.3: a magnitude, so a seat it no longer charges leaves the divisor.
             seat_life_charge: charge.into_iter().filter(|&(_, m)| m > 0).collect(),
+            hidden_charge: (self.hidden_charge)
+                .saturating_add(self.hidden_charge_growth.saturating_mul(steps)),
             ..self.clone()
         })
     }
 
     /// CR 732.2a: whether the period carries no growth, so every repetition moves what the first does.
     fn is_constant(&self) -> bool {
-        self.growth.is_zero() && self.seat_life_charge_growth.is_empty()
+        self.growth.is_zero()
+            && self.seat_life_charge_growth.is_empty()
+            && self.hidden_charge_growth == 0
     }
 
     /// CR 732.2a: what the first `n` repetitions move together — the sum of
@@ -3729,16 +3761,16 @@ impl ResourceVector {
     }
 
     /// CR 401.2 + CR 732.2a: the delta an offer by `proposer` publishes for the period
-    /// `before` -> `after`.
+    /// `before` -> `after`, and the life of `proposer`'s it charges for hidden cards.
     pub(crate) fn published_period(
         before: &GameState,
         after: &GameState,
         proposer: PlayerId,
-    ) -> ResourceVector {
+    ) -> (ResourceVector, i64) {
         let delta = Self::period(before, after);
         match certify_instructed_library_departure(before, after, [before, after], proposer) {
-            Some(certified) => delta.relieved_by(&certified),
-            None => delta,
+            Some(certified) => (delta.relieved_by(&certified), certified.identity_charge),
+            None => (delta, 0),
         }
     }
 }
@@ -21713,6 +21745,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let points = [seat_point(&slot, &[0, 1])];
         let observed = seat_schedule_declaration(&[(&slot, &[1])]);
@@ -21915,6 +21948,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let points = [seat_point(&slot, &[0, 1])];
         let observed = seat_schedule_declaration(&[(&slot, &[1])]);
@@ -22000,6 +22034,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             dipping.seat_life_charge,
@@ -22064,6 +22099,7 @@ mod tests {
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
+                ..Default::default()
             };
             let DeclaredLifeCharge { net, dip } = nth_charge(
                 &period,
@@ -22168,6 +22204,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let swap_points = [seat_point(&s1, &[0, 1]), seat_point(&s2, &[0, 1])];
         let swap_observed = seat_schedule_declaration(&[(&s1, &[0]), (&s2, &[1])]);
@@ -22234,6 +22271,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let away = seat_schedule_declaration(&[(&g, &[1])]);
         let kept = seat_schedule_declaration(&[(&g, &[0])]);
@@ -22281,6 +22319,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             nth_charge(&even, p0, None, None, &[], 0, &board, ChargeBound::Ceiling),
@@ -22343,6 +22382,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         let landing_points = [seat_point(&s1, &[0, 1]), seat_point(&s2, &[1])];
         let both_on_p1 = seat_schedule_declaration(&[(&s1, &[1]), (&s2, &[1])]);
@@ -22395,6 +22435,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         };
         assert_eq!(
             leaving.declarable_victims,
@@ -22445,6 +22486,7 @@ mod tests {
                 seat_life_charge_growth: Vec::new(),
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
+                ..Default::default()
             }
         };
         let charge = |period: &PeriodicDelta| {
@@ -23771,6 +23813,8 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            hidden_charge: 2,
+            hidden_charge_growth: 1,
         };
         let json = serde_json::to_string(&populated)
             .expect("a populated PeriodicDelta must serialize (engine-wasm PANICS otherwise)");
@@ -24067,6 +24111,7 @@ mod tests {
                     seat_life_charge_growth: Vec::new(),
                     seat_takes: Vec::new(),
                     zero_lifetimes: Vec::new(),
+                    ..Default::default()
                 },
             }),
             shortened_by: None,
@@ -25773,7 +25818,7 @@ mod tests {
             cert_depart(&mut third, card, Zone::Graveyard);
         }
         cert_gain(&mut third, CERT_VICTIM, 2);
-        let (growth, _) = repetition_growth(&[&first, &second], &[&second, &third], PlayerId(0));
+        let growth = repetition_growth(&[&first, &second], &[&second, &third], PlayerId(0)).delta;
         assert_eq!(
             (
                 growth.life.get(&CERT_VICTIM).copied(),
@@ -28477,6 +28522,7 @@ mod tests {
             seat_life_charge_growth: Vec::new(),
             seat_takes: Vec::new(),
             zero_lifetimes: Vec::new(),
+            ..Default::default()
         }
     }
 

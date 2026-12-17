@@ -3866,6 +3866,7 @@ fn preview_offer_with_points(
                     seat_life_charge_growth: Vec::new(),
                     seat_takes: Vec::new(),
                     zero_lifetimes: Vec::new(),
+                    ..Default::default()
                 },
             }),
             period_objects: Default::default(),
@@ -4803,6 +4804,7 @@ fn respond_period(
         seat_life_charge_growth: Vec::new(),
         seat_takes: Vec::new(),
         zero_lifetimes: Vec::new(),
+        ..Default::default()
     }
 }
 

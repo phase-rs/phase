@@ -18760,6 +18760,82 @@ fn a_syr_konrad_opposing_a_liliana_period_is_offered_what_its_hidden_cards_allow
     assert_eq!(lives(runner.state()), [13, 20], "the Swamps fire nothing");
 }
 
+/// Board L with three Zulaport Cutthroat under P0 at 40 life and Syr Konrad, the Grim under P1 at
+/// 21, P0's library holding `library`.
+fn zulaport_konrad_board(
+    db: &CardDatabase,
+    library: &[(&str, usize)],
+) -> (GameRunner, (ObjectId, ObjectId), Vec<ObjectId>) {
+    let (runner, pair, placed, ()) = board_l_with(
+        db,
+        &["Zulaport Cutthroat"; 3],
+        &["Syr Konrad, the Grim"],
+        library,
+        |scenario| {
+            scenario.with_life(P0, 40);
+            scenario.with_life(P1, 21);
+        },
+    );
+    (runner, pair, placed)
+}
+
+/// CR 401.2 + CR 603.2 + CR 704.5a + CR 732.2a: Zulaport Cutthroat ("Whenever this creature or
+/// another creature you control dies, each opponent loses 1 life and you gain 1 life.") three
+/// times under P0 and Syr Konrad, the Grim ("Whenever another creature dies, or a creature card
+/// is put into a graveyard from anywhere other than the battlefield, or a creature card leaves
+/// your graveyard, Syr Konrad deals 1 damage to each opponent.") under P1. Each repetition P1
+/// loses 3 and P0 gains 3, less 1 for Gravecrawler's death and 1 for each creature card milled:
+/// +2 over two Swamps, +1 over one Grizzly Bears, 0 over two. The offer states P0 at the worst
+/// case, both hidden cards creatures, so every library is within the statement: a take of 6
+/// commits 6 and P1 dies in the sixth, where Konrad's trigger, above the Cutthroats', resolves
+/// first and the third Cutthroat ends the game.
+#[test]
+fn an_opposing_konrads_charge_bounds_the_proposers_stated_life() {
+    let Some(db) = shared_card_db() else { return };
+    let every: Vec<usize> = (0..30).collect();
+    // Per library: P0's life after each of the five whole repetitions, and the sixth's +3 − 1 −
+    // its creature cards.
+    for (case, library, gained) in [
+        ("Swamps", vec![], 2 * 5 + 2),
+        ("Grizzly Bears", bears(&every), 0),
+        ("a Grizzly Bears at depth 4", bears(&[4]), 2 * 4 + 1 + 2),
+    ] {
+        let (mut runner, pair, placed) = zulaport_konrad_board(db, &library);
+        assert!(
+            drive_board_l(&mut runner, pair),
+            "{case}: {:?}",
+            latest_verdict(runner.state())
+        );
+        let at = lives(runner.state());
+        assert_eq!(at[1], 18, "{case}: one cycle before the offer");
+        let (count, _, certificate) = offered_parts(&runner);
+        assert_eq!(count, IterationCount::Fixed(6), "{case}");
+        let period = certificate.per_cycle.expect("stated").period;
+        assert_eq!(
+            (period.delta.life.get(&P0), period.delta.life.get(&P1)),
+            (None, Some(&-3)),
+            "{case}: P0 states +2 less two hidden firings"
+        );
+        assert_eq!(period.hidden_charge, 2, "{case}");
+        if let Some(&bear) = placed.first() {
+            let depth = runner.state().players[0].library.index_of(&bear);
+            assert!(matches!(depth, Some(0 | 4)), "{case}: reach {depth:?}");
+        }
+        let (state, committed) = committed_take(&runner, 6);
+        assert_eq!(committed, 6, "{case}");
+        assert_eq!(
+            lives(&state),
+            [at[0] + gained, 0],
+            "{case}: P0 within its statement"
+        );
+        assert!(
+            matches!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) }),
+            "{case}: {:?}",
+            state.waiting_for
+        );
+    }
+}
+
 /// CR 603.2d + CR 614.1a + CR 603.7a + CR 702.15b: beside board L's opposing Syr Konrad, each of
 /// these makes one of Konrad's firings cost P0 2 where the offer's charge prices a hidden milled
 /// card at 1, so none is offered: Furnace of Rath ("If a source would deal damage to a permanent
