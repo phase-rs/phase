@@ -7451,7 +7451,7 @@ enum LegacyTapEvidence {
     Ambiguous,
 }
 
-/// What the restore does with one id-keyed tap count.
+/// What the restore does with one ambiguous id-keyed tap count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LegacyTapAttribution {
     /// Move the whole count to this incarnation's key.
@@ -7460,6 +7460,29 @@ enum LegacyTapAttribution {
     Discard,
     /// Refuse the save: a reader exists and the count cannot be attributed.
     Refuse,
+}
+
+/// One id-keyed tap count the saved facts do not attribute. It stays under
+/// `LEGACY_INCARNATION` until [`settle_unattributed_legacy_tap_counts`] decides
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnattributedLegacyTapCount {
+    object_id: ObjectId,
+    /// The live incarnation, when the engine holds the id as an undoable
+    /// manual mana tap (`lands_tapped_for_mana`).
+    tracked: Option<ObjectIncarnationRef>,
+}
+
+/// The ambiguous id-keyed tap counts of one restored board, returned by
+/// [`restore_legacy_object_tap_tally`]. Whether the game reads the tap history
+/// is known only once the host has rehydrated the printed definitions (a
+/// current card parse can contain a first-tap reader the save's definitions
+/// lack), so these are decided after rehydration by
+/// [`settle_unattributed_legacy_tap_counts`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[must_use = "the ambiguous counts are decided after rehydration"]
+pub(crate) struct UnattributedLegacyTapCounts {
+    counts: Vec<UnattributedLegacyTapCount>,
 }
 
 /// The saved facts one id-keyed tap count is attributed from.
@@ -7508,27 +7531,38 @@ impl LegacyTapEntryFacts {
     }
 }
 
-/// The decision table of [`restore_legacy_object_tap_tally`]. `observability`
-/// is asked only for an ambiguous count.
-fn attribute_legacy_tap_entry(
-    evidence: LegacyTapEvidence,
+/// The decision table for an ambiguous count (one the saved facts do not
+/// attribute), read against the definitions the game will run with.
+fn attribute_unattributed_tap_count(
     tracked: Option<ObjectIncarnationRef>,
-    observability: &mut impl FnMut() -> TapTallyObservability,
+    observability: TapTallyObservability,
 ) -> LegacyTapAttribution {
-    match evidence {
-        LegacyTapEvidence::Proven(key) => LegacyTapAttribution::Rekey(key),
-        // CR 400.7: a departed incarnation's count is read only through an
-        // event that names it; none is retained, and every later tap event
-        // names the incarnation it tapped.
-        LegacyTapEvidence::Unreferenced => LegacyTapAttribution::Discard,
-        LegacyTapEvidence::Ambiguous => match (observability(), tracked) {
-            (TapTallyObservability::Read, _) => LegacyTapAttribution::Refuse,
-            // Nothing reads the count, but undoing the manual mana tap
-            // withdraws one tap from the live key and is refused without one
-            // (`retractable_tap_key`), so the entry is kept there.
-            (TapTallyObservability::Unread, Some(live)) => LegacyTapAttribution::Rekey(live),
-            (TapTallyObservability::Unread, None) => LegacyTapAttribution::Discard,
-        },
+    match (observability, tracked) {
+        (TapTallyObservability::Read, _) => LegacyTapAttribution::Refuse,
+        // Nothing reads the count, but undoing the manual mana tap withdraws
+        // one tap from the live key and is refused without one
+        // (`retractable_tap_key`), so the entry is kept there.
+        (TapTallyObservability::Unread, Some(live)) => LegacyTapAttribution::Rekey(live),
+        (TapTallyObservability::Unread, None) => LegacyTapAttribution::Discard,
+    }
+}
+
+/// Moves the id-keyed count of `object_id` to `key`, or drops it (`None`).
+fn move_legacy_tap_count(
+    state: &mut GameState,
+    object_id: ObjectId,
+    key: Option<ObjectIncarnationRef>,
+) {
+    let taps = &mut state.object_tap_count_this_turn;
+    let Some(count) = taps.remove(&ObjectIncarnationRef::of(
+        object_id,
+        crate::types::identifiers::LEGACY_INCARNATION,
+    )) else {
+        return;
+    };
+    if let Some(key) = key {
+        let entry = taps.entry(key).or_insert(0);
+        *entry = entry.saturating_add(count);
     }
 }
 
@@ -7551,17 +7585,14 @@ fn attribute_legacy_tap_entry(
 /// carrier holds (its stamped incarnation, else the live one), plus the live
 /// incarnation of an undoable manual mana tap (`lands_tapped_for_mana`).
 ///
-/// Otherwise: a count of an object that is off the battlefield or gone with no
-/// evidence is dropped; an ambiguous count refuses the save
-/// ([`PersistedRestoreError::LegacyObjectTapTallyNotRestorable`]) only when
-/// the game contains a first-tap reader. With no reader it is kept on the live
-/// key when an undoable mana tap needs it, and dropped otherwise.
-///
-/// Every decision is made before anything changes, so a refusal leaves the
-/// state as it was. A no-op on a state with no id-keyed count.
+/// A count of an object that is off the battlefield or gone with no evidence
+/// is dropped. Every other count is ambiguous: it stays under
+/// `LEGACY_INCARNATION` and is returned, to be decided by
+/// [`settle_unattributed_legacy_tap_counts`] once the printed definitions are
+/// rehydrated. A no-op on a state with no id-keyed count.
 pub(crate) fn restore_legacy_object_tap_tally(
     state: &mut GameState,
-) -> Result<(), PersistedRestoreError> {
+) -> UnattributedLegacyTapCounts {
     let mut legacy: Vec<(ObjectId, u32)> = state
         .object_tap_count_this_turn
         .iter()
@@ -7569,7 +7600,7 @@ pub(crate) fn restore_legacy_object_tap_tally(
         .map(|(key, &count)| (key.object_id, count))
         .collect();
     if legacy.is_empty() {
-        return Ok(());
+        return UnattributedLegacyTapCounts::default();
     }
     legacy.sort_unstable();
 
@@ -7579,29 +7610,57 @@ pub(crate) fn restore_legacy_object_tap_tally(
             carried_taps.push(event.clone());
         }
     });
-    let moves = decide_legacy_tap_moves(state, legacy, &carried_taps)?;
+    let (moves, unattributed) = decide_legacy_tap_moves(state, legacy, &carried_taps);
+    for (object_id, key) in moves {
+        move_legacy_tap_count(state, object_id, key);
+    }
+    unattributed
+}
 
-    let taps = &mut state.object_tap_count_this_turn;
-    for (object_id, count, key) in moves {
-        taps.remove(&ObjectIncarnationRef::of(
-            object_id,
-            crate::types::identifiers::LEGACY_INCARNATION,
-        ));
-        if let Some(key) = key {
-            let entry = taps.entry(key).or_insert(0);
-            *entry = entry.saturating_add(count);
+/// CR 400.7 + CR 603.4: decides the ambiguous counts
+/// [`restore_legacy_object_tap_tally`] left under `LEGACY_INCARNATION`,
+/// against the definitions the restored game runs with (after the host's
+/// printed-face rehydration, which can add a first-tap reader the save's
+/// definitions lacked). With a first-tap reader in the game the save is
+/// refused ([`PersistedRestoreError::LegacyObjectTapTallyNotRestorable`]);
+/// without one, a count is kept on the live key when an undoable mana tap
+/// needs it, and dropped otherwise. Every decision is made before anything
+/// changes, so a refusal leaves the tally as it was.
+pub(crate) fn settle_unattributed_legacy_tap_counts(
+    state: &mut GameState,
+    unattributed: UnattributedLegacyTapCounts,
+) -> Result<(), PersistedRestoreError> {
+    if unattributed.counts.is_empty() {
+        return Ok(());
+    }
+    let observability = TapTallyObservability::of(state);
+    let mut moves = Vec::with_capacity(unattributed.counts.len());
+    for UnattributedLegacyTapCount { object_id, tracked } in unattributed.counts {
+        match attribute_unattributed_tap_count(tracked, observability) {
+            LegacyTapAttribution::Rekey(key) => moves.push((object_id, Some(key))),
+            LegacyTapAttribution::Discard => moves.push((object_id, None)),
+            LegacyTapAttribution::Refuse => {
+                return Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id });
+            }
         }
+    }
+    for (object_id, key) in moves {
+        move_legacy_tap_count(state, object_id, key);
     }
     Ok(())
 }
 
 /// The read-only half of [`restore_legacy_object_tap_tally`]: where each
-/// id-keyed count moves (`None` drops it), or the refusal.
+/// attributed id-keyed count moves (`None` drops it), and the ambiguous
+/// counts left for [`settle_unattributed_legacy_tap_counts`].
 fn decide_legacy_tap_moves(
     state: &GameState,
     legacy: Vec<(ObjectId, u32)>,
     carried_taps: &[GameEvent],
-) -> Result<Vec<(ObjectId, u32, Option<ObjectIncarnationRef>)>, PersistedRestoreError> {
+) -> (
+    Vec<(ObjectId, Option<ObjectIncarnationRef>)>,
+    UnattributedLegacyTapCounts,
+) {
     let mut evidence: HashMap<ObjectId, BTreeSet<u64>> = HashMap::new();
     for tapped in carried_taps
         .iter()
@@ -7624,11 +7683,8 @@ fn decide_legacy_tap_moves(
         }
     }
 
-    let mut observability_cache = None;
-    let mut observability =
-        || *observability_cache.get_or_insert_with(|| TapTallyObservability::of(state));
-    let mut moves: Vec<(ObjectId, u32, Option<ObjectIncarnationRef>)> =
-        Vec::with_capacity(legacy.len());
+    let mut moves: Vec<(ObjectId, Option<ObjectIncarnationRef>)> = Vec::with_capacity(legacy.len());
+    let mut unattributed = UnattributedLegacyTapCounts::default();
     for (object_id, count) in legacy {
         let on_battlefield = state
             .objects
@@ -7659,19 +7715,19 @@ fn decide_legacy_tap_moves(
             evidence: evidence.remove(&object_id).unwrap_or_default(),
             tracked: tracked.get(&object_id).copied(),
         };
-        match attribute_legacy_tap_entry(
-            facts.evidence(object_id),
-            facts.tracked,
-            &mut observability,
-        ) {
-            LegacyTapAttribution::Rekey(key) => moves.push((object_id, count, Some(key))),
-            LegacyTapAttribution::Discard => moves.push((object_id, count, None)),
-            LegacyTapAttribution::Refuse => {
-                return Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id });
-            }
+        match facts.evidence(object_id) {
+            LegacyTapEvidence::Proven(key) => moves.push((object_id, Some(key))),
+            // CR 400.7: a departed incarnation's count is read only through an
+            // event that names it; none is retained, and every later tap event
+            // names the incarnation it tapped.
+            LegacyTapEvidence::Unreferenced => moves.push((object_id, None)),
+            LegacyTapEvidence::Ambiguous => unattributed.counts.push(UnattributedLegacyTapCount {
+                object_id,
+                tracked: facts.tracked,
+            }),
         }
     }
-    Ok(moves)
+    (moves, unattributed)
 }
 
 /// CR 122.1 + CR 603.4: Increment the per-object "counters placed this turn"
@@ -72179,6 +72235,13 @@ mod legacy_object_tap_tally_restore_tests {
         TapTallyObservability::of(state)
     }
 
+    /// Both restore stages with no rehydration between them (the
+    /// `Immediate` restore policy).
+    fn restore_now(state: &mut GameState) -> Result<(), PersistedRestoreError> {
+        let unattributed = restore_legacy_object_tap_tally(state);
+        settle_unattributed_legacy_tap_counts(state, unattributed)
+    }
+
     fn tally(state: &GameState) -> Vec<(ObjectIncarnationRef, u32)> {
         let mut entries: Vec<_> = state
             .object_tap_count_this_turn
@@ -72197,7 +72260,7 @@ mod legacy_object_tap_tally_restore_tests {
         add_reader(&mut state);
         let id = object_in(&mut state, Zone::Battlefield);
         save_count(&mut state, id, 2);
-        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        restore_now(&mut state).expect("P1 restores");
         assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
     }
 
@@ -72211,7 +72274,7 @@ mod legacy_object_tap_tally_restore_tests {
         state.objects.get_mut(&id).unwrap().entered_battlefield_turn = Some(TURN);
         save_count(&mut state, id, 1);
         carry_tap(&mut state, id, None);
-        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        restore_now(&mut state).expect("P1 restores");
         assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
     }
 
@@ -72225,7 +72288,7 @@ mod legacy_object_tap_tally_restore_tests {
         let departed = blink(&mut state, id);
         save_count(&mut state, id, 1);
         carry_tap(&mut state, id, Some(departed));
-        restore_legacy_object_tap_tally(&mut state).expect("P2 restores");
+        restore_now(&mut state).expect("P2 restores");
         assert_eq!(
             tally(&state),
             vec![(ObjectIncarnationRef::of(id, departed), 1)]
@@ -72246,7 +72309,7 @@ mod legacy_object_tap_tally_restore_tests {
             state.objects.get_mut(&id).unwrap().incarnation = earlier + 1;
             save_count(&mut state, id, count);
             carry_tap(&mut state, id, Some(earlier));
-            let result = restore_legacy_object_tap_tally(&mut state);
+            let result = restore_now(&mut state);
             assert_eq!(result.is_ok(), expected.is_ok(), "count {count}");
             if result.is_ok() {
                 assert_eq!(
@@ -72267,7 +72330,7 @@ mod legacy_object_tap_tally_restore_tests {
         blink(&mut state, id);
         save_count(&mut state, id, 1);
         carry_tap(&mut state, id, None);
-        restore_legacy_object_tap_tally(&mut state).expect("P2 restores");
+        restore_now(&mut state).expect("P2 restores");
         assert_eq!(tally(&state), vec![(live(&state, id), 1)]);
     }
 
@@ -72283,7 +72346,7 @@ mod legacy_object_tap_tally_restore_tests {
         carry_tap(&mut state, id, Some(departed));
         carry_tap(&mut state, id, None);
         assert_eq!(
-            restore_legacy_object_tap_tally(&mut state),
+            restore_now(&mut state),
             Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
         );
     }
@@ -72297,7 +72360,7 @@ mod legacy_object_tap_tally_restore_tests {
         assert_eq!(reads(&state), TapTallyObservability::Read, "reach: reader");
         let id = object_in(&mut state, Zone::Graveyard);
         save_count(&mut state, id, 2);
-        restore_legacy_object_tap_tally(&mut state).expect("row 3 restores");
+        restore_now(&mut state).expect("row 3 restores");
         assert!(state.object_tap_count_this_turn.is_empty());
     }
 
@@ -72312,7 +72375,7 @@ mod legacy_object_tap_tally_restore_tests {
         save_count(&mut state, id, 1);
         let before = tally(&state);
         assert_eq!(
-            restore_legacy_object_tap_tally(&mut state),
+            restore_now(&mut state),
             Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
         );
         assert_eq!(tally(&state), before);
@@ -72329,7 +72392,7 @@ mod legacy_object_tap_tally_restore_tests {
         carry_tap(&mut state, id, Some(departed));
         save_count(&mut state, id, 2);
         assert_eq!(reads(&state), TapTallyObservability::Unread);
-        restore_legacy_object_tap_tally(&mut state).expect("row 5 restores");
+        restore_now(&mut state).expect("row 5 restores");
         assert_eq!(tally(&state), vec![(live(&state, id), 2)]);
         assert_eq!(retractable_tap_key(&state, id), Some(live(&state, id)));
     }
@@ -72342,7 +72405,7 @@ mod legacy_object_tap_tally_restore_tests {
         let departed = blink(&mut state, id);
         carry_tap(&mut state, id, Some(departed));
         save_count(&mut state, id, 2);
-        restore_legacy_object_tap_tally(&mut state).expect("row 6 restores");
+        restore_now(&mut state).expect("row 6 restores");
         assert!(state.object_tap_count_this_turn.is_empty());
     }
 
@@ -72353,7 +72416,7 @@ mod legacy_object_tap_tally_restore_tests {
         let id = ObjectId(9_999);
         state.lands_tapped_for_mana.insert(PlayerId(0), vec![id]);
         save_count(&mut state, id, 1);
-        restore_legacy_object_tap_tally(&mut state).expect("row 3 restores");
+        restore_now(&mut state).expect("row 3 restores");
         assert!(state.object_tap_count_this_turn.is_empty());
     }
 
@@ -72368,47 +72431,76 @@ mod legacy_object_tap_tally_restore_tests {
             .object_tap_count_this_turn
             .insert(live(&state, other), 1);
         let current = tally(&state);
-        restore_legacy_object_tap_tally(&mut state).expect("no-op");
+        restore_now(&mut state).expect("no-op");
         assert_eq!(tally(&state), current);
 
         save_count(&mut state, id, 1);
-        restore_legacy_object_tap_tally(&mut state).expect("P1 restores");
+        restore_now(&mut state).expect("P1 restores");
         let once = tally(&state);
         assert_eq!(once.len(), 2, "reach: the legacy entry was rekeyed");
-        restore_legacy_object_tap_tally(&mut state).expect("second pass");
+        restore_now(&mut state).expect("second pass");
         assert_eq!(tally(&state), once);
     }
 
-    /// The decision table, row by row, independent of how the facts are read.
+    /// The ambiguous rows of the decision table, independent of how the facts
+    /// are read.
     #[test]
     fn decision_table_rows() {
-        let id = ObjectId(7);
-        let key = |incarnation| ObjectIncarnationRef::of(id, incarnation);
-        let read = || TapTallyObservability::Read;
-        let unread = || TapTallyObservability::Unread;
-        let never =
-            || -> TapTallyObservability { panic!("observability is read only when ambiguous") };
-        let proven = LegacyTapEvidence::Proven(key(1));
+        let key = ObjectIncarnationRef::of(ObjectId(7), 2);
         assert_eq!(
-            attribute_legacy_tap_entry(proven, None, &mut { never }),
-            LegacyTapAttribution::Rekey(key(1))
-        );
-        assert_eq!(
-            attribute_legacy_tap_entry(LegacyTapEvidence::Unreferenced, None, &mut { never }),
-            LegacyTapAttribution::Discard
-        );
-        assert_eq!(
-            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, Some(key(2)), &mut { read }),
+            attribute_unattributed_tap_count(Some(key), TapTallyObservability::Read),
             LegacyTapAttribution::Refuse
         );
         assert_eq!(
-            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, Some(key(2)), &mut { unread }),
-            LegacyTapAttribution::Rekey(key(2))
+            attribute_unattributed_tap_count(None, TapTallyObservability::Read),
+            LegacyTapAttribution::Refuse
         );
         assert_eq!(
-            attribute_legacy_tap_entry(LegacyTapEvidence::Ambiguous, None, &mut { unread }),
+            attribute_unattributed_tap_count(Some(key), TapTallyObservability::Unread),
+            LegacyTapAttribution::Rekey(key)
+        );
+        assert_eq!(
+            attribute_unattributed_tap_count(None, TapTallyObservability::Unread),
             LegacyTapAttribution::Discard
         );
+    }
+
+    /// An ambiguous count is decided by the definitions present when the
+    /// second stage runs (after the host's rehydration), not by those the
+    /// save held: a reader installed between the stages refuses, and with no
+    /// reader at either stage the count is dropped. The first stage changes
+    /// only attributed counts and leaves the ambiguous one in place.
+    #[test]
+    fn an_ambiguous_count_is_decided_by_the_rehydrated_definitions() {
+        for reader_after_rehydration in [true, false] {
+            let mut state = board();
+            let id = object_in(&mut state, Zone::Battlefield);
+            blink(&mut state, id);
+            save_count(&mut state, id, 1);
+            let settled = object_in(&mut state, Zone::Battlefield);
+            save_count(&mut state, settled, 1);
+            assert_eq!(reads(&state), TapTallyObservability::Unread, "reach");
+
+            let unattributed = restore_legacy_object_tap_tally(&mut state);
+            assert_eq!(
+                tally(&state),
+                vec![(legacy(id), 1), (live(&state, settled), 1)],
+                "stage one rekeys the provable count and leaves the ambiguous one"
+            );
+            if reader_after_rehydration {
+                add_reader(&mut state);
+            }
+            let result = settle_unattributed_legacy_tap_counts(&mut state, unattributed);
+            if reader_after_rehydration {
+                assert_eq!(
+                    result,
+                    Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id })
+                );
+            } else {
+                assert_eq!(result, Ok(()));
+                assert_eq!(tally(&state), vec![(live(&state, settled), 1)]);
+            }
+        }
     }
 
     /// The reader scan finds the first-tap condition on every definition

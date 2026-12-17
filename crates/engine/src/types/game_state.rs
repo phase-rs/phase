@@ -26628,6 +26628,11 @@ pub struct PreparedPersistedGameState {
     state: GameState,
     finalization: PersistedRestoreFinalization,
     recovered_terminal_rest: bool,
+    /// The ambiguous id-keyed tap counts of the live board and of a staged
+    /// recovery checkpoint, decided after rehydration
+    /// (`triggers::settle_unattributed_legacy_tap_counts`).
+    unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -26727,7 +26732,7 @@ pub enum PersistedRestoreError {
     /// this turn. The save cannot prove which of them made those taps, and
     /// the game contains a "first time ... tapped this turn" ability that
     /// reads the count, so it is refused rather than loaded with a guessed
-    /// history (`triggers::restore_legacy_object_tap_tally`).
+    /// history (`triggers::settle_unattributed_legacy_tap_counts`).
     #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record which object a permanent's taps this turn belong to after {object_id:?} changed zones. An ability needs that history, so the game cannot be continued. Load a save from before that permanent changed zones or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
@@ -26993,6 +26998,25 @@ impl PreparedPersistedGameState {
     ) -> Result<GameState, PersistedRestoreError> {
         let mut state = self.state;
         rehydrate(&mut state).map_err(PersistedRestoreError::RehydrationFailed)?;
+        // CR 400.7 + CR 603.4: an id-keyed tap count the saved facts do not
+        // attribute is refused only when the game reads the tap history, and
+        // the callback can introduce a first-tap reader that the saved
+        // definitions did not yet contain, so it is decided here, on both
+        // boards, before anything finalizes them.
+        crate::game::triggers::settle_unattributed_legacy_tap_counts(
+            &mut state,
+            self.unattributed_tap_counts,
+        )?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            crate::game::triggers::settle_unattributed_legacy_tap_counts(
+                &mut checkpoint.state,
+                self.checkpoint_unattributed_tap_counts,
+            )?;
+        }
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -27340,15 +27364,18 @@ impl PersistedGameState {
         // history to the incarnation that made the taps, before anything can
         // recheck a pending "first time ... tapped this turn" condition. The
         // recovery checkpoint becomes the game when its payment settles, so it
-        // passes the same repair or refusal.
-        crate::game::triggers::restore_legacy_object_tap_tally(&mut state)?;
-        if let Some(checkpoint) = state
+        // passes the same repair. Counts the saved facts do not attribute are
+        // decided after rehydration (`finish_after_rehydration`).
+        let unattributed_tap_counts =
+            crate::game::triggers::restore_legacy_object_tap_tally(&mut state);
+        let checkpoint_unattributed_tap_counts = state
             .payment_transaction
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
-        {
-            crate::game::triggers::restore_legacy_object_tap_tally(&mut checkpoint.state)?;
-        }
+            .map(|checkpoint| {
+                crate::game::triggers::restore_legacy_object_tap_tally(&mut checkpoint.state)
+            })
+            .unwrap_or_default();
         crate::game::engine_casting::restore_legacy_pitch_cost_resume(&mut state);
         crate::game::effects::choose_from_zone::migrate_legacy_per_player_frame_on_restore(
             &mut state,
@@ -27413,6 +27440,8 @@ impl PersistedGameState {
             state,
             finalization,
             recovered_terminal_rest,
+            unattributed_tap_counts,
+            checkpoint_unattributed_tap_counts,
         })
     }
 
@@ -36985,7 +37014,8 @@ declare_game_state! {
     /// the move. Legacy saves keyed by bare `ObjectId` decode as
     /// `LEGACY_INCARNATION`, which matches no live object; the restore path
     /// re-attributes or refuses those entries
-    /// (`triggers::restore_legacy_object_tap_tally`).
+    /// (`triggers::restore_legacy_object_tap_tally`, then
+    /// `triggers::settle_unattributed_legacy_tap_counts` after rehydration).
     #[serde(
         default,
         skip_serializing_if = "std::collections::HashMap::is_empty",
@@ -75162,6 +75192,140 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 .unwrap_err(),
             PersistedRestoreError::MissingPlayerDamageHistory
         );
+    }
+
+    /// A recovery-checkpoint board with one id-keyed tap count (the released
+    /// v0.145.0 tally shape) for a permanent in `blinked` state: on the
+    /// battlefield the whole turn when `false` (the count is provably its own),
+    /// or returned this turn after leaving the battlefield when `true` (the
+    /// count is ambiguous). Returns the state and the permanent.
+    fn recovered_board_with_legacy_tap_count(blinked: bool) -> (GameState, ObjectId) {
+        let mut state = with_recovered_payment_board(GameState::new_two_player(42));
+        let checkpoint = &mut state
+            .payment_transaction
+            .as_deref_mut()
+            .unwrap()
+            .recovered
+            .as_deref_mut()
+            .unwrap()
+            .state;
+        let id = create_object(
+            checkpoint,
+            CardId(checkpoint.next_object_id),
+            PlayerId(0),
+            "Permanent".to_string(),
+            Zone::Battlefield,
+        );
+        if blinked {
+            checkpoint.objects.get_mut(&id).unwrap().incarnation += 1;
+            checkpoint
+                .zone_changes_this_turn
+                .push_back(ZoneChangeRecord::test_minimal(
+                    id,
+                    Some(Zone::Battlefield),
+                    Zone::Exile,
+                ));
+        }
+        checkpoint
+            .object_tap_count_this_turn
+            .insert(ObjectIncarnationRef::of(id, LEGACY_INCARNATION), 1);
+        assert!(
+            state.object_tap_count_this_turn.is_empty(),
+            "reach: only the checkpoint holds a tap count"
+        );
+        (state, id)
+    }
+
+    fn checkpoint_of(state: &GameState) -> &GameState {
+        &state
+            .payment_transaction
+            .as_deref()
+            .unwrap()
+            .recovered
+            .as_deref()
+            .unwrap()
+            .state
+    }
+
+    /// CR 400.7 + CR 603.4: a staged payment's recovery checkpoint becomes the
+    /// game when the payment settles, so its id-keyed tap count is
+    /// re-attributed by the same restore: a provable count moves to the live
+    /// key before rehydration.
+    #[test]
+    fn recovered_checkpoint_legacy_tap_count_is_reattributed() {
+        let (state, id) = recovered_board_with_legacy_tap_count(false);
+        let mut seen = None;
+        let _ = PersistedGameState::capture(state)
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("the checkpoint's tap count is provable")
+            .finalize_after_rehydration(|state| {
+                let checkpoint = checkpoint_of(state);
+                seen = Some((
+                    checkpoint.object_tap_count_this_turn.clone(),
+                    ObjectIncarnationRef::of(id, checkpoint.objects[&id].incarnation),
+                ));
+                Ok(())
+            });
+        let (tally, live) = seen.expect("reach: the rehydration callback ran");
+        assert_eq!(
+            tally.into_iter().collect::<Vec<_>>(),
+            vec![(live, 1)],
+            "the checkpoint's count is on its live key"
+        );
+    }
+
+    /// CR 400.7 + CR 603.4: the checkpoint's ambiguous id-keyed tap count is
+    /// decided after rehydration against the checkpoint's own definitions: a
+    /// first-tap reader the rehydration put on the checkpoint refuses the
+    /// restore, and the same reader on the live board alone does not.
+    #[test]
+    fn recovered_checkpoint_ambiguous_tap_count_is_decided_after_rehydration() {
+        use crate::types::ability::{TriggerCondition, TriggerDefinition};
+        let reader = || {
+            TriggerDefinition::new(TriggerMode::Taps)
+                .condition(TriggerCondition::FirstTimeObjectTappedThisTurn)
+        };
+        for reader_on_checkpoint in [true, false] {
+            let (state, id) = recovered_board_with_legacy_tap_count(true);
+            let result = PersistedGameState::capture(state)
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .expect("no reader before rehydration")
+                .finalize_after_rehydration(|state| {
+                    let board = if reader_on_checkpoint {
+                        &mut state
+                            .payment_transaction
+                            .as_deref_mut()
+                            .unwrap()
+                            .recovered
+                            .as_deref_mut()
+                            .unwrap()
+                            .state
+                    } else {
+                        &mut *state
+                    };
+                    let carrier = create_object(
+                        board,
+                        CardId(board.next_object_id),
+                        PlayerId(0),
+                        "Reader".to_string(),
+                        Zone::Battlefield,
+                    );
+                    board
+                        .objects
+                        .get_mut(&carrier)
+                        .unwrap()
+                        .trigger_definitions
+                        .push(reader());
+                    Ok(())
+                });
+            let refused =
+                Err(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: id });
+            if reader_on_checkpoint {
+                assert_eq!(result.map(|_| ()), refused);
+            } else {
+                assert_ne!(result.map(|_| ()), refused);
+            }
+        }
     }
 
     #[test]

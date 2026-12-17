@@ -22,13 +22,16 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::transform_permanent;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::counter::CounterType;
 use engine::types::game_state::CastPaymentMode;
-use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError, WaitingFor};
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::LEGACY_INCARNATION;
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::ManaColor;
@@ -1611,12 +1614,15 @@ fn released_save_keeps_a_departed_object_s_sole_tap_with_it() {
 
 /// P0's precombat main with two Forests (Forest A, Forest B) on the
 /// battlefield, Ghostly Flicker and one Twiddle in hand, {U}{U}{U} in the
-/// pool, and Captain America, Living Legend when `captain`.
-fn forest_flicker_board(captain: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+/// pool, and the `reader` card (a name and the database holding it) on the
+/// battlefield when given.
+fn forest_flicker_board(
+    reader: Option<(&str, &CardDatabase)>,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    if captain {
-        scenario.add_real_card(P0, CAPTAIN_AMERICA, Zone::Battlefield, card_db());
+    if let Some((name, db)) = reader {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
     }
     let forest_a = scenario.add_real_card(P0, "Forest", Zone::Battlefield, card_db());
     let forest_b = scenario.add_real_card(P0, "Forest", Zone::Battlefield, card_db());
@@ -1678,7 +1684,7 @@ fn flicker_then_tap_forest(
 /// attributed to it and the undo withdraws it.
 #[test]
 fn released_save_attributes_a_mana_tap_after_a_flicker() {
-    let (mut runner, forest_a, forest_b, flicker, _) = forest_flicker_board(false);
+    let (mut runner, forest_a, forest_b, flicker, _) = forest_flicker_board(None);
     flicker_then_tap_forest(&mut runner, forest_a, forest_b, flicker);
     let save = released_save(&runner);
     assert_eq!(bare_tap_count(&save, forest_a), Some(1), "reach guard");
@@ -1704,7 +1710,8 @@ fn released_save_attributes_a_mana_tap_after_a_flicker() {
 #[test]
 fn released_save_of_a_flickered_forest_s_two_taps() {
     for captain in [true, false] {
-        let (mut runner, forest_a, forest_b, flicker, spell) = forest_flicker_board(captain);
+        let (mut runner, forest_a, forest_b, flicker, spell) =
+            forest_flicker_board(captain.then_some((CAPTAIN_AMERICA, card_db())));
         twiddle(&mut runner, spell, forest_a, "tap");
         let first = flicker_then_tap_forest(&mut runner, forest_a, forest_b, flicker);
         assert_eq!(
@@ -1738,4 +1745,166 @@ fn released_save_of_a_flickered_forest_s_two_taps() {
         assert!(!runner.state().objects[&forest_a].tapped);
         assert_eq!(runner.state().players[0].mana_pool.total(), 0);
     }
+}
+
+/// Tale of Katara and Toph's MTGJSON AtomicCards record (MTGJSON 5.3.0,
+/// identifiers trimmed to the oracle id), so the card enters the game with a
+/// printed identity that card-database rehydration refreshes.
+const TALE_ATOMIC_CARD: &str = r#"{"data":{"Tale of Katara and Toph":[{"name":"Tale of Katara and Toph","manaCost":"{2}{G}","colors":["G"],"colorIdentity":["G"],"text":"Creatures you control have \"Whenever this creature becomes tapped for the first time during each of your turns, put a +1/+1 counter on it.\"","type":"Enchantment","types":["Enchantment"],"subtypes":[],"supertypes":[],"layout":"normal","manaValue":3.0,"identifiers":{"scryfallOracleId":"7c376ea9-d50a-4cc3-ae40-7bac3a926f20"}}]}}"#;
+
+/// A card database holding Tale of Katara and Toph, parsed by the current
+/// Oracle parser (the integration fixture does not carry the card).
+fn tale_db() -> &'static CardDatabase {
+    static DB: std::sync::OnceLock<CardDatabase> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!(
+            "phase-tale-of-katara-toph-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, TALE_ATOMIC_CARD).expect("the MTGJSON record is written");
+        let db = CardDatabase::from_mtgjson(&path).expect("the MTGJSON record loads");
+        std::fs::remove_file(&path).expect("the MTGJSON record is removed");
+        db
+    })
+}
+
+/// Rewrites `save` as a writer whose parse had no first-tap reader (the
+/// released v0.145.0 parse of Tale of Katara and Toph dropped "for the first
+/// time"): every trigger condition containing the first-tap leaf is removed.
+/// Returns how many it removed.
+fn without_first_tap_readers(save: &mut serde_json::Value) -> usize {
+    match save {
+        serde_json::Value::Object(map) => map
+            .iter_mut()
+            .map(|(key, value)| {
+                if key == "condition" && value.to_string().contains("FirstTimeObjectTappedThisTurn")
+                {
+                    *value = serde_json::Value::Null;
+                    1
+                } else {
+                    without_first_tap_readers(value)
+                }
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter_mut().map(without_first_tap_readers).sum(),
+        _ => 0,
+    }
+}
+
+/// Restore `save` through the production persistence path of the WASM
+/// engine and the server: prepare, then rehydrate the printed faces from
+/// `db`, then finalize.
+fn restore_after_rehydration(
+    save: serde_json::Value,
+    db: &CardDatabase,
+) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the released shape decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+}
+
+/// CR 400.7 + CR 603.4: Cloudshift returns Grizzly Bears as a new object and
+/// Twiddle then taps them (Tale of Katara and Toph's counter resolves). The
+/// released writer's count of 1 cannot say whether the departed Bears or the
+/// new ones were tapped, and the released parse of Tale held no first-tap
+/// reader. Restoring through card-database rehydration installs the current
+/// parse, which reads the count, so the restore is refused; restoring with the
+/// saved definitions alone drops the count. The same game without Tale
+/// restores through rehydration with the count dropped.
+#[test]
+fn released_save_is_refused_when_rehydration_adds_the_first_tap_reader() {
+    for tale in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        if tale {
+            scenario.add_real_card(P0, "Tale of Katara and Toph", Zone::Battlefield, tale_db());
+        }
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, card_db());
+        let shift = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+            .id();
+        let spells = twiddles(&mut scenario, P0, 1);
+        let mut runner = scenario.build();
+        cloudshift(&mut runner, shift, bears);
+        runner.advance_until_stack_empty();
+        twiddle(&mut runner, spells[0], bears, "tap");
+        assert_eq!(
+            plus_counters(&runner, bears),
+            u32::from(tale),
+            "reach guard: Tale's counter on the first tap"
+        );
+        let mut save = released_save(&runner);
+        assert_eq!(bare_tap_count(&save, bears), Some(1), "reach guard");
+
+        if !tale {
+            let state = restore_after_rehydration(save, card_db()).expect("no reader: restores");
+            let runner = GameRunner::from_state(state);
+            assert_eq!(legacy_tap_keys(&runner), Vec::new());
+            assert!(
+                runner.state().object_tap_count_this_turn.is_empty(),
+                "the unreadable count is dropped"
+            );
+            continue;
+        }
+        assert!(
+            without_first_tap_readers(&mut save) >= 1,
+            "reach guard: the saved definitions held the reader"
+        );
+        let saved_definitions_only = restore(save.clone()).expect("reach guard: no saved reader");
+        assert!(
+            saved_definitions_only.object_tap_count_this_turn.is_empty(),
+            "reach guard: with the saved definitions the count is unread and dropped"
+        );
+        assert_eq!(
+            restore_after_rehydration(save, tale_db()).err(),
+            Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable { object_id: bears }),
+            "the rehydrated Tale reads the count"
+        );
+    }
+}
+
+/// CR 400.7 + CR 603.4: Twiddle taps Forest A, Ghostly Flicker returns it as
+/// a new object, and the new object is tapped for mana, with Tale of Katara
+/// and Toph on the battlefield. The released writer's count of 2 spans both
+/// objects. With the released parse's definitions alone nothing reads it and
+/// the count is kept on the new object for the mana undo; once rehydration
+/// installs Tale's first-tap reader, the restore is refused.
+#[test]
+fn released_save_of_a_flickered_forest_is_refused_when_rehydration_adds_the_reader() {
+    let (mut runner, forest_a, forest_b, flicker, spell) =
+        forest_flicker_board(Some(("Tale of Katara and Toph", tale_db())));
+    twiddle(&mut runner, spell, forest_a, "tap");
+    flicker_then_tap_forest(&mut runner, forest_a, forest_b, flicker);
+    let mut save = released_save(&runner);
+    assert_eq!(bare_tap_count(&save, forest_a), Some(2), "reach guard");
+    assert!(
+        without_first_tap_readers(&mut save) >= 1,
+        "reach guard: the saved definitions held the reader"
+    );
+
+    let saved_definitions_only = restore(save.clone()).expect("reach guard: no saved reader");
+    let live = ObjectIncarnationRef::of(
+        forest_a,
+        saved_definitions_only.objects[&forest_a].incarnation,
+    );
+    assert_eq!(
+        saved_definitions_only.object_tap_count_this_turn.get(&live),
+        Some(&2),
+        "reach guard: with the saved definitions the count is kept for the undo"
+    );
+    assert_eq!(
+        restore_after_rehydration(save, tale_db()).err(),
+        Some(PersistedRestoreError::LegacyObjectTapTallyNotRestorable {
+            object_id: forest_a
+        }),
+        "the rehydrated Tale reads the count"
+    );
 }
