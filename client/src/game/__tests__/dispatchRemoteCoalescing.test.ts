@@ -111,8 +111,8 @@ function lifeEvent(amount = -1): GameEvent[] {
 }
 
 /** An event that always starts its own animation step (and flashes the turn banner). */
-function turnStarted(playerId: number): GameEvent {
-  return { type: "TurnStarted", data: { player_id: playerId, turn_number: 2 } };
+function turnStarted(playerId: number, turnNumber = 2): GameEvent {
+  return { type: "TurnStarted", data: { player_id: playerId, turn_number: turnNumber } };
 }
 
 /** The `amount` tag of every committed `LifeChanged`, in history order. */
@@ -616,17 +616,51 @@ describe("processRemoteUpdate queue coalescing", () => {
     const opponent = me === 0 ? 1 : 0;
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const first = processRemoteUpdate(snapshot(1), lifeEvent(), []); // in flight
+    const otherTurn = snapshot(2);
+    otherTurn.state.active_player = opponent;
+    const myTurn = snapshot(3);
+    myTurn.state.active_player = me;
     setDocumentHidden(true);
     const calls = [
       first,
-      processRemoteUpdate(snapshot(2), [turnStarted(opponent)], []),
-      processRemoteUpdate(snapshot(3), [turnStarted(me)], []),
+      processRemoteUpdate(otherTurn, [turnStarted(opponent)], []),
+      processRemoteUpdate(myTurn, [turnStarted(me, 3)], []),
     ];
     await vi.runAllTimersAsync();
     await Promise.all(calls);
 
     expect(banner).toHaveBeenCalledTimes(1);
     expect(banner.mock.calls[0][0]).toBe("YOUR TURN");
+  });
+
+  it("shows the committed turn on return when a late older turn joined the hidden batch", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const me = getPlayerId();
+    const opponent = me === 0 ? 1 : 0;
+    const first = processRemoteUpdate(snapshot(1), lifeEvent());
+    const older = snapshot(2);
+    const newer = snapshot(3);
+    older.state.active_player = opponent;
+    newer.state.active_player = me;
+    setDocumentHidden(true);
+    try {
+      const current = processRemoteUpdate(newer, [turnStarted(me, 3)]);
+      const delayed = processRemoteUpdate(older, [turnStarted(opponent)]);
+      await vi.runAllTimersAsync();
+      await Promise.all([first, current, delayed]);
+
+      expect(useGameStore.getState().gameState).toBe(newer.state);
+      expect(useUiStore.getState().showTurnBanner).toBe(false);
+      visibility.mockReturnValue("visible");
+      setDocumentHidden(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      expect(useUiStore.getState().showTurnBanner).toBe(true);
+      expect(useUiStore.getState().turnBannerIsYours).toBe(true);
+    } finally {
+      useUiStore.getState().resetTurnBanner();
+      visibility.mockRestore();
+    }
   });
 
   it("(c) never reorders a remote update across a queued local action", async () => {
@@ -890,10 +924,10 @@ describe("processRemoteUpdate queue coalescing", () => {
     const banner = vi.spyOn(useUiStore.getState(), "flashTurnBanner");
     const enqueue = vi.spyOn(useAnimationStore.getState(), "enqueueSteps");
     const me = getPlayerId();
-    const events = [turnStarted(me), ...lifeEvent()];
-
     // Accepted: nothing newer is committed, so the banner shows and the step animates.
-    const accepted = processRemoteUpdate(snapshot(1), events, []);
+    const current = snapshot(1);
+    current.state.active_player = me;
+    const accepted = processRemoteUpdate(current, [turnStarted(me, 1), ...lifeEvent()], []);
     await vi.runAllTimersAsync();
     await accepted;
     expect(banner).toHaveBeenCalledTimes(1);
@@ -901,11 +935,12 @@ describe("processRemoteUpdate queue coalescing", () => {
 
     // Stale: a newer pair is already committed, so this one is a history-only batch.
     const older = snapshot(2);
+    older.state.active_player = me;
     const newer = snapshot(3);
     useGameStore.getState().commitEngineSnapshot(newer);
     banner.mockClear();
     enqueue.mockClear();
-    const stale = processRemoteUpdate(older, events, []);
+    const stale = processRemoteUpdate(older, [turnStarted(me), ...lifeEvent()], []);
     await vi.runAllTimersAsync();
     await stale;
     expect(useGameStore.getState().lastCommittedSeq).toBe(newer.seq);

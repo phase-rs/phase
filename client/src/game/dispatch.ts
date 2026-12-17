@@ -1707,10 +1707,12 @@ async function processRemoteUpdateInner(
   // 1. Capture positions before updating state (for lookups during animation)
   currentSnapshot = useAnimationStore.getState().captureSnapshot();
 
-  // 2. Flash turn banner (the latest turn start: a coalesced batch can span several)
-  const turnEvent = [...events].reverse().find((e) => e.type === "TurnStarted");
-  if (!stale && turnEvent && "data" in turnEvent) {
-    const turnPlayerId = (turnEvent.data as { player_id: number }).player_id;
+  // 2. A coalesced batch retains events in arrival order even when it keeps a
+  // newer snapshot. Announce the turn that belongs to that snapshot.
+  const turnEvent = events.find((event) => event.type === "TurnStarted"
+    && event.data.turn_number === state.turn_number && event.data.player_id === state.active_player);
+  if (!stale && turnEvent?.type === "TurnStarted") {
+    const turnPlayerId = turnEvent.data.player_id;
     const isYourTurn = turnPlayerId === getPlayerId();
     const bannerText = turnBannerText(turnPlayerId, isYourTurn);
     // CR 500: per-player turn count from the post-update state.
