@@ -47084,6 +47084,194 @@ fn return_destination_tapped_under_your_control() {
 }
 
 #[test]
+fn back_face_entry_adverb_is_word_bounded() {
+    // Synthetic boundary: no printed adverb runs into a letter. Closest printed
+    // form: Optimus Prime, Hero's "converted".
+    for word in ["transformed", "converted"] {
+        for tail in ["", ", then exile it", ".", " and tapped"] {
+            let input = format!("{word}{tail}");
+            assert_eq!(lower::parse_back_face_entry_adverb(&input), Ok((tail, ())));
+        }
+        let input = format!("{word}x");
+        assert!(lower::parse_back_face_entry_adverb(&input).is_err());
+        let text = format!("it to the battlefield {input}");
+        let (_, dest, rest) = strip_return_destination_ext_with_remainder(&text);
+        assert!(!dest.unwrap().transformed);
+        assert_eq!(rest, format!(" {input}"));
+    }
+}
+
+#[test]
+fn back_face_entry_journey_transforms_only_the_second_return() {
+    let parsed = parse_oracle_text(
+        "When enchanted creature dies, return it to the battlefield under your control, then return this card to the battlefield transformed under your control.",
+        "Journey to Eternity",
+        &[],
+        &boon_strings(&["Legendary", "Enchantment"]),
+        &boon_strings(&["Aura"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let first = dies.execute.as_ref().expect("return enchanted creature");
+    assert!(matches!(
+        first.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::TriggeringSource,
+            destination: Zone::Battlefield,
+            enter_transformed: false,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    let second = first.sub_ability.as_ref().expect("return Journey");
+    assert!(matches!(
+        second.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            enters_under: Some(ControllerRef::You),
+            ..
+        }
+    ));
+    assert!(second.sub_ability.is_none());
+}
+
+#[test]
+fn back_face_entry_startled_awake_puts_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "{3}{U}{U}: Put this card from your graveyard onto the battlefield transformed. Activate only as a sorcery.",
+        "Startled Awake",
+        &[],
+        &boon_strings(&["Sorcery"]),
+        &[],
+    );
+    let [activation] = parsed.abilities.as_slice() else {
+        panic!("expected exactly one activated ability");
+    };
+    assert_eq!(activation.kind, AbilityKind::Activated);
+    assert!(matches!(
+        activation.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_transformed: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn back_face_entry_aclazotz_returns_tapped_under_owners_control() {
+    let clause = "it to the battlefield tapped and transformed under its owner's control";
+    let parsed = parse_oracle_text(
+        &format!("When Aclazotz dies, return {clause}."),
+        "Aclazotz, Deepest Betrayal",
+        &[],
+        &boon_strings(&["Legendary", "Creature"]),
+        &boon_strings(&["Bat", "God"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    let entry = dies.execute.as_ref().expect("return Aclazotz");
+    assert!(matches!(
+        entry.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::SelfRef,
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Battlefield,
+            enter_tapped: crate::types::zones::EtbTapState::Tapped,
+            enter_transformed: true,
+            enters_under: None,
+            ..
+        }
+    ));
+    assert!(entry.sub_ability.is_none());
+
+    let (target, dest, rest) = strip_return_destination_ext_with_remainder(clause);
+    assert_eq!(target, "it");
+    assert_eq!(dest.unwrap().control, Some(ControlClausePossessor::Owner));
+    assert_eq!(rest, "");
+}
+
+#[test]
+fn back_face_entry_fronted_return_keeps_the_target() {
+    // Synthetic: no printed back-face return is fronted. Optimus Prime, Hero and
+    // Aclazotz put the target first.
+    for word in ["converted", "transformed"] {
+        for prefix in ["", "tapped and "] {
+            let text = format!("to the battlefield {prefix}{word} target creature card");
+            let (target, dest) = strip_leading_return_destination_ext(&text);
+            let dest = dest.expect("fronted battlefield return");
+            assert_eq!(target, "target creature card");
+            assert!(dest.transformed);
+            assert_eq!(dest.enter_tapped, !prefix.is_empty());
+        }
+    }
+}
+
+#[test]
+fn back_face_entry_put_distinguishes_converted_mana_cost() {
+    // Synthetic: no printed put says "converted". Closest printed form: Startled
+    // Awake's "onto the battlefield transformed".
+    for (tail, expected) in [
+        ("converted", true),
+        ("transformed under its owner's control", true),
+        ("with counters equal to its converted mana cost", false),
+        ("convertedx", false),
+    ] {
+        let text = format!("put target creature card onto the battlefield {tail}");
+        let effect = try_parse_put_zone_change(&text, &text).expect("put must parse");
+        let Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            enter_transformed,
+            ..
+        } = effect
+        else {
+            panic!("expected a battlefield move, got {effect:?}");
+        };
+        assert_eq!(enter_transformed, expected, "{text}");
+    }
+}
+
+#[test]
+fn back_face_entry_optimus_dies_returns_self_from_graveyard() {
+    let parsed = parse_oracle_text(
+        "When Optimus Prime dies, return it to the battlefield converted under its owner's control.",
+        "Optimus Prime, Hero",
+        &[],
+        &boon_strings(&["Legendary", "Artifact", "Creature"]),
+        &boon_strings(&["Robot"]),
+    );
+    let [dies] = parsed.triggers.as_slice() else {
+        panic!("expected exactly one dies trigger");
+    };
+    assert_eq!(dies.mode, crate::types::triggers::TriggerMode::ChangesZone);
+    assert_eq!(dies.origin, Some(Zone::Battlefield));
+    assert_eq!(dies.destination, Some(Zone::Graveyard));
+    assert_eq!(dies.valid_card, Some(TargetFilter::SelfRef));
+    let effect = dies.execute.as_ref().expect("dies payload").effect.as_ref();
+    // CR 400.7e + CR 603.6c: the trigger tracks the card in the graveyard.
+    assert!(
+        matches!(
+            effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::SelfRef,
+                enter_transformed: true,
+                enters_under: None,
+                ..
+            }
+        ),
+        "{effect:?}"
+    );
+}
+
+#[test]
 fn return_destination_transformed_under_your_control() {
     let (_, dest) =
         strip_return_destination_ext("it to the battlefield transformed under your control");
