@@ -623,6 +623,9 @@ enum ExploreCompletionDivergence {
     PausedAnswerObserversQueued,
     /// M6: the open explore prompt's chooser left a game that continues.
     ExplorePromptChooserLeft,
+    /// M7: an `Explored` whose explorer left and whose id now holds a new
+    /// battlefield object, checked whether or not an explore observer is present.
+    ExplorerReturned,
 }
 
 impl ExploreCompletionDivergence {
@@ -651,6 +654,10 @@ impl ExploreCompletionDivergence {
             Self::ExplorePromptChooserLeft => {
                 "the player an explore prompt waited on left a game that continues, and the \
                  explore now completes (CR 608.2m, CR 800.4a)"
+            }
+            Self::ExplorerReturned => {
+                "an explorer that left and returned explored as the returned object when it was \
+                 recorded, and now as its last known information (CR 701.44c, CR 400.7)"
             }
         }
     }
@@ -705,6 +712,16 @@ fn explorer_unchanged(state: &GameState, snapshot: &EventObjectSnapshot) -> bool
         })
 }
 
+/// CR 400.7 + CR 701.44c: the snapshot's incarnation left, and a new object now
+/// holds its id on the battlefield.
+fn explorer_returned(state: &GameState, snapshot: &EventObjectSnapshot) -> bool {
+    crate::game::effects::explore::explorer_departed(state, snapshot.identity)
+        && state
+            .objects
+            .get(&snapshot.identity.object_id)
+            .is_some_and(|live| live.zone == Zone::Battlefield)
+}
+
 /// The first explore-completion divergence class a recorded step (or Resolve
 /// All boundary) carries, checked in a fixed order.
 fn explore_completion_divergence(
@@ -735,6 +752,19 @@ fn explore_completion_divergence(
         )
     {
         return Some(ExploreCompletionDivergence::PausedAnswerObserversQueued);
+    }
+    // M7 — CR 701.44c + CR 400.7: an explorer that left and returned as a new
+    // object explores as its last known information; the recording's writer
+    // explored with the returned object (its controller's library, its
+    // counter), with or without an observer.
+    if events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::Explored { explorer: Some(snapshot), .. }
+                if explorer_returned(state, snapshot)
+        )
+    }) {
+        return Some(ExploreCompletionDivergence::ExplorerReturned);
     }
     let observers = before.observers.max(explore_observers(state));
     if observers == ExploreObservers::Absent {
@@ -797,8 +827,9 @@ fn explore_completion_divergence(
 /// where they can diverge: while an explore trigger observer is present, a step
 /// with a replaced explore or an explore-kind unless-payment record, a departed
 /// or changed explorer, a nonland reveal, or any explore with a
-/// revealed-card-qualified observer (Nicanzil, Current Conductor); a
-/// replacement answer that settles a batch, pauses again and queues triggers
+/// revealed-card-qualified observer (Nicanzil, Current Conductor); with or
+/// without an observer, an explore by a departed explorer whose id now holds a
+/// new battlefield object (CR 701.44c + CR 400.7); a replacement answer that settles a batch, pauses again and queues triggers
 /// (CR 603.2 + CR 603.3b); or a departure that removes an open explore
 /// prompt's chooser while the game continues (CR 608.2m + CR 800.4a). A `None`
 /// context is a current recording, which replays as it was written.
@@ -3530,6 +3561,9 @@ mod tests {
          control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its \
          flashback cost. Then exile it.)";
     const UNSUMMON: &str = "Return target creature to its owner's hand.";
+    const CLOUDSHIFT: &str =
+        "Exile target creature you control, then return that card to the battlefield under your \
+         control.";
 
     /// A card staged in P0's library. Grizzly Bears (no rules text), Lightning
     /// Bolt and Giant Growth are nonland revealed cards; only their card type
@@ -4281,6 +4315,115 @@ mod tests {
         );
 
         recording.assert_rejected_at(marker.seq);
+    }
+
+    /// V5b (CR 701.44c + CR 400.7): Merfolk Branchwalker ("When this creature
+    /// enters, it explores.") with Grizzly Bears on top of P0's library and no
+    /// explore observer (no Wildgrowth Walker, Nicanzil or Topography Tracker).
+    /// With its ETB trigger on the stack, Cloudshift ("Exile target creature you
+    /// control, then return that card to the battlefield under your control.")
+    /// blinks it: the returned object at the same id explores first and gets
+    /// its counter, then the original trigger explores as the departed
+    /// incarnation's last known information (no counter). The older writer
+    /// explored that trigger with the returned object, so the format 11
+    /// recording diverges there even though nothing observes the explore.
+    #[test]
+    fn a_format_11_returned_explorer_without_an_observer_is_rejected() {
+        use crate::game::scenario::P0;
+        use crate::types::mana::ManaCost;
+
+        let mut scenario = GameScenario::new();
+        let cloudshift = scenario
+            .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let (initial, branchwalker, _) = branchwalker_board(
+            scenario,
+            &[],
+            &[LibraryCard::GrizzlyBears],
+            GraveyardRedirects::Absent,
+        );
+        let mut recording = cast_branchwalker(initial, branchwalker);
+        let original_trigger_waits = |state: &GameState| {
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player == PlayerId(0))
+                && state.stack.back().is_some_and(|entry| {
+                    entry.source_id == branchwalker
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+        };
+        recording.drive(DigAnswer::PutBack, original_trigger_waits);
+        assert!(
+            original_trigger_waits(&recording.live),
+            "reach: Branchwalker's ETB trigger is the stack top"
+        );
+        let original = ObjectIncarnationRef::from_object(&recording.live.objects[&branchwalker]);
+
+        let card_id = recording.live.objects[&cloudshift].card_id;
+        recording.record(
+            PlayerId(0),
+            GameAction::CastSpell {
+                object_id: cloudshift,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        if let WaitingFor::TargetSelection { player, .. } = recording.live.waiting_for {
+            recording.record(
+                player,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(branchwalker)),
+                },
+            );
+        }
+        recording.settle(DigAnswer::PutBack);
+
+        let returned = &recording.live.objects[&branchwalker];
+        assert_eq!(returned.zone, Zone::Battlefield);
+        assert_eq!(returned.controller, PlayerId(0));
+        assert_ne!(
+            ObjectIncarnationRef::from_object(returned),
+            original,
+            "reach: a new incarnation holds the id"
+        );
+        let marker = recording.first_step("a returned explorer's explore", |step| {
+            step.events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if explorer_returned(&step.after, snapshot)
+                )
+            })
+        });
+        let Some(GameEvent::Explored {
+            explorer: Some(snapshot),
+            ..
+        }) = marker
+            .events
+            .iter()
+            .find(|event| matches!(event, GameEvent::Explored { .. }))
+        else {
+            panic!("the marker carries the explorer's snapshot");
+        };
+        assert_eq!(snapshot.identity, original);
+        assert!(
+            recording.steps.iter().any(|step| step.seq < marker.seq
+                && step.events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::Explored { explorer: Some(snapshot), .. }
+                        if snapshot.identity.object_id == branchwalker
+                            && snapshot.identity.is_current(&step.after)
+                ))),
+            "reach: the returned object's own explore replays earlier"
+        );
+        for step in &recording.steps {
+            assert_eq!(explore_observers(&step.before), ExploreObservers::Absent);
+            assert_eq!(explore_observers(&step.after), ExploreObservers::Absent);
+        }
+        assert_eq!(plus_one_counters(&recording.live, branchwalker), 1);
+
+        recording.assert_rejected_at(marker.seq);
+        recording.assert_replays(EXPLORE_COMPLETION_FORMAT_VERSION);
     }
 
     /// V6 (CR 701.44b + CR 603.3b): Wildgrowth Walker with Grizzly Bears on top

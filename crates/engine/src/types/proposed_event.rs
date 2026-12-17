@@ -2076,11 +2076,17 @@ impl ProposedEvent {
                 .get(object_id)
                 .map(|o| o.controller)
                 .unwrap_or(PlayerId(0)),
-            ProposedEvent::Explore { explorer, .. } => state
-                .objects
-                .get(&explorer.object_id)
-                .map(|o| o.controller)
-                .unwrap_or(PlayerId(0)),
+            // CR 616.1 + CR 701.44c: the affected object is the exploring
+            // incarnation; once it left, its last known controller chooses —
+            // never a new object at the same id.
+            ProposedEvent::Explore { explorer, .. } => {
+                crate::game::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .unwrap_or(PlayerId(0))
+            }
             // CR 701.50a: The conniving permanent's controller is the affected
             // player — they draw/discard and choose the connive replacement order.
             ProposedEvent::Connive { subject, .. } => subject.controller,

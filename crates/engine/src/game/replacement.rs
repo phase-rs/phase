@@ -2602,7 +2602,21 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
         | ProposedEvent::Tap { object_id, .. }
         | ProposedEvent::Untap { object_id, .. }
         | ProposedEvent::TurnFaceUp { object_id, .. } => permanent_survives(*object_id),
-        ProposedEvent::Explore { explorer, .. } => permanent_survives(explorer.object_id),
+        // CR 701.44c + CR 800.4a: a departed explorer still explores, so
+        // survival is its last controller's presence, as for connive
+        // (CR 701.50b); a current explorer must still be on the battlefield.
+        ProposedEvent::Explore { explorer, .. } => {
+            if super::effects::explore::explorer_departed(state, *explorer) {
+                super::ability_utils::incarnation_controller(
+                    state,
+                    explorer.object_id,
+                    explorer.incarnation,
+                )
+                .is_some_and(alive)
+            } else {
+                permanent_survives(explorer.object_id)
+            }
+        }
         // CR 701.50b: a connive whose permanent has already left still resolves
         // from that object's last known information, so survival is judged on
         // the captured subject's controller, not on a live battlefield object.
@@ -11409,8 +11423,9 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 }
 
 /// CR 400.7 + CR 614.1d: determine whether a replacement's `valid_card`
-/// predicate matches the event subject. Connive carries its own exact snapshot;
-/// all other events retain their established live or entry-snapshot paths.
+/// predicate matches the event subject. Connive and a departed Explore carry an
+/// exact snapshot; all other events retain their established live or
+/// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
     event: &ProposedEvent,
@@ -11450,6 +11465,18 @@ fn replacement_valid_card_matches(
     let ctx = &repl_def.valid_card_context(state, source_id, controller);
     if let ProposedEvent::Connive { subject, .. } = event {
         return matches_target_filter_on_event_snapshot(state, subject, filter, ctx);
+    }
+    // CR 701.44c + CR 614.1a: a departed explorer is matched by its last known
+    // information, never by a new object at the same id; with no departure
+    // record there is nothing to match, so the replacement fails closed.
+    if let ProposedEvent::Explore { explorer, .. } = event {
+        if super::effects::explore::explorer_departed(state, *explorer) {
+            return state
+                .capture_departed_event_object_snapshot(*explorer)
+                .is_some_and(|snapshot| {
+                    matches_target_filter_on_event_snapshot(state, &snapshot, filter, ctx)
+                });
+        }
     }
     if repl_def.event == ReplacementEvent::ChangeZone
         || (matches!(

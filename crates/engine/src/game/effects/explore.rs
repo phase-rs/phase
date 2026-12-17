@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::game::filter;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::priority;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
@@ -19,33 +19,41 @@ use crate::types::triggers::ExploredCard;
 
 use super::resolve_ability_chain;
 
+/// CR 701.44c + CR 400.7: the exploring incarnation is departed once it is no
+/// longer that exact object on the battlefield; a later object at the same id
+/// is a new object. The single "departed" test shared by `publish_explored`,
+/// the explore replacement readers and the replay guard.
+pub(crate) fn explorer_departed(state: &GameState, explorer: ObjectIncarnationRef) -> bool {
+    let on_battlefield = state
+        .objects
+        .get(&explorer.object_id)
+        .is_some_and(|live| live.zone == crate::types::zones::Zone::Battlefield);
+    !(on_battlefield && explorer.is_current(state))
+}
+
 /// Add a +1/+1 counter to the exploring creature via the replacement pipeline.
 ///
 /// CR 701.44a + CR 701.44c + CR 400.7: the counter lands only on the exploring
-/// incarnation while it is on the battlefield. A carried pin names that
-/// incarnation (current pin plus battlefield zone); without a pin the live
-/// explorer must be on the battlefield - a departed self-explorer gets no
-/// counter, while a blinked-and-back self keeps today's counter. A
-/// replacement-nested explore carries the stamped explorer pin, so a departed
-/// one gets no counter either. Mirrors `super::connive::add_connive_counters`.
+/// incarnation while it is on the battlefield; a departed explorer, including
+/// one whose card returned as a new object, gets none. Mirrors
+/// `super::connive::add_connive_counters`.
 ///
 /// CR 702.26b + CR 702.26d: a phased-out explorer is still on the battlefield
-/// (phasing preserves zone and incarnation, so a carried pin stays current)
-/// but is treated as though it does not exist and cannot be affected — the
-/// phase conjunct sits alongside the pin check on both arms, never inside it,
+/// (phasing preserves zone and incarnation, so the bound incarnation stays
+/// current) but is treated as though it does not exist and cannot be affected —
+/// the phase conjunct sits alongside the incarnation check, never inside it,
 /// while the reveal still proceeds per CR 701.44a + CR 701.44b.
 fn add_explore_counter(
     state: &mut GameState,
-    explorer_id: ObjectId,
-    explorer_pin: Option<ObjectIncarnationRef>,
+    explorer: ObjectIncarnationRef,
     events: &mut Vec<GameEvent>,
 ) {
-    let live = state.objects.get(&explorer_id);
-    let current = match (live, explorer_pin) {
-        (Some(object), Some(pin)) => object.is_phased_in_permanent() && pin.is_current(state),
-        (Some(object), None) => object.is_phased_in_permanent(),
-        (None, _) => false,
-    };
+    let explorer_id = explorer.object_id;
+    let current = explorer.is_current(state)
+        && state
+            .objects
+            .get(&explorer_id)
+            .is_some_and(GameObject::is_phased_in_permanent);
     if !current {
         return;
     }
@@ -253,13 +261,15 @@ fn advance_explore_all(
 /// `effect_parent_ref_slots` surfaces no slot for `Effect::Explore`, so
 /// seeding writes none, and `extract_event_context_filter` yields no
 /// event-filter parent for the carry, so selection always falls through to the
-/// source for them.
+/// source for them. When that source moved (left, and possibly returned as a
+/// new object), they bind its stamped source incarnation through the
+/// departed-source rung; otherwise they bind the live source.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let Some((explorer, explorer_pin)) = bind_explorer_identity(state, ability) else {
+    let Some(explorer) = bind_explorer_identity(state, ability) else {
         // CR 701.44c: an explore whose exploring object has no identity — no
         // pin, not on the battlefield, and not the ability's own source — has
         // no last known information to decide which object explored or who
@@ -300,13 +310,12 @@ pub fn resolve(
         }
     }
 
-    resolve_explore_effect(state, ability, explorer, explorer_pin, events)
+    resolve_explore_effect(state, ability, explorer, events)
 }
 
 /// CR 701.44c + CR 400.7: bind the exploring incarnation once, before the
 /// replacement proposal, so the proposal and every explore a replacement chain
-/// spawns from it carry the same identity. Returns that identity and the
-/// keyed pin it was read from, if any.
+/// spawns from it carry the same identity.
 ///
 /// The explorer id is the first targeted object; else the first non-legacy
 /// `target_incarnations` pin's object (a carried departed-subject pin, see
@@ -315,6 +324,9 @@ pub fn resolve(
 /// - a non-legacy keyed pin naming the explorer id — the carried pin, the
 ///   explorer pin `replacement::stamp_explore_chain` writes onto a replacement
 ///   chain's explore links, or a CR 400.7j arrival re-pin;
+/// - the ability's own stamped source incarnation, when the explorer is the
+///   source and `~` can no longer find it (`self_ref_binding` is `None`): a
+///   self-explorer that left, even one whose card returned as a new object;
 /// - the live object, while it is on the battlefield;
 /// - the ability's own source incarnation, when the explorer is the source
 ///   (`source_incarnation` is stamped on every triggered/activated ability at
@@ -324,7 +336,7 @@ pub fn resolve(
 fn bind_explorer_identity(
     state: &GameState,
     ability: &ResolvedAbility,
-) -> Option<(ObjectIncarnationRef, Option<ObjectIncarnationRef>)> {
+) -> Option<ObjectIncarnationRef> {
     let is_keyed_pin = |pin: &&ObjectIncarnationRef| {
         pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
     };
@@ -349,19 +361,32 @@ fn bind_explorer_identity(
         .find(|pin| pin.object_id == explorer_id)
         .copied()
     {
-        return Some((pin, Some(pin)));
+        return Some(pin);
+    }
+    // CR 701.44c + CR 400.7 + CR 113.7a: a self-explore whose source "~" can no
+    // longer find (it left, and may have returned as a new object) explores as
+    // the incarnation stamped at stack push: its LKI names which object
+    // explored and who controlled it. Mirrors connive's departed source
+    // (CR 701.50b).
+    if let Some(departed) = (explorer_id == ability.source_id
+        && ability.self_ref_binding(state).is_none())
+    .then_some(ability.source_incarnation)
+    .flatten()
+    .map(|incarnation| ObjectIncarnationRef::of(explorer_id, incarnation))
+    {
+        return Some(departed);
     }
     if let Some(live) = state
         .objects
         .get(&explorer_id)
         .filter(|object| object.zone == crate::types::zones::Zone::Battlefield)
     {
-        return Some((ObjectIncarnationRef::from_object(live), None));
+        return Some(ObjectIncarnationRef::from_object(live));
     }
     (explorer_id == ability.source_id)
         .then_some(ability.source_incarnation)
         .flatten()
-        .map(|incarnation| (ObjectIncarnationRef::of(explorer_id, incarnation), None))
+        .map(|incarnation| ObjectIncarnationRef::of(explorer_id, incarnation))
 }
 
 /// CR 701.44b + CR 701.44c: publish one performed explore — the single
@@ -378,11 +403,7 @@ pub(crate) fn publish_explored(
     events: &mut Vec<GameEvent>,
 ) {
     let explorer = completion.explorer;
-    let on_battlefield = state
-        .objects
-        .get(&explorer.object_id)
-        .is_some_and(|live| live.zone == crate::types::zones::Zone::Battlefield);
-    let snapshot = if on_battlefield && explorer.is_current(state) {
+    let snapshot = if !explorer_departed(state, explorer) {
         state.capture_event_object_snapshot(explorer.object_id)
     } else {
         state.capture_departed_event_object_snapshot(explorer)
@@ -405,21 +426,19 @@ pub(crate) fn publish_explored(
 /// replacement effects. Used when a replacement effect's "instead" chain
 /// already resolved the replacement (nested explores must not re-enter).
 ///
-/// `explorer` is the incarnation `bind_explorer_identity` bound; `explorer_pin`
-/// is the keyed pin it was read from, if any - by construction it always
-/// names `explorer.object_id`.
+/// `explorer` is the incarnation `bind_explorer_identity` bound; the reveal,
+/// the counter and the completion all key on it.
 pub(crate) fn resolve_explore_effect(
     state: &mut GameState,
     ability: &ResolvedAbility,
     explorer: ObjectIncarnationRef,
-    explorer_pin: Option<ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let explorer_id = explorer.object_id;
     // CR 701.44a + CR 701.44c: whose library the explore reveals from. The
-    // bound incarnation (`bind_explorer_identity`: keyed pin, else the live
-    // battlefield object, else a departed self's source incarnation) answers
-    // through its incarnation-keyed controller: live while current, else its
+    // bound incarnation (`bind_explorer_identity`: keyed pin, else a moved
+    // self's stamped source incarnation, else the live battlefield object)
+    // answers through its incarnation-keyed controller: live while current, else its
     // last known information. A live battlefield object at the id, then the
     // ability controller, answer only when no record of that incarnation
     // remains.
@@ -447,7 +466,7 @@ pub(crate) fn resolve_explore_effect(
     let library = state.library_of(player.id);
     if library.is_empty() {
         // CR 701.44a: Explore with empty library — just put a +1/+1 counter.
-        add_explore_counter(state, explorer_id, explorer_pin, events);
+        add_explore_counter(state, explorer, events);
 
         // CR 701.44a + CR 701.44b: the permanent explored even though nothing
         // was revealed, so no revealed-card qualifier is satisfied.
@@ -521,7 +540,7 @@ pub(crate) fn resolve_explore_effect(
         ExploredCard::Nonland => {
             // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
             // then player chooses to put the card back on top or into graveyard.
-            add_explore_counter(state, explorer_id, explorer_pin, events);
+            add_explore_counter(state, explorer, events);
 
             let explored = ExploreCompletion {
                 explorer,

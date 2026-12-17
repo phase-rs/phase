@@ -1970,3 +1970,742 @@ fn explore_spell_paused_disposition_survives_its_casters_concession() {
     drive_to_settlement(&mut runner, &mut events);
     assert_one_pair(&events);
 }
+
+/// Bribery {3}{U}{U} Sorcery — verbatim Oracle text.
+const BRIBERY: &str = "Search target opponent's library for a creature card and put that card onto the battlefield under your control. Then that player shuffles.";
+
+/// Flicker of Fate {1}{W} Instant — verbatim Oracle text.
+const FLICKER_OF_FATE: &str = "Exile target creature or enchantment, then return it to the battlefield under its owner's control.";
+
+/// Cloudshift {W} Instant — verbatim Oracle text.
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+
+/// Jadelight Ranger {1}{G}{G} Creature — Merfolk Scout 2/1 — verbatim Oracle
+/// text.
+const JADELIGHT_RANGER: &str = "When this creature enters, it explores, then it explores again. (Reveal the top card of your library. Put that card into your hand if it's a land. Otherwise, put a +1/+1 counter on this creature, then put the card back or put it into your graveyard. Then repeat this process.)";
+
+/// Twists and Turns {G} Enchantment (front face of Twists and Turns //
+/// Mycoid Maze) — verbatim Oracle text.
+const TWISTS_AND_TURNS: &str = "If a creature you control would explore, instead you scry 1, then that creature explores.\nWhen this enchantment enters, target creature you control explores.\nWhen a land you control enters, if you control seven or more lands, transform this enchantment.";
+
+/// Add `name` from the card database to `zone`, asserting the database card
+/// carries the printed Oracle text.
+fn real_card(
+    scenario: &mut GameScenario,
+    db: &engine::database::CardDatabase,
+    player: PlayerId,
+    name: &str,
+    oracle: &str,
+    zone: Zone,
+) -> ObjectId {
+    let face = db
+        .get_face_by_name(name)
+        .expect("the card is in the database");
+    assert_eq!(face.oracle_text.as_deref(), Some(oracle), "{name}");
+    scenario.add_real_card(player, name, zone, db)
+}
+
+/// Zero the mana costs of `spells`: payment is not under test.
+fn zero_costs(runner: &mut GameRunner, spells: &[ObjectId]) {
+    for spell in spells {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(spell)
+            .expect("the spell exists")
+            .mana_cost = ManaCost::zero();
+    }
+}
+
+/// The ETB trigger of `source` on top of the stack, if any, with its stamped
+/// source incarnation.
+fn top_trigger_incarnation(runner: &GameRunner, source: ObjectId) -> Option<Option<u64>> {
+    runner.state().stack.back().and_then(|entry| {
+        matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+            .then_some(entry)
+            .filter(|entry| entry.source_id == source)
+            .and_then(|entry| entry.ability())
+            .map(|ability| ability.source_incarnation)
+    })
+}
+
+/// Pass priority (identity trigger order) until P0 holds priority with
+/// `stop` true.
+fn pass_until(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    why: &str,
+    stop: impl Fn(&GameRunner) -> bool,
+) {
+    for _ in 0..24 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P0 && stop(runner) => return,
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority, events),
+            WaitingFor::OrderTriggers { triggers, .. } => act(
+                runner,
+                GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                events,
+            ),
+            other => panic!("{why}: unexpected prompt {other:?}"),
+        }
+    }
+    panic!("{why}: never reached, at {:?}", runner.state().waiting_for);
+}
+
+/// Answer every prompt the plain way (first replacement, keep scried and
+/// revealed cards on top, decline "you may") until the stack settles.
+/// Returns each `ReplacementChoice` chooser in order.
+fn drive_answering(runner: &mut GameRunner, events: &mut Vec<GameEvent>) -> Vec<PlayerId> {
+    let mut choosers = Vec::new();
+    for _ in 0..64 {
+        let state = runner.state();
+        let action = match state.waiting_for.clone() {
+            WaitingFor::Priority { .. }
+                if state.stack.is_empty() && state.resolving_stack_entry.is_none() =>
+            {
+                return choosers;
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::ReplacementChoice { player, .. } => {
+                choosers.push(player);
+                GameAction::ChooseReplacement { index: 0 }
+            }
+            WaitingFor::ScryChoice { cards, .. } | WaitingFor::DigChoice { cards, .. } => {
+                GameAction::SelectCards { cards }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            other => panic!("unexpected prompt while answering: {other:?}"),
+        };
+        act(runner, action, events);
+    }
+    panic!("the run never settled, at {:?}", runner.state().waiting_for);
+}
+
+/// The F1 board (CR 110.2a + CR 400.7): P0 controls Nicanzil and holds
+/// Bribery and Flicker of Fate (costs zeroed). P1's library holds Merfolk
+/// Branchwalker and two Forests (after Bribery's shuffle every card left is a
+/// Forest). `p0_library` is staged on top of P0's library, first card on top;
+/// `extra` adds more permanents before the build.
+struct BriberyBoard {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    nicanzil: ObjectId,
+    branchwalker: ObjectId,
+    p0_library: Vec<ObjectId>,
+    p1_forests: [ObjectId; 2],
+    /// The incarnation Bribery put onto the battlefield under P0 (A).
+    original: ObjectIncarnationRef,
+}
+
+enum P0LibraryCard {
+    Island,
+    GrizzlyBears,
+}
+
+/// Build the F1 board, resolve Bribery (P0 takes P1's Branchwalker), and,
+/// with Branchwalker's ETB trigger (A's) on the stack, resolve Flicker of
+/// Fate on it. Returns with the returned object's (B's) ETB trigger on top.
+fn bribery_flicker_board(
+    p0_library: &[P0LibraryCard],
+    extra: impl FnOnce(&mut GameScenario),
+) -> Option<BriberyBoard> {
+    let db = shared_card_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let nicanzil = scenario
+        .add_creature_from_oracle(P0, "Nicanzil, Current Conductor", 2, 3, NICANZIL)
+        .id();
+    extra(&mut scenario);
+    let bribery = real_card(&mut scenario, db, P0, "Bribery", BRIBERY, Zone::Hand);
+    let flicker = real_card(
+        &mut scenario,
+        db,
+        P0,
+        "Flicker of Fate",
+        FLICKER_OF_FATE,
+        Zone::Hand,
+    );
+    let p1_forests = [
+        scenario.add_land_to_library_top(P1, "Forest").id(),
+        scenario.add_land_to_library_top(P1, "Forest").id(),
+    ];
+    let branchwalker = real_card(
+        &mut scenario,
+        db,
+        P1,
+        "Merfolk Branchwalker",
+        MERFOLK_BRANCHWALKER,
+        Zone::Library,
+    );
+    let p0_library = p0_library
+        .iter()
+        .rev()
+        .map(|card| match card {
+            P0LibraryCard::Island => scenario.add_land_to_library_top(P0, "Island").id(),
+            P0LibraryCard::GrizzlyBears => scenario
+                .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                .id(),
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let mut runner = scenario.build();
+    zero_costs(&mut runner, &[bribery, flicker]);
+    let mut events = Vec::new();
+    assert!(
+        runner.state().library_of(P1).contains(&branchwalker),
+        "reach: Branchwalker starts in P1's library"
+    );
+
+    let committed = runner.cast(bribery).target_player(P1).commit();
+    events.extend(committed.events().iter().cloned());
+    match advance(&mut runner, &mut events) {
+        Some(WaitingFor::SearchChoice { player, cards, .. }) => {
+            assert_eq!(player, P0, "Bribery's caster searches");
+            assert!(cards.contains(&branchwalker), "{cards:?}");
+        }
+        other => panic!("expected Bribery's SearchChoice, got {other:?}"),
+    }
+    act(
+        &mut runner,
+        GameAction::SelectCards {
+            cards: vec![branchwalker],
+        },
+        &mut events,
+    );
+    pass_until(
+        &mut runner,
+        &mut events,
+        "Branchwalker's ETB trigger",
+        |runner| top_trigger_incarnation(runner, branchwalker).is_some(),
+    );
+    let taken = &runner.state().objects[&branchwalker];
+    assert_eq!(taken.zone, Zone::Battlefield);
+    assert_eq!(taken.controller, P0, "Bribery puts it under P0's control");
+    assert_eq!(taken.owner, P1);
+    let original = ObjectIncarnationRef::from_object(taken);
+    assert_eq!(
+        top_trigger_incarnation(&runner, branchwalker),
+        Some(Some(original.incarnation)),
+        "reach: the trigger is stamped with A's incarnation"
+    );
+
+    let committed = runner.cast(flicker).target_object(branchwalker).commit();
+    events.extend(committed.events().iter().cloned());
+    pass_until(
+        &mut runner,
+        &mut events,
+        "the returned Branchwalker's ETB trigger",
+        |runner| {
+            top_trigger_incarnation(runner, branchwalker)
+                .is_some_and(|incarnation| incarnation != Some(original.incarnation))
+        },
+    );
+    // P4 precondition (CR 110.2a): Flicker of Fate returns it under its owner.
+    let returned = &runner.state().objects[&branchwalker];
+    assert_eq!(returned.zone, Zone::Battlefield);
+    assert_eq!(
+        returned.controller, P1,
+        "it returns under its owner's control"
+    );
+    assert_eq!(returned.owner, P1);
+    assert_ne!(
+        ObjectIncarnationRef::from_object(returned),
+        original,
+        "CR 400.7: the returned object is a new incarnation"
+    );
+    assert_eq!(runner.state().stack.len(), 2, "A's and B's ETB triggers");
+
+    Some(BriberyBoard {
+        runner,
+        events,
+        nicanzil,
+        branchwalker,
+        p0_library,
+        p1_forests,
+        original,
+    })
+}
+
+/// F1 (CR 701.44c + CR 400.7 + CR 113.7a): P0 Bribery-steals P1's Merfolk
+/// Branchwalker; with its ETB trigger on the stack, Flicker of Fate returns
+/// it under P1. The returned object's own trigger explores for P1 (P1's
+/// library, a Forest to P1's hand); the original trigger explores as the
+/// departed incarnation, whose last known controller is P0: P0's Island goes
+/// to P0's hand and P0's Nicanzil offers its land placement exactly once.
+/// Ruling: "If a creature leaves the battlefield before an effect instructs it
+/// to explore, it still explores."
+#[test]
+fn nicanzil_returned_explorer_leaves_its_old_explore_to_the_departed_incarnation() {
+    let Some(BriberyBoard {
+        mut runner,
+        mut events,
+        nicanzil,
+        branchwalker,
+        p0_library,
+        p1_forests,
+        original,
+    }) = bribery_flicker_board(&[P0LibraryCard::Island], |_| {})
+    else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let island = p0_library[0];
+    let returned = ObjectIncarnationRef::from_object(&runner.state().objects[&branchwalker]);
+    let start = events.len();
+
+    expect_optional(&mut runner, &mut events, nicanzil);
+    let pairs = explore_pairs(&events[start..]);
+    assert_eq!(pairs.len(), 2, "both triggers explored, events: {events:?}");
+    // B's explore: P1's creature, P1's library.
+    assert_eq!(pairs[0].0.identity, returned);
+    assert_eq!(pairs[0].0.controller, P1);
+    assert_eq!(pairs[0].1, Some(ExploredCard::Land));
+    // DISCRIMINATING: the original trigger explored as A, for P0.
+    assert_eq!(pairs[1].0.identity, original);
+    assert_eq!(pairs[1].0.controller, P0);
+    assert_eq!(pairs[1].1, Some(ExploredCard::Land));
+    assert_eq!(zone(&runner, island), Zone::Hand, "P0 revealed P0's land");
+    assert_eq!(
+        p1_forests
+            .iter()
+            .filter(|forest| zone(&runner, **forest) == Zone::Hand)
+            .count(),
+        1,
+        "exactly one Forest left P1's library"
+    );
+
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+        &mut events,
+    );
+    // Negative sibling: P1's explore offered P0's Nicanzil nothing; no second
+    // offer arrives.
+    settle(&mut runner, &mut events, "one Nicanzil offer only");
+    assert_eq!(zone(&runner, island), Zone::Hand);
+    assert_eq!(counters(&runner, branchwalker), 0, "two land reveals");
+    assert_eq!(counters(&runner, nicanzil), 0);
+}
+
+/// F1, nonland branch (CR 701.44a + CR 701.44c + CR 400.7): the original
+/// trigger reveals Grizzly Bears from P0's library. P0 decides the revealed
+/// card's disposition, no +1/+1 counter lands on anything (ruling: "you won't
+/// put a +1/+1 counter on anything"), and Nicanzil's nonland trigger counts
+/// it. Both dispositions.
+#[test]
+fn nicanzil_returned_explorer_nonland_explore_counts_for_the_departed_incarnation() {
+    for keep_on_top in [true, false] {
+        let row = format!("keep_on_top={keep_on_top}");
+        let Some(BriberyBoard {
+            mut runner,
+            mut events,
+            nicanzil,
+            branchwalker,
+            p0_library,
+            original,
+            ..
+        }) = bribery_flicker_board(&[P0LibraryCard::GrizzlyBears], |_| {})
+        else {
+            eprintln!("skipping: card database unavailable");
+            return;
+        };
+        let bears = p0_library[0];
+
+        match advance(&mut runner, &mut events) {
+            Some(WaitingFor::DigChoice {
+                player,
+                library_owner,
+                cards,
+                ..
+            }) => {
+                assert_eq!(player, P0, "{row}: the LKI controller decides");
+                assert_eq!(library_owner, P0, "{row}: P0's library was revealed");
+                assert_eq!(cards, vec![bears], "{row}");
+            }
+            other => panic!("{row}: expected the original explore's DigChoice, got {other:?}"),
+        }
+        // Reach: B's own explore revealed a Forest (no counter).
+        assert_eq!(counters(&runner, branchwalker), 0, "{row}");
+
+        let cards = if keep_on_top { vec![bears] } else { vec![] };
+        act(&mut runner, GameAction::SelectCards { cards }, &mut events);
+        settle(&mut runner, &mut events, "the nonland branch has no prompt");
+
+        assert_eq!(
+            counters(&runner, branchwalker),
+            0,
+            "{row}: the returned object gets no counter"
+        );
+        assert_eq!(counters(&runner, nicanzil), 1, "{row}: Nicanzil counted it");
+        let expected_zone = if keep_on_top {
+            Zone::Library
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(zone(&runner, bears), expected_zone, "{row}");
+        if keep_on_top {
+            assert_eq!(runner.state().library_of(P0).front(), Some(&bears), "{row}");
+        }
+        let pairs = explore_pairs(&events);
+        assert_eq!(pairs.len(), 2, "{row}");
+        assert_eq!(pairs[1].0.identity, original, "{row}");
+        assert_eq!(pairs[1].0.controller, P0, "{row}");
+        assert_eq!(pairs[1].1, Some(ExploredCard::Nonland), "{row}");
+    }
+}
+
+/// Cast Branchwalker (or `creature`) from the shared board, then, with its ETB
+/// trigger (A's) on the stack, Cloudshift it. Returns with the returned
+/// object's (B's) trigger on top, and A's incarnation.
+fn blink_in_response(
+    runner: &mut GameRunner,
+    events: &mut Vec<GameEvent>,
+    creature: ObjectId,
+    cloudshift: ObjectId,
+) -> ObjectIncarnationRef {
+    cast(runner, creature, events);
+    pass_until(runner, events, "the ETB trigger", |runner| {
+        top_trigger_incarnation(runner, creature).is_some()
+    });
+    let original = ObjectIncarnationRef::from_object(&runner.state().objects[&creature]);
+    assert_eq!(
+        top_trigger_incarnation(runner, creature),
+        Some(Some(original.incarnation))
+    );
+    let committed = runner.cast(cloudshift).target_object(creature).commit();
+    events.extend(committed.events().iter().cloned());
+    pass_until(
+        runner,
+        events,
+        "the returned object's ETB trigger",
+        |runner| {
+            top_trigger_incarnation(runner, creature)
+                .is_some_and(|incarnation| incarnation != Some(original.incarnation))
+        },
+    );
+    let returned = &runner.state().objects[&creature];
+    assert_eq!(returned.zone, Zone::Battlefield);
+    assert_eq!(returned.controller, P0);
+    assert_ne!(ObjectIncarnationRef::from_object(returned), original);
+    original
+}
+
+/// PR item (a), CR 701.44a + CR 701.44c + CR 400.7: Merfolk Branchwalker is
+/// Cloudshifted with its ETB trigger on the stack. The returned object's own
+/// explore reveals Grizzly Bears and puts its counter on it; the original
+/// trigger then reveals the same card (ruling: "you'll reveal the same card
+/// again") as the departed incarnation and puts no counter on the returned
+/// object.
+#[test]
+fn blinked_self_explorer_original_trigger_puts_no_counter_on_the_returned_object() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let Board {
+        mut scenario,
+        nicanzil,
+        branchwalker,
+    } = board();
+    let cloudshift = real_card(&mut scenario, db, P0, "Cloudshift", CLOUDSHIFT, Zone::Hand);
+    let bears = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let mut runner = scenario.build();
+    zero_costs(&mut runner, &[cloudshift]);
+    let mut events = Vec::new();
+
+    let original = blink_in_response(&mut runner, &mut events, branchwalker, cloudshift);
+    let returned = ObjectIncarnationRef::from_object(&runner.state().objects[&branchwalker]);
+
+    expect_dig_choice(&mut runner, &mut events, bears);
+    // Reach: the live current incarnation's explore put its counter on it.
+    assert_eq!(counters(&runner, branchwalker), 1);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bears] },
+        &mut events,
+    );
+    expect_dig_choice(&mut runner, &mut events, bears);
+    act(
+        &mut runner,
+        GameAction::SelectCards { cards: vec![bears] },
+        &mut events,
+    );
+    settle(&mut runner, &mut events, "both explores done");
+
+    // DISCRIMINATING: the original trigger's counter does not land on B.
+    assert_eq!(counters(&runner, branchwalker), 1);
+    let pairs = explore_pairs(&events);
+    let identities: Vec<_> = pairs
+        .iter()
+        .map(|(snapshot, _)| snapshot.identity)
+        .collect();
+    assert_eq!(identities, vec![returned, original]);
+    for (snapshot, revealed) in &pairs {
+        assert_eq!(snapshot.controller, P0);
+        assert_eq!(*revealed, Some(ExploredCard::Nonland));
+    }
+    assert_eq!(counters(&runner, nicanzil), 2, "both explores count");
+}
+
+/// PR item (a) on a two-link self-explore (CR 701.44c + CR 400.7): Jadelight
+/// Ranger is Cloudshifted with its ETB trigger on the stack. The returned
+/// object explores twice (two counters, Grizzly Bears kept on top each time);
+/// both links of the original trigger then explore as the departed
+/// incarnation and add no counter.
+#[test]
+fn blinked_jadelight_original_trigger_explores_twice_as_the_departed_incarnation() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let jadelight = real_card(
+        &mut scenario,
+        db,
+        P0,
+        "Jadelight Ranger",
+        JADELIGHT_RANGER,
+        Zone::Hand,
+    );
+    let cloudshift = real_card(&mut scenario, db, P0, "Cloudshift", CLOUDSHIFT, Zone::Hand);
+    scenario.add_land_to_library_top(P0, "Island");
+    let bears = scenario
+        .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let mut runner = scenario.build();
+    zero_costs(&mut runner, &[jadelight, cloudshift]);
+    let mut events = Vec::new();
+
+    let original = blink_in_response(&mut runner, &mut events, jadelight, cloudshift);
+    for _ in 0..2 {
+        expect_dig_choice(&mut runner, &mut events, bears);
+        act(
+            &mut runner,
+            GameAction::SelectCards { cards: vec![bears] },
+            &mut events,
+        );
+    }
+    // Reach: B's own trigger explored twice with a counter each time.
+    assert_eq!(counters(&runner, jadelight), 2);
+    let after_b = events.len();
+    for _ in 0..2 {
+        expect_dig_choice(&mut runner, &mut events, bears);
+        act(
+            &mut runner,
+            GameAction::SelectCards { cards: vec![bears] },
+            &mut events,
+        );
+    }
+    settle(&mut runner, &mut events, "all four explores done");
+
+    // DISCRIMINATING: A's two links add no counter to B.
+    assert_eq!(counters(&runner, jadelight), 2);
+    let pairs = explore_pairs(&events[after_b..]);
+    assert_eq!(pairs.len(), 2, "events: {events:?}");
+    for (snapshot, revealed) in &pairs {
+        assert_eq!(snapshot.identity, original);
+        assert_eq!(snapshot.controller, P0);
+        assert_eq!(*revealed, Some(ExploredCard::Nonland));
+    }
+}
+
+/// PR item (b), `valid_card` (CR 701.44c + CR 614.1a): P0's Topography Tracker
+/// ("If a creature you control would explore, instead it explores, then it
+/// explores again.") replaces the departed incarnation's explore, judged by
+/// its last known controller P0, and not the returned object's explore under
+/// P1, although both are the same object id.
+#[test]
+fn departed_explorer_is_replaced_by_its_last_controllers_tracker() {
+    let Some(BriberyBoard {
+        mut runner,
+        mut events,
+        nicanzil,
+        p0_library,
+        p1_forests,
+        original,
+        ..
+    }) = bribery_flicker_board(
+        &[P0LibraryCard::Island, P0LibraryCard::Island],
+        |scenario| {
+            scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+        },
+    )
+    else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let start = events.len();
+
+    expect_optional(&mut runner, &mut events, nicanzil);
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+        &mut events,
+    );
+    expect_optional(&mut runner, &mut events, nicanzil);
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+        &mut events,
+    );
+    settle(&mut runner, &mut events, "two Nicanzil offers only");
+
+    let pairs = explore_pairs(&events[start..]);
+    assert_eq!(pairs.len(), 3, "events: {events:?}");
+    // Positive control: Tracker does not apply to P1's creature.
+    assert_eq!(pairs[0].0.controller, P1);
+    // DISCRIMINATING: Tracker doubled the departed P0 explore.
+    for (snapshot, revealed) in &pairs[1..] {
+        assert_eq!(snapshot.identity, original);
+        assert_eq!(snapshot.controller, P0);
+        assert_eq!(*revealed, Some(ExploredCard::Land));
+    }
+    for island in &p0_library {
+        assert_eq!(zone(&runner, *island), Zone::Hand);
+    }
+    assert_eq!(
+        p1_forests
+            .iter()
+            .filter(|forest| zone(&runner, **forest) == Zone::Hand)
+            .count(),
+        1
+    );
+    assert_eq!(
+        unpaired_explore_resolutions(&events[start..]),
+        1,
+        "A's replaced explore"
+    );
+}
+
+/// PR item (b), survival (CR 701.44c + CR 800.4a + CR 616.1): Topography
+/// Tracker and Twists and Turns both apply to Merfolk Branchwalker's explore.
+/// Unsummon returns Branchwalker to P0's hand with its ETB trigger on the
+/// stack; the departed explorer still explores, so P0, its last controller,
+/// orders the two replacements and the explores complete as its last known
+/// information.
+#[test]
+fn departed_explorer_replacement_order_survives_its_departure() {
+    let Some(db) = shared_card_db() else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let Board {
+        mut scenario,
+        branchwalker,
+        ..
+    } = board();
+    scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+    scenario.add_enchantment_from_oracle(P0, "Twists and Turns", TWISTS_AND_TURNS);
+    let unsummon = real_card(&mut scenario, db, P0, "Unsummon", UNSUMMON, Zone::Hand);
+    scenario.with_library_top(P0, &["Forest", "Forest", "Forest", "Forest", "Forest"]);
+    let mut runner = scenario.build();
+    zero_costs(&mut runner, &[unsummon]);
+    let mut events = Vec::new();
+
+    cast(&mut runner, branchwalker, &mut events);
+    pass_until(
+        &mut runner,
+        &mut events,
+        "Branchwalker's ETB trigger",
+        |runner| top_trigger_incarnation(runner, branchwalker).is_some(),
+    );
+    let original = ObjectIncarnationRef::from_object(&runner.state().objects[&branchwalker]);
+    let committed = runner.cast(unsummon).target_object(branchwalker).commit();
+    events.extend(committed.events().iter().cloned());
+    pass_until(&mut runner, &mut events, "Unsummon resolves", |runner| {
+        runner.state().stack.len() == 1
+    });
+    // Precondition: the explorer departed to P0's hand.
+    assert_eq!(zone(&runner, branchwalker), Zone::Hand);
+    let start = events.len();
+
+    match advance(&mut runner, &mut events) {
+        Some(WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        }) => {
+            assert_eq!(player, P0, "CR 616.1: the departed explorer's controller");
+            assert_eq!(candidates.len(), 2, "{candidates:?}");
+        }
+        other => panic!("expected the explore ReplacementChoice, got {other:?}"),
+    }
+    drive_answering(&mut runner, &mut events);
+
+    let pairs = explore_pairs(&events[start..]);
+    assert!(
+        !pairs.is_empty(),
+        "the departed explorer explored: {events:?}"
+    );
+    for (snapshot, _) in &pairs {
+        assert_eq!(snapshot.identity, original);
+        assert_eq!(snapshot.controller, P0);
+    }
+}
+
+/// PR item (b), chooser (CR 616.1 + CR 701.44c): on the F1 board with P0's
+/// Topography Tracker and Twists and Turns, the original trigger's explore is
+/// the departed P0 incarnation's, so P0 orders the replacements, not P1, who
+/// controls the new object at the same id. P1's own explore parks no choice.
+#[test]
+fn departed_explorer_replacement_order_is_its_last_controllers_choice() {
+    let Some(BriberyBoard {
+        mut runner,
+        mut events,
+        original,
+        ..
+    }) = bribery_flicker_board(
+        &[
+            P0LibraryCard::Island,
+            P0LibraryCard::Island,
+            P0LibraryCard::Island,
+            P0LibraryCard::Island,
+        ],
+        |scenario| {
+            scenario.add_creature_from_oracle(P0, "Topography Tracker", 2, 2, TOPOGRAPHY_TRACKER);
+            scenario.add_enchantment_from_oracle(P0, "Twists and Turns", TWISTS_AND_TURNS);
+        },
+    )
+    else {
+        eprintln!("skipping: card database unavailable");
+        return;
+    };
+    let start = events.len();
+
+    match advance(&mut runner, &mut events) {
+        Some(WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        }) => {
+            // DISCRIMINATING: the LKI controller chooses.
+            assert_eq!(player, P0, "CR 616.1: the departed explorer's controller");
+            assert_eq!(candidates.len(), 2, "{candidates:?}");
+        }
+        other => panic!("expected the explore ReplacementChoice, got {other:?}"),
+    }
+    // Reach: B's explore (P1) already completed without a choice.
+    let before_choice = explore_pairs(&events[start..]);
+    assert_eq!(before_choice.len(), 1, "events: {events:?}");
+    assert_eq!(before_choice[0].0.controller, P1);
+
+    let choosers = drive_answering(&mut runner, &mut events);
+    assert!(
+        choosers.iter().all(|chooser| *chooser == P0),
+        "{choosers:?}"
+    );
+    let pairs = explore_pairs(&events[start..]);
+    assert!(pairs.len() > 1, "events: {events:?}");
+    for (snapshot, _) in &pairs[1..] {
+        assert_eq!(snapshot.identity, original);
+        assert_eq!(snapshot.controller, P0);
+    }
+}
