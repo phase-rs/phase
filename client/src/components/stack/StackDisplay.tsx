@@ -869,6 +869,9 @@ export function StackDisplay({
             if (isCollapsed && hasStack) onDockWidth?.(COLLAPSED_PEEK_PX);
           }}
           data-testid="stack-panel"
+          // Open in a column of its own on the left, its cards fill that edge, so a moved-aside
+          // dialog's restore tab stands clear of it (`PEEK_RESTORE_TAB`).
+          data-stack-left-column={dockedLeft && !inBottomRow && !isCollapsed ? "" : undefined}
           // Takes focus (by script only) from a focused card that leaves the stack, so a
           // keyboard user stays in the panel without opening another card's preview.
           tabIndex={-1}

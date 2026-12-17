@@ -151,11 +151,12 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * threshold) the right edge is crowded at that height: the status row wraps the
  * hand button up into it, the stack collapses to a tab there, and the board's
  * last cards end beside it. So there the tab is on the left edge instead, flush
- * with the safe area (so that its 44px of touch width ends before an open
- * left-docked stack's card, and before a full row's first card on a 640px
- * screen), 44px tall with its top 200px above the bottom edge (and any bottom
+ * with the safe area (so that its 44px of touch width ends before a full row's
+ * first card on a 640px screen), 44px tall with its top 200px above the bottom edge (and any bottom
  * safe-area inset), never above the piles at the top, its chevron turned into the
- * board. A stack docked and collapsed on the left has its own tab on that edge,
+ * board. An open left-docked stack in a column of its own has its cards on that
+ * edge, so the tab stands beside the Game Menu button then, above the stack.
+ * A stack docked and collapsed on the left has its own tab on that edge,
  * at a height that follows the stack panel (the open game log or an enlarged
  * action bar can squeeze it anywhere up the edge). So there the restore tab
  * stands past it, 48px further in: at the default font size the two cannot meet
@@ -187,6 +188,11 @@ export const PEEK_RESTORE_TAB = [
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px),100%_-_2.75rem))]`,
+  // An open stack in its own left column has its cards on this edge: stand beside the Game Menu
+  // button, above the stack. A stack in the bottom row leaves the edge free. A small default font
+  // shrinks the button's row but not the tab, whose foot then enters the blank top of the stack's header.
+  "[body:has([data-stack-left-column])_&]:[@media(max-height:499px)]:left-[calc(max(50px,3rem_+_2px)_+_env(safe-area-inset-left,0px))]",
+  "[body:has([data-stack-left-column])_&]:[@media(max-height:499px)]:top-[calc(4px_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px))]",
   // Important, to outrank the stack tab's rule above.
   `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px)_+_var(--game-top-overlay-offset,0px)),50dvh_-_44px)]!`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",

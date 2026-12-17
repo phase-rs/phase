@@ -1375,16 +1375,23 @@ async function beneath(page: Page) {
 }
 
 for (const seats of [2, 4]) {
-  for (const { width, height, side, bottom } of [
+  for (const { width, height, side, bottom, root = 16 } of [
+    { width: 1024, height: 430, side: 0, bottom: 0 }, { width: 932, height: 430, side: 59, bottom: 21, root: 10 },
     { width: 932, height: 430, side: 59, bottom: 21 }, { width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 300, side: 0, bottom: 0 },
   ]) {
     for (const stack of ["right collapsed", "left collapsed", "left open", "left collapsed, log open"] as const) {
-      test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats, full board, stack ${stack}`, () => {
+      if ((width === 1024 || root !== 16) && stack !== "left open") continue;
+      test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats${root === 16 ? "" : `, ${root}px default font`}, full board, stack ${stack}`, () => {
         test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
         test("the restore tab takes no control, and the cards it overlaps still take touches", async ({ page, context }) => {
-          const panics = await load(page, fullBoard(seats));
+          // Desktop opens the log by default, putting the stack below the board.
+          const panics = await load(page, { ...fullBoard(seats), preferences: { logPanelLastChoice: "closed" } });
           const cdp = await context.newCDPSession(page);
+          if (root !== 16) {
+            await cdp.send("Page.enable");
+            await cdp.send("Page.setFontSizes", { fontSizes: { standard: root } });
+          }
           await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom } });
           await page.getByLabel(PEEK).click();
           await expect(page.getByLabel(RESTORE)).toBeVisible();
@@ -1405,6 +1412,22 @@ for (const seats of [2, 4]) {
           if (stack === "left collapsed, log open") {
             expect(tab.area.right).toBeLessThanOrEqual(width - side);
             expect(tab.drawn.top).toBeGreaterThanOrEqual(height / 2);
+          } else if (stack === "left open" && width >= 932) {
+            const panel = (await page.getByTestId("stack-panel").boundingBox())!;
+            const menu = (await page.getByRole("button", { name: "Game menu", exact: true }).boundingBox())!;
+            expect(tab.area.left, "it stands beside Game Menu").toBeGreaterThanOrEqual(menu.x + menu.width);
+            // At 10px the button's row is under 44px, so the tab's foot enters the stack's 44px header, above its title.
+            expect(tab.drawn.bottom, "above the stack").toBeLessThanOrEqual(panel.y + (root === 16 ? 0 : 12));
+            // The old Restore band crossed Shock at this point.
+            await page.touchscreen.tap(side + 31, 230);
+            await expect(page.locator("[data-card-preview]").first()).toBeVisible();
+            await expect(page.getByLabel(RESTORE)).toHaveCount(1);
+            await page.touchscreen.tap(width / 2, 6);
+            await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+            // The desktop shell's engine badge comes after the menu button in this row.
+            const badgeStart = await page.locator("[data-game-menu-anchor]").evaluate((row) =>
+              row.firstElementChild!.getBoundingClientRect().right + parseFloat(getComputedStyle(row).columnGap));
+            expect(badgeStart, "an engine badge would start past it").toBeGreaterThanOrEqual(tab.area.right);
           } else {
             expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
           }

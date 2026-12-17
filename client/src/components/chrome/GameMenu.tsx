@@ -169,8 +169,13 @@ export function GameMenu({
       /* Row, not a column: the engine badge sits beside the menu button. The
          dropdown below is absolutely positioned, so it stays anchored to this
          container's left edge and is unaffected by the row's flow. */
-      className="fixed z-40 flex items-center gap-2"
+      // With an open left stack column on a short screen, the restore tab stands beside the trigger
+      // (`PEEK_RESTORE_TAB`). The engine badge then starts past the tab's touch area: the gap is that
+      // edge less the row's inset and the scaled trigger width already in the row.
+      className={`fixed z-40 flex items-center gap-2
+        [body:has([data-stack-left-column]):has([data-peek-tab=""])_&]:[@media(max-height:499px)]:[--restore-end:calc(max(50px,3rem_+_2px)_+_max(36px,2.25rem)_+_8px)]`}
       style={{
+        columnGap: "max(0.5rem, var(--restore-end, 0px) + 8px - 0.5rem - 2.25rem * var(--screen-scale))",
         // Fixed, so the board grid's rail padding does not apply — the
         // left-dock log offset has to be added here, mirroring how the action
         // rail consumes `--game-right-rail-offset`.
