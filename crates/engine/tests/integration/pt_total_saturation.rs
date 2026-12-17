@@ -40,6 +40,7 @@ use engine::game::interaction::{
 use engine::game::keywords::has_keyword;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::mana_sources::activatable_mana_options;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::object_crew_power_contribution;
@@ -130,7 +131,13 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 
 fn assert_pt(runner: &GameRunner, id: ObjectId, value: i32) {
     let object = &runner.state().objects[&id];
-    assert_eq!((object.power, object.toughness), (Some(value), Some(value)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(value), Some(value))
+    );
 }
 
 fn has_kw(runner: &mut GameRunner, id: ObjectId, keyword: &Keyword) -> bool {
@@ -345,7 +352,7 @@ fn genesis_of_the_daleks_opponent_loses_the_exact_total_power() {
         .objects
         .get_mut(&genesis)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 3);
     {
         let state = runner.state_mut();
@@ -570,7 +577,7 @@ fn crew_contribution_delta_saturates() {
 
 fn counter_count(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter)
         .copied()
         .unwrap_or(0)
@@ -671,7 +678,7 @@ fn station_places_the_exact_adjusted_contribution() {
     flush_layers(runner.state_mut());
     assert_eq!(counter_count(&runner, bill, &p1p1), 2_147_483_645);
     assert_eq!(
-        runner.state().objects[&bill].power,
+        runner.state().objects[&bill].power(Reader::Outside),
         Some(i32::MAX),
         "reach guard: Bill's power is exactly i32::MAX"
     );
@@ -1004,14 +1011,14 @@ fn slaughter_the_strong_offers_negative_powers_that_cancel_past_i32() {
     // CR 701.10c: −1 doubled 31 times is exactly −2^31.
     for rumbler in rumblers {
         assert_eq!(
-            runner.state().objects[&rumbler].power,
+            runner.state().objects[&rumbler].power(Reader::Outside),
             Some(i32::MIN),
             "reach guard: each Char-Rumbler is at i32::MIN"
         );
     }
     for elf in elves {
         assert_eq!(
-            runner.state().objects[&elf].power,
+            runner.state().objects[&elf].power(Reader::Outside),
             Some(i32::MAX),
             "reach guard: each Llanowar Elves is at i32::MAX"
         );
@@ -1154,7 +1161,7 @@ fn reunion_rechecks_a_total_past_i32() {
     // CR 208.2a + CR 604.3: the characteristic-defining ability functions in
     // the graveyard, so each Avatar is 5/5 and the two total 10.
     for id in [first, second] {
-        assert_eq!(runner.state().objects[&id].power, Some(5));
+        assert_eq!(runner.state().objects[&id].power(Reader::Outside), Some(5));
     }
 
     runner
@@ -1169,7 +1176,10 @@ fn reunion_rechecks_a_total_past_i32() {
     assert_eq!(runner.life(P0), HUGE_LIFE);
     assert_eq!(runner.state().stack.len(), 1);
     for id in [first, second] {
-        assert_eq!(runner.state().objects[&id].power, Some(HUGE_LIFE));
+        assert_eq!(
+            runner.state().objects[&id].power(Reader::Outside),
+            Some(HUGE_LIFE)
+        );
     }
 
     // CR 608.2b: the total is now past i32::MAX, not 10 or less, so both
@@ -1629,7 +1639,10 @@ fn primo_fractal_counts_a_combat_hit_past_i32() {
     );
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&primo].power, Some(1 << 30));
+    assert_eq!(
+        runner.state().objects[&primo].power(Reader::Outside),
+        Some(1 << 30)
+    );
 
     runner.advance_to_combat();
     match &runner.state().waiting_for {
@@ -1768,12 +1781,15 @@ fn darksteel_myr_marks_two_doubled_hits_without_overflow() {
     // CR 120.3e: each hit marks its damage on the Myr.
     fling(&mut runner, flings[0], avatars[0], TargetRef::Object(myr));
     assert_eq!(
-        runner.state().objects[&myr].damage_marked,
+        runner.state().objects[&myr].damage_marked(Reader::Outside),
         DOUBLED_HIT,
         "reach guard: the first doubled hit is marked"
     );
     fling(&mut runner, flings[1], avatars[1], TargetRef::Object(myr));
-    assert_eq!(runner.state().objects[&myr].damage_marked, u32::MAX);
+    assert_eq!(
+        runner.state().objects[&myr].damage_marked(Reader::Outside),
+        u32::MAX
+    );
     // CR 702.12b: indestructible ignores the lethal-damage check (CR 704.5g).
     assert_eq!(zone(&runner, myr), Zone::Battlefield);
 }

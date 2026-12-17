@@ -362,7 +362,7 @@ describe("DraftPage production pick integration", () => {
   const preExistingPicked = { ...card("picked"), cmc: 0 };
 
   it.each([
-    ["pre-existing", [preExistingPicked], [preExistingPicked], "deck"],
+    ["pre-existing", [preExistingPicked], [preExistingPicked], "sideboard"],
     ["duplicate", [], [card("picked"), card("picked")], undefined],
     ["missing", [], [card("other")], undefined],
     ["unchanged", [card("existing")], [card("existing")], undefined],
@@ -371,7 +371,7 @@ describe("DraftPage production pick integration", () => {
     wasm.local_fifo_select.mockReturnValue(view({ pool: [...afterPool], pack }));
     await renderDraft(view({ pool: [...beforePool], pack }));
     if (label === "pre-existing") {
-      expect(useDraftStore.getState().workspaceState?.placements.picked).toMatchObject({ zone: "deck", column: 0 });
+      expect(useDraftStore.getState().workspaceState?.placements.picked).toMatchObject({ zone: "sideboard", column: 0 });
     }
     const workspaceBefore = useDraftStore.getState().workspaceState;
     const intents: unknown[] = [];

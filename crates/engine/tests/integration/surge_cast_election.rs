@@ -18,6 +18,7 @@
 //!   creatures you control get +1/+0 and gain haste until end of turn."
 //! - Ornithopter `{0}`: the free "another spell".
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -67,7 +68,9 @@ fn recorded_variant(runner: &GameRunner, id: ObjectId) -> CastingVariant {
 }
 
 fn power_of(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].power.unwrap_or(0)
+    runner.state().objects[&id]
+        .power(Reader::Outside)
+        .unwrap_or(0)
 }
 
 fn has_haste(runner: &GameRunner, id: ObjectId) -> bool {

@@ -16378,6 +16378,7 @@ fn build_mode_sequences(
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use crate::types::ability::TurnWindow;
     use std::cell::RefCell;
 
@@ -19381,11 +19382,17 @@ mod tests {
             outcome.final_waiting_for(),
             WaitingFor::Priority { .. }
         ));
-        assert_eq!(runner.state().objects[&own].damage_marked, 2);
-        assert_eq!(runner.state().objects[&opponent].damage_marked, 4);
+        assert_eq!(
+            runner.state().objects[&own].damage_marked(Reader::Outside),
+            2
+        );
+        assert_eq!(
+            runner.state().objects[&opponent].damage_marked(Reader::Outside),
+            4
+        );
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore),
             Some(&2)
         );
@@ -24376,10 +24383,10 @@ mod tests {
                 create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
             for (id, toughness) in [(yours, 2), (opponents, 3)] {
                 let creature = state.objects.get_mut(&id).expect("test creature");
-                creature.power = Some(1);
-                creature.toughness = Some(toughness);
-                creature.base_power = Some(1);
-                creature.base_toughness = Some(toughness);
+                creature.set_power(Some(1));
+                creature.set_toughness(Some(toughness));
+                creature.set_copiable_base_power(Some(1));
+                creature.set_copiable_base_toughness(Some(toughness));
             }
             let parsed = crate::parser::oracle::parse_oracle_text(
                 "Whenever chaos ensues, choose up to one target creature you control and up to one target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -24428,8 +24435,8 @@ mod tests {
                 .expect("Great Aerie target combination must resolve");
             assert_eq!(
                 [
-                    state.objects[&yours].damage_marked,
-                    state.objects[&opponents].damage_marked,
+                    state.objects[&yours].damage_marked(Reader::Outside),
+                    state.objects[&opponents].damage_marked(Reader::Outside),
                 ],
                 expected_damage,
                 "pairwise damage mismatch for choices ({choose_yours}, {choose_opponents})"
@@ -24451,10 +24458,10 @@ mod tests {
         let opponents = create_creature(&mut state, PlayerId(1), CardId(3), "Opponent Creature");
         for (id, toughness) in [(yours, 2), (opponents, 4)] {
             let creature = state.objects.get_mut(&id).expect("test creature");
-            creature.power = Some(1);
-            creature.toughness = Some(toughness);
-            creature.base_power = Some(1);
-            creature.base_toughness = Some(toughness);
+            creature.set_power(Some(1));
+            creature.set_toughness(Some(toughness));
+            creature.set_copiable_base_power(Some(1));
+            creature.set_copiable_base_toughness(Some(toughness));
         }
         let parsed = crate::parser::oracle::parse_oracle_text(
             "Choose target creature you control and target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
@@ -24502,8 +24509,8 @@ mod tests {
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("Grim Contest resolves");
-        assert_eq!(state.objects[&yours].damage_marked, 4);
-        assert_eq!(state.objects[&opponents].damage_marked, 2);
+        assert_eq!(state.objects[&yours].damage_marked(Reader::Outside), 4);
+        assert_eq!(state.objects[&opponents].damage_marked(Reader::Outside), 2);
     }
 
     /// CR 608.2b + CR 608.2c: in a recorded chain, the illegal-slot stamp and
@@ -24844,15 +24851,21 @@ mod tests {
             0,
         )
         .expect("invalidated pair resolves as a no-op");
-        assert_eq!(invalidated.objects[&first].damage_marked, 0);
-        assert_eq!(invalidated.objects[&second].damage_marked, 0);
+        assert_eq!(
+            invalidated.objects[&first].damage_marked(Reader::Outside),
+            0
+        );
+        assert_eq!(
+            invalidated.objects[&second].damage_marked(Reader::Outside),
+            0
+        );
 
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("pairwise chain resolves");
-        assert_eq!(state.objects[&unrelated].damage_marked, 0);
-        assert_eq!(state.objects[&first].damage_marked, 1);
-        assert_eq!(state.objects[&second].damage_marked, 1);
+        assert_eq!(state.objects[&unrelated].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&first].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&second].damage_marked(Reader::Outside), 1);
     }
 
     #[test]
@@ -28199,9 +28212,13 @@ mod tests {
         let small = create_creature(&mut state, PlayerId(0), CardId(1), "Small");
         let large = create_creature(&mut state, PlayerId(0), CardId(2), "Large");
         let reference = create_creature(&mut state, PlayerId(1), CardId(3), "Reference");
-        state.objects.get_mut(&small).unwrap().power = Some(2);
-        state.objects.get_mut(&large).unwrap().power = Some(5);
-        state.objects.get_mut(&reference).unwrap().power = Some(3);
+        state.objects.get_mut(&small).unwrap().set_power(Some(2));
+        state.objects.get_mut(&large).unwrap().set_power(Some(5));
+        state
+            .objects
+            .get_mut(&reference)
+            .unwrap()
+            .set_power(Some(3));
 
         let filter = TargetFilter::Typed(TypedFilter::creature().properties(vec![
             FilterProp::PtComparison {
@@ -30371,10 +30388,10 @@ mod tests {
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),
                 token_image_ref: None,
-                power: Some(2),
-                toughness: Some(2),
-                base_power: Some(2),
-                base_toughness: Some(2),
+                power: (Some(2)).into(),
+                toughness: (Some(2)).into(),
+                base_power: (Some(2)).into(),
+                base_toughness: (Some(2)).into(),
                 mana_value: 2,
                 controller: PlayerId(1),
                 owner: PlayerId(1),
@@ -30384,7 +30401,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: std::collections::HashMap::new(),
+                counters: (std::collections::HashMap::new()).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -32217,8 +32234,8 @@ mod tests {
         for (id, power) in [(mine, 5), (big, 7), (small, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let ability = spawnbroker_ability(ObjectId(100));
         let slots = build_target_slots(&state, &ability).expect("both slots must build");
@@ -32258,8 +32275,8 @@ mod tests {
         for (id, power) in [(mine, 5), (theirs, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.toughness = Some(power);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(power));
         }
         let mut ability = spawnbroker_ability(ObjectId(100));
         ability.targets = vec![TargetRef::Object(mine), TargetRef::Object(theirs)];
@@ -32272,7 +32289,7 @@ mod tests {
         );
 
         // Pump the opponent's creature out of range in response.
-        state.objects.get_mut(&theirs).unwrap().power = Some(9);
+        state.objects.get_mut(&theirs).unwrap().set_power(Some(9));
         let validated_pumped = validate_targets_in_chain(&state, &ability);
         assert_eq!(
             validated_pumped.targets,
@@ -32408,8 +32425,8 @@ mod tests {
         for (id, size) in [(a, 3), (b, 2)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(size);
-            obj.toughness = Some(size);
+            obj.set_power(Some(size));
+            obj.set_toughness(Some(size));
         }
         (state, a, b)
     }
@@ -32999,7 +33016,7 @@ mod tests {
             .card_types
             .core_types
             .push(CoreType::Creature);
-        state.objects.get_mut(&mine).unwrap().power = Some(3);
+        state.objects.get_mut(&mine).unwrap().set_power(Some(3));
 
         // A single Typed slot whose OWN prop references ObjectScope::Target —
         // Saruman-shaped: no prior object slot exists in this ability at all.

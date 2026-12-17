@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autosaveDraftDeck } from "../../services/draftDeckAutosave";
 
 vi.mock("../../services/draftDeckAutosave", { spy: true });
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /*
  * A server-hosted draft seat on the real lifecycle store. The native adapter
@@ -27,6 +33,7 @@ interface NativeDoubleShape {
   disposeCount: number;
   readonly joinCalls: string[];
   readonly reconnectCalls: NativeCredential[];
+  readonly ownerPredicates: ((() => boolean) | undefined)[];
   readonly submitDeck: ReturnType<typeof vi.fn>;
   emit: (event: unknown) => void;
 }
@@ -62,6 +69,8 @@ const native = vi.hoisted(() => {
     disposeCount = 0;
     readonly joinCalls: string[] = [];
     readonly reconnectCalls: NativeCredential[] = [];
+    /** The owner predicate each create, join or reconnect was handed, in call order. */
+    readonly ownerPredicates: ((() => boolean) | undefined)[] = [];
     readonly submitDeck = vi.fn();
     private listeners = new Set<NativeListener>();
     private pending = new Set<Settle>();
@@ -105,17 +114,20 @@ const native = vi.hoisted(() => {
       });
     }
 
-    createDraft(settings: unknown): Promise<unknown> {
+    createDraft(settings: unknown, isOwnerCurrent?: () => boolean): Promise<unknown> {
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("create", state.nextCreate.shift() ?? NativeDouble.answerCreate, [settings]);
     }
 
-    joinDraft(code: string, displayName: string, password?: string): Promise<unknown> {
+    joinDraft(code: string, displayName: string, password?: string, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.joinCalls.push(code);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("join", state.nextJoin.shift() ?? NativeDouble.answerJoin, [code, displayName, password]);
     }
 
-    reconnectDraft(credential: NativeCredential): Promise<unknown> {
+    reconnectDraft(credential: NativeCredential, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.reconnectCalls.push(credential);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("reconnect", state.nextReconnect.shift() ?? NativeDouble.answerReconnect, [credential]);
     }
 
@@ -626,6 +638,7 @@ describe("the native draft owner", () => {
 
       const kept = role === "host" ? "foil" : "nonfoil";
       const moved = role === "host" ? "nonfoil" : "foil";
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       store().addBasicLand("Swamp");
       const reply = held<DraftPlayerView>();
@@ -715,6 +728,7 @@ describe("the native draft owner", () => {
       const p2pBuilding = { ...building, seat_index: 1 };
       peer.emit({ type: "joined", seatIndex: p2pBuilding.seat_index, draftCode: "DRAFT" });
       peer.emit({ type: "viewUpdated", view: p2pBuilding });
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       await store().submitDeck();
       expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(
@@ -764,6 +778,53 @@ describe("the native draft owner", () => {
     });
   });
 
+  // The adapter fences its pre-attachment preparation with the store's owner:
+  // the predicate it is handed is the store's live ownership, so a reset or a
+  // successor during preparation means no socket is ever opened.
+  it("hands the native adapter the store's live owner predicate for create and join", async () => {
+    await expect(store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings }))
+      .resolves.toEqual({ status: "opened" });
+    const created = native.instances[0]!.ownerPredicates[0];
+    expect(created).toBeTypeOf("function");
+    expect(created!()).toBe(true);
+    await store().leave(true);
+    expect(created!()).toBe(false);
+
+    await joinNative();
+    const joined = native.instances.at(-1)!.ownerPredicates[0];
+    expect(joined!()).toBe(true);
+    store().reset();
+    expect(joined!()).toBe(false);
+  });
+
+  // Merge review F2: a resume's reconnect is handed the same live ownership,
+  // so a resume superseded while it waits opens nothing. Omitting the
+  // predicate, or handing one that is always current, fails here.
+  it.each(["leave", "native join"] as const)(
+    "hands a resume's reconnect the store's live owner predicate, which a %s supersedes",
+    async (by) => {
+      await storeNativePair();
+      const reconnect = holdNextReconnect();
+      const resuming = store().resumeNativeDraft();
+      await vi.waitFor(() => expect(reconnect.entered()).toBe(true));
+      const adapter = native.instances[0]!;
+      // Reach: the reconnect is the adapter's only attachment.
+      expect(adapter.reconnectCalls).toEqual([{ draftCode: "NAT001", playerToken: "tok-guest", seatIndex: 3 }]);
+      expect(adapter.ownerPredicates).toHaveLength(1);
+      const resumed = adapter.ownerPredicates[0];
+      expect(resumed).toBeTypeOf("function");
+      expect(resumed!()).toBe(true);
+
+      if (by === "leave") await store().leave();
+      else await store().joinNativeDraft({ endpoint: ENDPOINT, draftCode: "NAT002", displayName: "Bo" });
+      expect(resumed!()).toBe(false);
+
+      reconnect.release();
+      await expect(resuming).resolves.toEqual({ status: "superseded" });
+      expect(resumed!()).toBe(false);
+    },
+  );
+
   it("submits a native Commander deck by name, with no chosen copies", async () => {
     await joinNative();
     const owner = native.instances[0]!;
@@ -777,6 +838,8 @@ describe("the native draft owner", () => {
       pool, pool_groups: EMPTY_DRAFT_POOL_GROUPS, addable_cards: ["Plains"],
     });
     owner.emit({ type: "draftViewUpdated", view: building });
+    // Pool-first: the drafted commander starts in the Pool; the deck holds it once moved.
+    store().setWorkspacePlacement("linden", { zone: "deck", row: 0, column: 0, order: 0 });
     store().addBasicLand("Plains");
     const reply = held<DraftPlayerView>();
     owner.submitDeck.mockReturnValueOnce(reply.promise);

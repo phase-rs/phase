@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -3008,7 +3009,7 @@ pub(crate) fn object_crew_power_contribution_exact(
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
     };
-    let mut base = i64::from(obj.power.unwrap_or(0));
+    let mut base = i64::from(obj.power(Reader::Keyword).unwrap_or(0));
     let mut delta = 0i64;
     for def in super::functioning_abilities::active_static_definitions(state, obj) {
         if let StaticMode::CrewContribution { kind, actions } = &def.mode {
@@ -3017,7 +3018,7 @@ pub(crate) fn object_crew_power_contribution_exact(
             }
             match kind {
                 CrewContributionKind::ToughnessInsteadOfPower => {
-                    base = i64::from(obj.toughness.unwrap_or(0));
+                    base = i64::from(obj.toughness(Reader::Keyword).unwrap_or(0));
                 }
                 CrewContributionKind::PowerDelta { delta: d } => {
                     delta = delta.saturating_add(i64::from(*d));
@@ -5347,10 +5348,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(power);
-            obj.toughness = Some(3);
-            obj.base_power = Some(power);
-            obj.base_toughness = Some(3);
+            obj.set_power(Some(power));
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_copiable_base_toughness(Some(3));
             id
         };
         let captain = creature_with_power(&mut state, PlayerId(0), i32::MAX);
@@ -5370,7 +5371,7 @@ mod tests {
         let negative = creature_with_power(&mut state, PlayerId(1), -3);
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&captain].power,
+            state.objects[&captain].power(Reader::Outside),
             Some(i32::MAX),
             "reach guard: the layers keep the base power"
         );
@@ -5384,7 +5385,7 @@ mod tests {
             i32::MAX
         );
 
-        assert_eq!(state.objects[&negative].power, Some(-3));
+        assert_eq!(state.objects[&negative].power(Reader::Outside), Some(-3));
         assert_eq!(
             object_crew_power_contribution_exact(&state, negative, CrewAction::Station),
             0

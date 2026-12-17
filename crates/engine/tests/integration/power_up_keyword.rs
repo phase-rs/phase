@@ -14,6 +14,7 @@
 //! fires once for each event.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityTag, GameRestriction, ProhibitedActivity, RestrictionExpiry};
 use engine::types::actions::GameAction;
@@ -51,7 +52,7 @@ fn power_up_index(runner: &GameRunner, object: ObjectId) -> usize {
 
 fn p1p1_on(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

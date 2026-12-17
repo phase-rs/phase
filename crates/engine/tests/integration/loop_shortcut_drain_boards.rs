@@ -10,6 +10,7 @@
 //! Both boards' RESTORED offers are directly declarable; a live offer is reached by declining
 //! and driving forward.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -1185,7 +1186,9 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types = vec![CoreType::Creature];
-        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         if stolen {
             state.add_transient_continuous_effect(
                 id,

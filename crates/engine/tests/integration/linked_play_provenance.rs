@@ -2,6 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::{CastOrigin, ExileSupplier, LinkedAbilitySource};
 use engine::game::ledger::apply_resolved_ledger_edit;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
@@ -575,7 +576,7 @@ fn raphael_as_enters_land_play_publishes_and_collects_once() {
     assert_eq!(runner.state().objects[&city].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&kudzu]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

@@ -16,6 +16,7 @@ use engine::analysis::resource::{
     ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
     take_cost_snapshot, take_repetition_captures, RepetitionCapture, TakeCostRecord,
@@ -1389,7 +1390,7 @@ fn a_doubling_take_beside_a_counting_static_reaches_the_performed_state() {
         let powers: Vec<_> = (state.battlefield.iter())
             .filter_map(|id| state.objects.get(id))
             .filter(|object| object.name == ADELINE)
-            .map(|object| object.power)
+            .map(|object| object.power(Reader::Outside))
             .collect();
         assert_eq!(powers, vec![Some(creatures)], "{reached}");
     }

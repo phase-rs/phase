@@ -14,6 +14,7 @@
 #![allow(unused_imports)]
 
 use crate::rules::{GameAction, GameScenario, WaitingFor, Zone, P0, P1};
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, Effect, ManaContribution, ManaProduction,
     TargetRef,
@@ -56,19 +57,31 @@ fn abigale_enters_puts_counters_on_target_creature_not_self() {
 
     let bear = outcome.state().objects.get(&bear_id).expect("bear present");
     assert!(
-        bear.counters.get(&flying()).copied().unwrap_or(0) >= 1,
+        bear.counters(Reader::Outside)
+            .get(&flying())
+            .copied()
+            .unwrap_or(0)
+            >= 1,
         "Bear should have a flying counter; counters = {:?}",
-        bear.counters,
+        bear.counters(Reader::Outside),
     );
     assert!(
-        bear.counters.get(&first_strike()).copied().unwrap_or(0) >= 1,
+        bear.counters(Reader::Outside)
+            .get(&first_strike())
+            .copied()
+            .unwrap_or(0)
+            >= 1,
         "Bear should have a first strike counter; counters = {:?}",
-        bear.counters,
+        bear.counters(Reader::Outside),
     );
     assert!(
-        bear.counters.get(&lifelink()).copied().unwrap_or(0) >= 1,
+        bear.counters(Reader::Outside)
+            .get(&lifelink())
+            .copied()
+            .unwrap_or(0)
+            >= 1,
         "Bear should have a lifelink counter; counters = {:?}",
-        bear.counters,
+        bear.counters(Reader::Outside),
     );
 
     // CR 122.1b: Keyword counters must grant the corresponding keyword at
@@ -124,10 +137,10 @@ fn abigale_enters_with_no_target_skipped_puts_no_counters_on_self() {
         .get(&abigale_id)
         .expect("abigale present");
     assert!(
-        abigale.counters.is_empty(),
+        abigale.counters(Reader::Outside).is_empty(),
         "Abigale must not receive counters when the optional target was skipped; \
          counters = {:?}",
-        abigale.counters,
+        abigale.counters(Reader::Outside),
     );
 }
 
@@ -194,9 +207,14 @@ fn abigale_loses_all_abilities_scopes_to_chosen_target_only() {
         target.keywords,
     );
     assert!(
-        target.counters.get(&flying()).copied().unwrap_or(0) >= 1,
+        target
+            .counters(Reader::Outside)
+            .get(&flying())
+            .copied()
+            .unwrap_or(0)
+            >= 1,
         "Target should have received a flying counter; counters = {:?}",
-        target.counters,
+        target.counters(Reader::Outside),
     );
 
     // Bystander on the opponent's side: keeps Trample, receives no counters.
@@ -208,26 +226,34 @@ fn abigale_loses_all_abilities_scopes_to_chosen_target_only() {
         bystander.keywords,
     );
     assert_eq!(
-        bystander.counters.get(&flying()).copied().unwrap_or(0),
+        bystander
+            .counters(Reader::Outside)
+            .get(&flying())
+            .copied()
+            .unwrap_or(0),
         0,
         "Bystander must not receive a flying counter; counters = {:?}",
-        bystander.counters,
+        bystander.counters(Reader::Outside),
     );
     assert_eq!(
         bystander
-            .counters
+            .counters(Reader::Outside)
             .get(&first_strike())
             .copied()
             .unwrap_or(0),
         0,
         "Bystander must not receive a first strike counter; counters = {:?}",
-        bystander.counters,
+        bystander.counters(Reader::Outside),
     );
     assert_eq!(
-        bystander.counters.get(&lifelink()).copied().unwrap_or(0),
+        bystander
+            .counters(Reader::Outside)
+            .get(&lifelink())
+            .copied()
+            .unwrap_or(0),
         0,
         "Bystander must not receive a lifelink counter; counters = {:?}",
-        bystander.counters,
+        bystander.counters(Reader::Outside),
     );
 
     // Ally on Abigale's own side (also "another creature"): same expectations.
@@ -237,10 +263,13 @@ fn abigale_loses_all_abilities_scopes_to_chosen_target_only() {
         ally.keywords,
     );
     assert_eq!(
-        ally.counters.get(&flying()).copied().unwrap_or(0),
+        ally.counters(Reader::Outside)
+            .get(&flying())
+            .copied()
+            .unwrap_or(0),
         0,
         "Ally bystander must not receive any keyword counters; counters = {:?}",
-        ally.counters,
+        ally.counters(Reader::Outside),
     );
 }
 
@@ -383,10 +412,10 @@ fn abigale_strips_death_shadow_life_based_cda() {
         .get(&death_shadow_id)
         .expect("Death's Shadow present");
     assert_eq!(
-        (shadow.power, shadow.toughness),
+        (shadow.power(Reader::Outside), shadow.toughness(Reader::Outside)),
         (Some(13), Some(13)),
         "After losing all abilities, Death's Shadow must revert to printed 13/13, not 3/3 at 10 life; got {:?}/{:?}",
-        shadow.power,
-        shadow.toughness,
+        shadow.power(Reader::Outside),
+        shadow.toughness(Reader::Outside),
     );
 }

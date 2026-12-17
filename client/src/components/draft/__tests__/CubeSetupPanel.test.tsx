@@ -46,3 +46,22 @@ describe("CubeSetupPanel minimum deck size", () => {
     expect(screen.getByRole("button", { name: "Start Cube Draft" })).toBeDisabled();
   });
 });
+describe("CubeSetupPanel start refusal", () => {
+  afterEach(cleanup);
+
+  // The draft WASM throws a cube it cannot admit as a plain string in the
+  // engine's words; the solo start shows it, count and limit included, and the
+  // panel stays ready for another try.
+  it("shows a cube the engine refuses in the engine's words", async () => {
+    const user = userEvent.setup();
+    const message = "Failed to resolve addable cards: too many custom addable cards: 1001 (at most 1000)";
+    const onStart = vi.fn(() => Promise.reject(message));
+    render(<CubeSetupPanel onStart={onStart} />);
+    await user.type(screen.getByPlaceholderText(/1 Lightning Bolt/), "1 Opt");
+    await user.click(screen.getByRole("button", { name: "Start Cube Draft" }));
+
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start Cube Draft" })).toBeEnabled();
+  });
+});

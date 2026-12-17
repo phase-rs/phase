@@ -35,6 +35,7 @@ use engine::game::deck_loading::{
 use engine::game::derived_views::derive_views;
 use engine::game::engine::{apply, start_game_winner_plays_first};
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::{add_to_zone, create_object, remove_from_zone};
 use engine::types::ability::{Effect, TriggerDefinition};
@@ -174,8 +175,8 @@ fn p0_tapped_vanilla_saprolings(state: &GameState) -> BTreeSet<ObjectId> {
                 o.controller == P0
                     && o.tapped
                     && o.name == "Saproling"
-                    && o.counters.is_empty()
-                    && o.damage_marked == 0
+                    && o.counters(Reader::Outside).is_empty()
+                    && o.damage_marked(Reader::Outside) == 0
             })
         })
         .collect()
@@ -548,10 +549,10 @@ fn create_saproling(state: &mut GameState, owner: PlayerId) -> ObjectId {
         Zone::Battlefield,
     );
     let o = state.objects.get_mut(&id).unwrap();
-    o.power = Some(1);
-    o.toughness = Some(1);
-    o.base_power = Some(1);
-    o.base_toughness = Some(1);
+    o.set_power(Some(1));
+    o.set_toughness(Some(1));
+    o.set_copiable_base_power(Some(1));
+    o.set_copiable_base_toughness(Some(1));
     o.color = vec![ManaColor::Green];
     o.base_color = vec![ManaColor::Green];
     o.is_token = true;
@@ -1201,10 +1202,10 @@ fn create_life_gainer(state: &mut GameState, owner: PlayerId, name: &str) -> Obj
     let card_id = CardId(state.next_object_id);
     let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
     let o = state.objects.get_mut(&id).unwrap();
-    o.power = Some(1);
-    o.toughness = Some(1);
-    o.base_power = Some(1);
-    o.base_toughness = Some(1);
+    o.set_power(Some(1));
+    o.set_toughness(Some(1));
+    o.set_copiable_base_power(Some(1));
+    o.set_copiable_base_toughness(Some(1));
     o.card_types.core_types = vec![CoreType::Creature];
     o.summoning_sick = false;
     id
@@ -1613,16 +1614,16 @@ fn prowess_counts_every_taken_cast() {
     assert!(state.battlefield.contains(&swiftspear));
     assert_eq!(
         (
-            state.objects[&swiftspear].power,
-            state.objects[&swiftspear].toughness
+            state.objects[&swiftspear].power(Reader::Outside),
+            state.objects[&swiftspear].toughness(Reader::Outside)
         ),
         (Some(2), Some(3))
     );
     drive_all_accept_n(&mut state, 10);
     assert_eq!(
         (
-            state.objects[&swiftspear].power,
-            state.objects[&swiftspear].toughness
+            state.objects[&swiftspear].power(Reader::Outside),
+            state.objects[&swiftspear].toughness(Reader::Outside)
         ),
         (Some(12), Some(13))
     );

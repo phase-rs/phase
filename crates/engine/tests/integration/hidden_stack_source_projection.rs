@@ -7,6 +7,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::{derive_views, StackEntryDisplay};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::{resolving_stack_source_name, StackSourceName};
 use engine::game::visibility::filter_state_for_viewer;
@@ -1900,7 +1901,7 @@ fn a_saga_chapter_record_names_no_shuffled_saga() {
         .objects
         .get_mut(&saga)
         .expect("the Saga is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 2);
     {
         let state = runner.state_mut();

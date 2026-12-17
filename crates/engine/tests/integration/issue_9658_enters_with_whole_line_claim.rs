@@ -19,6 +19,7 @@
 //!   - CR 603.1: Dark Intimations' second paragraph is a cast trigger whose
 //!     resolution exiles its source and installs a floating entry replacement.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{AbilityDefinition, Effect, TargetFilter};
@@ -254,7 +255,7 @@ fn loyalty_of(state: &engine::types::game_state::GameState, name: &str) -> u32 {
         .values()
         .find(|o| o.name == name && o.zone == Zone::Battlefield)
         .unwrap_or_else(|| panic!("reach guard: {name} must be on the battlefield"));
-    obj.counters
+    obj.counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -366,12 +367,12 @@ fn dark_intimations_self_exiles_and_adds_loyalty_after_its_spell_resolves() {
         BOLAS_LOYALTY + 1
     );
     assert_eq!(
-        runner.state().objects[&walker].loyalty,
+        runner.state().objects[&walker].loyalty(Reader::Outside),
         Some(BOLAS_LOYALTY + 1)
     );
     assert_eq!(
         runner.state().objects[&walker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

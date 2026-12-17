@@ -22,6 +22,7 @@
 //! Oracle text is the card's printed text as carried by the engine's export, not
 //! a paraphrase.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -71,7 +72,7 @@ fn damage_marked(runner_state: &engine::types::game_state::GameState, id: Object
         .objects
         .get(&id)
         .expect("object exists")
-        .damage_marked
+        .damage_marked(Reader::Outside)
 }
 
 /// Fails the test if any ability in the chain lowered to `Effect::Unimplemented`

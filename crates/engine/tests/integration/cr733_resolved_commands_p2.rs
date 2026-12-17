@@ -2,6 +2,7 @@
 
 use engine::analysis::repetition_delta::rendered_eq;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -54,7 +55,7 @@ fn shield_broker_expiry_replays_before_later_growth_install() {
     runner.cast(broker).target_object(victim).resolve();
     assert_eq!(
         runner.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         Some(&1)
     );
@@ -71,14 +72,14 @@ fn shield_broker_expiry_replays_before_later_growth_install() {
     remaining_shield.cast(boon).target_object(victim).resolve();
     assert_eq!(
         remaining_shield.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         Some(&2)
     );
     remaining_shield.cast(shock).target_object(victim).resolve();
     assert_eq!(
         remaining_shield.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         Some(&1)
     );
@@ -181,7 +182,7 @@ fn shield_broker_expiry_replays_before_later_growth_install() {
     );
     assert_eq!(
         after_damage.objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         None
     );
@@ -192,7 +193,7 @@ fn shield_broker_expiry_replays_before_later_growth_install() {
         .all(|effect| effect.id != control_effect_id));
     assert_eq!(
         before_growth.objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Shield),
         Some(&1)
     );
@@ -220,8 +221,8 @@ fn shield_broker_expiry_replays_before_later_growth_install() {
     apply_semantic_command(&mut replay, &growth_installs[0].1);
     engine::game::layers::evaluate_layers(&mut replay);
     assert_eq!(
-        replay.objects[&victim].counters,
-        live.objects[&victim].counters
+        replay.objects[&victim].counters(Reader::Outside),
+        live.objects[&victim].counters(Reader::Outside)
     );
     assert_eq!(
         replay.objects[&victim].controller,
@@ -237,10 +238,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
     let object = runner.state_mut().objects.get_mut(&id).unwrap();
     object.card_types.core_types = vec![CoreType::Artifact];
     object.base_card_types = object.card_types.clone();
-    object.power = None;
-    object.toughness = None;
-    object.base_power = None;
-    object.base_toughness = None;
+    object.set_power(None);
+    object.set_toughness(None);
+    object.set_copiable_base_power(None);
+    object.set_copiable_base_toughness(None);
 }
 
 fn activated_signet_states() -> (GameState, GameState, ObjectId) {
@@ -588,7 +589,8 @@ fn real_counter_spell_replays_recorded_object_counter_delivery() {
     }
 
     assert_eq!(
-        replay.objects[&target].counters, ordinary_state.objects[&target].counters,
+        replay.objects[&target].counters(Reader::Outside),
+        ordinary_state.objects[&target].counters(Reader::Outside),
         "replay preserves the final post-replacement counter count"
     );
     assert_eq!(
@@ -1055,8 +1057,8 @@ fn rootwater_aura_exit_replays_before_later_growth_install() {
         assert_eq!(state.objects[&recipient].controller, P1);
         assert_eq!(
             (
-                state.objects[&recipient].power,
-                state.objects[&recipient].toughness
+                state.objects[&recipient].power(Reader::Outside),
+                state.objects[&recipient].toughness(Reader::Outside)
             ),
             (Some(5), Some(5))
         );
@@ -1192,7 +1194,10 @@ fn settled_compound_and_successive_wave_retirements_replay_exactly() {
             engine::game::layers::flush_layers(runner.state_mut());
             id
         });
-        assert_eq!(runner.state().objects[&affected.object_id].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&affected.object_id].power(Reader::Outside),
+            Some(3)
+        );
         assert_eq!(
             runner.state().transient_continuous_effects.len(),
             if successive_waves { 2 } else { 1 }
@@ -1202,7 +1207,10 @@ fn settled_compound_and_successive_wave_retirements_replay_exactly() {
         let start = prefix.resolved_rules_journal.entries().len();
         committed.resolve();
         assert!(runner.state().objects[&pacifism].attached_to.is_some());
-        assert_eq!(runner.state().objects[&affected.object_id].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&affected.object_id].power(Reader::Outside),
+            Some(2)
+        );
         assert!(runner.state().transient_continuous_effects.is_empty());
         runner
             .cast(growth)
@@ -1256,8 +1264,8 @@ fn settled_compound_and_successive_wave_retirements_replay_exactly() {
         );
         assert_eq!(
             (
-                replay.objects[&affected.object_id].power,
-                replay.objects[&affected.object_id].toughness
+                replay.objects[&affected.object_id].power(Reader::Outside),
+                replay.objects[&affected.object_id].toughness(Reader::Outside)
             ),
             (Some(5), Some(5))
         );
@@ -1519,7 +1527,10 @@ fn assert_suffix_replays_exactly(prefix: GameState, live: &GameState, objects: &
     engine::game::layers::evaluate_layers(&mut replay);
     for id in objects {
         assert_eq!(replay.objects[id].controller, live.objects[id].controller);
-        assert_eq!(replay.objects[id].power, live.objects[id].power);
+        assert_eq!(
+            replay.objects[id].power(Reader::Outside),
+            live.objects[id].power(Reader::Outside)
+        );
     }
     assert_eq!(
         replay.transient_continuous_effects,
@@ -1843,7 +1854,8 @@ fn creature_fought_edit_replays_once() {
         first.creatures_fought_this_turn.len() + 1
     );
     assert_eq!(
-        second.objects[&mine].damage_marked, 2,
+        second.objects[&mine].damage_marked(Reader::Outside),
+        2,
         "both fights dealt their damage"
     );
     assert_eq!(second.objects[&theirs[1]].zone, Zone::Graveyard);
@@ -2122,11 +2134,11 @@ fn an_x_aura_spell_doubled_x_is_one_edit_that_replays_and_reloads() {
     );
     assert_eq!(
         state.objects[&scream]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("scream".to_string())),
         Some(&4)
     );
-    assert_eq!(state.objects[&bear].power, Some(6));
+    assert_eq!(state.objects[&bear].power(Reader::Outside), Some(6));
 }
 
 /// CR 107.3i, CR 707.10c, CR 115.7 and CR 603.3d: each printed member's entry edit composes.
@@ -2271,7 +2283,7 @@ fn fangs_resolved_on_bears() -> (GameRunner, ObjectId, ObjectId) {
         .objects
         .get_mut(&feeder)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 2);
     runner.cast(fangs).target_object(bears).resolve();
     (runner, bears, feeder)
@@ -2575,7 +2587,7 @@ fn coin_flip_edits_replay_once() {
         post.resolution_coin_flip, lost,
         "reach: the one flip was lost"
     );
-    assert!(post.objects[&firecat].counters.is_empty());
+    assert!(post.objects[&firecat].counters(Reader::Outside).is_empty());
     assert!(post.players_who_flipped_coins_this_turn.contains(&P0));
 
     let refused = assert_ledger_edit_replays_once(
@@ -2701,7 +2713,7 @@ fn a_kept_coin_records_its_result_through_the_journal() {
         post.resolution_coin_flip, kept,
         "reach: the kept loss ends the run"
     );
-    assert!(post.objects[&firecat].counters.is_empty());
+    assert!(post.objects[&firecat].counters(Reader::Outside).is_empty());
 
     let edits: Vec<_> = ledger_edits(&pre_keep, &post, |edit| {
         matches!(edit, ResolvedLedgerEdit::CoinFlip { .. })

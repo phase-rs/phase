@@ -101,6 +101,7 @@
 //!   action the engine rejects.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, PostReplacementContinuation, QuantityExpr, TargetFilter,
@@ -615,7 +616,7 @@ fn p1p1(state: &GameState, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

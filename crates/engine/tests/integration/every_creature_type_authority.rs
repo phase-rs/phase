@@ -11,6 +11,7 @@ use engine::database::CardDatabase;
 use engine::game::filter::is_every_creature_type;
 use engine::game::game_object::CreatureTypeGrant;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -499,7 +500,10 @@ fn a_grant_that_finds_no_creature_type_to_give_is_not_every_creature_type() {
     );
     let forest_object = &runner.state().objects[&forest];
     assert_eq!(
-        (forest_object.power, forest_object.toughness),
+        (
+            forest_object.power(Reader::Outside),
+            forest_object.toughness(Reader::Outside)
+        ),
         (Some(3), Some(1)),
         "reach guard: Claws still applies to the Forest (+2/+0)"
     );

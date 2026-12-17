@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use engine::ai_support::{ai_decision_state, AiDecisionContract};
 use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
+use engine::game::object_reads::Reader;
 use engine::game::turn_control;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
@@ -439,7 +440,7 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
     for obj_id in &visible.battlefield {
         if let Some(obj) = visible.objects.get(obj_id) {
             let mut counters_summary: Vec<String> = obj
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(k, v)| format!("{k:?}={v}"))
                 .collect();
@@ -450,9 +451,9 @@ pub fn information_fingerprint(state: &GameState, contract: &AiDecisionContract)
                 obj.card_id.0,
                 obj.controller.0,
                 obj.tapped,
-                obj.damage_marked,
-                obj.power,
-                obj.toughness,
+                obj.damage_marked(Reader::Outside),
+                obj.power(Reader::Outside),
+                obj.toughness(Reader::Outside),
                 counters_summary,
                 obj.attached_to
             ));
@@ -3193,7 +3194,7 @@ mod tests {
                 r.act(chosen.unwrap()).unwrap();
             }
             assert_eq!(r.state().objects[&guard].zone, Zone::Battlefield);
-            assert_eq!(r.state().objects[&guard].damage_marked, 1);
+            assert_eq!(r.state().objects[&guard].damage_marked(Reader::Outside), 1);
             assert_eq!(r.life(attacker), 20);
         }
     }
@@ -3619,10 +3620,10 @@ mod tests {
                 ));
                 assert!(bears
                     .iter()
-                    .all(|id| branch.state().objects[id].damage_marked == 0));
+                    .all(|id| branch.state().objects[id].damage_marked(Reader::Outside) == 0));
                 assert_eq!(
                     branch.state().objects[&a]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or_default(),
@@ -3715,7 +3716,10 @@ mod tests {
                 "{prevent}"
             );
             assert_eq!(prevented.life(P0), 18);
-            assert_eq!(prevented.state().objects[&b].damage_marked, 2);
+            assert_eq!(
+                prevented.state().objects[&b].damage_marked(Reader::Outside),
+                2
+            );
             assert_eq!(
                 redirect.matches("from Homing Lightning").count(),
                 2,
@@ -3769,13 +3773,13 @@ mod tests {
                 // remainder. B dies only when all four points reach it.
                 assert_eq!(branch.life(P0), 18);
                 assert_eq!(branch.state().objects[&a].zone, Zone::Battlefield);
-                assert_eq!(branch.state().objects[&a].damage_marked, 0);
+                assert_eq!(branch.state().objects[&a].damage_marked(Reader::Outside), 0);
                 let other = &branch.state().objects[&b];
                 if second == 0 {
                     assert_eq!(other.zone, Zone::Graveyard);
                 } else {
                     assert_eq!(other.zone, Zone::Battlefield);
-                    assert_eq!(other.damage_marked, 4 - second);
+                    assert_eq!(other.damage_marked(Reader::Outside), 4 - second);
                 }
                 assert!(branch.state().stack.is_empty());
             }
@@ -8803,13 +8807,19 @@ mod tests {
         let mut obj2 = obj1.clone();
 
         use engine::types::counter::CounterType;
-        obj1.counters.insert(CounterType::Plus1Plus1, 2);
-        obj1.counters.insert(CounterType::Loyalty, 1);
-        obj1.counters.insert(CounterType::Stun, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
+        obj1.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
 
-        obj2.counters.insert(CounterType::Stun, 1);
-        obj2.counters.insert(CounterType::Plus1Plus1, 2);
-        obj2.counters.insert(CounterType::Loyalty, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj2.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 1);
 
         state1.battlefield.push_back(obj_id);
         state1.objects.insert(obj_id, obj1);

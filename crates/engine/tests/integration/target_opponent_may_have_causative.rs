@@ -31,6 +31,7 @@
 //! spell cannot be cast (CR 601.2c); with one legal target that target is
 //! chosen without a prompt.
 
+use engine::game::object_reads::Reader;
 use std::collections::VecDeque;
 
 use engine::database::card_db::CardDatabase;
@@ -586,7 +587,7 @@ fn palantir_board(db: &CardDatabase, leylines: &[PlayerId]) -> (GameRunner, Obje
 
 fn influence(runner: &GameRunner, palantir: ObjectId) -> u32 {
     runner.state().objects[&palantir]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("influence".to_string()))
         .copied()
         .unwrap_or(0)
@@ -758,7 +759,7 @@ fn landers(runner: &GameRunner) -> Vec<(PlayerId, PlayerId)> {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

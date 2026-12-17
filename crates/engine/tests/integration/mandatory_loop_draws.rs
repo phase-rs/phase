@@ -5,6 +5,7 @@
 //! replacement, or a choice one of whose options ends it — is not; one holding an out or a
 //! choice every option of which continues it is offered.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeMap;
 
 use engine::ai_support::{legal_actions, legal_actions_full};
@@ -253,7 +254,7 @@ impl Run {
     fn counters_on(&self, name: &str, counter: CounterType) -> u32 {
         self.on_battlefield(name)
             .first()
-            .and_then(|object| object.counters.get(&counter).copied())
+            .and_then(|object| object.counters(Reader::Outside).get(&counter).copied())
             .unwrap_or(0)
     }
 
@@ -460,7 +461,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
             .objects
             .get_mut(&tyrant)
             .expect("Grief Tyrant is on the battlefield")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Minus1Minus1, 4);
     }
     if let Some(blessing) = blessing {
@@ -2018,7 +2019,13 @@ fn most_counters(seen: &mut u32, state: &GameState, name: &str, counter: Counter
     for id in &state.battlefield {
         let object = &state.objects[id];
         if object.name == name {
-            *seen = (*seen).max(object.counters.get(&counter).copied().unwrap_or(0));
+            *seen = (*seen).max(
+                object
+                    .counters(Reader::Outside)
+                    .get(&counter)
+                    .copied()
+                    .unwrap_or(0),
+            );
         }
     }
 }
@@ -2117,7 +2124,7 @@ fn damage_growing_toward_lethal_is_not_a_draw() {
             for id in &state.battlefield {
                 let object = &state.objects[id];
                 if object.name == "Token" {
-                    damaged = damaged.max(object.damage_marked);
+                    damaged = damaged.max(object.damage_marked(Reader::Outside));
                 }
             }
         }) else {
@@ -3813,7 +3820,7 @@ fn window_board(state: &GameState) -> WindowBoard {
         state
             .objects
             .iter()
-            .map(|(id, object)| (*id, (object.zone, object.counters.clone())))
+            .map(|(id, object)| (*id, (object.zone, object.counters(Reader::Outside).clone())))
             .collect(),
     )
 }
@@ -6172,7 +6179,7 @@ fn a_lumberknot_trigger_reads_its_counters_on_each_members_start() {
                 .find(|object| object.name == "Lumberknot")
                 .expect("Lumberknot stays");
             lumberknot
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

@@ -1,5 +1,6 @@
 //! Production action coverage for starting-life references on printed cards.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
@@ -12,7 +13,13 @@ const TORGAAR: &str = "As an additional cost to cast this spell, you may sacrifi
 
 fn assert_elenda(runner: &GameRunner, id: ObjectId, pt: i32, menace: bool) {
     let object = &runner.state().objects[&id];
-    assert_eq!((object.power, object.toughness), (Some(pt), Some(pt)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(pt), Some(pt))
+    );
     assert_eq!(object.has_keyword(&Keyword::Menace), menace);
     assert!(object.has_keyword(&Keyword::Lifelink));
 }
