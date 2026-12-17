@@ -6,7 +6,7 @@
 //!
 //! Oracle text of Dour Port-Mage, Glorious Anthem, Zulaport Cutthroat, Extractor
 //! Demon, Frenzy Sliver, Archangel of Tithes, Giant Spider, Blood Pet, Propaganda,
-//! Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
+//! Loyal Sentry, Glory-Bound Initiate, Coalition Skyknight, Guardian of the Gateless and Goblin
 //! Heelcutter verified against
 //! `data/mtgjson/AtomicCards.json`.
 
@@ -710,6 +710,8 @@ fn shared_team_block_tax(teammate_chooses: bool) {
 
 const GOBLIN_HEELCUTTER: &str = "Whenever this creature attacks, target creature can't block this turn.\nDash {2}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)";
 const GUARDIAN_OF_THE_GATELESS: &str = "Flying\nThis creature can block any number of creatures.\nWhenever this creature blocks, it gets +1/+1 until end of turn for each creature it's blocking.";
+const LOYAL_SENTRY: &str =
+    "When this creature blocks a creature, destroy that creature and this creature.";
 const ZULAPORT_CUTTHROAT: &str = "Whenever this creature or another creature you control dies, each opponent loses 1 life and you gain 1 life.";
 
 /// CR 603.3b + CR 509.2a: the departure's trigger and the block's own trigger
@@ -869,10 +871,82 @@ fn block_cost_and_block_triggers_are_ordered_together() {
         );
         runner
             .act(GameAction::OrderTriggers { order: vec![0, 1] })
-            .expect("the defender orders the two triggers");
+            .expect("the defender orders exactly two triggers");
         let sources = trigger_sources(&runner);
         assert!(sources.len() == 2 && sources.contains(&cutthroat) && sources.contains(&guardian));
     }
+}
+
+/// CR 509.2a + CR 805.10d + CR 603.2c: one defender's blocks trigger once each,
+/// when the whole team has declared, although a teammate chooses after the first
+/// defender has paid.
+#[test]
+fn paid_team_blocks_trigger_once_after_the_teammate_declares() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let guardian = add_guardian(&mut scenario, P2);
+    let sentry = scenario
+        .add_creature_from_oracle(P2, "Loyal Sentry", 1, 1, LOYAL_SENTRY)
+        .id();
+    scenario.add_basic_land(P2, ManaColor::White);
+    scenario.add_basic_land(P2, ManaColor::White);
+    scenario.add_vanilla(P3, 2, 2);
+    let archangel = scenario
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let bear = scenario.add_vanilla(P0, 2, 2);
+    let mut runner = scenario.build();
+    for _ in 0..32 {
+        match runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => break,
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: [archangel, bear]
+                            .map(|attacker| (attacker, AttackTarget::Player(P2)))
+                            .to_vec(),
+                        bands: vec![],
+                    })
+                    .expect("the attack is declared");
+            }
+            _ => {
+                runner.pass_holding_team().expect("the holder passes");
+            }
+        }
+    }
+    for action in [
+        GameAction::DeclareBlockers {
+            assignments: vec![(guardian, archangel), (sentry, bear)],
+        },
+        GameAction::PayCombatTax { accept: true },
+    ] {
+        runner.act(action).expect("P2 blocks and pays");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P3, .. }
+    ));
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![],
+        })
+        .expect("P3 declares no block");
+
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OrderTriggers { player: P2, .. }
+        ),
+        "expected P2 to order two triggers, got {:?}; stack {:?}",
+        runner.state().waiting_for,
+        trigger_sources(&runner)
+    );
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("P2 orders exactly two triggers");
+    let sources = trigger_sources(&runner);
+    assert!(sources.len() == 2 && sources.contains(&guardian) && sources.contains(&sentry));
+    assert_active_player_priority(&runner);
 }
 
 /// CR 508.2b + CR 704.3 + CR 117.3a: a creature that dies to state-based actions as

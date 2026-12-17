@@ -15003,11 +15003,16 @@ fn collect_unclaimed_delayed_observers(
 }
 
 /// Events a live owner still holds and collects itself: logical zone moves,
-/// parked entries and cost events (CR 603.2c + CR 603.10a + CR 614.12a).
+/// parked entries and cost events (CR 603.2c + CR 603.10a + CR 614.12a), and the
+/// blocks of a team that is still declaring (CR 509.2a + CR 805.10d), which its
+/// finished declaration collects once.
 fn paused_exit_retained_events(state: &GameState) -> Vec<GameEvent> {
     let mut retained = super::engine_priority::retained_logical_zone_events(state);
     retained.extend(state.parked_entry_events().cloned());
     retained.extend(super::engine_priority::retained_cost_events(state));
+    if let Some(combat) = &state.combat {
+        retained.extend(combat.pending_blocker_declaration_events.iter().cloned());
+    }
     retained
 }
 
@@ -23732,10 +23737,12 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
     events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
-    if !state.deferred_triggers.is_empty() && !should_drain_deferred_triggers_now(state) {
-        // CR 805.10d + CR 603.3b: the waiting abilities cannot be placed yet (a
-        // shared team's block costs are provisional until the whole block is
-        // settled), so the declaration's wait with them for that boundary.
+    let provisional = state.payment_transaction.is_some() || state.payment_transaction_replay;
+    let held = !state.deferred_triggers.is_empty() && !should_drain_deferred_triggers_now(state);
+    if provisional || held {
+        // CR 805.10d + CR 603.3b: nothing can be put on the stack yet (a shared
+        // team's block costs are provisional until the whole block is settled), so
+        // the declaration's abilities wait for that boundary with any others.
         let declared = collect_triggers_for_batch(state, events);
         queue_parked_trigger_contexts(state, declared, DeferredTriggerBatchOrigin::Ordinary);
         collect_parked_delayed_triggers_into_deferred(
