@@ -3851,6 +3851,7 @@ impl AdvanceOperands for CapturedDeclarationPayload {
 impl AdvanceOperands for OptionalEffectFrame {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            completed_look: _,
             ability,
             trigger_event,
             trigger_events,

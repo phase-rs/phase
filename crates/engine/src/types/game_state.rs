@@ -5044,6 +5044,20 @@ fn default_next_return_result_occurrence_id() -> u64 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingContinuation {
+    /// Private look awaiting a complete reorder of the original pile.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub pending_look:
+        crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// Settled evidence for this head only. Prepending a new head discards it.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub predecessor_look:
+        crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5233,6 +5247,8 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            pending_look: Default::default(),
+            predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
             pending_return_result_producer: None,
             parent_kind: None,
@@ -5260,21 +5276,8 @@ impl PendingContinuation {
         state: &GameState,
     ) -> Self {
         Self {
-            chain,
-            return_result_occurrence: state.active_return_result_occurrence,
-            pending_return_result_producer: None,
             parent_kind: Some(parent_kind),
-            search_attach_host: None,
-            trigger_context: ResolvingTriggerContext::capture(state),
-            trigger_firing: state.resolving_trigger_firing,
-            attachment_choice: None,
-            attachment_remainder: None,
-            attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
-            player_scope_queue_end: false,
-            x_announcement: None,
-            replacement_action: crate::game::quantity::current_replacement_action(),
-            head_payment_origin: ResolutionPaymentOrigin::FreshChoice,
+            ..Self::new(chain, state)
         }
     }
 }
@@ -72917,6 +72920,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
         fn optional_frame(trigger_events: Vec<GameEvent>) -> ResolutionFrame {
             ResolutionFrame::OptionalEffect(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: Box::new(ResolvedAbility::new(
                     Effect::Draw {
@@ -83388,6 +83392,7 @@ mod restored_exact_attack_authority_tests {
                     state
                         .resolution_stack
                         .push_optional_effect(OptionalEffectFrame {
+                            completed_look: Default::default(),
                             parked_poll: None,
                             ability: Box::new(ResolvedAbility::new(
                                 Effect::NoOp,
@@ -83638,6 +83643,7 @@ mod restored_exact_attack_authority_tests {
         state
             .resolution_stack
             .push_optional_effect(OptionalEffectFrame {
+                completed_look: Default::default(),
                 parked_poll: None,
                 ability: node.clone(),
                 trigger_event: trigger_event.clone(),
@@ -83810,6 +83816,7 @@ mod restored_exact_attack_authority_tests {
                 state
                     .resolution_stack
                     .push_optional_effect(OptionalEffectFrame {
+                        completed_look: Default::default(),
                         parked_poll: None,
                         ability: harmless,
                         trigger_event: trigger_event.clone(),
@@ -84871,6 +84878,7 @@ mod restored_exact_attack_authority_tests {
                             paused_at_index: 0,
                             completion: PendingSacrificeCostCompletion::ResolutionOptionalPayment {
                                 frame: Box::new(OptionalEffectFrame {
+                                    completed_look: Default::default(),
                                     parked_poll: None,
                                     ability: node.clone(),
                                     trigger_event: trigger_event.clone(),

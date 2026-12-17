@@ -637,6 +637,41 @@ describe("choice presentation", () => {
     expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus();
   });
 
+  it("orders the trigger, completed look, current question and draw, with a legacy fallback", () => {
+    const presentation: ChoicePresentation = {
+      ...ponder,
+      source: { name: "Pondering Mage", object_id: 100 },
+      trigger_events: [{ label: "Pondering Mage entered" }],
+      done_steps: [{ type: "LookAtTop", library: you, count: 3 }],
+      later_steps: [{ type: "Draw", player: you, count: 1 }],
+    };
+    const prompt = (view: ChoicePresentation) => (
+      <OptionalEffectModalContent presentation={view} waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />
+    );
+    const { rerender } = render(prompt(presentation));
+    const rows = () => screen.getAllByRole("listitem").map((item) => [item.textContent, item.getAttribute("aria-current")]);
+    expect(rows()).toEqual([
+      ["✓ Pondering Mage entered", null],
+      ["✓ Look at 3", null],
+      ["Shuffle your library?", "step"],
+      ["Draw a card", null],
+    ]);
+    rerender(prompt(ponder));
+    expect(rows()).toEqual([["Shuffle your library?", "step"]]);
+  });
+
+  it("uses the named seat and count supplied for each step", () => {
+    const player = { type: "Player", id: 1 } as const;
+    render(<OptionalEffectModalContent presentation={{
+      ...ponder,
+      question: { type: "ShuffleLibrary", library: player },
+      done_steps: [{ type: "LookAtTop", library: player, count: 1 }],
+      later_steps: [{ type: "Draw", player, count: 2 }],
+    }} waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />);
+    expect(screen.getByText("Look at the top 1 of Seat 2's library")).toBeInTheDocument();
+    expect(screen.getByText("Have Seat 2 draw 2 cards")).toBeInTheDocument();
+  });
+
   it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {
     const dispatch = vi.fn();
     render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalWaitingFor()} dispatch={dispatch} />);
