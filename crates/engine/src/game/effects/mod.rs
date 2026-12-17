@@ -5,6 +5,7 @@ use crate::analysis::repetition_delta::position_eq;
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::PlayWindow;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
@@ -999,9 +1000,9 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
         // CR 119.3: life gained this turn is tracked per candidate player — the
         // gained-direction sibling of the arm above, read by the all-players
         // "for each player who gained life this turn" population.
-        QuantityRef::LifeGainedThisTurn { .. } => {
-            Some(u32_to_i32_saturating(p.life_gained_this_turn))
-        }
+        QuantityRef::LifeGained {
+            basis: LifeGainBasis::ThisTurn(_),
+        } => Some(u32_to_i32_saturating(p.life_gained_this_turn)),
         // CR 810.10a: poison needs the candidate's team membership.
         QuantityRef::PlayerCounter {
             kind: PlayerCounterKind::Poison,
@@ -44190,8 +44191,8 @@ mod tests {
                     player: player.clone(),
                     filter: TargetFilter::Any,
                 },
-                QuantityRef::LifeGainedThisTurn {
-                    player: player.clone(),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(player.clone()),
                 },
                 QuantityRef::CardsDrawnThisTurn {
                     player: player.clone(),
@@ -70206,8 +70207,10 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::Mill {
                 count: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller,
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller,
+                        ),
                     },
                 },
                 target: TargetFilter::Controller,

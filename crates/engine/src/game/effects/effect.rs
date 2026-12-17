@@ -106,77 +106,64 @@ pub fn resolve(
         });
 
         for static_def in static_abilities {
-            // CR 611.2d: A continuous effect's variable (X) is determined once,
-            // on resolution. Snapshot resolution-context quantity refs (e.g.
-            // "where X is the result" of the preceding die roll) to constants
-            // before registration, so the layer system never re-resolves them
-            // against game state that no longer carries the resolution context.
             let mut static_def = static_def.clone();
             for modification in &mut static_def.modifications {
-                match modification {
-                    ContinuousModification::AddDynamicPower { value }
-                    | ContinuousModification::AddDynamicToughness { value }
-                    | ContinuousModification::AddDynamicKeyword { value, .. } => {
-                        *value = snapshot_resolution_context_quantity(value, events);
-                    }
-                    // CR 611.2d: A resolution-created continuous effect that
-                    // grants a `ModifyCost` static keyed to a variable X (Rowan,
-                    // Scion of War / Will, Scion of Peace: "cost {X} less … where
-                    // X is the amount of life you lost/gained this turn") fixes X
-                    // once, here, on resolution. Without this, the granted
-                    // static's `dynamic_count` would be re-resolved at every
-                    // later cast (casting.rs::collect_self_cost_modifiers),
-                    // letting same-turn life changes retroactively move the
-                    // already-locked reduction. Snapshot the dynamic count into a
-                    // concrete `amount` so the grant behaves as a fixed-X
-                    // continuous effect for the rest of the turn (CR 611.2c).
-                    ContinuousModification::GrantStaticAbility { definition } => {
-                        snapshot_granted_cost_modifier(state, ability, definition);
-                        // CR 611.2c + CR 608.2h: a granted graveyard cast
-                        // permission modifies the rules of the game, so its
-                        // card set stays live — but the information its filter
-                        // reads (the players it names, e.g. "from that player's
-                        // graveyard" — Whispersteel Dagger, and any quantity
-                        // bound) is determined once, now, while the resolving
-                        // ability's context (for Whispersteel Dagger, its
-                        // trigger event — CR 608.2c) still exists.
-                        if matches!(
-                            definition.mode,
-                            crate::types::statics::StaticMode::GraveyardCastPermission { .. }
-                        ) {
-                            definition.affected = definition.affected.take().map(|affected| {
-                                crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
-                                    state, ability, affected, None,
-                                )
-                            });
-                        }
-                        // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
-                        // one-shot effect that grants a bare recipient-local
-                        // attack prohibition fixes the installing player as
-                        // the meaning of controller-relative defended scopes.
-                        // A quoted static ability can also arrive as
-                        // GrantStaticAbility, but its own nontrivial scope or
-                        // condition keeps "you" relative to the recipient's
-                        // controller (CR 109.5). Owner-relative and dynamic
-                        // monarch scopes also remain unstamped.
-                        if definition.source_controller.is_none()
-                            && definition.affected == Some(TargetFilter::SelfRef)
-                            && definition.condition.is_none()
-                            && definition.modifications.is_empty()
-                            && definition
-                                .attack_defended
-                                .as_ref()
-                                .is_some_and(defended_scope_uses_source_controller_anchor)
-                            && matches!(
-                                definition.mode,
-                                crate::types::statics::StaticMode::CantAttack
-                                    | crate::types::statics::StaticMode::CantAttackOrBlock
+                // CR 611.2d: A resolution-created continuous effect that
+                // grants a `ModifyCost` static keyed to a variable X (Rowan,
+                // Scion of War / Will, Scion of Peace: "cost {X} less … where
+                // X is the amount of life you lost/gained this turn") fixes X
+                // once, here, on resolution. Without this, the granted
+                // static's `dynamic_count` would be re-resolved at every
+                // later cast (casting.rs::collect_self_cost_modifiers),
+                // letting same-turn life changes retroactively move the
+                // already-locked reduction. Snapshot the dynamic count into a
+                // concrete `amount` so the grant behaves as a fixed-X
+                // continuous effect for the rest of the turn (CR 611.2c).
+                if let ContinuousModification::GrantStaticAbility { definition } = modification {
+                    snapshot_granted_cost_modifier(state, ability, definition);
+                    // CR 611.2c + CR 608.2h: a granted graveyard cast
+                    // permission modifies the rules of the game, so its
+                    // card set stays live — but the information its filter
+                    // reads (the players it names, e.g. "from that player's
+                    // graveyard" — Whispersteel Dagger, and any quantity
+                    // bound) is determined once, now, while the resolving
+                    // ability's context (for Whispersteel Dagger, its
+                    // trigger event — CR 608.2c) still exists.
+                    if matches!(
+                        definition.mode,
+                        crate::types::statics::StaticMode::GraveyardCastPermission { .. }
+                    ) {
+                        definition.affected = definition.affected.take().map(|affected| {
+                            crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
+                                state, ability, affected, None,
                             )
-                        {
-                            definition.source_controller = Some(ability.controller);
-                        }
+                        });
                     }
-                    _ => {}
+                    // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
+                    // one-shot effect that grants a bare recipient-local
+                    // attack prohibition fixes the installing player as
+                    // the meaning of controller-relative defended scopes.
+                    // A quoted static ability can also arrive as
+                    // GrantStaticAbility, but its own nontrivial scope or
+                    // condition keeps "you" relative to the recipient's
+                    // controller (CR 109.5). Owner-relative and dynamic
+                    // monarch scopes also remain unstamped.
+                    if definition.source_controller.is_none()
+                        && definition.affected == Some(TargetFilter::SelfRef)
+                        && definition.condition.is_none()
+                        && definition.modifications.is_empty()
+                        && definition
+                            .attack_defended
+                            .as_ref()
+                            .is_some_and(defended_scope_uses_source_controller_anchor)
+                        && matches!(
+                            definition.mode,
+                            crate::types::statics::StaticMode::CantAttack
+                                | crate::types::statics::StaticMode::CantAttackOrBlock
+                        )
+                    {
+                        definition.source_controller = Some(ability.controller);
+                    }
                 }
             }
             let static_def = &static_def;
@@ -1850,9 +1837,11 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    // No single object recipient: leave the payload dynamic so
-                    // the live per-recipient resolution still applies.
-                    None => modification.clone(),
+                    // CR 611.2d: layers still need the recipient, but the
+                    // event that supplied X is available only at registration.
+                    None => ContinuousModification::AddDynamicPower {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1865,7 +1854,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::AddDynamicToughness {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1878,7 +1869,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetPowerDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1891,7 +1884,15 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetToughnessDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
+                }
+            }
+            ContinuousModification::AddDynamicKeyword { kind, value } => {
+                ContinuousModification::AddDynamicKeyword {
+                    kind: kind.clone(),
+                    value: snapshot_resolution_context_quantity(value, state, ability),
                 }
             }
             // CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -2116,48 +2117,21 @@ fn latch_referent_color_protection(
 /// CR 611.2d: A resolving spell/ability that creates a continuous effect with a
 /// variable X determines that variable's value only once, on resolution.
 ///
-/// Walks a `QuantityExpr` tree and replaces every resolution-context leaf —
-/// currently only `QuantityRef::EventContextAmount`, which "where X is the
-/// result" of a preceding die roll (CR 706.2) compiles to — with a constant
-/// `Fixed`. The amount is read from the most recent amount-yielding event in
-/// this resolution's `events` slice (the `RollDie` sub-ability resolved one
-/// step earlier, so its `GameEvent::DieRolled` is present).
-///
-/// Persistent game-state refs (`ObjectCount`, `LifeTotal`, `Power`, …) are left
-/// UNTOUCHED so CDA-style "+1/+1 for each X" continuous mods keep their dynamic
-/// behavior — only resolution-context refs, which read transient context that
-/// is gone by the next layer recompute, are snapshotted.
-///
-/// ORDERING INVARIANT — read before re-timing die-roll emission. The "resolved
-/// one step earlier" assumption above is NOT free once a CR 706.6 ignore
-/// replacement (Barbarian Class, Pixie Guide, Wyll) is in play: emission is then
-/// deferred past a `SelectDieRolls` action boundary, and this scan runs against
-/// whatever the vec holds at registration time.
-///
-/// What preserves it is `WaitingFor::DieKeepChoice`'s membership in
-/// `waits_for_resolution_choice` (`game/effects/mod.rs`): the effect chain
-/// suspends at the keep-choice, so this `GenericEffect` registration is stashed
-/// and drained only AFTER `resume_after_ignore` has pushed the survivors'
-/// `DieRolled` events. Remove that arm and the `debug_assert!` below trips in
-/// debug — while RELEASE builds silently register a permanent +0/+0, because
-/// CR 611.2d freezes X once on resolution and the layer system never re-resolves
-/// it.
-///
-/// NOTE FOR CENSUS-TAKERS: this consumer reads `DieRolled` INDIRECTLY, through
-/// `extract_amount_from_event` (`game/targeting.rs`). A `grep -rn 'DieRolled'`
-/// CANNOT see it. Enumerate die-result readers by the predicate "reads a die
-/// result out of an events slice", and grep `extract_amount_from_event` call
-/// sites as a second axis. Sibling consumer at `game/contraptions.rs`
-/// (`recent_roll_difference`).
-fn snapshot_resolution_context_quantity(expr: &QuantityExpr, events: &[GameEvent]) -> QuantityExpr {
+/// CR 608.2h + CR 706.4: snapshot only transient leaves. The resolution
+/// context owns the triggering event and any preceding die result, even
+/// across a priority pass. A die keep choice must suspend registration
+/// until the kept result is published. Output events may be unrelated.
+/// Persistent and recipient-dependent leaves remain available to layers.
+fn snapshot_resolution_context_quantity(
+    expr: &QuantityExpr,
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> QuantityExpr {
     match expr {
         QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         } => {
-            let amount = events
-                .iter()
-                .rev()
-                .find_map(crate::game::targeting::extract_amount_from_event);
+            let amount = crate::game::quantity::determined_event_context_amount(state, ability);
             // GAP-3 silent-failure guard: an `EventContextAmount` leaf with no
             // source event in this resolution would snapshot to 0 and silently
             // produce a +0/+0 pump. On a silent-failure-remediation branch that
@@ -2165,56 +2139,66 @@ fn snapshot_resolution_context_quantity(expr: &QuantityExpr, events: &[GameEvent
             debug_assert!(
                 amount.is_some(),
                 "snapshot_resolution_context_quantity: EventContextAmount leaf found no \
-                 source event in the resolution events slice",
+                 source event in the resolution context",
             );
             QuantityExpr::Fixed {
                 value: amount.unwrap_or(0),
             }
         }
+        QuantityExpr::Ref {
+            qty:
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+        } => QuantityExpr::Fixed {
+            value: resolve_quantity_with_targets(state, expr, ability),
+        },
         QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => expr.clone(),
         QuantityExpr::DivideRounded {
             inner,
             divisor,
             rounding,
         } => QuantityExpr::DivideRounded {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             divisor: *divisor,
             rounding: *rounding,
         },
         QuantityExpr::Offset { inner, offset } => QuantityExpr::Offset {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             offset: *offset,
         },
         QuantityExpr::ClampMin { inner, minimum } => QuantityExpr::ClampMin {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             minimum: *minimum,
         },
         QuantityExpr::Multiply { factor, inner } => QuantityExpr::Multiply {
             factor: *factor,
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
         },
         QuantityExpr::Sum { exprs } => QuantityExpr::Sum {
             exprs: exprs
                 .iter()
-                .map(|e| snapshot_resolution_context_quantity(e, events))
+                .map(|e| snapshot_resolution_context_quantity(e, state, ability))
                 .collect(),
         },
         QuantityExpr::Max { exprs } => QuantityExpr::Max {
             exprs: exprs
                 .iter()
-                .map(|e| snapshot_resolution_context_quantity(e, events))
+                .map(|e| snapshot_resolution_context_quantity(e, state, ability))
                 .collect(),
         },
         QuantityExpr::UpTo { max } => QuantityExpr::UpTo {
-            max: Box::new(snapshot_resolution_context_quantity(max, events)),
+            max: Box::new(snapshot_resolution_context_quantity(max, state, ability)),
         },
         QuantityExpr::Power { base, exponent } => QuantityExpr::Power {
             base: *base,
-            exponent: Box::new(snapshot_resolution_context_quantity(exponent, events)),
+            exponent: Box::new(snapshot_resolution_context_quantity(
+                exponent, state, ability,
+            )),
         },
         QuantityExpr::Difference { left, right } => QuantityExpr::Difference {
-            left: Box::new(snapshot_resolution_context_quantity(left, events)),
-            right: Box::new(snapshot_resolution_context_quantity(right, events)),
+            left: Box::new(snapshot_resolution_context_quantity(left, state, ability)),
+            right: Box::new(snapshot_resolution_context_quantity(right, state, ability)),
         },
     }
 }
@@ -6009,29 +5993,55 @@ mod tests {
 
     // ── CR 611.2d: resolution-context quantity snapshot (Hammer Helper) ──
 
-    /// CR 706.2 + CR 611.2d: an `EventContextAmount` leaf is snapshotted to the
-    /// most recent amount-yielding event — the preceding `DieRolled`'s result.
+    fn snapshot_ability() -> ResolvedAbility {
+        ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0))
+    }
+
+    /// CR 706.4 + CR 611.2d: use the published die result.
     #[test]
     fn snapshot_replaces_event_context_amount_with_die_result() {
-        let events = vec![
-            GameEvent::DieRolled {
-                player_id: PlayerId(0),
-                sides: 6,
-                result: Some(4),
-                pre_entry_source: None,
-            },
-            GameEvent::EffectResolved {
-                kind: EffectKind::RollDie,
-                source_id: ObjectId(1),
-                subject: None,
-            },
-        ];
+        let mut state = GameState::new_two_player(42);
+        state.current_trigger_event = Some(GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount: 3,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         };
         assert_eq!(
-            snapshot_resolution_context_quantity(&expr, &events),
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
+            QuantityExpr::Fixed { value: 3 },
+        );
+        state.die_result_this_resolution = Some(4);
+        assert_eq!(
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
             QuantityExpr::Fixed { value: 4 },
+        );
+    }
+
+    // CR 611.2d: only the recipient-dependent part stays live for layers.
+    #[test]
+    fn snapshot_freezes_event_in_multi_recipient_power() {
+        let mut state = GameState::new_two_player(42);
+        state.die_result_this_resolution = Some(4);
+        let recipient = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: crate::types::ability::ObjectScope::Recipient,
+            },
+        };
+        let pump = |amount| ContinuousModification::AddDynamicPower {
+            value: QuantityExpr::Sum {
+                exprs: vec![recipient.clone(), amount],
+            },
+        };
+        let input = pump(QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        });
+        assert_eq!(
+            snapshot_transient_modifications(&state, &snapshot_ability(), &[input]),
+            vec![pump(QuantityExpr::Fixed { value: 4 })],
         );
     }
 
@@ -6039,18 +6049,16 @@ mod tests {
     /// context refs are snapshotted.
     #[test]
     fn snapshot_leaves_persistent_refs_unchanged() {
-        let events = vec![GameEvent::DieRolled {
-            player_id: PlayerId(0),
-            sides: 6,
-            result: Some(4),
-            pre_entry_source: None,
-        }];
+        let state = GameState::new_two_player(42);
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::ObjectCount {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
             },
         };
-        assert_eq!(snapshot_resolution_context_quantity(&expr, &events), expr,);
+        assert_eq!(
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
+            expr,
+        );
     }
 
     /// GAP-3 silent-failure guard: an `EventContextAmount` leaf with no source
@@ -6058,11 +6066,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "EventContextAmount leaf found no source event")]
     fn snapshot_panics_on_event_context_amount_without_source_event() {
-        let events: Vec<GameEvent> = Vec::new();
+        let state = GameState::new_two_player(42);
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         };
-        let _ = snapshot_resolution_context_quantity(&expr, &events);
+        let _ = snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability());
     }
 
     /// CR 706.2 + CR 611.2d end-to-end: roll a die, then register a continuous

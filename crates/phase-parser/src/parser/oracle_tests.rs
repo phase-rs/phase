@@ -16636,8 +16636,8 @@ fn astarion_end_step_modal_target_relative_life_modes() {
         Effect::GainLife { amount, .. } => assert_eq!(
             *amount,
             QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
         ),
@@ -19517,18 +19517,32 @@ fn choice_partition_after_search_routes_chosen_and_rest() {
             "Search your library for up to four cards with different names and reveal them. Target opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.",
             AbilityKind::Spell,
         );
-    let choose = chain
+    // CR 115.1a + CR 601.2c: "Target opponent" is announced as the spell's
+    // target, and the choice belongs to that announced player.
+    let announce = chain
         .sub_ability
         .as_ref()
-        .expect("search should chain directly to ChooseFromZone");
+        .expect("search should chain to the chooser's announcement");
+    assert!(
+        matches!(&*announce.effect, Effect::TargetOnly { .. }),
+        "{:?}",
+        announce.effect
+    );
+    let group = announce
+        .declares_chosen_group
+        .expect("the announcement declares the chooser's group");
+    let choose = announce
+        .sub_ability
+        .as_ref()
+        .expect("the announcement chains to ChooseFromZone");
     assert!(
         matches!(
             &*choose.effect,
             Effect::ChooseFromZone {
                 count: 2,
-                chooser: ZoneChoiceChooser::Opponent,
+                chooser: ZoneChoiceChooser::DeclaredPlayer { group: bound },
                 ..
-            }
+            } if *bound == group
         ),
         "{:?}",
         choose.effect
@@ -43227,8 +43241,10 @@ mod x_in_mana_cost_filter {
                 separator,
                 AbilityCondition::QuantityCheck {
                     lhs: QuantityExpr::Ref {
-                        qty: QuantityRef::LifeGainedThisTurn {
-                            player: PlayerScope::Controller,
+                        qty: QuantityRef::LifeGained {
+                            basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                                PlayerScope::Controller,
+                            ),
                         },
                     },
                     comparator: Comparator::GE,
