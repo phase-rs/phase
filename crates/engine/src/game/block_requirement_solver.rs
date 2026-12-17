@@ -284,7 +284,10 @@ impl BlockModel {
             let Some(relaxed) = self.relax(&step) else {
                 continue;
             };
-            let Some((most, fewest)) = self.capped_bound(&step, &relaxed) else {
+            let Some(bound) = self.capped_bound(&step, &relaxed) else {
+                continue;
+            };
+            let Some((most, fewest)) = self.floor_bound(&step, bound) else {
                 continue;
             };
             if !improves(most, fewest, best.as_ref()) {
@@ -605,6 +608,123 @@ impl BlockModel {
         Some((most, fewest))
     }
 
+    /// CR 509.1b + CR 702.111b: tighten `bound` by the creatures that blocker floors
+    /// use up, which the flow doesn't count: under menace two Bears block one
+    /// attacker, not two. Blocks are split between creatures that may block as many
+    /// attackers as they are offered, which this ignores, and the rest, which share
+    /// their capacities among the attackers. The best share is a knapsack over the
+    /// attackers. `None` when no declaration of `step` blocks every attacker it
+    /// must.
+    fn floor_bound(&self, step: &Step, bound: (u32, usize)) -> Option<(u32, usize)> {
+        if self.attackers.iter().all(|attacker| attacker.floor <= 1) {
+            return Some(bound);
+        }
+        let any_of = self.any_of_gain(step);
+        let mut offers = vec![Vec::new(); self.blockers.len()];
+        for (index, pair) in self.pairs.iter().enumerate() {
+            if step.rules[index] != PairRule::Barred {
+                offers[pair.blocker].push((pair.attacker, pair.gain + any_of[index]));
+            }
+        }
+        let mut scarce = vec![Vec::new(); self.attackers.len()];
+        let mut plenty = vec![Vec::new(); self.attackers.len()];
+        let (mut capacities, mut first_gains) = (Vec::new(), Vec::new());
+        let mut certain = 0;
+        for (offered, blocker) in offers.iter().zip(&self.blockers) {
+            if offered.is_empty() {
+                continue;
+            }
+            let unlimited = blocker.capacity as usize >= offered.len();
+            if unlimited {
+                certain += blocker.any_block_gain;
+            } else {
+                capacities.push(blocker.capacity as usize);
+                first_gains.push(blocker.any_block_gain);
+            }
+            for &(attacker, gain) in offered {
+                let side = if unlimited { &mut plenty } else { &mut scarce };
+                side[attacker].push(gain);
+            }
+        }
+        // CR 509.1b: only `blocker_cap` creatures may block, so only the largest
+        // capacities and first-block gains among them count.
+        capacities.sort_unstable_by(|left, right| right.cmp(left));
+        capacities.truncate(self.blocker_cap);
+        first_gains.sort_unstable_by(|left, right| right.cmp(left));
+        first_gains.truncate(self.blocker_cap);
+        let shared: usize = capacities.iter().sum();
+
+        // `best[uses]`: the most requirements, then the fewest pairs, for the
+        // attackers so far with at most `uses` blocks by the shared creatures.
+        let mut best: Vec<Option<(u32, usize)>> = vec![Some((0, 0)); shared + 1];
+        for (index, attacker) in self.attackers.iter().enumerate() {
+            let mut few = std::mem::take(&mut scarce[index]);
+            let mut many = std::mem::take(&mut plenty[index]);
+            few.sort_unstable_by(|left, right| right.cmp(left));
+            many.sort_unstable_by(|left, right| right.cmp(left));
+            let help: u32 = self
+                .helpers
+                .iter()
+                .map(|group| {
+                    let able = group
+                        .seats
+                        .iter()
+                        .filter(|helper| helper.attackers.contains(&index))
+                        .count();
+                    group.most.min(able as u32)
+                })
+                .sum();
+            let floor = attacker.floor.saturating_sub(help) as usize;
+            let room = attacker.room as usize;
+            let worth = many.iter().filter(|&&gain| gain > 0).count();
+            // Blocked with `uses` shared creatures: what it is worth and how many
+            // pairs that takes.
+            let blocked: Vec<(usize, u32, usize)> = (0..=few.len().min(shared).min(room))
+                .filter_map(|uses| {
+                    let needed = floor.saturating_sub(uses).max(1 - uses.min(1));
+                    if needed > many.len() || needed + uses > room {
+                        return None;
+                    }
+                    let others = needed.max(worth).min(room - uses).min(many.len());
+                    let score = attacker.any_blocker_gain
+                        + few[..uses].iter().sum::<u32>()
+                        + many[..others].iter().sum::<u32>();
+                    Some((uses, score, uses + others))
+                })
+                .collect();
+            best = (0..=shared)
+                .map(|uses| {
+                    let left_alone = (!step.engaged[index]).then_some(best[uses]).flatten();
+                    blocked
+                        .iter()
+                        .filter(|&&(taken, ..)| taken <= uses)
+                        .filter_map(|&(taken, score, pairs)| {
+                            best[uses - taken]
+                                .map(|(before, length)| (before + score, length + pairs))
+                        })
+                        .chain(left_alone)
+                        .fold(None, |most, option| Some(better(most, option)))
+                })
+                .collect();
+        }
+        let mut first = certain;
+        let mut found = None;
+        for (uses, reached) in best.into_iter().enumerate() {
+            if uses > 0 {
+                first += first_gains.get(uses - 1).copied().unwrap_or(0);
+            }
+            if let Some((score, pairs)) = reached {
+                found = Some(better(found, (score + first, pairs)));
+            }
+        }
+        let (score, pairs) = found?;
+        Some(match score.cmp(&bound.0) {
+            std::cmp::Ordering::Less => (score, pairs),
+            std::cmp::Ordering::Greater => bound,
+            std::cmp::Ordering::Equal => (score, pairs.max(bound.1)),
+        })
+    }
+
     /// The relaxed answer counted an `any_of` requirement once per member pair.
     /// Credit one member alone, or do without that member.
     fn split_counted_twice(&self, step: &Step, used: &[usize]) -> Vec<Step> {
@@ -671,11 +791,35 @@ impl BlockModel {
             }
         }
 
+        // CR 702.111b: of the attackers left short of their floor, settle the one
+        // worth the most first, so a good declaration turns up early.
+        let counts: Vec<u32> = (0..self.attackers.len())
+            .map(|index| {
+                used.iter()
+                    .filter(|&&pair| self.pairs[pair].attacker == index)
+                    .count() as u32
+            })
+            .collect();
+        #[expect(clippy::disallowed_methods, reason = "block requirement search order")]
+        let short = (0..self.attackers.len())
+            .filter(|&index| {
+                let attacker = &self.attackers[index];
+                counts[index] > 0
+                    && counts[index] < attacker.floor
+                    && !step.engaged[index]
+                    && attacker.all_of.iter().all(|pair| used.contains(pair))
+            })
+            .max_by_key(|&index| (self.floor_worth(index), std::cmp::Reverse(index)));
+        if let Some(index) = short {
+            let mut blocked = step.clone();
+            blocked.engaged[index] = true;
+            return std::iter::once(blocked)
+                .chain(self.unblocked(step, index))
+                .collect();
+        }
+
         for (index, attacker) in self.attackers.iter().enumerate() {
-            let count = used
-                .iter()
-                .filter(|&&pair| self.pairs[pair].attacker == index)
-                .count() as u32;
+            let count = counts[index];
             if count == 0 {
                 continue;
             }
@@ -713,6 +857,19 @@ impl BlockModel {
         steps
     }
 
+    /// The most requirements `attacker` is worth when it gets exactly its floor.
+    fn floor_worth(&self, attacker: usize) -> u32 {
+        let mut gains: Vec<u32> = self
+            .pairs
+            .iter()
+            .filter(|pair| pair.attacker == attacker)
+            .map(|pair| pair.gain)
+            .collect();
+        gains.sort_unstable_by(|left, right| right.cmp(left));
+        let seat = &self.attackers[attacker];
+        seat.any_blocker_gain + gains.iter().take(seat.floor as usize).sum::<u32>()
+    }
+
     /// `step` without any block on `attacker`, unless it already forces one.
     fn unblocked(&self, step: &Step, attacker: usize) -> Option<Step> {
         if step.engaged[attacker] {
@@ -730,6 +887,18 @@ impl BlockModel {
             .filter(|(_, pair)| barred(pair))
             .all(|(index, _)| without.bar(index))
             .then_some(without)
+    }
+}
+
+/// The better of two (score, length) results: more requirements, then fewer pairs.
+fn better(left: Option<(u32, usize)>, right: (u32, usize)) -> (u32, usize) {
+    match left {
+        Some(left)
+            if (left.0, std::cmp::Reverse(left.1)) >= (right.0, std::cmp::Reverse(right.1)) =>
+        {
+            left
+        }
+        _ => right,
     }
 }
 

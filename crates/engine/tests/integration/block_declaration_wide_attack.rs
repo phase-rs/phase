@@ -29,6 +29,7 @@ const BRAVE_THE_SANDS: &str = "Creatures you control have vigilance.\nEach creat
 const CAVERNS_OF_DESPAIR: &str = "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.";
 const WATCHDOG: &str = "This creature blocks each combat if able.\nAs long as this creature is untapped, all creatures attacking you get -1/-0.";
 const OPPRESSIVE_RAYS: &str = "Enchant creature\nEnchanted creature can't attack or block unless its controller pays {3}.\nActivated abilities of enchanted creature cost {3} more to activate.";
+const GAEAS_PROTECTOR: &str = "This creature must be blocked if able.";
 const GOBLIN_WAR_DRUMS: &str = "Creatures you control have menace.";
 const TROMOKRATIS: &str = "Tromokratis has hexproof unless it's attacking or blocking.\nTromokratis can't be blocked unless all creatures defending player controls block it.";
 
@@ -439,5 +440,44 @@ fn a_teammate_who_cannot_pay_does_not_hide_the_requirements() {
     for (blocked, legal) in [(&both[..0], false), (&both[..2], false), (&both[..], true)] {
         let verdict = declare(&runner, P2, blocked);
         assert_eq!(verdict.is_ok(), legal, "{blocked:?}: {verdict:?}");
+    }
+}
+
+/// CR 509.1c + CR 702.111b: under Goblin War Drums every attacker needs two
+/// blockers. Palace Guard and one Bear on each of four Taunting Elves obeys eight
+/// requirements. Spending a Bear on a Gaea's Protector, attacking first, obeys
+/// seven and is refused, however many Elves and Bears there are.
+#[test]
+fn menace_attackers_that_must_be_blocked_take_the_most_requirements() {
+    for (protectors, elves, bears) in [(2, 9, 4), (3, 13, 7)] {
+        let mut sc = at_main(FormatConfig::standard(), 2);
+        sc.add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS);
+        let first: Vec<ObjectId> = (0..protectors)
+            .map(|_| {
+                sc.add_creature_from_oracle(P0, "Gaea's Protector", 4, 2, GAEAS_PROTECTOR)
+                    .id()
+            })
+            .collect();
+        let line: Vec<ObjectId> = (0..elves).map(|_| taunting_elf(&mut sc)).collect();
+        let guard = palace_guard(&mut sc, P1);
+        let own: Vec<ObjectId> = (0..bears).map(|_| bear(&mut sc, P1)).collect();
+        let mut attackers = first.clone();
+        attackers.extend(&line);
+        let runner = attack(sc, &all_at(&attackers, P1));
+
+        let best: Vec<_> = own
+            .iter()
+            .zip(&line)
+            .flat_map(|(&bear, &elf)| [(guard, elf), (bear, elf)])
+            .collect();
+        let mut short = vec![(guard, first[0]), (own[0], first[0])];
+        short.extend(best[2..].iter().copied());
+        let refused = assert_small_work("judging the short block", || declare(&runner, P1, &short));
+        assert!(
+            refused.is_err(),
+            "{protectors} Protectors, {elves} Elves, {bears} Bears"
+        );
+        assert_small_work("judging the best block", || declare(&runner, P1, &best))
+            .expect("the best block is legal");
     }
 }
