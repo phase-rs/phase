@@ -23,6 +23,7 @@
 //! https://github.com/phase-rs/phase/issues/3314
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -81,16 +82,17 @@ fn make_planeswalker(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     // Replace the builder's Creature type with Planeswalker (a 0/0 creature would
     // be destroyed by SBAs, CR 704.5f); a planeswalker has no power/toughness.
     obj.card_types.core_types = vec![CoreType::Planeswalker];
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     // Mirror onto base_card_types so layer re-evaluation (which rebuilds
     // card_types from base_card_types) preserves the Planeswalker type.
     obj.base_card_types = obj.card_types.clone();
     // CR 306.5b: loyalty field and counter map mirror each other.
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// Drive the (already-declared) combat trigger to resolution by passing

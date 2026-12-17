@@ -17,7 +17,6 @@ import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
-import type { ImageRungs } from "../../services/visualPacks/types.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
@@ -41,7 +40,7 @@ import { CardArtFallback } from "./CardArtFallback.tsx";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
-import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { SUMMONED_CARD_IMAGE_PROPS } from "./cardImageSrcSet.ts";
 import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -69,7 +68,6 @@ type CardPreviewArt =
       isLoading: boolean;
       isRotated: boolean;
       isFlip: boolean;
-      rungs?: ImageRungs;
       ownerFace?: OwnerImageFace;
       foilObjectId?: number;
       advanceFailedSource?(failedSrc: string): void;
@@ -691,7 +689,6 @@ function CardPreviewInner({
         isLoading: activeImage.isLoading,
         isRotated: activeImage.isRotated,
         isFlip: activeImage.isFlip,
-        rungs: activeImage.rungs,
         ownerFace: activeImage.ownerFace,
         foilObjectId: obj?.id,
         advanceFailedSource: activeImage.advanceFailedSource,
@@ -1544,7 +1541,7 @@ function MobilePreviewOverlay({
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}
-            {...getCardImageSrcSetProps(src, art.rungs)}
+            {...SUMMONED_CARD_IMAGE_PROPS}
             alt={cardName}
             draggable={false}
             onPointerDown={onDismiss}
@@ -1609,7 +1606,7 @@ function MobilePreviewOverlay({
               ownerFace={art.ownerFace}
               foilObjectId={art.foilObjectId}
               src={src}
-              {...getCardImageSrcSetProps(src, art.rungs)}
+              {...SUMMONED_CARD_IMAGE_PROPS}
               alt={cardName}
               draggable={false}
               onError={() => art.advanceFailedSource?.(src)}
@@ -1833,7 +1830,7 @@ function CardImagePreview({
             ownerFace={art.ownerFace}
             foilObjectId={art.foilObjectId}
             src={src}
-            {...getCardImageSrcSetProps(src, art.rungs)}
+            {...SUMMONED_CARD_IMAGE_PROPS}
             alt={cardName}
             className={imageClass}
             style={fittedImageStyle}

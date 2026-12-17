@@ -91,6 +91,7 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
         animationSpeedMultiplier: 1,
         ...(smallFan && { cardSize: "small", logPanelLastChoice: "closed" }),
@@ -102,11 +103,6 @@ async function loadHand(page: Page, seats: number, localHand = HAND, opponentGra
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
-  // Sandbox tooltips can sit over the hand; they appear one after another.
-  for (let i = 0; i < 5; i++) {
-    await page.waitForTimeout(400);
-    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
-  }
   await expect(page.locator("[data-hand-card]")).toHaveCount(localHand.length);
 }
 
@@ -443,10 +439,11 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
-  // Only the card's top edge shows in a window this short. Aim after the hand has settled:
-  // a point taken while it is still moving is not on the card a moment later.
+  // At 178px the board scrolls to keep both rows usable. Bring the hand
+  // into view before finding a real hit on the resting card.
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");
@@ -472,9 +469,10 @@ test("short desktop: Alt replaces an open detail at full opacity in reduced moti
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
+  await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
 
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(preview.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");

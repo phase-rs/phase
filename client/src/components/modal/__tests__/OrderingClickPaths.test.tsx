@@ -3,16 +3,19 @@ import type * as FramerMotion from "framer-motion";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ObjectId, WaitingFor } from "../../../adapter/types.ts";
+import type { InteractionId } from "../../../adapter/generated/interaction";
+import type { ObjectId, ViewerInteraction, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { gameStateFactory, playerFactory } from "../../../test/factories/gameStateFactory.ts";
+import { gameStateFactory, playerFactory, waitingForFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { CostReductionOrderModal } from "../CostReductionOrderModal";
+import { TriggerOrderModal } from "../TriggerOrderModal";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
-import { useReorderCards } from "../cardChoice/shared.tsx";
+import { useReorderList } from "../reorder/useReorderList";
 
 const dispatchMock = vi.fn();
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
@@ -112,7 +115,7 @@ const orderingPrompts = [
   } satisfies WaitingFor },
 ];
 
-async function pointerPress(target: HTMLElement, pointerType: string) {
+async function pointerPress(target: HTMLElement, pointerType: string, axis: "x" | "y" = "x") {
   function sendPointer(recipient: HTMLElement | Window, type: string, clientX: number) {
     const event = new PointerEvent(type, {
       bubbles: true,
@@ -122,8 +125,8 @@ async function pointerPress(target: HTMLElement, pointerType: string) {
       button: 0,
       buttons: type === "pointerup" ? 0 : 1,
       isPrimary: true,
-      clientX,
-      clientY: 20,
+      clientX: axis === "x" ? clientX : 20,
+      clientY: axis === "y" ? clientX : 20,
     });
     // Happy DOM 21 leaves page coordinates at zero, even with client coordinates.
     // Framer reads the native event's pageX/pageY; supply browser-equivalent values.
@@ -144,7 +147,7 @@ async function pointerPress(target: HTMLElement, pointerType: string) {
   sendPointer(window, "pointerup", 40);
 }
 
-function mount(waitingFor: WaitingFor, displayCards = cards) {
+function mount(waitingFor: WaitingFor, displayCards = cards, viewerInteraction: ViewerInteraction | null = null) {
   const state = gameStateFactory
     .withPlayers(playerFactory.withId(0).withLibrary(
       ...displayCards.filter((card) => card.zone === "Library").map((card) => card.id),
@@ -152,8 +155,41 @@ function mount(waitingFor: WaitingFor, displayCards = cards) {
     .withObjects(...displayCards)
     .waitingFor(waitingFor)
     .build();
-  setGameStoreForTest({ gameMode: "online", gameState: state, viewerInteraction: null });
+  setGameStoreForTest({ gameMode: "online", gameState: state, viewerInteraction });
   return render(<CardChoiceModal />);
+}
+
+function digProjection(minimum: number, maximum: number, engineValidated = false): ViewerInteraction {
+  return {
+    waitingForKind: { code: "select", terminal: false, simultaneous: null },
+    authorizedSubmitters: [0],
+    canSubmit: true,
+    autoPassRecommended: false,
+    opportunities: [{
+      interactionId: "dig-selection" as InteractionId,
+      response: {
+        type: "schema",
+        data: {
+          spec: {
+            type: "select",
+            data: {
+              constraint: {
+                type: engineValidated ? "engineValidatedCount" : "count",
+                data: { min: minimum, max: maximum },
+              },
+              confirm: "explicit",
+            },
+          },
+          candidates: [],
+        },
+      },
+      surfaces: [],
+      progress: { selected: 0, minimum, maximum, aggregate: null, confirmable: minimum === 0 },
+    }],
+    attachmentFans: {},
+    attachmentViews: {},
+    availability: { type: "inputRequired" },
+  };
 }
 
 function confirm(expected: ObjectId[]) {
@@ -510,11 +546,275 @@ describe("library ordering click paths", () => {
     [0.5, 1], [1, 0.5], [NaN, 0], [0, NaN],
     [Infinity, 0], [0, Infinity],
   ])("ignores invalid reorder indices (%s, %s) without corrupting the permutation", (from, to) => {
-    const { result } = renderHook(() => useReorderCards(ids));
+    const { result } = renderHook(() => useReorderList(ids));
     expect(result.current.canMove(from, to)).toBe(false);
     act(() => result.current.move(from, to));
     expect(result.current.order).toEqual(ids);
     act(() => result.current.move(2, 0));
     expect(result.current.order).toEqual([12, 10, 11]);
+  });
+});
+
+const fullDigData = {
+  mode: "ReorderAllToLibraryTop",
+  player: 0,
+  cards: ids,
+  selectable_cards: ids,
+  keep_count: ids.length,
+  kept_destination: "Library",
+  rest_destination: "Library",
+} as const;
+
+const orderedPicks = [
+  {
+    label: "search top",
+    prompt: waitingForFactory.searchChoice({
+      cards: ids, count: 2, ordering_hint: "OrderedToLibraryTop",
+    }).build(),
+    confirmName: /confirm/i,
+    endText: "Position 1 ends up on top of the library.",
+  },
+  ...(["Top", "Bottom"] as const).map((position) => ({
+    label: `effect zone ${position}`,
+    prompt: waitingForFactory.effectZoneChoice({
+      cards: ids, count: 2, effect_kind: "PutAtLibraryPosition",
+      library_position: { type: position },
+    }).build(),
+    confirmName: /put on (top|bottom)/i,
+    endText: position === "Top"
+      ? "Position 1 ends up on top of the library."
+      : "Position 1 ends up on top of this pile. The last card ends up at the bottom of its owner’s library.",
+  })),
+  {
+    label: "drawn this turn",
+    prompt: {
+      type: "DrawnThisTurnTopdeckChoice",
+      data: { player: 0, cards: ids, count: 2, min_count: 0, life_payment: 2, source_id: 12 },
+    } satisfies WaitingFor,
+    confirmName: /confirm/i,
+    endText: "Position 1 ends up on top of the library.",
+  },
+];
+
+function proposeOrder(order: number[]) {
+  act(() => {
+    if (!latestOnReorder) throw new Error("Missing Reorder.Group drag handler");
+    latestOnReorder(order);
+  });
+}
+
+describe("new card placement strips", () => {
+  it.each(orderedPicks)("$label submits the same order by drag, button, and arrow key", ({ prompt, confirmName, endText }) => {
+    mount(prompt);
+    const candidates = prompt.type === "SearchChoice"
+      ? ["Lightning Bolt", "Counterspell"].map((name) => screen.getByLabelText(name).closest("button")!)
+      : screen.getAllByRole("button").filter((button) => !/pay|confirm|put on/i.test(button.textContent ?? ""));
+    expect(candidates.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(candidates[0]);
+    fireEvent.click(candidates[1]);
+    expect(screen.getByText(endText)).toBeInTheDocument();
+    const confirmOrder = (order: number[]) => {
+      fireEvent.click(screen.getByRole("button", { name: confirmName }));
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: order } });
+    };
+    proposeOrder([11, 10]);
+    confirmOrder([11, 10]);
+    const move = screen.getByRole("button", { name: "Move Counterspell at position 1 later" });
+    move.focus();
+    fireEvent.click(move);
+    confirmOrder([10, 11]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    confirmOrder([11, 10]);
+  });
+
+  it("keeps the prior click order for a placement at a numbered library position", () => {
+    mount(waitingForFactory.effectZoneChoice({
+      cards: ids, count: 2, effect_kind: "PutAtLibraryPosition",
+      library_position: { type: "NthFromTop", n: 3 },
+    }).build());
+    const [first, second] = screen.getAllByRole("button");
+    fireEvent.click(second);
+    fireEvent.click(first);
+    expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /put on top/i }));
+    expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [11, 10] } });
+  });
+
+  it("starts dig with every card placed and submits the same permutation by each control", () => {
+    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(2, 3));
+    const submit = (order: number[]) => {
+      const button = screen.getByRole("button", { name: "Confirm Order (3/3)" });
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: order } });
+    };
+    submit(ids);
+    proposeOrder([11, 10, 12]);
+    submit([11, 10, 12]);
+    const move = screen.getByRole("button", { name: "Move Counterspell at position 1 later" });
+    move.focus();
+    fireEvent.click(move);
+    submit(ids);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+    submit([11, 10, 12]);
+  });
+
+  it.each([
+    { up_to: true },
+    { selectable_cards: [10, 11] },
+    { constraint: { type: "TotalManaValue", comparator: "LE", value: 10 } as const },
+  ])("keeps numbered placement and selection rules for %j", (overrides) => {
+    mount(
+      { type: "DigChoice", data: { ...fullDigData, ...overrides, mode: "Select" } },
+      cards,
+      digProjection(ids.length, ids.length),
+    );
+    expect(screen.queryByRole("heading", { name: "Reorder Cards" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
+
+    const [first, second, third] = screen.getAllByRole("button");
+    fireEvent.click(first);
+    expect(within(first).getByText("1")).toBeInTheDocument();
+    fireEvent.click(second);
+    expect(within(second).getByText("2")).toBeInTheDocument();
+    if ("constraint" in overrides) fireEvent.click(third);
+
+    proposeOrder("constraint" in overrides ? [11, 10, 12] : [11, 10]);
+    expect(within(first).getByText("2")).toBeInTheDocument();
+    expect(within(second).getByText("1")).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: /confirm/i });
+    if ("selectable_cards" in overrides) {
+      expect(confirm).toBeDisabled();
+      return;
+    }
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenLastCalledWith({
+      type: "SelectCards",
+      data: { cards: "constraint" in overrides ? [11, 10, 12] : [11, 10] },
+    });
+  });
+
+  it("requires a selection when the mode is Select even with full-pile bounds", () => {
+    mount(
+      { type: "DigChoice", data: { ...fullDigData, mode: "Select" } },
+      cards,
+      digProjection(ids.length, ids.length),
+    );
+    expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /confirm/i })).toBeDisabled();
+    const [first] = screen.getAllByRole("button");
+    fireEvent.click(first);
+    expect(within(first).getByText("1")).toBeInTheDocument();
+  });
+
+  it("reorders selected Dig cards on top when the rest go elsewhere", () => {
+    mount({ type: "DigChoice", data: { ...fullDigData, mode: "Select", keep_count: 2, rest_destination: "Graveyard" } });
+    const [first, second] = screen.getAllByRole("button");
+    fireEvent.click(second);
+    fireEvent.click(first);
+    expect(within(first).getByText("2")).toBeInTheDocument();
+    expect(within(second).getByText("1")).toBeInTheDocument();
+    expect(screen.getByText("Position 1 ends up on top of the library.")).toBeInTheDocument();
+
+    proposeOrder([10, 11]);
+    expect(within(first).getByText("1")).toBeInTheDocument();
+    expect(within(second).getByText("2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /confirm/i }));
+    expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [10, 11] } });
+  });
+
+  it("allows a drag from a card grip only", async () => {
+    mount({ type: "DigChoice", data: fullDigData }, cards, null);
+    const row = screen.getByRole("group", { name: "Lightning Bolt" });
+    expect(row.style.touchAction).toBe("auto");
+    await pointerPress(row, "touch");
+    expect(dragStartMock).not.toHaveBeenCalled();
+    await pointerPress(within(row).getByRole("img", { name: "Drag Lightning Bolt at position 1 to reorder" }), "touch");
+    expect(dragStartMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a typed allowMove boundary", () => {
+    const { result } = renderHook(() => useReorderList(["a", "b", "c"], (_from, to) => to !== 2));
+    act(() => result.current.move(0, 2));
+    expect(result.current.order).toEqual(["a", "b", "c"]);
+    act(() => result.current.move(0, 1));
+    expect(result.current.order).toEqual(["b", "a", "c"]);
+  });
+});
+
+describe("vertical ordering prompt controls", () => {
+  const cost = { type: "Cost", generic: 1, shards: [] } as const;
+  const lockedCost = (generic: number) => ({ ...cost, generic, shards: [] });
+  const costPrompt = {
+    type: "OrderCostReductions",
+    data: {
+      player: 0,
+      pending_cast: { object_id: 10, card_id: 10, ability: { targets: [] }, cost: lockedCost(3) },
+      hybrid_symbols: ["WhiteBlue"],
+      reductions: ["First reduction", "Second reduction"].map((display_name) => ({
+        display_name, amount: lockedCost(1), multiplier: 1, provenance: { type: "Affinity" } as const,
+      })),
+      outcomes: [
+        { order: [0, 1], hybrid_announcement: ["Blue"], locked_cost: lockedCost(1) },
+        { order: [1, 0], hybrid_announcement: ["White"], locked_cost: lockedCost(2) },
+      ],
+    },
+  } satisfies WaitingFor;
+  const triggerPrompt = {
+    type: "OrderTriggers",
+    data: {
+      player: 0,
+      triggers: ["First trigger", "Second trigger"].map((source_name) => ({
+        source_id: 10, source_name, description: source_name,
+      })),
+    },
+  } satisfies WaitingFor;
+
+  it.each([
+    { prompt: triggerPrompt, Modal: TriggerOrderModal, label: "First trigger" },
+    { prompt: costPrompt, Modal: CostReductionOrderModal, label: "First reduction" },
+  ])("$prompt.type uses grip-only drag and submits drag, button, and keyboard permutations", async ({ prompt, Modal, label }) => {
+    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(prompt).build(), dispatch: dispatchMock });
+    render(<Modal />);
+    const row = screen.getAllByRole("listitem")[0];
+    await pointerPress(row, "touch", "y");
+    expect(dragStartMock).not.toHaveBeenCalled();
+    const grip = within(row).getByRole("img", { name: `Drag ${label} at position 1 to reorder` });
+    expect(grip).toHaveClass("touch-none");
+    await pointerPress(grip, "touch", "y");
+    expect(dragStartMock).toHaveBeenCalledTimes(1);
+    const submit = (order: number[]) => {
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
+      expect(dispatchMock).toHaveBeenLastCalledWith({
+        type: prompt.type,
+        data: prompt.type === "OrderTriggers" ? { order } : { order, hybrid_announcement: ["Blue"] },
+      });
+    };
+    proposeOrder([1, 0]);
+    expect(screen.getAllByRole("listitem")[1]).toBe(row);
+    submit([1, 0]);
+    const move = within(row).getByRole("button", { name: `Move ${label} at position 2 earlier` });
+    move.focus();
+    fireEvent.click(move);
+    expect(move).toBeDisabled();
+    expect(row).toHaveFocus();
+    submit([0, 1]);
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    submit([1, 0]);
+  });
+
+  it("uses the engine's cost outcomes and changes hybrid only when a new outcome is picked", () => {
+    setGameStoreForTest({ gameState: gameStateFactory.waitingFor(costPrompt).build(), dispatch: dispatchMock });
+    render(<CostReductionOrderModal />);
+    proposeOrder([1, 0]);
+    expect(screen.getByText("Same as one of the totals below")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "2" }));
+    expect(screen.queryByText("Same as one of the totals below")).not.toBeInTheDocument();
+    proposeOrder([0, 1]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Order" }));
+    expect(dispatchMock).toHaveBeenLastCalledWith({
+      type: "OrderCostReductions", data: { order: [0, 1], hybrid_announcement: ["White"] },
+    });
   });
 });

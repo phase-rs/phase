@@ -3,6 +3,7 @@
 //! source host.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::WaitingFor;
@@ -109,7 +110,7 @@ fn magnetic_snuffler_returns_equipment_attached_to_the_original_source() {
         Some(AttachTarget::Object(snuffler))
     );
     assert!(state.objects[&snuffler].attachments.contains(&equipment));
-    assert_eq!(state.objects[&snuffler].power, Some(6));
+    assert_eq!(state.objects[&snuffler].power(Reader::Outside), Some(6));
     assert!(state.resolution_stack.is_empty());
     assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));

@@ -366,6 +366,7 @@ pub fn execute_untap_step_player_phase_in(state: &mut GameState, events: &mut Ve
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use super::*;
@@ -385,10 +386,10 @@ mod tests {
         );
         if let Some(obj) = state.objects.get_mut(&id) {
             obj.card_types.core_types = vec![CoreType::Creature];
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         id
     }
@@ -589,7 +590,7 @@ mod tests {
             );
         }
         flush_layers(&mut state);
-        assert_eq!(state.objects[&creature].power, Some(4));
+        assert_eq!(state.objects[&creature].power(Reader::Outside), Some(4));
 
         let mut events = Vec::new();
         phase_out_object(&mut state, creature, PhaseOutCause::Directly, &mut events);
@@ -599,7 +600,7 @@ mod tests {
         phase_in_object(&mut state, creature, &mut events);
         flush_layers(&mut state);
         assert_eq!(
-            state.objects[&creature].power,
+            state.objects[&creature].power(Reader::Outside),
             Some(4),
             "aura +2/+2 must re-apply after phase-in"
         );
@@ -730,14 +731,14 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         let mut events = Vec::new();
 
         phase_out_object(&mut state, id, PhaseOutCause::Directly, &mut events);
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(3),
@@ -747,7 +748,7 @@ mod tests {
         phase_in_object(&mut state, id, &mut events);
         assert_eq!(
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(3),

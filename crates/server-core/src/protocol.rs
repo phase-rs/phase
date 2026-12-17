@@ -303,6 +303,18 @@ pub struct TerminalBootstrapRequest {
     pub request_id: String,
 }
 
+/// Un-card (no CR entry): the live timed spoken payment an expiry authority
+/// must time — who owes it, who is authorized to submit for it, which
+/// engine-minted payment it is, and the epoch-millisecond deadline the engine
+/// stored for the next saying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SayPhraseExpiryTarget {
+    pub payer: PlayerId,
+    pub submitter: PlayerId,
+    pub payment: u64,
+    pub deadline_ms: u64,
+}
+
 /// Opaque identity of one native draft command, minted by the client and echoed
 /// on that command's result. It identifies the command only: the seat a command
 /// acts for is the draft token's, never this id's. Not an idempotency key by
@@ -637,6 +649,22 @@ pub enum ClientMessage {
     /// server authorizes this capability from the authenticated host seat;
     /// neither a player token nor a game code travels in the payload.
     ExportAuthoritativeState,
+    /// Un-card (no CR entry): the native P2P host's bounded read of the live
+    /// timed spoken payment, optionally lapsing it first.
+    ///
+    /// Only the authenticated host seat of a single-user sidecar may send this;
+    /// a shared server lapses spoken payments on its own clock. With
+    /// `lapse: Some(payment)` the server drains the payer's ingress, then
+    /// submits the expiry observation for the engine-owned payer under the
+    /// payer's own authority (the payer's presence is never touched) when that
+    /// payment is still live and past its deadline on the server's clock. The
+    /// answer always carries the live payment afterwards, independent of any
+    /// seat's (possibly withheld or oversized) state delivery.
+    SayPhraseExpiry {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lapse: Option<u64>,
+    },
     /// One opaque, engine-authored interaction response. The client echoes the
     /// submission the engine published in `ViewerInteraction`; it never derives
     /// a `GameAction` from the opportunity schema. Like `Action`, the
@@ -649,6 +677,8 @@ pub enum ClientMessage {
     /// See `client_message_wire_guard::wire_rejection_message`.
     Interaction {
         submission: InteractionSubmission,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
     },
     /// Read-only preview of one engine-authored interaction response. The client
     /// echoes the request it minted; the authenticated session — not the payload —
@@ -1220,6 +1250,9 @@ pub enum ServerMessage {
         /// Empty for every deployment except a `SingleUser` sidecar.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rewind_targets: Vec<RewindOption>,
+        /// Whether this state revision resulted from a spoken payment or lapse.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        saying: bool,
     },
     ActionRejected {
         rejection: ActionRejection,
@@ -1249,6 +1282,9 @@ pub enum ServerMessage {
         state_revision: u64,
         withheld: WithheldFrame,
         reason: String,
+        /// Whether this withheld revision resulted from a spoken payment or lapse.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        saying: bool,
     },
     /// Acknowledges a host-authorized permanent game cleanup.
     GameAbandoned {
@@ -1277,6 +1313,19 @@ pub enum ServerMessage {
     /// Requester-only operational or authorization failure for an
     /// authoritative-state export.
     AuthoritativeStateExportFailed {
+        message: String,
+    },
+    /// Requester-only answer to `ClientMessage::SayPhraseExpiry`: the live
+    /// timed spoken payment the host must time, if any.
+    SayPhraseExpiry {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<SayPhraseExpiryTarget>,
+    },
+    /// Requester-only operational or authorization failure for
+    /// `ClientMessage::SayPhraseExpiry`.
+    SayPhraseExpiryFailed {
+        request_id: u64,
         message: String,
     },
     /// Answer to a `PreviewInteraction` request, carrying the engine's own DTO —
@@ -1695,6 +1744,7 @@ mod tests {
                     production_override: ProductionOverride::SingleColor(ManaType::Red),
                 }],
             },
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         };
         let msg = ClientMessage::Action {
             action: action.clone(),
@@ -1710,7 +1760,32 @@ mod tests {
             _ => panic!("wrong variant"),
         }
 
-        let GameAction::TapLandForMana { selection } = action else {
+        // CR 605.3a + CR 602.2b: a Manual land tap carries its mode on the wire;
+        // Auto is omitted, so only this case shows the mode survives.
+        let GameAction::TapLandForMana { selection, .. } = action.clone() else {
+            unreachable!("fixture action is a land-mana selection");
+        };
+        let manual = GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Manual,
+        };
+        let json = serde_json::to_string(&ClientMessage::Action {
+            action: manual.clone(),
+        })
+        .unwrap();
+        assert!(
+            json.contains(r#""payment_mode":{"type":"Manual"}"#),
+            "Manual is written: {json}"
+        );
+        let parsed: ClientMessage = serde_json::from_str(&json).unwrap();
+        match parsed {
+            ClientMessage::Action {
+                action: restored_action,
+            } => assert_eq!(restored_action, manual),
+            _ => panic!("wrong variant"),
+        }
+
+        let GameAction::TapLandForMana { selection, .. } = action else {
             unreachable!("fixture action is a land-mana selection");
         };
         let generic = GameAction::ActivateManaSource { selection };
@@ -4340,6 +4415,56 @@ mod tests {
         }
     }
 
+    /// The native draft view carries every input the deck workspace's engine
+    /// operations read (`draft_core::workspace`): the exact drafted copy with
+    /// its printing, a cube's custom addable names and every CR 903.13e grant.
+    #[test]
+    fn server_message_draft_state_update_carries_the_workspace_authority() {
+        use engine::game::deck_validation::GrantableCommanderFiller;
+
+        let mut view = deckbuilding_draft_view();
+        view.addable_cards = vec!["Island".to_string(), "Academy Ruins".to_string()];
+        view.grantable_commander_fillers = vec![
+            GrantableCommanderFiller {
+                card_name: "The Prismatic Piper".to_string(),
+                max_copies: 2,
+            },
+            GrantableCommanderFiller {
+                card_name: "Faceless One".to_string(),
+                max_copies: 2,
+            },
+        ];
+        let json = serde_json::to_string(&ServerMessage::DraftStateUpdate {
+            view: view.clone(),
+            readings: None,
+            server_now_ms: None,
+        })
+        .unwrap();
+        let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            shape["data"]["view"]["addable_cards"],
+            serde_json::json!(["Island", "Academy Ruins"])
+        );
+        assert_eq!(
+            shape["data"]["view"]["grantable_commander_fillers"],
+            serde_json::json!([
+                { "card_name": "The Prismatic Piper", "max_copies": 2 },
+                { "card_name": "Faceless One", "max_copies": 2 }
+            ])
+        );
+        match serde_json::from_str::<ServerMessage>(&json).unwrap() {
+            ServerMessage::DraftStateUpdate { view: parsed, .. } => {
+                assert_eq!(parsed.addable_cards, view.addable_cards);
+                assert_eq!(
+                    parsed.grantable_commander_fillers,
+                    view.grantable_commander_fillers
+                );
+                assert_eq!(parsed.pool, view.pool);
+            }
+            other => panic!("expected DraftStateUpdate, got {other:?}"),
+        }
+    }
+
     #[test]
     fn server_message_draft_state_update_roundtrips() {
         use draft_core::types::*;
@@ -5168,6 +5293,7 @@ mod tests {
             derived: Default::default(),
             viewer_interaction: viewer_interaction.clone(),
             rewind_targets,
+            saying: false,
         };
 
         let populated = build(vec![RewindOption {
@@ -5238,6 +5364,7 @@ mod tests {
             state_revision: 6,
             withheld: WithheldFrame::StateUpdate,
             reason: "too large".to_string(),
+            saying: false,
         };
         let json = serde_json::to_value(&msg).unwrap();
         assert_eq!(
@@ -5257,6 +5384,24 @@ mod tests {
                 full_key: None,
                 state_revision: 6,
                 withheld: WithheldFrame::StateUpdate,
+                saying: false,
+                ..
+            }
+        ));
+        let saying_msg = ServerMessage::StateWithheld {
+            full_key: None,
+            state_revision: 7,
+            withheld: WithheldFrame::StateUpdate,
+            reason: "too large".to_string(),
+            saying: true,
+        };
+        let saying_json = serde_json::to_value(&saying_msg).unwrap();
+        assert_eq!(saying_json["data"]["saying"], true);
+        assert!(matches!(
+            serde_json::from_value::<ServerMessage>(saying_json).unwrap(),
+            ServerMessage::StateWithheld {
+                state_revision: 7,
+                saying: true,
                 ..
             }
         ));
@@ -5267,6 +5412,7 @@ mod tests {
                 your_player: PlayerId(1),
             },
             reason: String::new(),
+            saying: false,
         })
         .unwrap();
         assert_eq!(

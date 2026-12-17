@@ -150,21 +150,10 @@ const seamReading = (page: Page) => page.evaluate(() => {
             : describe(top);
     return { y, owner };
   };
-  // Down the mark's own height: the first point that is not the grip's, and who owns it (null when the grip owns all of it).
-  let coveredBy: string | null = null;
-  let coveredY: number | null = null;
-  for (let y = bar.y; y <= bar.y + bar.height && coveredBy === null; y += 2) {
-    const reading = probe(y);
-    if (reading.owner !== "grip") { coveredBy = reading.owner; coveredY = y; }
-  }
-  // Strictly above the painted mark, down the handle's own invisible hit area: the first point that is the grip's.
-  let above: number | null = null;
-  for (let y = box.y + 4; y < bar.y && above === null; y += 4) if (probe(y).owner === "grip") above = y;
   const lands = document.querySelector("[data-flex-zone='lands-col']")!.getBoundingClientRect();
   const support = document.querySelector("[data-flex-zone='support-col']")!.getBoundingClientRect();
   return {
     x, y: bar.y + bar.height / 2, markTop: bar.y, markHeight: bar.height, handleTop: box.y, handleHeight: box.height,
-    coveredBy, coveredY, above,
     top: probe(bar.y + bar.height * 0.15), centre: probe(bar.y + bar.height / 2), bottom: probe(bar.y + bar.height * 0.85),
     landsWidth: lands.width, supportWidth: support.width,
   };
@@ -205,11 +194,7 @@ for (const [width, height, touch] of sizes) {
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
 
-        // Premise (plain matchers, so the received value names what is in the way): the hand's strip never lies over
-        // the grip's mark (its empty box lets presses through), at its top, centre or bottom. A hand card may: it keeps its own press.
-        expect([before.top.owner, before.centre.owner, before.bottom.owner]).not.toContain("hand strip");
-
-        expect(before.centre.owner).toBe("grip");
+        expect([before.top.owner, before.centre.owner, before.bottom.owner]).toEqual(["grip", "grip", "grip"]);
         const pressY = before.centre.y;
 
         // The strip only lets presses through where it is empty: a hand card still takes the press on its visible top.

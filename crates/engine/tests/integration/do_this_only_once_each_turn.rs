@@ -14,6 +14,7 @@
 //! Every fixture drives the real pipeline (cast → trigger → `apply`) and uses the
 //! printed Oracle text (verified against MTGJSON).
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::game_object::BackFaceData;
@@ -741,7 +742,7 @@ fn graha_unaffordable_life_payment_is_not_offered_and_does_not_spend_the_limit()
     assert_eq!(heroes.len(), 1, "the paid trigger creates a Hero");
     assert_eq!(
         runner.state().objects[&heroes[0]]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

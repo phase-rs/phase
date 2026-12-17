@@ -16,6 +16,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -67,7 +68,10 @@ fn has_subtype(runner: &GameRunner, id: ObjectId, subtype: &str) -> bool {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn has_keyword(runner: &GameRunner, id: ObjectId, keyword: &Keyword) -> bool {

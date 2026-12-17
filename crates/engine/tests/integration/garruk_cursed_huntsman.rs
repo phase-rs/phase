@@ -17,6 +17,7 @@
 //!   graveyard before the triggers resolve, so "each Garruk you control" is
 //!   evaluated at resolution (CR 608.2h) and excludes it.
 
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -110,7 +111,7 @@ fn wolves(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 /// Fund P0's pool directly (mana sourcing is covered elsewhere); each cast

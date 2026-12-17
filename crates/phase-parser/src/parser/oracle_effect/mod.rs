@@ -127,6 +127,7 @@ use super::oracle_util::{
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_owns_resolution_zone_choice,
     effect_parent_ref_slot_count, effect_requires_parent_target_object,
@@ -5754,6 +5755,7 @@ fn try_parse_hand_size_discard_difference(text: &str) -> Option<(PlayerFilter, E
             selection: crate::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         };
         Ok((i, (scope, effect)))
     })?;
@@ -7891,7 +7893,7 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
 /// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
-/// `LifeLost`/`LifeGainedThisTurn` `dynamic_count`); we delegate to it
+/// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
 /// rather than re-implementing cost-modifier parsing. The resulting static is
 /// then granted onto the resolving source for one turn via `GrantStaticAbility`
 /// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
@@ -18967,7 +18969,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
-        | QuantityRef::LifeGainedThisTurn { .. }
+        | QuantityRef::LifeGained { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -22154,6 +22156,7 @@ fn balance_clause_effect(verb: EqualizeVerb, filter: TargetFilter) -> Effect {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             }
         }
     }
@@ -24758,12 +24761,14 @@ fn thread_for_each_subject(effect: Effect, original: &str, ctx: &mut ParseContex
             selection,
             unless_filter,
             filter,
+            min_count,
         } => Effect::Discard {
             count,
             target,
             selection,
             unless_filter,
             filter,
+            min_count,
         },
         // CR 119.3 + CR 608.2c (issue #6381): "target player gains N life for
         // each X" / "that player gains N life for each X" — rebind away from
@@ -28422,22 +28427,19 @@ fn try_parse_compound_object_player_damage(
 /// compounds like "deals 3 damage to any target and you gain 3 life" fall
 /// through to the caller's compound splitter unharmed. Returns `None` (and
 /// does not mutate `ctx`) if the text is not a multi-segment damage line.
-/// CR 120.3 + CR 207.2c: Radiance color fan-out damage — "deals N damage to
-/// target `<X>` and each other `<X>` that shares a color with it" (Cleansing
-/// Beam, Wojek Embermage). The chosen target takes the damage (a `DealDamage`
-/// that also supplies the required target slot), and a `DamageAll` sub-ability
-/// fans the same damage out to every OTHER object sharing a color with the
-/// target: `SharesQuality { Color, reference: ParentTarget }` selects the
-/// color-sharers (the target itself trivially shares its own color, so it is
-/// included by that predicate and must be removed) and
-/// `DistinctFrom { reference: ParentTarget }` excludes the already-damaged
-/// target so it is not dealt damage twice. Radiance is an ability word (CR
-/// 207.2c) with no independent rules meaning.
+/// CR 115.1 + CR 115.10a + CR 120.3: targeted fan-out damage — "deals N
+/// damage to target `<X>` and each other `<X>`" (the Radiance, same-name, and
+/// shared-creature-type classes). The chosen target takes the damage (a
+/// `DealDamage` that also supplies the required target slot), and a
+/// `DamageAll` sub-ability fans the same damage out to every OTHER object
+/// matching the typed relation. `DistinctFrom { reference: ParentTarget }`
+/// excludes the already-damaged target so it is not dealt damage twice.
+/// Radiance is an ability word (CR 207.2c) with no independent rules meaning.
 ///
 /// The fan-out noun's type is taken from the parsed primary target (creature
 /// here; the same shape generalizes to other permanent types), so the recognizer
 /// is not hard-coded to Creature.
-fn try_parse_radiance_color_fanout_damage(
+fn try_parse_targeted_damage_fanout(
     text: &str,
     lower: &str,
     ctx: &mut ParseContext,
@@ -28449,12 +28451,12 @@ fn try_parse_radiance_color_fanout_damage(
     // reached. Same clone-and-commit shape as
     // `try_parse_multi_target_damage_chain`.
     let mut tentative_ctx = ctx.clone();
-    let clause = try_parse_radiance_color_fanout_damage_inner(text, lower, &mut tentative_ctx)?;
+    let clause = try_parse_targeted_damage_fanout_inner(text, lower, &mut tentative_ctx)?;
     *ctx = tentative_ctx;
     Some(clause)
 }
 
-fn try_parse_radiance_color_fanout_damage_inner(
+fn try_parse_targeted_damage_fanout_inner(
     text: &str,
     lower: &str,
     ctx: &mut ParseContext,
@@ -28472,44 +28474,62 @@ fn try_parse_radiance_color_fanout_damage_inner(
         return None;
     };
 
-    // Scope: only fixed-amount Radiance damage (Cleansing Beam = 2, Wojek
-    // Embermage = 1). Brightflame deals *X* and carries a following "You gain
-    // life equal to the damage dealt this way" rider whose amount would need to
-    // bind to the fan-out's `DamageAll` total, not a preceding `DealDamage` —
-    // real engine work deferred to its own PR. Declining an X-amount fan-out
-    // keeps Brightflame honestly unsupported (its lifegain sentence is not
-    // silently dropped) rather than lowering it wrong. CR 120.3.
+    // Only fixed amounts are safe here. Brightflame deals *X* and carries a
+    // following lifegain rider whose amount would need to bind to the fan-out's
+    // total, not just the primary `DealDamage`; that work remains deferred.
+    // CR 120.3.
     if !matches!(amount, QuantityExpr::Fixed { .. }) {
         return None;
     }
 
-    // The remainder must be exactly the color fan-out suffix.
-    let rem_lower = remainder.trim().trim_end_matches('.').trim().to_lowercase();
-    let matched = nom_on_lower(remainder.trim(), &rem_lower, |i| {
-        let (i, _) = opt(tag::<_, _, OracleError<'_>>(",")).parse(i)?;
-        let (i, _) = tag("and each other ").parse(i.trim_start())?;
-        // Consume the fan-out noun (must be a type word — creature/enchantment/…)
-        // then the fixed "that shares a color with it" tail. The noun value is not
-        // needed: the fan-out reuses the primary target's typed filter.
-        let (i, _) =
-            take_until::<_, _, OracleError<'_>>(" that shares a color with it").parse(i)?;
-        let (i, _) = tag(" that shares a color with it").parse(i)?;
-        Ok((i, ()))
-    })
-    .map(|(_, rest)| rest.trim().is_empty())
-    .unwrap_or(false);
-    if !matched {
+    // Parse the connector, noun, and relation as one nom grammar. Do not route
+    // "each other" through the generic target parser: this class excludes only
+    // the selected parent target, not the ability source.
+    let suffix = remainder.trim();
+    let suffix_lower = suffix.to_lowercase();
+    let ((fanout_type, relation), _) = nom_on_lower(suffix, &suffix_lower, |input| {
+        all_consuming(map(
+            (
+                opt(tag::<_, _, OracleError<'_>>(",")),
+                preceded(multispace0, tag("and each other ")),
+                nom_target::parse_type_filter_word,
+                preceded(multispace0, |input| {
+                    parse_targeted_damage_fanout_relation(input, ctx)
+                }),
+                opt(tag(".")),
+            ),
+            |(_, _, fanout_type, relation, _)| (fanout_type, relation),
+        ))
+        .parse(input)
+    })?;
+
+    // The fan-out noun must match the primary target's one type constraint.
+    // This parser constraint rejects "target creature and each other permanent"
+    // instead of widening the secondary effect.
+    if target_typed.type_filters.len() != 1
+        || target_typed.type_filters.first() != Some(&fanout_type)
+    {
         return None;
     }
 
-    // Build the fan-out filter: same object type as the target, restricted to
-    // color-sharers of the target, excluding the target itself.
+    // This class is specifically target-relative. Validate the closed relation
+    // vocabulary before attaching it here, so the secondary population cannot
+    // silently widen beyond the selected target. CR 608.2c.
+    let valid_relation = matches!(relation, FilterProp::SameNameAsParentTarget)
+        || matches!(
+            &relation,
+            FilterProp::SharesQuality {
+                quality: SharedQuality::Color | SharedQuality::CreatureType,
+                reference: Some(reference),
+                relation: SharedQualityRelation::Shares,
+            } if matches!(reference.as_ref(), TargetFilter::ParentTarget)
+        );
+    if !valid_relation {
+        return None;
+    }
+
     let mut fanout = target_typed.clone();
-    fanout.properties.push(FilterProp::SharesQuality {
-        quality: SharedQuality::Color,
-        reference: Some(Box::new(TargetFilter::ParentTarget)),
-        relation: SharedQualityRelation::Shares,
-    });
+    fanout.properties.push(relation);
     fanout.properties.push(FilterProp::DistinctFrom {
         reference: Box::new(TargetFilter::ParentTarget),
     });
@@ -28541,6 +28561,27 @@ fn try_parse_radiance_color_fanout_damage_inner(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// CR 115.10a + CR 608.2c: in the fixed-amount targeted fan-out family the
+/// primary target is the object the text identifies with "target", and
+/// reading the whole text by the rules of English makes the printed "it" that
+/// selected primary target, not the spell or ability source. The accepted
+/// relations (same name, shared quality) are this parser's scope; lower the
+/// two shared-quality spellings directly to `ParentTarget` so an activated
+/// ability whose subject is `SelfRef` cannot resolve the relation against its
+/// source.
+fn parse_targeted_damage_fanout_relation<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, FilterProp> {
+    alt((super::oracle_target::parse_same_name_suffix, |input| {
+        let mut relation_ctx = ctx.clone();
+        relation_ctx.with_object_pronoun_ref(TargetFilter::ParentTarget, |relation_ctx| {
+            super::oracle_target::parse_shared_quality_clause(input, relation_ctx)
+        })
+    }))
+    .parse(input)
 }
 
 #[cfg(test)]
@@ -28643,7 +28684,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::RingTemptCount
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
-            | QuantityRef::LifeGainedThisTurn { .. }
+            | QuantityRef::LifeGained { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -29661,13 +29702,14 @@ fn try_split_damage_compound_with_damage_context(
         return Some(clause);
     }
 
-    // CR 120.3 + CR 207.2c: Radiance color fan-out — "deals N damage to target
-    // <X> and each other <X> that shares a color with it" (Cleansing Beam, Wojek
-    // Embermage). The target <X> takes the damage AND every OTHER <X> sharing a
-    // color with it. Must run before the multi-target chain (which only handles
-    // "and M damage to T2" segments) so the fan-out isn't dropped as an ignored
-    // remainder. Radiance is an ability word (CR 207.2c) with no rules meaning.
-    if let Some(clause) = try_parse_radiance_color_fanout_damage(text, &lower, ctx) {
+    // CR 115.1 + CR 120.3: targeted fan-out — "deals N damage to target <X>
+    // and each other <X>" with a same-name, color, or creature-type relation.
+    // The target takes the primary damage and the matching population is handled
+    // by the attached DamageAll. Run this before the multi-target chain (which
+    // only handles "and M damage to T2" segments) so the fan-out is not dropped
+    // as an ignored remainder. Radiance is an ability word (CR 207.2c) with no
+    // independent rules meaning.
+    if let Some(clause) = try_parse_targeted_damage_fanout(text, &lower, ctx) {
         return Some(clause);
     }
 
@@ -35711,6 +35753,40 @@ fn bind_quantity_damage_source_anaphors(clauses: &mut [ClauseIr]) {
     }
 }
 
+/// CR 107.1c + CR 115.10a + CR 608.2d: choosing any number from a
+/// previous instruction's population is a resolution choice. Its plural
+/// reader consumes the new selection, including when the player chose zero.
+fn lift_tracked_population_choices(clauses: &mut [ClauseIr]) {
+    let mut previous_choice = false;
+    for clause in clauses {
+        let fragment = clause.source.fragment().unwrap_or_default();
+        if previous_choice && starts_with_plural_subject_anaphor(&fragment.to_ascii_lowercase()) {
+            rewrite_parent_targets_to_tracked_set(&mut clause.parsed.effect, false);
+        }
+        previous_choice = false;
+        let Effect::TargetOnly {
+            target: filter @ TargetFilter::TrackedSetFiltered { filter: inner, .. },
+        } = &clause.parsed.effect
+        else {
+            continue;
+        };
+        if !imperative::is_battlefield_object_choice_clause(fragment, Some(inner)) {
+            continue;
+        }
+        clause.parsed.effect = Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: filter.clone(),
+            min: 0,
+            max: None,
+            cardinality: Some(ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        };
+        clause.multi_target = None;
+        clause.declares_chosen_clause = None;
+        previous_choice = true;
+    }
+}
+
 /// CR 608.2c: a plural "the chosen <objects>" reader names the complete
 /// target group announced by an earlier `choose target` instruction. The
 /// ordinary `ParentTarget` lowering is sufficient for a single target, but it
@@ -37107,6 +37183,58 @@ fn lower_targeted_opponent_causative(
     clause
 }
 
+/// CR 608.2c: the unfiltered "choose N [of them / of those cards]" choice over
+/// the pool an earlier instruction of the chain published (the cards a search
+/// found, the cards a reveal revealed), before a subject names its chooser.
+fn is_tracked_pool_choice(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            zone_owner: crate::types::ability::ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::Legacy,
+            reciprocal_role: None,
+            gather_role: None,
+            ..
+        }
+    )
+}
+
+/// CR 115.1a / CR 115.1c / CR 115.1d + CR 601.2c + CR 608.2c: "target
+/// opponent chooses N [of those cards]". The subject declares the targeted
+/// player (a `TargetOnly` root, announced as the spell or ability is put on the
+/// stack) and the pool choice beneath it belongs to
+/// that announced player, named through the clause's declared-player group
+/// rather than "an opponent" picked at resolution. The same group protocol as
+/// `lower_targeted_opponent_causative`.
+fn lower_targeted_pool_chooser(
+    mut choice: ParsedEffectClause,
+    player_target: &TargetFilter,
+    subject: &SubjectPhraseAst,
+    ctx: &mut ParseContext,
+) -> ParsedEffectClause {
+    let group = ChosenGroupId::declared_player(ctx.next_declared_player_group);
+    ctx.next_declared_player_group += 1;
+    ctx.clause_declared_group = Some(group);
+    if let Effect::ChooseFromZone { chooser, .. } = &mut choice.effect {
+        *chooser = ZoneChoiceChooser::DeclaredPlayer { group };
+    }
+    let (inner, history) = ability_definition_from_clause(AbilityKind::Spell, choice);
+    let mut clause = parsed_clause(Effect::TargetOnly {
+        target: player_target.clone(),
+    });
+    clause.sub_ability = Some(Box::new(inner));
+    clause.multi_target = subject.multi_target.clone();
+    clause.optional = subject.is_optional;
+    carry_nested_clause_history(
+        &mut clause.history,
+        history,
+        crate::parser::oracle_ir::history_provenance::InstructionStep::SubAbility,
+    );
+    clause
+}
+
 /// The body of [`lower_subject_predicate_ast`]. `seeded` is the subject
 /// antecedent the entry wrote into the context (whichever field carries it), or
 /// `None` when the entry seeded nothing.
@@ -37688,6 +37816,21 @@ fn lower_subject_predicate_ast_body(
                 {
                     *chooser = crate::types::ability::Chooser::Opponent.into();
                     return clause;
+                }
+            }
+            // CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: "target opponent
+            // chooses one [of those cards]" (Intuition, Gifts Ungiven, The Karst,
+            // Enchanted, Thran Tome) — the targeted form of the anaphoric pool
+            // choice. The subject is announced as a target when the spell or
+            // ability is put on the stack, and the choice belongs to that
+            // announced player.
+            if let Some(player_target) = subject
+                .target
+                .as_ref()
+                .filter(|filter| target_filter_can_target_player(filter))
+            {
+                if is_tracked_pool_choice(&clause.effect) {
+                    return lower_targeted_pool_chooser(clause, player_target, &subject, ctx);
                 }
             }
             if matches!(
@@ -39271,8 +39414,10 @@ fn bind_damage_clause_source(
 /// `SelfRef` with no `DamageSource`: the source deals the damage, with its
 /// current keywords, to itself.
 ///
-/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
-/// this rebinding. An amount already read from the declared target ("equal to its
+/// Chosen subjects (Justice Strike) never reach this rebinding, and group
+/// subjects (Solar Blaze) are lowered earlier by
+/// `subject::try_parse_each_source_deals_damage` to an `EachSourceDealsDamage`
+/// with the per-source `EachDamageRecipient::Itself`. An amount already read from the declared target ("equal to its
 /// power") keeps the parsed shape; no printed card pairs it with this subject.
 fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
     let Effect::DealDamage {
@@ -48810,7 +48955,9 @@ fn rewrite_condition_quantity_expr(expr: &mut QuantityExpr) {
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Controller =>
             {
@@ -49258,7 +49405,9 @@ pub(crate) fn rewrite_player_quantity_refs_to_source_chosen(def: &mut AbilityDef
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if matches!(
                     *player,
@@ -49313,7 +49462,9 @@ pub(crate) fn rewrite_event_player_quantity_refs_to_scoped(def: &mut AbilityDefi
             QuantityRef::LifeTotal { player }
             | QuantityRef::HandSize { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -49465,7 +49616,9 @@ pub(crate) fn rewrite_event_anchored_zone_counts_to_scoped(def: &mut AbilityDefi
             | QuantityRef::GraveyardSize { player }
             | QuantityRef::StartingLifeTotal { player }
             | QuantityRef::LifeLost { player, .. }
-            | QuantityRef::LifeGainedThisTurn { player }
+            | QuantityRef::LifeGained {
+                basis: LifeGainBasis::ThisTurn(player),
+            }
             | QuantityRef::PartySize { player }
                 if *player == PlayerScope::Target =>
             {
@@ -50140,8 +50293,8 @@ fn quantity_expr_references_controller_life_gained(expr: &QuantityExpr) -> bool 
     match expr {
         QuantityExpr::Ref {
             qty:
-                QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 },
         } => true,
         QuantityExpr::Offset { inner, .. }
@@ -50181,8 +50334,8 @@ pub(crate) fn rewrite_gained_life_that_many_distribution_refs(def: &mut AbilityD
     fn rewrite_qty(expr: &mut QuantityExpr) {
         match expr {
             QuantityExpr::Ref { qty } if matches!(*qty, QuantityRef::EventContextAmount) => {
-                *qty = QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                *qty = QuantityRef::LifeGained {
+                    basis: LifeGainBasis::ThisTurn(PlayerScope::Controller),
                 };
             }
             QuantityExpr::Offset { inner, .. }
@@ -58064,11 +58217,22 @@ fn parse_effect_chain_ir_body(
                     })
                     .is_some();
                     let (scope, stripped) =
-                        lower::strip_player_scope_subject_with_discard_antecedent(
+                        match lower::strip_player_scope_subject_with_discard_antecedent(
                             &text,
                             chain_prior_targeted_player(builder.clauses()),
                             has_optional_scoped_discard_antecedent(builder.clauses()),
-                        );
+                        ) {
+                            Ok(stripped) => stripped,
+                            Err(gap) => {
+                                unimplemented_clause(
+                                    &mut builder,
+                                    gap,
+                                    normalized_text,
+                                    chunk.boundary_after,
+                                );
+                                continue;
+                            }
+                        };
                     let subject_worded_exile = subject_worded && scope.is_some();
                     (scope, stripped, subject_worded_exile)
                 }
@@ -58946,6 +59110,7 @@ fn parse_effect_chain_ir_body(
             // kinds-census pronoun gate reads it. Spelled for the same reason
             // as `trigger_zone_change`.
             trigger_condition_objects: ctx.trigger_condition_objects,
+            life_gain_player: ctx.life_gain_player.clone(),
             departure_subject_noun: ctx.departure_subject_noun,
             prior_trigger_body_object_target: ctx.prior_trigger_body_object_target,
             // CR 701.38a + CR 608.2c: a caller-bound count belongs to the first
@@ -62380,6 +62545,7 @@ fn parse_effect_chain_ir_body(
     withhold_resolution_timing_before_root_slot_readers(builder.clauses_mut());
     // CR 608.2c: after player tagging, so a producer's player group is final and
     // the object-group stamp cannot suppress it.
+    lift_tracked_population_choices(builder.clauses_mut());
     bind_anaphors_across_resolution_choices(builder.clauses_mut(), ctx.body_scope);
     bind_chosen_target_list_readers(builder.clauses_mut());
 
@@ -63954,9 +64120,7 @@ fn extract_resolution_unless_pay_modifier(
             return (
                 cleaned,
                 Some(UnlessPayModifier {
-                    cost: AbilityCost::SayPhrase {
-                        phrase: phrase.trim().to_string(),
-                    },
+                    cost: AbilityCost::say_phrase(phrase.trim().to_string()),
                     payer,
                 }),
             );

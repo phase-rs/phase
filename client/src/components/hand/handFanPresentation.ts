@@ -3,7 +3,7 @@ import { useRef, useState, type CSSProperties } from "react";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
-import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+import { fanGeometry, rotatedCardSize, spreadFactor } from "../card/fanGeometry.ts";
 
 export function useFanCardLayer(
   { phase, refusing }: Pick<CardGestureBindings, "phase" | "refusing">,
@@ -38,11 +38,12 @@ export function useFanCardLayer(
   };
 }
 
-/** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
- *  desktop, where `--hand-fan-width-budget` is the viewport minus the corner
- *  column's reserve and the pile cluster's reserve (floored so the cards stay
- *  usable). Sharing one variable keeps the fan's card-size cap in step with the
- *  hand row's insets without duplicating the arithmetic here. */
+/** Width one fan may occupy. The column publishes the free width between
+ *  piles and controls into `--hand-fan-width-budget` (`gameLayout.ts`'s
+ *  `fanWidth`, index.css's consumer) - CSS falls back to `92vw` where there
+ *  is no column (standalone hands: gallery, previews). Sharing one variable
+ *  keeps the fan's card-size cap in step with the hand row's insets without
+ *  duplicating the arithmetic here. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
 /** The most of one card the next may be tightened to cover. A hand large
  *  enough that the fan's own profile covers more keeps the profile's figure:
@@ -56,6 +57,9 @@ export const HAND_SLIM_MIN_SPACING_PX = 2;
 /** Lift/straighten a card quickly; ease it back into the fan more slowly. */
 const SLIM_HAND_LIFT_S = 0.12;
 const SLIM_HAND_SETTLE_S = 0.33;
+
+export const HAND_TWEEN_SECONDS = 0.25;
+export const HAND_STAGGER_SECONDS = 0.03;
 
 /** Resting cards sit mostly below the viewport edge, matching Arena's shallow
  *  bottom ribbon while leaving the battlefield vertically unobstructed. */
@@ -378,7 +382,8 @@ export function handFanGeometry(
   slimBar = false,
 ) {
   const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
-  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
+  const maxOverlap = maximumOverlap(totalCards);
+  const edge = edgeReserve(totalCards);
   // Tighten spacing within the same budget that caps the card widths: each run
   // takes one whole card, and the rest share what is left. The slim hand has no
   // profile clamp: it tightens as far as the budget needs, its card-width cap
@@ -392,7 +397,7 @@ export function handFanGeometry(
   // much back or the last card ends up under the action rail.
   const reserved = slimBar
     ? `var(${cardWidthVar}) * ${slimHandEndsWidth(geometry.rotation(0))}`
-    : `var(${cardWidthVar})${runs > 1 ? ` * ${runs}` : ""}`;
+    : `var(${cardWidthVar}) * ${runs + edge}`;
   const overlap = cardWidthVar === "--hand-card-w" && totalCards > runs
     ? `calc(max(${overlapFloor}, min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - ${reserved}) / ${totalCards - runs} - var(${cardWidthVar})))))`
     : geometry.overlap;
@@ -403,6 +408,54 @@ export function handFanGeometry(
   };
 }
 
+function maximumOverlap(count: number): number {
+  return Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(count)).toFixed(4));
+}
+
+function edgeReserve(count: number): number {
+  const edge = fanGeometry(count, "--hand-card-w", "wide").rotation(0);
+  return rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
+}
+
+/** Include both outside corners, not just the distance between layout boxes.
+ * The edge cards have the largest tilt. A lifted edge grows about its centre. */
+export function paintedSpread(totalCards: number, sections: number): number {
+  const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
+  return spread + edgeReserve(totalCards);
+}
+
+/** Distance above the untransformed top edge (negative when all the cards
+ * sit below it). The card with the most tilt need not be the highest card. */
+export function handFanReach(
+  count: number,
+  width: number,
+  height: number,
+  compact: boolean,
+  expanded: boolean,
+  pose: "resting" | "hover" | "lifted",
+): number {
+  if (!count) return 0;
+  const metrics = handFanVerticalMetrics(compact);
+  const fan = handFanGeometry(count, "--hand-card-w", metrics.arcScale);
+  let reach = -Infinity;
+  for (let index = 0; index < count; index++) {
+    const arc = fan.arc(index);
+    const y = pose === "lifted" ? -arc - 36 : (pose === "hover" ? metrics.hoverY : metrics.restingY) + arc;
+    const box = rotatedCardSize(width, height, fan.rotation(index), pose === "resting" ? 1 : 1.08);
+    reach = Math.max(reach, (box.height - height) / 2 - y);
+  }
+  return reach + (expanded ? 50 : 0);
+}
+
+export interface HandDemand {
+  count: number;
+  cardHeight: number;
+  reach: number;
+  organizer: boolean;
+  peekHeight?: number;
+}
+
+/** Preserve the responsive card size until the painted fan exceeds its slot. */
 /** A slim fan's painted width in card widths, apart from the spacing between
  *  its cards: one whole card plus the tilt of both end cards. */
 function slimHandEndsWidth(rotation: number): string {
@@ -431,9 +484,13 @@ export function playerHandFanSizingStyle(
       "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
     } as CSSProperties;
   }
-  // Each seam between runs gives back the overlap the profile would have taken.
-  const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
-  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spread.toFixed(2)})`;
+  const spread = paintedSpread(totalCards, sections);
+  // Keep the wide profile's face size as the rail grows. The actual slot
+  // still caps the tightest fan, including seams and both lifted corners.
+  const tight = spread - Math.max(0, totalCards - sections) * (maximumOverlap(totalCards) - profileOverlap(totalCards));
+  const preferred = `calc((${HAND_FAN_WIDTH_BUDGET} + var(--hand-fan-tightening, 0px)) / ${Math.ceil(spread * 1000) / 1000})`;
+  const profile = spread - edgeReserve(totalCards);
+  const widthCap = `min(${preferred}, calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(tight * 1000) / 1000}), calc(var(--hand-profile-width, 100vw) / ${profile.toFixed(2)}))`;
   return {
     "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap}, var(--hand-card-viewport-cap, ${widthCap}))`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,

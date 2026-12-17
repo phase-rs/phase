@@ -1,5 +1,6 @@
 //! Printed-card witnesses for conditional mana self-replacement.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -465,7 +466,12 @@ fn ballista_offers_and_pays_x_one_without_tron_and_x_three_with_tron() {
         let permanent = &runner.state().objects[&ballista];
         assert_eq!(permanent.zone, Zone::Battlefield);
         // CR 107.3m: the Ballista enters using the X announced for its spell.
-        assert_eq!(permanent.counters.get(&CounterType::Plus1Plus1), Some(&x));
+        assert_eq!(
+            permanent
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&x)
+        );
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::Priority { player: P0 }

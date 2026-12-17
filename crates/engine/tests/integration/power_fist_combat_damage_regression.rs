@@ -8,6 +8,7 @@
 
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle_static::parse_static_line_multi;
 use engine::types::ability::{ContinuousModification, FilterProp, TypedFilter};
@@ -30,7 +31,7 @@ fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object on battlefield")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

@@ -664,6 +664,7 @@ fn validate_resolve_all_boundaries(log: &ReplayLog) -> Result<(), ReplayError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::game::object_reads::Reader;
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
@@ -2619,6 +2620,7 @@ mod tests {
                     production_override: ProductionOverride::SingleColor(ManaType::Red),
                 }],
             },
+            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
         };
         let mut log = ReplayLog::new(two_player_header(5));
         log.push_action(PlayerId(0), action.clone());
@@ -2649,7 +2651,7 @@ mod tests {
         }))
         .expect("pre-output replay actions should deserialize");
 
-        let GameAction::TapLandForMana { selection } = action else {
+        let GameAction::TapLandForMana { selection, .. } = action else {
             panic!("legacy action must retain its TapLandForMana shape");
         };
         assert_eq!(
@@ -3184,8 +3186,8 @@ mod tests {
         assert_eq!(
             (
                 after.objects[&bear].incarnation,
-                after.objects[&bear].power,
-                after.objects[&bear].toughness
+                after.objects[&bear].power(Reader::Outside),
+                after.objects[&bear].toughness(Reader::Outside)
             ),
             (epoch, Some(5), Some(5))
         );

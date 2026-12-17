@@ -57,6 +57,7 @@
 
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -634,7 +635,10 @@ fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
     {
         let obj = &runner.state().objects[&looter];
         assert_eq!(obj.name, "Grizzly Bears", "X = 2 copies Grizzly Bears");
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
         assert_eq!(subtypes(&runner, looter), ["Bear"]);
         assert!(
             obj.has_keyword(&Keyword::Flying),
@@ -662,7 +666,10 @@ fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
     assert_completed(&runner);
     let obj = &runner.state().objects[&looter];
     assert_eq!(obj.name, "Centaur Courser", "X = 3 copies Centaur Courser");
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
     assert_eq!(subtypes(&runner, looter), ["Centaur", "Warrior"]);
     assert!(obj.has_keyword(&Keyword::Flying));
     assert!(
@@ -719,7 +726,7 @@ fn hulkling_retained_trigger_fires_again_from_the_copy() {
         let obj = &runner.state().objects[&hulkling];
         assert_eq!(obj.name, "Hulkling, Young Avenger");
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(4), Some(4)),
             "CR 707.9b: the copy is 4/4, not Grizzly Bears' 2/2"
         );
@@ -751,7 +758,10 @@ fn hulkling_retained_trigger_fires_again_from_the_copy() {
     assert_completed(&runner);
     let obj = &runner.state().objects[&hulkling];
     assert_eq!(obj.name, "Hulkling, Young Avenger");
-    assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(4), Some(4))
+    );
     assert!(obj.has_keyword(&Keyword::Flying));
     assert_eq!(subtypes(&runner, hulkling), ["Centaur", "Warrior"]);
 }
@@ -828,9 +838,12 @@ fn kimahri_copy_keeps_vigilance_and_ronso_rage() {
     assert_eq!(obj.name, "Kimahri, Valiant Guardian");
     assert_eq!(subtypes(&runner, kimahri), ["Giant"]);
     assert!(obj.has_keyword(&Keyword::Vigilance));
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&1));
     assert_eq!(
-        (obj.power, obj.toughness),
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(4), Some(4)),
         "Hill Giant's 3/3 plus the +1/+1 counter"
     );
@@ -854,8 +867,14 @@ fn kimahri_declined_copy_leaves_it_uncopied() {
     assert!(runner.state().objects[&giant].tapped);
     let obj = &runner.state().objects[&kimahri];
     assert_eq!(subtypes(&runner, kimahri), ["Cat", "Warrior"]);
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&1));
-    assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(4), Some(4))
+    );
 }
 
 /// Lazav on P0's battlefield, two Murders in P0's hand, Grizzly Bears and
@@ -901,7 +920,10 @@ fn lazav_dimir_mastermind_retained_trigger_fires_again_from_the_copy() {
         assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
         assert!(obj.has_keyword(&Keyword::Hexproof));
         assert_eq!(subtypes(&runner, lazav), ["Bear"]);
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
         assert_eq!(
             trigger_count(&runner, lazav, TriggerMode::ChangesZone),
             1,
@@ -919,7 +941,10 @@ fn lazav_dimir_mastermind_retained_trigger_fires_again_from_the_copy() {
     assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
     assert!(obj.has_keyword(&Keyword::Hexproof));
     assert_eq!(subtypes(&runner, lazav), ["Centaur", "Warrior"]);
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 /// Decline sibling: declining the first trigger leaves Lazav un-copied; the
@@ -936,7 +961,10 @@ fn lazav_dimir_mastermind_declined_copy_leaves_it_uncopied() {
     let obj = &runner.state().objects[&lazav];
     assert_eq!(obj.name, "Lazav, Dimir Mastermind");
     assert_eq!(subtypes(&runner, lazav), ["Shapeshifter"]);
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,7 +1032,10 @@ fn clone_of_a_looter_copy_keeps_the_x_ability_and_uses_it_again() {
     {
         let obj = &runner.state().objects[&clone];
         assert_eq!(obj.name, "Centaur Courser");
-        assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(3), Some(3))
+        );
         assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
         assert!(obj.has_keyword(&Keyword::Flying));
     }
@@ -1081,7 +1112,10 @@ fn clone_of_a_looter_copy_keeps_the_x_ability_through_turn_to_frog_in_response()
     // Reach-guard: Turn to Frog resolved, the {X} ability is still on the stack.
     {
         let obj = &runner.state().objects[&clone_1];
-        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert!(!obj.has_keyword(&Keyword::Flying), "it lost all abilities");
         assert!(
             copy_ability_index(&runner, clone_1).is_none(),
@@ -1225,7 +1259,10 @@ fn clone_of_a_hulkling_copy_keeps_its_cast_trigger() {
     {
         let obj = &runner.state().objects[&clone];
         assert_eq!(obj.name, "Hulkling, Young Avenger");
-        assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(4), Some(4))
+        );
         assert!(obj.has_keyword(&Keyword::Flying));
         assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
     }
@@ -1283,7 +1320,10 @@ fn hulkling_copying_the_opposing_hulkling_has_two_independent_cast_triggers() {
         // legend rule).
         let obj = &runner.state().objects[&hulkling_a];
         assert_eq!(obj.name, "Hulkling, Young Avenger");
-        assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(4), Some(4))
+        );
         assert!(obj.has_keyword(&Keyword::Flying));
         assert_eq!(obj.zone, Zone::Battlefield);
     }
@@ -1454,7 +1494,10 @@ fn clone_of_a_lazav_copy_keeps_its_graveyard_trigger() {
     let obj = &runner.state().objects[&clone];
     assert_eq!(obj.name, "Lazav, Dimir Mastermind");
     assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 /// Dimir Doppelganger exiles Grizzly Bears and becomes a copy of it with its
@@ -1717,7 +1760,10 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_turns_into_a_f
     {
         let obj = &runner.state().objects[&looter];
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
         assert!(obj.abilities.is_empty(), "it lost all abilities");
     }
     assert!(
@@ -2073,7 +2119,10 @@ fn dimir_doppelganger_keeps_its_ability_when_metamorphic_alteration_is_destroyed
     {
         let obj = &runner.state().objects[&doppelganger];
         assert_eq!(obj.name, "Grizzly Bears");
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
     }
     let index = copy_ability_index(&runner, doppelganger).unwrap_or_else(|| {
         panic!(
@@ -2425,7 +2474,7 @@ fn a_save_parked_before_the_announcement_still_restores_and_keeps_this_ability()
     let obj = &runner.state().objects[&volrath];
     assert_eq!(obj.name, "Grizzly Bears");
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(7), Some(5)),
         "except it's 7/5"
     );

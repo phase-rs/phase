@@ -3,6 +3,7 @@ use engine::database::synthesis::synthesize_plot;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::AttachTarget;
 use engine::game::mana_abilities::activate_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::parser::oracle_cost::parse_oracle_cost;
@@ -8079,7 +8080,7 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors a ManaSourceSelection for L at the payment prompt");
@@ -8091,7 +8092,10 @@ fn manual_cast_tap_land_for_mana_defers_its_reflexive_and_observer_as_one_group(
     );
 
     let tapped = runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("the engine-authored land tap is submitted as its own action");
 
     assert!(runner.state().objects[&land_l].tapped, "L is tapped");
@@ -11064,7 +11068,8 @@ fn mana_cost_proliferate_post_effect_serializes_until_answered_then_resumes_root
         WaitingFor::ManaPayment { player: P0, .. }
     ));
     assert_eq!(
-        runner.state().objects[&proliferate_target].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&proliferate_target].counters(Reader::Outside)
+            [&CounterType::Plus1Plus1],
         2,
         "the interactive post-effect settles before the outer mana root resumes"
     );
@@ -14994,6 +14999,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
     ] {
         let mut runner = GameRunner::from_state(base_state.clone());
         runner.state_mut().waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: P0,
             cards: vec![hand_first, library_first, hand_second, library_second],
@@ -15214,8 +15220,8 @@ fn cloak_tracked_exile_delivery_stays_synchronous_and_cloaks_every_member() {
         let object = &runner.state().objects[&member];
         assert_eq!(object.zone, Zone::Battlefield);
         assert!(object.face_down);
-        assert_eq!(object.power, Some(2));
-        assert_eq!(object.toughness, Some(2));
+        assert_eq!(object.power(Reader::Outside), Some(2));
+        assert_eq!(object.toughness(Reader::Outside), Some(2));
         assert!(object.keywords.iter().any(|keyword| matches!(
             keyword,
             Keyword::Ward(cost) if *cost == engine::types::keywords::WardCost::Mana(ManaCost::generic(2))
@@ -15403,7 +15409,7 @@ fn explore_land_delivery_stays_synchronous_and_nonland_path_is_unchanged() {
     assert_eq!(land_runner.state().objects[&land].zone, Zone::Hand);
     assert!(
         !land_runner.state().objects[&land_explorer]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "a land explore does not add a +1/+1 counter"
     );
@@ -15428,7 +15434,8 @@ fn explore_land_delivery_stays_synchronous_and_nonland_path_is_unchanged() {
     .expect("nonland explore keeps its counter-then-choice path");
 
     assert_eq!(
-        nonland_runner.state().objects[&nonland_explorer].counters[&CounterType::Plus1Plus1],
+        nonland_runner.state().objects[&nonland_explorer].counters(Reader::Outside)
+            [&CounterType::Plus1Plus1],
         1
     );
     assert!(matches!(
@@ -16742,7 +16749,7 @@ fn delve_commit_with_parking_fuel(selected: &str, mode: LoopDetectionMode) -> ([
     }
     let state = runner.state();
     let counters = state.objects[&watcher]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -16885,7 +16892,9 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
         WaitingFor::ReplacementChoice { player: P0, .. }
     ));
     assert_eq!(r.state().objects[&card].zone, Zone::Hand);
-    assert!(r.state().objects[&card].counters.is_empty());
+    assert!(r.state().objects[&card]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(paused.events.iter().all(|event| !matches!(
         event,
         GameEvent::AbilityActivated { .. } | GameEvent::CounterAdded { .. }
@@ -16922,7 +16931,7 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
         let should_suspend = destination == Zone::Exile;
         assert_eq!(
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or_default(),

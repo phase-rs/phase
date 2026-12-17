@@ -9,6 +9,7 @@
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
 
+mod empty_declaration_settlement;
 mod fizzle_resolution_outcome;
 pub mod support;
 
@@ -72,6 +73,7 @@ mod devour_intellect_treasure_rider;
 mod die_result_zero_after_modifier;
 mod dies_journal_threshold;
 mod dig_announced_target_preservation;
+mod dig_choice_mode;
 mod dig_impossible_keep_count;
 mod dig_keep_total_mana_value_budget;
 mod dig_private_prompt_redaction;
@@ -85,6 +87,8 @@ mod dimir_keyrune_unblockable_animation;
 mod dina_noff_turn5_loader;
 mod dionus_constrained_echo_observer;
 mod discard_all_matching_cards;
+mod discard_filtered_this_way_library_of_leng;
+mod discard_noun_legacy_restore;
 mod discard_your_hand_empty_hand;
 mod disjunctive_state_change_head_coverage_honesty;
 mod dismantle;
@@ -330,6 +334,7 @@ mod goblin_charbelcher;
 mod goblin_furrier_snow_damage;
 mod god_pharaohs_gift_second_instance_2350;
 mod golbez_artifact_count_scope_8751;
+mod gollum_obsessed_stalker_damage_history;
 mod gollum_scheming_guide_card_predicate_guess;
 mod gonti_lord_of_luxury_exiles_dug_card;
 mod gonti_night_minister_exiler;
@@ -364,6 +369,7 @@ mod grimdancer_two_counter_entry_choice;
 mod grist_graveyard_copies;
 mod grist_zone_functioning;
 mod gross_life_lost_this_turn;
+mod group_self_damage_each_creature;
 mod grubs_command_tracked_set_filter;
 mod guard_ownership;
 mod guardian_project_same_name_intervening_if;
@@ -501,6 +507,7 @@ mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
 mod issue_11802_timestream_navigator_self_bottom_cost;
 mod issue_11858_key_to_the_vault_exile_cast;
+mod issue_11862_land_manual_mana_ability_payment;
 mod issue_11931_resolution_choice_continuation_triggers;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;
@@ -662,6 +669,7 @@ mod issue_3322_airbend_owner_cast;
 mod issue_3323_nexus_of_fate_extra_turn;
 mod issue_3324_haunted_one;
 mod issue_3325_umbral_mantle;
+mod issue_333_ripples_of_potential;
 mod issue_3425_legend_rule_exemption_scopes;
 mod issue_3466_counter_unless_non_mana;
 mod issue_3647_gaeas_cradle;

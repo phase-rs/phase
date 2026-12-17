@@ -161,6 +161,12 @@ vi.mock("../../services/openPhaseSocket", async (importOriginal) => ({
     };
   }),
 }));
+// The draft engine's workspace policy and analysis, as contract-faithful
+// fakes: the native adapter prepares the policy before it attaches.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/server-draft-adapter")>()),
   ServerDraftAdapter: native.NativeDouble,
@@ -679,7 +685,7 @@ describe("MultiplayerPage server-hosted draft entry", () => {
       await joinRow(serverRow, "pw");
 
       expect(native.state.instances.map((double) => double.url)).toEqual([ORIGIN_URL]);
-      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT001", "Tester", "pw"]]);
+      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT001", "Tester", "pw", expect.any(Function)]]);
       expect(useMultiplayerDraftStore.getState().transport).toBe("native");
       expect(harness.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
       expect(toasts()).toEqual([]);
@@ -709,7 +715,7 @@ describe("MultiplayerPage server-hosted draft entry", () => {
       await settle();
 
       expect(lookupJoinTarget).toHaveBeenCalled();
-      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT001", "Tester", undefined]]);
+      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT001", "Tester", undefined, expect.any(Function)]]);
       expect(harness.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
     });
 
@@ -922,7 +928,7 @@ describe("MultiplayerPage server-hosted draft entry", () => {
 
       await expect(resuming).resolves.toEqual({ status: "superseded" });
       expect(native.state.instances[0]!.disposeCount).toBeGreaterThan(0);
-      expect(native.state.instances[1]!.joinCalls).toEqual([["NAT001", "Tester", undefined]]);
+      expect(native.state.instances[1]!.joinCalls).toEqual([["NAT001", "Tester", undefined, expect.any(Function)]]);
       expect(harness.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
     });
   });

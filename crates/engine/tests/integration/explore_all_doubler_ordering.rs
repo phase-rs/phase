@@ -8,6 +8,7 @@
 //! `Explore(C1).sub(ExploreAll { TrackedSet = [C2] })` built by
 //! `explore::resolve_single_explorer`, which the unit tests only approximate
 //! with a plain `Explore(C2)` sub.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, ReplacementDefinition, TargetFilter,
@@ -43,7 +44,11 @@ fn plus_one_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) 
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

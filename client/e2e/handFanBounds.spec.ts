@@ -84,14 +84,14 @@ for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 7
         const faces = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
         const rects = faces.map((face) => face.getBoundingClientRect());
         return {
-          logWidth: getComputedStyle(row).getPropertyValue("--game-log-width").trim(),
+          logWidth: window.innerWidth - document.querySelector("[data-game-board-column]")!.getBoundingClientRect().right,
           slotLeft: box.left + parseFloat(style.paddingLeft),
           slotRight: box.right - parseFloat(style.paddingRight),
           left: Math.min(...rects.map((rect) => rect.left)),
           right: Math.max(...rects.map((rect) => rect.right)),
         };
       });
-      expect(read.logWidth).toBe("20rem");
+      expect(read.logWidth).toBe(320);
       // The painted boxes already include each card's tilt; 1px is rounding.
       expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - 1);
       expect(read.right).toBeLessThanOrEqual(read.slotRight + 1);

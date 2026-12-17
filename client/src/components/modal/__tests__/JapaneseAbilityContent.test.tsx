@@ -108,7 +108,7 @@ it("shows the full Japanese reference beside the original ability and preserves 
   expect(within(rows[0]).getByText(/あなたが攻撃するたび/)).toBeInTheDocument();
   expect(within(rows[1]).getByText(companionText)).toBeInTheDocument();
   expect(screen.getAllByRole("region", { name: "日本語カード本文（参考）" })).toHaveLength(2);
-  fireEvent.click(screen.getAllByRole("button", { name: "下へ移動" })[0]);
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "1番目の魂の導き手を後ろに移動" }));
   fireEvent.click(screen.getByRole("button", { name: "順序を確認" }));
   expect(dispatch).toHaveBeenCalledWith({ type: "OrderTriggers", data: { order: [1, 0] } });
   modal.unmount();

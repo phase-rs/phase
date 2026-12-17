@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::combat::AttackTarget;
@@ -252,7 +253,13 @@ fn apothecary_white_announces_exact_foods_and_creates_humans() {
     assert_eq!(humans.len(), 2);
     for id in humans {
         let human = &r.state().objects[&id];
-        assert_eq!((human.power, human.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                human.power(Reader::Outside),
+                human.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(human.effective_colors(), [ManaColor::White]);
     }
     assert!(r.state().objects[&food].tapped && r.state().objects[&token].tapped);
@@ -345,7 +352,7 @@ fn aryel_locks_power_before_targets_and_rechecks_it_at_resolution() {
             // paid tap selection belong to the activation already on the stack.
             let _ = r.cast(strike).target_objects(&[victim]).commit();
             resolve_top(&mut r);
-            assert_eq!(r.state().objects[&victim].power, Some(3));
+            assert_eq!(r.state().objects[&victim].power(Reader::Outside), Some(3));
             on_stack(&r, source, 2, 1);
         }
         resolve_top(&mut r);
@@ -450,7 +457,10 @@ fn belisarius_cawl_ultima_founding_keeps_its_printed_fixed_two() {
     finished(&r);
     let tokens = subtype_tokens(&r, P0, "Warrior");
     assert_eq!(tokens.len(), 1);
-    assert_eq!(r.state().objects[&tokens[0]].power, Some(2));
+    assert_eq!(
+        r.state().objects[&tokens[0]].power(Reader::Outside),
+        Some(2)
+    );
     assert!(r.state().objects[&tokens[0]].has_keyword(&Keyword::Vigilance));
 }
 
@@ -512,7 +522,7 @@ fn mana_source(r: &GameRunner, source: ObjectId) -> GameAction {
         .into_iter()
         .find(|action| {
             matches!(
-                action, GameAction::TapLandForMana { selection }
+                action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == source
             )
         })
@@ -919,7 +929,10 @@ fn resonance_technician_copies_only_own_selected_value_and_preserves_spell_x() {
     assert_eq!(copy.chosen_x, Some(1));
     assert_eq!(copy.targets, [TargetRef::Object(copy_target)]);
     resolve_top(&mut r);
-    assert_eq!(r.state().objects[&copy_target].damage_marked, 1);
+    assert_eq!(
+        r.state().objects[&copy_target].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(r.life(P1), 20);
     assert_eq!(r.state().stack.len(), 4);
 }
@@ -957,8 +970,8 @@ fn secluded_starforge_fixed_taps_pump_and_respect_sorcery_timing() {
     finished(&r);
     assert_eq!(
         (
-            r.state().objects[&creature].power,
-            r.state().objects[&creature].toughness
+            r.state().objects[&creature].power(Reader::Outside),
+            r.state().objects[&creature].toughness(Reader::Outside)
         ),
         (Some(7), Some(5))
     );
@@ -968,8 +981,8 @@ fn secluded_starforge_fixed_taps_pump_and_respect_sorcery_timing() {
     assert_eq!(r.state().phase, Phase::Upkeep);
     assert_eq!(
         (
-            r.state().objects[&creature].power,
-            r.state().objects[&creature].toughness
+            r.state().objects[&creature].power(Reader::Outside),
+            r.state().objects[&creature].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -994,7 +1007,10 @@ fn secluded_starforge_large_board_keeps_all_forty_helpers_offered() {
     on_stack(&r, source, 40, 1);
     resolve_top(&mut r);
     finished(&r);
-    assert_eq!(r.state().objects[&creature].power, Some(42));
+    assert_eq!(
+        r.state().objects[&creature].power(Reader::Outside),
+        Some(42)
+    );
     assert!(helpers.iter().all(|id| r.state().objects[id].tapped));
 }
 
@@ -1065,7 +1081,10 @@ fn myr_battlesphere_resolves_three_zero_or_declined_myr_taps() {
             }
         }
         finished(&r);
-        assert_eq!(r.state().objects[&source].power, Some(4 + n as i32));
+        assert_eq!(
+            r.state().objects[&source].power(Reader::Outside),
+            Some(4 + n as i32)
+        );
         assert_eq!(r.life(P1), 20 - n as i32);
         for (index, id) in myr.iter().enumerate() {
             assert_eq!(r.state().objects[id].tapped, index < n);
@@ -1107,7 +1126,7 @@ fn myr_battlesphere_damages_attacked_planeswalker_after_the_source_leaves() {
     );
     select(&mut r, &[helper]);
     finished(&r);
-    assert_eq!(r.state().objects[&target].loyalty, Some(4));
+    assert_eq!(r.state().objects[&target].loyalty(Reader::Outside), Some(4));
     assert_eq!(r.state().objects[&source].zone, Zone::Hand);
     assert_eq!(r.life(P1), 20);
 }
@@ -1134,7 +1153,7 @@ fn battle_myrsphere_preserves_resolution_time_underfill_and_zero() {
                 .chosen_attributes
                 .push(ChosenAttribute::Player(protector));
         }
-        let base = r.state().objects[&source].power.unwrap();
+        let base = r.state().objects[&source].power(Reader::Outside).unwrap();
         r.advance_to_combat();
         r.declare_attackers(&[(source, AttackTarget::Player(P1))])
             .unwrap();
@@ -1165,7 +1184,10 @@ fn battle_myrsphere_preserves_resolution_time_underfill_and_zero() {
         tap_rejected(&mut r, &[opposing]);
         select(&mut r, &[first][..n]);
         finished(&r);
-        assert_eq!(r.state().objects[&source].power, Some(base + n as i32));
+        assert_eq!(
+            r.state().objects[&source].power(Reader::Outside),
+            Some(base + n as i32)
+        );
         assert_eq!(r.state().objects[&first].tapped, n == 1);
         assert!(!r.state().objects[&second].tapped);
         // The recipient defect is outside this tap-payment release.

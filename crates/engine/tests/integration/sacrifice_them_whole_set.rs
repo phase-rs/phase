@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -242,11 +243,14 @@ fn cast_tears(mut scenario: GameScenario, active: engine::types::player::PlayerI
     assert_eq!(runner.state().objects[&tears].zone, Zone::Graveyard);
     for id in attackers {
         assert_eq!(
-            runner.state().objects[&id].power,
+            runner.state().objects[&id].power(Reader::Outside),
             Some(if active == P0 { 4 } else { 2 })
         );
     }
-    assert_eq!(runner.state().objects[&bystander].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&bystander].power(Reader::Outside),
+        Some(2)
+    );
     let set = assert_installed_cohort(&runner, if active == P0 { &attackers } else { &[] });
     TearsCombat {
         runner,

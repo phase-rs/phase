@@ -21,6 +21,48 @@ fn authority_matrix() -> Value {
         "../fixtures/cr733/authority_matrix.json.gz"
     )))
     .expect("CR733 authority matrix fixture must be valid JSON");
+    // CR 733.1: the committed damage command owns both journals. The
+    // decode-only carrier is consumed before a restored game can be played.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "player_damage_history",
+            "classification": "proposed_authority",
+            "reason": "The DamageDealt ledger applier calls GameState::record_player_damage_history for the physical insertion.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "ResolvedLedgerEdit::DamageDealt records the recipient, kind, damage-time characteristics and source provenance."
+            }],
+            "composition_policy": "Idempotent insertion per distinct game-long entry, independent of amount. No turn reset.",
+            "census_site_count": 7,
+            "reachable_site_count": 4,
+            "reroute_site_ids": [
+                "crates/engine/src/types/game_state.rs:4549:record_player_damage_history:borrow"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/analysis/repetition_delta.rs:785:compare:destructure",
+                "crates/engine/src/analysis/resource.rs:9892:project_out_resources:assign",
+                "crates/engine/src/game/visibility.rs:6342:redact_hidden_identity_side_tables:borrow",
+                "crates/engine/src/types/game_state.rs:52420:collect_reference:borrow"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:52654:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:54399:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "missing_player_damage_history",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
     // The compressed P0 snapshot predates the dealt-life receipt. Classify the
     // setup-only field in the expected matrix, not as a census exclusion.
     matrix["fields"]
@@ -125,6 +167,19 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "arranged_libraries_this_resolution",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
+            "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
+        }));
+    // The resolution_stack row owns the rules operands of frame transitions.
+    // The nested pending_look, predecessor_look and completed_look are derived
+    // DisplayOnly values. record_frame_transition omits them from the journal
+    // (see private_look_is_live_only_in_the_frame_that_owns_it).
     matrix
 }
 

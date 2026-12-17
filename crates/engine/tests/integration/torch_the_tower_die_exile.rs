@@ -1,6 +1,7 @@
 //! Torch the Tower exiles a permanent that dies after taking its damage.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -118,7 +119,10 @@ fn torch_the_tower_exiles_a_target_that_dies_to_combat_later_that_turn() {
         .target_object(target)
         .decline_optional()
         .resolve();
-    assert_eq!(runner.state().objects[&target].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
 
     runner.advance_to_combat();
@@ -196,7 +200,10 @@ fn torch_the_tower_replacement_expires_at_cleanup_through_production_actions() {
             "reach guard: generated Torch {torch:?} must deal 2 damage to host {host:?}"
         );
         assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
-        assert_eq!(runner.state().objects[&host].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&host].damage_marked(Reader::Outside),
+            2
+        );
     }
     assert!(runner.state().stack.is_empty());
     assert!(runner.state().resolution_stack.is_empty());
@@ -249,7 +256,10 @@ fn torch_the_tower_replacement_expires_at_cleanup_through_production_actions() {
         runner.state().objects[&hit_after_cleanup].zone,
         Zone::Battlefield
     );
-    assert_eq!(runner.state().objects[&hit_after_cleanup].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&hit_after_cleanup].damage_marked(Reader::Outside),
+        0
+    );
 
     // The next player's priority passes to P0 so the second real Murder tests
     // the other hit host after CR 514.2 ends its turn-bound replacement.
