@@ -7086,6 +7086,7 @@ fn rw_effect(
             choice_optional: _,
             reveal: _,
             cardinality: _,
+            choice_count: _,
         } => {
             let mut p = RwProfile::empty();
             if let Some(q) = count {

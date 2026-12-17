@@ -70028,6 +70028,7 @@ mod tests {
             choice_optional: false,
             reveal,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            choice_count: None,
         };
         let mut reveal_pass = ResolvedAbility::new(
             reveal_hand(TargetFilter::None, true),

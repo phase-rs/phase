@@ -5582,7 +5582,7 @@ pub(super) fn parse_hand_reveal_ast(
     // This function only handles hand-related reveals.
 
     if nom_primitives::scan_contains(lower, "hand") {
-        let (target, card_filter, cardinality) =
+        let (target, card_filter, cardinality, choice_count) =
             parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx);
         // CR 701.20a: a counted reveal ("X cards from their hand", "a card at
         // random from their hand") reveals that many cards, not the whole hand.
@@ -5608,6 +5608,7 @@ pub(super) fn parse_hand_reveal_ast(
             target,
             card_filter,
             cardinality,
+            choice_count,
         });
     }
 
@@ -5678,7 +5679,7 @@ fn parse_reveal_hand_owner(input: &str) -> OracleResult<'_, TargetFilter> {
 fn parse_hand_reveal_target_and_card_filter(
     after_reveal_lower: &str,
     ctx: &mut ParseContext,
-) -> (TargetFilter, TargetFilter, ObjectSelectionCardinality) {
+) -> (TargetFilter, TargetFilter, ObjectSelectionCardinality, Option<QuantityExpr>) {
     if let Ok((_, target)) = all_consuming(terminated(parse_subject_hand_owner, opt(tag("."))))
         .parse(after_reveal_lower.trim())
     {
@@ -5686,6 +5687,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
 
@@ -5708,10 +5710,33 @@ fn parse_hand_reveal_target_and_card_filter(
                     .is_ok();
 
             if chooses_card_from_it {
+                // Check for "for each card discarded this way" suffix
+                let (card_filter, choice_count) = if let Ok((_after_choose, _)) = preceded(
+                    nom::combinator::rest,
+                    tag::<_, _, OracleError<'_>>("for each card discarded this way"),
+                )
+                .parse(choose)
+                {
+                    // "for each card discarded this way" — use FilteredTrackedSetSize with Discarded cause
+                    // and the same card filter that was parsed from "choose a [filter] card from it"
+                    let filter = super::parse_choose_filter(choose, ctx);
+                    let choice_count = Some(QuantityExpr::Ref {
+                        qty: QuantityRef::FilteredTrackedSetSize {
+                            filter: Box::new(filter.clone()),
+                            caused_by: Some(ThisWayCause::Discarded),
+                            destination: None,
+                        },
+                    });
+                    (filter, choice_count)
+                } else {
+                    let filter = super::parse_choose_filter(choose, ctx);
+                    (filter, None)
+                };
                 return (
                     target,
-                    super::parse_choose_filter(choose, ctx),
+                    card_filter,
                     ObjectSelectionCardinality::SINGLE,
+                    choice_count,
                 );
             }
         }
@@ -5756,13 +5781,13 @@ fn parse_hand_reveal_target_and_card_filter(
             alt((tag::<_, _, OracleError<'_>>(noun_in), tag(noun_from))),
         )
         .parse(after_quantifier) else {
-            return (TargetFilter::Any, TargetFilter::None, cardinality);
+            return (TargetFilter::Any, TargetFilter::None, cardinality, None);
         };
         let target = parse_hand_possessive_target(hand_phrase)
             .map(|(_, target)| resolve_scoped_hand_owner(target, ctx))
             .unwrap_or(TargetFilter::Any);
         if descriptor.trim().is_empty() {
-            return (target, TargetFilter::Any, cardinality);
+            return (target, TargetFilter::Any, cardinality, None);
         }
         let singular = format!("{} card", descriptor.trim());
         let (filter, rem) =
@@ -5770,9 +5795,9 @@ fn parse_hand_reveal_target_and_card_filter(
         if rem.trim().is_empty()
             && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
         {
-            return (target, filter, cardinality);
+            return (target, filter, cardinality, None);
         }
-        return (target, TargetFilter::None, cardinality);
+        return (target, TargetFilter::None, cardinality, None);
     }
 
     // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
@@ -5783,6 +5808,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     if let Ok((hand_phrase, _)) = tag::<_, _, OracleError<'_>>("card from ").parse(after_article) {
@@ -5793,6 +5819,7 @@ fn parse_hand_reveal_target_and_card_filter(
             target,
             TargetFilter::Any,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     }
     let Ok((hand_phrase, descriptor)) = terminated(
@@ -5804,6 +5831,7 @@ fn parse_hand_reveal_target_and_card_filter(
             TargetFilter::Any,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         );
     };
     let target = parse_hand_possessive_target(hand_phrase)
@@ -5813,12 +5841,13 @@ fn parse_hand_reveal_target_and_card_filter(
     let (filter, rem) =
         parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
     if rem.trim().is_empty() && matches!(filter, TargetFilter::Typed(_)) {
-        (target, filter, ObjectSelectionCardinality::SINGLE)
+        (target, filter, ObjectSelectionCardinality::SINGLE, None)
     } else {
         (
             target,
             TargetFilter::None,
             ObjectSelectionCardinality::SINGLE,
+            None,
         )
     }
 }
@@ -5830,6 +5859,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             count,
             random,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count,
@@ -5846,7 +5876,9 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             card_filter,
             cardinality,
+            choice_count,
         } => Effect::RevealHand {
+            choice_count,
             target,
             card_filter,
             count: None,
@@ -5862,6 +5894,7 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
             target,
             selection,
         } => Effect::RevealHand {
+            choice_count: None,
             target,
             card_filter: TargetFilter::None,
             count: Some(count),
@@ -8883,6 +8916,7 @@ pub(super) fn lower_choose_ast(ast: ChooseImperativeAst) -> Effect {
             card_filter,
             choice_optional,
         } => Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Any,
             card_filter,
             count: None,

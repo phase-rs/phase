@@ -61873,6 +61873,7 @@ fn parse_effect_chain_ir_body(
                 && matches!(
                     &clause.effect,
                     Effect::RevealHand {
+                        choice_count: None,
                         cardinality: ObjectSelectionCardinality::AnyNumber,
                         ..
                     }
@@ -61945,6 +61946,7 @@ fn parse_effect_chain_ir_body(
                     // predicate — distinct from the `Typed { Opponent }`
                     // "target opponent" encoding, which mints a target slot.
                     clause.effect = Effect::RevealHand {
+                        choice_count: None,
                         target: TargetFilter::PlayerMatching {
                             player: Box::new(PlayerFilter::Opponent),
                         },
