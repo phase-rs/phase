@@ -2067,6 +2067,96 @@ fn mage_trigger() -> (GameRunner, ObjectId, ObjectId) {
     (r, mage, resonator)
 }
 
+fn assert_only_highlight_lost(
+    mut r: GameRunner,
+    name: &str,
+    invalidate: impl FnOnce(&mut GameState),
+) {
+    let mut expected = choice(&r, P0);
+    assert_eq!(expected["question"]["type"], "ShuffleLibrary");
+    assert_rules(&expected, name, "You may shuffle.");
+    expected.as_object_mut().unwrap().remove("rules_text");
+    let binding = |state: &GameState| {
+        let ability = &state.active_optional_effect_frame().unwrap().ability;
+        ability
+            .printed_clause
+            .get()
+            .clone()
+            .expect("resolved shuffle binding")
+    };
+    let original = binding(r.state());
+    invalidate(r.state_mut());
+    assert_eq!(binding(r.state()), original);
+    assert_eq!(choice(&r, P0), expected);
+}
+
+#[test]
+fn printed_shuffle_requires_current_cast_journal_entry() {
+    let (r, _) = ponder(4, false);
+    assert_only_highlight_lost(r, "Ponder", |state| {
+        let ability = &state.active_optional_effect_frame().unwrap().ability;
+        let cast = ability.cast_occurrence.unwrap();
+        let source = ability.source_id;
+        let journal = state
+            .spells_cast_this_turn_by_player
+            .get_mut(&cast.caster)
+            .unwrap();
+        let record = &mut journal[cast.turn_journal_index as usize];
+        assert_eq!(record.spell_object_id.take(), Some(source));
+    });
+}
+
+#[test]
+fn printed_shuffle_requires_matching_source_cast_occurrence() {
+    let (r, _) = ponder(4, false);
+    assert_only_highlight_lost(r, "Ponder", |state| {
+        let source = state
+            .active_optional_effect_frame()
+            .unwrap()
+            .ability
+            .source_id;
+        state.objects.get_mut(&source).unwrap().cast_occurrence = None;
+    });
+}
+
+#[test]
+fn printed_shuffle_requires_current_trigger_definition() {
+    use engine::types::ability::TriggerDefinitionOccurrenceRef;
+    let (mut r, _, _) = mage_trigger();
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    assert_only_highlight_lost(r, "Pondering Mage", |state| {
+        let ability = &mut state.active_optional_effect_frame_mut().unwrap().ability;
+        let reference = ability.trigger_definition_ref.as_mut().unwrap();
+        let TriggerDefinitionOccurrenceRef::Printed { base_set, .. } = &mut reference.occurrence
+        else {
+            panic!("expected a printed trigger");
+        };
+        base_set.0 += 1;
+    });
+}
+
+#[test]
+fn printed_shuffle_requires_authoritative_face_binding() {
+    let (mut r, _) = ponder(4, false);
+    // Exercise the registry lookup with the intact face before changing only its binding.
+    let face = shared_card_db()
+        .unwrap()
+        .get_face_by_name("Ponder")
+        .unwrap()
+        .clone();
+    let state = r.state_mut();
+    state.card_db = None;
+    std::sync::Arc::make_mut(&mut state.card_face_registry).insert("ponder".into(), face);
+    assert_only_highlight_lost(r, "Ponder", |state| {
+        let faces = std::sync::Arc::make_mut(&mut state.card_face_registry);
+        let root = &mut faces.get_mut("ponder").unwrap().abilities[0];
+        let shuffle = root.sub_ability.as_deref_mut().unwrap();
+        assert!(!shuffle.printed_clause.is_none());
+        shuffle.printed_clause = Default::default();
+    });
+}
+
 #[test]
 fn resonator_copy_does_not_borrow_the_original_trigger_clause() {
     let (mut r, _, resonator) = mage_trigger();

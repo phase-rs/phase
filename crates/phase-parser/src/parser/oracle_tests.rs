@@ -44675,16 +44675,26 @@ fn each_player_chooses_quality_rejects_unbound_consumers_and_unread_tails() {
     }
 }
 
+fn lowered_optional_shuffle(root: &AbilityDefinition) -> &AbilityDefinition {
+    assert!(matches!(*root.effect, Effect::Dig { .. }), "{root:?}");
+    let shuffle = root.sub_ability.as_deref().expect("shuffle after dig");
+    assert!(
+        matches!(*shuffle.effect, Effect::Shuffle { .. }) && shuffle.optional,
+        "{shuffle:?}"
+    );
+    shuffle
+}
+
 #[test]
 fn printed_shuffle_tracks_only_the_owned_sentence() {
     let before = "Look at the top three cards of your library, then put them back in any order. ";
     for (sentence, expected) in [
-        ("You may shuffle.", true),
-        ("You may shuffle. You may shuffle.", false),
-        ("You may (reminder) shuffle.", false),
-        ("(Épreuve 🂠) You may shuffle.", false),
-        ("You may shuffle if you control an artifact.", false),
-        ("You may shuffle ~.", false),
+        ("You may shuffle.", Some("You may shuffle.")),
+        ("You may shuffle. You may shuffle.", None),
+        ("You may (reminder) shuffle.", None),
+        ("(Épreuve 🂠) You may shuffle.", None),
+        ("You may shuffle if you control an artifact.", None),
+        ("You may shuffle", None),
     ] {
         let parsed = parse_oracle_text(
             &format!("{before}{sentence}"),
@@ -44693,21 +44703,77 @@ fn printed_shuffle_tracks_only_the_owned_sentence() {
             &["Sorcery".into()],
             &[],
         );
-        let json = serde_json::to_value(&parsed.abilities).unwrap();
+        let shuffle = lowered_optional_shuffle(&parsed.abilities[0]);
         assert_eq!(
-            json.to_string().matches("printed_clause").count(),
-            usize::from(expected),
-            "{sentence}: {json}"
+            shuffle
+                .printed_clause
+                .get()
+                .as_deref()
+                .map(|clause| clause.fragment.as_str()),
+            expected,
+            "{sentence}"
         );
         assert_eq!(
-            json[0]["sub_ability"]["printed_clause"]["fragment"],
-            if expected {
-                serde_json::json!("You may shuffle.")
-            } else {
-                serde_json::Value::Null
-            },
-            "{sentence}: {json}"
+            serde_json::to_string(&parsed.abilities)
+                .unwrap()
+                .matches("printed_clause")
+                .count(),
+            usize::from(expected.is_some()),
+            "{sentence}"
         );
+    }
+}
+
+#[test]
+fn printed_shuffle_requires_a_unique_unchanged_owner_in_its_printed_slot() {
+    use crate::types::ability::PrintedProducer;
+    let text = "At the beginning of your upkeep, draw a card.\nWhen this creature enters, look at the top three cards of your library, then put them back in any order. You may shuffle.";
+    let mut doc = parse_oracle_ir(text, "Second instruction", &[], &["Creature".into()], &[]);
+    let parsed = lower_oracle_ir(&mut doc);
+    let shuffle = lowered_optional_shuffle(parsed.triggers[1].execute.as_deref().unwrap());
+    let binding = shuffle
+        .printed_clause
+        .get()
+        .as_deref()
+        .expect("second printed trigger");
+    assert_eq!(binding.producer, PrintedProducer::Trigger(1));
+    assert_eq!(binding.fragment, "You may shuffle.");
+
+    // Replay publication after composition, varying one ownership fact at a time.
+    let item = &doc.items[1];
+    let OracleNodeIr::Trigger(TriggerNodeIr::Parsed(trigger)) = &item.node else {
+        panic!("expected a parsed trigger")
+    };
+    let Some(TriggerBody::EffectChain(chain)) = &trigger.body else {
+        panic!("expected an effect chain");
+    };
+    let original = crate::parser::oracle_trigger::lower_trigger_ir(trigger)
+        .execute
+        .unwrap();
+    let first = doc.items[0].id;
+    let owner = item.id;
+    for (case, ids, replaced, expected) in [
+        ("unchanged", [first, owner], false, Some(binding)),
+        ("displaced", [owner, first], false, None),
+        ("ambiguous", [owner, owner], false, None),
+        ("replaced", [first, owner], true, None),
+    ] {
+        let candidate = printed_clause::Candidate::capture(
+            &doc,
+            item,
+            PrintedProducer::Trigger(1),
+            &chain.clauses,
+            &original,
+        )
+        .expect("captured before composition");
+        let mut result = parsed.clone();
+        result.triggers[1].execute = Some(original.clone());
+        if replaced {
+            result.triggers[1].execute.as_deref_mut().unwrap().optional = true;
+        }
+        candidate.publish(&mut result, &[], &ids);
+        let shuffle = lowered_optional_shuffle(result.triggers[1].execute.as_deref().unwrap());
+        assert_eq!(shuffle.printed_clause.get().as_deref(), expected, "{case}");
     }
 }
 
@@ -44740,7 +44806,7 @@ fn printed_shuffle_uses_the_final_spell_or_trigger_track() {
             (&parsed.abilities[0], PrintedProducer::Spell(0))
         };
         assert!(!root.optional && root.printed_clause.is_none());
-        let shuffle = root.sub_ability.as_deref().unwrap();
+        let shuffle = lowered_optional_shuffle(root);
         let clause = shuffle
             .printed_clause
             .get()
