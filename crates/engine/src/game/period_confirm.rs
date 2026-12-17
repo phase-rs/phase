@@ -1339,6 +1339,8 @@ enum Judging {
 /// One repetition's result as a judged or reference run walks it.
 struct Judge {
     start: ResourceVector,
+    /// The start frame, kept when the repetition is held to a stated motion.
+    frame: Option<GameState>,
     /// Every entry seen on the stack, with its key when it is a triggered ability.
     keys: HashMap<ObjectId, Option<(FiredTrigger, TriggerCause)>>,
     fired: HashMap<FiredTrigger, u32>,
@@ -1350,11 +1352,16 @@ impl Judge {
     /// The walk of the repetition `end` runs from `replay`; `None` when it is not judged. Entries
     /// standing at its start are keyed for attribution, not counted.
     fn of(replay: &GameState, end: &FrameEnd) -> Option<Self> {
-        if matches!(*end.judging.borrow(), Judging::Off) {
-            return None;
-        }
+        let frame = match &*end.judging.borrow() {
+            Judging::Off => return None,
+            Judging::Against {
+                stated: Some(_), ..
+            } => Some(replay.clone()),
+            Judging::Reference(_) | Judging::Against { stated: None, .. } => None,
+        };
         Some(Self {
             start: ResourceVector::snapshot(replay),
+            frame,
             keys: (replay.stack.iter())
                 .map(|entry| (entry.id, FiredTrigger::of(replay, entry)))
                 .collect(),
@@ -1459,8 +1466,13 @@ impl Judge {
                         let seats = seats(replay);
                         reference.as_ref().is_ok_and(|reference| {
                             reference.fired == result.fired && reference.ended == result.ended
-                        }) && stated.held_from(&self.start).projected(victims, &seats)
-                            == result.motion.projected(victims, &seats)
+                        }) && (self.frame.as_ref()).is_some_and(|start| {
+                            // CR 401.2: relieved as the statement is, by the certificate's caused
+                            // amounts over this repetition's own frames.
+                            let moved = ResourceVector::published_period(start, replay, end.holder);
+                            stated.held_from(&self.start).projected(victims, &seats)
+                                == Motion::of(moved).projected(victims, &seats)
+                        })
                     }
                     // CR 732.2a + CR 603.2c: the replay's result, how it ended included; a game
                     // that ends mid-repetition moves only part of a stated one.

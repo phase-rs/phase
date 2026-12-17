@@ -17498,6 +17498,70 @@ fn only_the_writes_the_departures_cause_are_relieved() {
     );
 }
 
+/// CR 401.2 + CR 732.2a: Vulturous Zombie and The Haunt of Hightower ("Whenever a card is put
+/// into an opponent's graveyard from anywhere, put a +1/+1 counter on [it].") under P1 grow by one
+/// when Gravecrawler ("You may cast this card from your graveyard as long as you control a
+/// Zombie.") is sacrificed, which the offer states, and by one for each card Liliana the Repentant
+/// ("Whenever another creature or planeswalker you control enters, mill two cards.") mills, which
+/// it relieves. A take of 3 commits 3 and the writer grows 3 a repetition.
+#[test]
+fn a_relieved_writer_that_also_fires_on_a_stated_event_keeps_the_take() {
+    let Some(db) = shared_card_db() else { return };
+    for writer in ["Vulturous Zombie", "The Haunt of Hightower"] {
+        let (mut runner, pair, _) = board_l(db, &[], &[writer], &[]);
+        assert!(drive_board_l(&mut runner, pair), "{writer}: offered");
+        assert_eq!(
+            published_counters(&runner).get(&CREATURE_PLUS_ONES),
+            Some(&1),
+            "{writer}"
+        );
+        let (state, committed) = committed_take(&runner, 3);
+        assert_eq!(committed, 3, "{writer}");
+        assert_eq!(
+            card_counters(&state, writer, CounterType::Plus1Plus1)
+                - card_counters(runner.state(), writer, CounterType::Plus1Plus1),
+            3 * (1 + 2),
+            "{writer}"
+        );
+    }
+}
+
+/// CR 401.2 + CR 732.2a: Ajani's Pridemate ("Whenever you gain life, put a +1/+1 counter on this
+/// creature.") grows once for Blood Artist's ("Whenever this creature or another creature dies,
+/// target player loses 1 life and you gain 1 life.") gain when Gravecrawler dies, which the offer
+/// states, and once for each Lightning Bolt milled by Glowing One's ("Whenever a player mills a
+/// nonland card, you gain 1 life.") gain, which it relieves. Each take of 3 commits 3: with all
+/// three, with no relief (no Glowing One), and with all relief (no Blood Artist).
+#[test]
+fn a_relieved_gain_writer_that_also_fires_on_a_stated_gain_keeps_the_take() {
+    let Some(db) = shared_card_db() else { return };
+    for (cards, published, grown) in [
+        (
+            &["Glowing One", "Ajani's Pridemate", "Blood Artist"][..],
+            Some(&1),
+            3 * (1 + 2),
+        ),
+        (&["Ajani's Pridemate", "Blood Artist"][..], Some(&1), 3),
+        (&["Glowing One", "Ajani's Pridemate"][..], None, 3 * 2),
+    ] {
+        let (mut runner, pair, _) = board_l(db, cards, &[], &bolts(30));
+        assert!(drive_board_l(&mut runner, pair), "{cards:?}: offered");
+        assert_eq!(
+            published_counters(&runner).get(&CREATURE_PLUS_ONES),
+            published,
+            "{cards:?}"
+        );
+        let (state, committed) = committed_take(&runner, 3);
+        assert_eq!(committed, 3, "{cards:?}");
+        assert_eq!(
+            card_counters(&state, "Ajani's Pridemate", CounterType::Plus1Plus1)
+                - card_counters(runner.state(), "Ajani's Pridemate", CounterType::Plus1Plus1),
+            grown,
+            "{cards:?}"
+        );
+    }
+}
+
 /// A reader of Slogurk's counters, and the card that reads them: name, seat and how it is added.
 type CounterReader = (
     &'static str,
