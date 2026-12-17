@@ -1,6 +1,7 @@
 //! #9884: synthetic classifier-contract fixtures, driven through casting or
 //! activation. Asymmetric populations distinguish the recipient from the source.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AggregateFunction, CardTypeSetSource,
@@ -30,7 +31,11 @@ fn counter_count(
     id: ObjectId,
     kind: CounterType,
 ) -> u32 {
-    state.objects[&id].counters.get(&kind).copied().unwrap_or(0)
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(&kind)
+        .copied()
+        .unwrap_or(0)
 }
 
 // CR 608.2h + CR 613.4c: resolve the boost for its recipient, not the
@@ -84,12 +89,18 @@ fn issue_9884_pump_aggregate_excludes_recipient_not_source() {
         let mut runner = scenario.build();
         let outcome = runner.activate(source, 0).target_object(target).resolve();
         assert_eq!(
-            outcome.state().objects[&target].power,
+            outcome.state().objects[&target].power(Reader::Outside),
             Some(10),
             "{property:?}: 2 + (5 + 3), not 2 + (2 + 3)"
         );
-        assert_eq!(outcome.state().objects[&target].toughness, Some(10));
-        assert_eq!(outcome.state().objects[&source].power, Some(5));
+        assert_eq!(
+            outcome.state().objects[&target].toughness(Reader::Outside),
+            Some(10)
+        );
+        assert_eq!(
+            outcome.state().objects[&source].power(Reader::Outside),
+            Some(5)
+        );
     }
 }
 
@@ -233,7 +244,7 @@ fn issue_9884_can_enchant_reads_hidden_recipient_filter() {
     let mut runner = scenario.build();
     let outcome = runner.cast(spell).target_object(target).resolve();
     assert_eq!(
-        outcome.state().objects[&target].power,
+        outcome.state().objects[&target].power(Reader::Outside),
         Some(3),
         "only the unconditional Aura can enchant the bound recipient, not both Auras"
     );

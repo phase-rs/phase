@@ -34,6 +34,7 @@
 //! from its VERBATIM Oracle text (pool export), and the Hooded Hydra control exists precisely to
 //! catch a regression back into that vacuum.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -101,8 +102,8 @@ fn named_on_battlefield(
         .map(|o| {
             (
                 o.name.clone(),
-                o.power.unwrap_or(0),
-                o.toughness.unwrap_or(0),
+                o.power(Reader::Outside).unwrap_or(0),
+                o.toughness(Reader::Outside).unwrap_or(0),
             )
         })
         .collect()
@@ -1045,19 +1046,22 @@ fn bane_of_the_living_turned_face_up_for_x_wraths_for_minus_x() {
 
     let bears = runner.state().objects.get(&victim);
     assert_eq!(
-        bears.map(|o| (o.power.unwrap_or(0), o.toughness.unwrap_or(0))),
+        bears.map(|o| (
+            o.power(Reader::Outside).unwrap_or(0),
+            o.toughness(Reader::Outside).unwrap_or(0)
+        )),
         Some((1, 1)),
         "CR 702.37f: turned face up for X=2, ALL creatures get -2/-2 — the 3/3 becomes a 1/1. \
          A 3/3 here means the negated X (`PtValue::Variable(\"-X\")`) resolved to 0 and the wrath \
          did nothing. MEASURED: {:?}",
-        bears.map(|o| (o.power, o.toughness))
+        bears.map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)))
     );
     // The sweep hits Bane itself too (CR 611.2c — "all creatures", no exclusion): 4/3 -> 2/1.
     let self_pt = runner
         .state()
         .objects
         .get(&bane)
-        .map(|o| (o.power, o.toughness));
+        .map(|o| (o.power(Reader::Outside), o.toughness(Reader::Outside)));
     assert_eq!(
         self_pt,
         Some((Some(2), Some(1))),
@@ -1278,7 +1282,7 @@ fn no_x_morph_flip_publishes_nothing_and_still_turns_face_up() {
         "NON-VACUITY: the permanent must actually be face up"
     );
     let counters = runner.state().objects[&hydra]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

@@ -1768,6 +1768,7 @@ fn player_scope_rewrite_reaches_modal_mode_abilities() {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )
     .player_scope(PlayerFilter::All);
@@ -6241,7 +6242,9 @@ fn dig_conditional_instead_alternative_preserves_both_branches() {
     assert!(matches!(
         lhs,
         QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn { .. }
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(_)
+            }
         }
     ));
     assert_eq!(*comparator, Comparator::GE);
@@ -18251,6 +18254,66 @@ fn show_and_tell_each_player_may_put_is_optional_per_player() {
     assert!(ability.optional, "Show and Tell must be optional");
     assert_eq!(ability.player_scope, Some(PlayerFilter::All));
     assert!(matches!(&*ability.effect, Effect::ChangeZone { .. }));
+}
+
+#[test]
+fn counter_recipient_relative_clause_preserves_class_and_controller() {
+    for count in ["a counter", "counters"] {
+        for pronoun in ["it", "them"] {
+            let phrase =
+                format!("permanents you control that had {count} put on {pronoun} this way");
+            let (filter, tail) = crate::parser::oracle_target::parse_target(&phrase);
+            assert_eq!(tail, "");
+            assert_eq!(
+                filter,
+                TargetFilter::TrackedSetFiltered {
+                    id: TrackedSetId(0),
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::permanent().controller(ControllerRef::You)
+                    )),
+                    caused_by: None,
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn ripples_of_potential_selects_from_proliferate_recipients() {
+    let parsed = parse_oracle_text("Proliferate, then choose any number of permanents you control that had a counter put on them this way. Those permanents phase out.", "Ripples of Potential", &[], &["Instant".into()], &[]);
+    let [root] = parsed.abilities.as_slice() else {
+        panic!("{:?}", parsed.abilities)
+    };
+    assert_eq!(*root.effect, Effect::Proliferate);
+    let choice = root.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *choice.effect,
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Controller,
+            filter: TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter: Box::new(TargetFilter::Typed(
+                    TypedFilter::permanent().controller(ControllerRef::You)
+                )),
+                caused_by: None,
+            },
+            min: 0,
+            max: None,
+            cardinality: Some(ObjectSelectionCardinality::AnyNumber),
+            eligibility: None,
+        }
+    );
+    assert!(choice.multi_target.is_none() && choice.declares_chosen_group.is_none());
+    let phase = choice.sub_ability.as_deref().unwrap();
+    assert_eq!(
+        *phase.effect,
+        Effect::PhaseOut {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+        }
+    );
+    assert!(phase.sub_ability.is_none());
 }
 
 #[test]
@@ -53253,6 +53316,7 @@ fn effect_target_player_discards_for_each_basic_land_type_you_control() {
             selection: crate::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     );
 }
@@ -67629,8 +67693,8 @@ fn each_opponent_loses_life_equal_to_life_you_gained_stays_lose_life() {
     assert!(matches!(
         amount,
         QuantityExpr::Ref {
-            qty: QuantityRef::LifeGainedThisTurn {
-                player: PlayerScope::Controller
+            qty: QuantityRef::LifeGained {
+                basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
             }
         }
     ));
@@ -76748,6 +76812,7 @@ fn monomania_choose_and_discard_rest_routes_to_discard() {
         selection,
         unless_filter,
         filter,
+        min_count: _,
     } = effect
     else {
         panic!("expected Effect::Discard, got {effect:?}");
@@ -108157,8 +108222,8 @@ fn life_count_slot_cells() {
             "GainLife",
             "amount",
             &QuantityExpr::Ref {
-                qty: QuantityRef::LifeGainedThisTurn {
-                    player: PlayerScope::Controller,
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller)
                 },
             },
         ),
@@ -108545,7 +108610,7 @@ fn frodo_uses_the_temptation_count_in_its_draw_gate() {
     );
     assert_eq!(serialized_effects(&frodo, "Draw").len(), 1, "{frodo}");
     let ast = frodo.to_string();
-    for leaf in ["IsRingBearer", "RingTemptCount", "LifeGainedThisTurn"] {
+    for leaf in ["IsRingBearer", "RingTemptCount", "LifeGained"] {
         assert!(ast.contains(leaf), "{frodo}");
     }
 }
@@ -114250,6 +114315,7 @@ fn discard_all_matching_cards_lowers_to_a_filtered_census_discard() {
                 selection,
                 unless_filter,
                 filter,
+                min_count: _,
             } = &*discard.effect
             else {
                 panic!(
@@ -114461,6 +114527,7 @@ fn card_name_characteristic_record_gates_the_all_discard() {
         up_to: false,
         unless_filter: None,
         filter: Some(filter),
+        min_count: 0,
     };
     assert_eq!(
         imperative::parse_targeted_action_ast(discard, discard, &mut ParseContext::default()),
@@ -119344,6 +119411,175 @@ fn a_choice_partition_rest_enters_the_battlefield_tapped() {
     );
 }
 
+/// Verbatim Oracle text of the targeted-chooser pool class.
+const INTUITION_ORACLE: &str = "Search your library for three cards and reveal them. Target opponent chooses one. Put that card into your hand and the rest into your graveyard. Then shuffle.";
+const GIFTS_UNGIVEN_ORACLE: &str = "Search your library for up to four cards with different names and reveal them. Target opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.";
+const THRAN_TOME_ORACLE: &str = "{5}, {T}: Reveal the top three cards of your library. Target opponent chooses one of those cards. Put that card into your graveyard, then draw two cards.";
+
+/// CR 115.1a / CR 115.1c + CR 601.2c + CR 608.2c: a targeted chooser of an
+/// anaphoric pool announces the opponent as a target (a `TargetOnly` root declaring a player
+/// group) and the pool choice beneath it belongs to that announced player —
+/// the bare count (Intuition), the counted anaphor after a search (Gifts
+/// Ungiven) and after a reveal (Thran Tome) alike.
+#[test]
+fn targeted_pool_chooser_announces_and_binds_the_opponent() {
+    for (name, text, types, count) in [
+        ("Intuition", INTUITION_ORACLE, "Instant", 1),
+        ("Gifts Ungiven", GIFTS_UNGIVEN_ORACLE, "Instant", 2),
+        ("Thran Tome", THRAN_TOME_ORACLE, "Artifact", 1),
+    ] {
+        let root = p4b_spell_spine(name, text, types);
+        let spine = p4b_spine(&root);
+        let shape: Vec<_> = spine
+            .iter()
+            .map(|def| format!("{:?}", def.effect))
+            .collect();
+        let announce = spine
+            .iter()
+            .position(|def| matches!(def.effect.as_ref(), Effect::TargetOnly { .. }))
+            .unwrap_or_else(|| panic!("{name} announces its chooser: {shape:?}"));
+        assert!(
+            matches!(
+                spine[announce].effect.as_ref(),
+                Effect::TargetOnly { target: TargetFilter::Typed(tf) }
+                    if tf.controller == Some(crate::types::ability::ControllerRef::Opponent)
+                        && tf.type_filters.is_empty()
+                        && tf.properties.is_empty()
+            ),
+            "{name}: {shape:?}"
+        );
+        let group = spine[announce]
+            .declares_chosen_group
+            .unwrap_or_else(|| panic!("{name}'s announcement declares a group: {shape:?}"));
+        assert!(
+            matches!(
+                spine[announce + 1].effect.as_ref(),
+                Effect::ChooseFromZone {
+                    count: chosen,
+                    chooser: crate::types::ability::ZoneChoiceChooser::DeclaredPlayer { group: bound },
+                    ..
+                } if *chosen == count && *bound == group
+            ),
+            "{name}: {shape:?}"
+        );
+        assert_eq!(
+            spine
+                .iter()
+                .filter(|def| matches!(def.effect.as_ref(), Effect::ChooseFromZone { .. }))
+                .count(),
+            1,
+            "{name}: {shape:?}"
+        );
+    }
+}
+
+/// CR 608.2c: Intuition's printed instructions in order — search and reveal, the
+/// announced opponent's choice, the chosen card to hand and the rest to the
+/// graveyard, then the shuffle. The singular "that card" names the choice, so
+/// the search's own default put-step does not move the found cards first.
+#[test]
+fn intuition_partitions_the_announced_opponents_choice() {
+    let intuition = p4b_spell_spine("Intuition", INTUITION_ORACLE, "Instant");
+    let spine = p4b_spine(&intuition);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| format!("{:?}", def.effect))
+        .collect();
+    assert_eq!(spine.len(), 6, "{shape:?}");
+    assert!(
+        matches!(
+            spine[0].effect.as_ref(),
+            Effect::SearchLibrary { reveal: true, .. }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::TargetOnly { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[2].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[4].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[5].effect.as_ref(), Effect::Shuffle { .. }),
+        "{shape:?}"
+    );
+}
+
+/// CR 608.2c: Murmurs from Beyond's singular "that card" names the opponent's
+/// choice among the revealed cards — the chosen card to the graveyard, the rest
+/// to hand — rather than one move of the whole revealed set.
+#[test]
+fn murmurs_from_beyond_partitions_the_revealed_choice() {
+    let murmurs = p4b_spell_spine(
+        "Murmurs from Beyond",
+        "Reveal the top three cards of your library. An opponent chooses one of them. Put that card into your graveyard and the rest into your hand.",
+        "Instant",
+    );
+    let spine = p4b_spine(&murmurs);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| format!("{:?}", def.effect))
+        .collect();
+    assert_eq!(spine.len(), 4, "{shape:?}");
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::RevealTop { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::ChooseFromZone {
+                count: 1,
+                chooser: crate::types::ability::ZoneChoiceChooser::Opponent,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+}
+
 /// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
 /// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
 /// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and
@@ -122622,6 +122858,654 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
     }
 }
 
+/// SHAPE — Command the Stage (FRA #77), Sentence 1 verbatim Oracle text.
+/// CR 608.2c + CR 111.1 + CR 701.7a: "each other Wizard token you control"
+/// immediately after token creation must rewrite `FilterProp::Another` into
+/// `FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`.
+/// Sentence 2 ("last turn" noncombat damage upkeep trigger) is asserted in `oracle_trigger_tests.rs` (`command_the_stage_full_card_shape_and_graveyard_upkeep_trigger`).
+#[test]
+fn command_the_stage_sentence_1_shape() {
+    let parsed = parse_oracle_text(
+        "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\nAt the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, return this card from your graveyard to your hand.",
+        "Command the Stage",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .first()
+        .expect("Command the Stage must parse Sentence 1 as abilities[0]");
+    assert_attachment_chain_has_no_unimplemented(spell);
+
+    let Effect::Token {
+        name,
+        power,
+        toughness,
+        types,
+        colors,
+        count,
+        ..
+    } = spell.effect.as_ref()
+    else {
+        panic!("expected Effect::Token, got {:?}", spell.effect);
+    };
+    assert_eq!(name, "Cadet");
+    assert_eq!(power, &PtValue::Fixed(2));
+    assert_eq!(toughness, &PtValue::Fixed(2));
+    assert!(colors.is_empty(), "Cadet must be colorless, got {colors:?}");
+    assert_eq!(count, &QuantityExpr::Fixed { value: 1 });
+    for expected_type in ["Creature", "Wizard", "Soldier"] {
+        assert!(
+            types.iter().any(|t| t == expected_type),
+            "Cadet types must contain {expected_type}, got {types:?}"
+        );
+    }
+
+    let put = spell
+        .sub_ability
+        .as_deref()
+        .expect("Sentence 1 must chain the +1/+1 counter mass clause as direct sub_ability");
+    let Effect::PutCounterAll {
+        counter_type,
+        count,
+        target,
+    } = put.effect.as_ref()
+    else {
+        panic!("expected Effect::PutCounterAll, got {:?}", put.effect);
+    };
+    assert_eq!(counter_type, &CounterType::Plus1Plus1);
+    assert_eq!(count, &QuantityExpr::Fixed { value: 1 });
+
+    let TargetFilter::Typed(typed) = target else {
+        panic!("expected TargetFilter::Typed, got {target:?}");
+    };
+    assert_eq!(
+        typed.type_filters,
+        vec![TypeFilter::Subtype("Wizard".to_string())]
+    );
+    assert_eq!(typed.controller, Some(ControllerRef::You));
+    assert!(
+        typed.properties.contains(&FilterProp::Token),
+        "expected FilterProp::Token in {:?}",
+        typed.properties
+    );
+    assert!(
+        typed.properties.contains(&FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        }),
+        "expected DistinctFrom {{ LastCreated }} in {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::Another),
+        "FilterProp::Another must be rewritten, got {:?}",
+        typed.properties
+    );
+}
+
+/// SHAPE — Class A siblings (Martial Coup, White Sun's Twilight, Abyssal Harvester):
+/// direct `sub_ability` mass-population effects following `Token` or `CopyTokenOf`
+/// rewrite `FilterProp::Another` to `DistinctFrom { LastCreated }` across
+/// `DestroyAll` and `ChangeZoneAll`, including past a non-token head (`GainLife`).
+#[test]
+fn class_a_siblings_rewrite_other_to_distinct_from_last_created() {
+    let expected_distinct = FilterProp::DistinctFrom {
+        reference: Box::new(TargetFilter::LastCreated),
+    };
+
+    // Martial Coup: Token -> DestroyAll
+    let martial = parse_oracle_text(
+        "Create X 1/1 white Soldier creature tokens. If X is 5 or more, destroy all other creatures.",
+        "Martial Coup",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let martial_spell = martial
+        .abilities
+        .first()
+        .expect("Martial Coup must parse abilities[0]");
+    assert_attachment_chain_has_no_unimplemented(martial_spell);
+    assert!(
+        matches!(martial_spell.effect.as_ref(), Effect::Token { .. }),
+        "expected Token head, got {:?}",
+        martial_spell.effect
+    );
+    let martial_sub = martial_spell
+        .sub_ability
+        .as_deref()
+        .expect("Martial Coup must chain DestroyAll");
+    let Effect::DestroyAll { target, .. } = martial_sub.effect.as_ref() else {
+        panic!("expected DestroyAll, got {:?}", martial_sub.effect);
+    };
+    let TargetFilter::Typed(typed) = target else {
+        panic!("expected Typed DestroyAll target, got {target:?}");
+    };
+    assert!(
+        typed.properties.contains(&expected_distinct),
+        "Martial Coup DestroyAll must carry DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::Another),
+        "Martial Coup DestroyAll must not retain FilterProp::Another, got {:?}",
+        typed.properties
+    );
+
+    // White Sun's Twilight: GainLife -> Token -> DestroyAll (non-head token creator)
+    let wst = parse_oracle_text(
+        "You gain X life. Create X 1/1 colorless Phyrexian Mite artifact creature tokens with toxic 1 and \"This token can't block.\" If X is 5 or more, destroy all other creatures. (Players dealt combat damage by a creature with toxic 1 also get a poison counter.)",
+        "White Sun's Twilight",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let wst_spell = wst
+        .abilities
+        .first()
+        .expect("White Sun's Twilight must parse abilities[0]");
+    assert_attachment_chain_has_no_unimplemented(wst_spell);
+    assert!(
+        matches!(wst_spell.effect.as_ref(), Effect::GainLife { .. }),
+        "expected GainLife head, got {:?}",
+        wst_spell.effect
+    );
+    let wst_token = wst_spell
+        .sub_ability
+        .as_deref()
+        .expect("White Sun's Twilight must chain Token after GainLife");
+    assert!(
+        matches!(wst_token.effect.as_ref(), Effect::Token { .. }),
+        "expected Token sub_ability, got {:?}",
+        wst_token.effect
+    );
+    let wst_destroy = wst_token
+        .sub_ability
+        .as_deref()
+        .expect("White Sun's Twilight must chain DestroyAll after Token");
+    let Effect::DestroyAll { target, .. } = wst_destroy.effect.as_ref() else {
+        panic!("expected DestroyAll, got {:?}", wst_destroy.effect);
+    };
+    let TargetFilter::Typed(typed) = target else {
+        panic!("expected Typed DestroyAll target, got {target:?}");
+    };
+    assert!(
+        typed.properties.contains(&expected_distinct),
+        "White Sun's Twilight DestroyAll must carry DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::Another),
+        "White Sun's Twilight DestroyAll must not retain FilterProp::Another, got {:?}",
+        typed.properties
+    );
+
+    // Abyssal Harvester: Clause 2 (CopyTokenOf) -> Clause 3 (ChangeZoneAll Exile)
+    let harvester = parse_oracle_text(
+        "{T}: Exile target creature card from a graveyard that was put there this turn. Create a token that's a copy of it, except it's a Nightmare in addition to its other types. Then exile all other Nightmare tokens you control.",
+        "Abyssal Harvester",
+        &[],
+        &["Creature".to_string()],
+        &["Demon".to_string(), "Warlock".to_string()],
+    );
+    let mut cursor = harvester.abilities.first();
+    let mut copy_node = None;
+    while let Some(node) = cursor {
+        if matches!(node.effect.as_ref(), Effect::CopyTokenOf { .. }) {
+            copy_node = Some(node);
+            break;
+        }
+        cursor = node.sub_ability.as_deref();
+    }
+    let copy_node = copy_node.unwrap_or_else(|| {
+        panic!(
+            "Abyssal Harvester must contain a CopyTokenOf node in abilities[0], got {:?}",
+            harvester.abilities
+        )
+    });
+    let exile_all = copy_node
+        .sub_ability
+        .as_deref()
+        .expect("Abyssal Harvester must chain ChangeZoneAll after CopyTokenOf");
+    let Effect::ChangeZoneAll {
+        destination: Zone::Exile,
+        target,
+        ..
+    } = exile_all.effect.as_ref()
+    else {
+        panic!(
+            "expected ChangeZoneAll to Exile after CopyTokenOf, got {:?}",
+            exile_all.effect
+        );
+    };
+    let TargetFilter::Typed(typed) = target else {
+        panic!("expected Typed ChangeZoneAll target, got {target:?}");
+    };
+    assert_eq!(
+        typed.type_filters,
+        vec![TypeFilter::Subtype("Nightmare".to_string())]
+    );
+    assert_eq!(typed.controller, Some(ControllerRef::You));
+    assert!(
+        typed.properties.contains(&FilterProp::Token),
+        "expected FilterProp::Token in {:?}",
+        typed.properties
+    );
+    assert!(
+        typed.properties.contains(&expected_distinct),
+        "Abyssal Harvester ChangeZoneAll must carry DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::Another),
+        "Abyssal Harvester ChangeZoneAll must not retain FilterProp::Another, got {:?}",
+        typed.properties
+    );
+}
+
+/// SHAPE — Brudiclad, Telchor Engineer negative sibling (Gatherer ruling 2018-07-13):
+/// an intervening choice (`TargetOnly`) separates `Token` from `BecomeCopy`, so
+/// `exclude_created_tokens_from_other_population` must NOT rewrite the grandchild
+/// `BecomeCopy` recipient's `FilterProp::Another` to `DistinctFrom { LastCreated }`.
+#[test]
+fn brudiclad_intervening_choice_preserves_another_on_mass_copy() {
+    let parsed = parse_oracle_text(
+        "Creature tokens you control have haste.\nAt the beginning of combat on your turn, create a 2/1 blue Phyrexian Myr artifact creature token. Then you may choose a token you control. If you do, each other token you control becomes a copy of that token.",
+        "Brudiclad, Telchor Engineer",
+        &[],
+        &[
+            "Legendary".to_string(),
+            "Artifact".to_string(),
+            "Creature".to_string(),
+        ],
+        &["Phyrexian".to_string(), "Artificer".to_string()],
+    );
+    let execute = parsed
+        .triggers
+        .first()
+        .and_then(|t| t.execute.as_ref())
+        .expect("Brudiclad must parse beginning-of-combat trigger");
+    // Positive reach-guard: full trigger chain parses with zero Unimplemented.
+    assert_attachment_chain_has_no_unimplemented(execute);
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::Token { .. }),
+        "expected Token head, got {:?}",
+        execute.effect
+    );
+    let choose = execute
+        .sub_ability
+        .as_deref()
+        .expect("Brudiclad must chain TargetOnly choice after Token");
+    assert!(
+        matches!(choose.effect.as_ref(), Effect::TargetOnly { .. }),
+        "expected intervening TargetOnly node, got {:?}",
+        choose.effect
+    );
+    let mass_copy = choose
+        .sub_ability
+        .as_deref()
+        .expect("Brudiclad must chain BecomeCopy after TargetOnly");
+    let Effect::BecomeCopy {
+        recipient: CopyRecipient::Untargeted(filter),
+        ..
+    } = mass_copy.effect.as_ref()
+    else {
+        panic!(
+            "expected BecomeCopy with Untargeted recipient, got {:?}",
+            mass_copy.effect
+        );
+    };
+    let TargetFilter::Typed(typed) = filter else {
+        panic!("expected Typed recipient filter, got {filter:?}");
+    };
+    assert!(
+        typed.properties.contains(&FilterProp::Another),
+        "Brudiclad BecomeCopy must preserve FilterProp::Another, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        }),
+        "Brudiclad BecomeCopy must NOT rewrite Another to DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+}
+
+/// SHAPE — Faerie Artisans negative fence (`confirmed-misparses.toml` `dropped_qualifier`):
+/// "Then exile all other tokens created with this creature." carries an unmodeled
+/// creator-provenance qualifier ("created with <source>"), so
+/// `exclude_created_tokens_from_other_population` must fence it out and preserve
+/// `FilterProp::Another` rather than rewriting it to `DistinctFrom { LastCreated }`
+/// (which would still lack creator provenance and exile unrelated tokens).
+#[test]
+fn faerie_artisans_created_with_qualifier_is_fenced_from_last_created_rewrite() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever a nontoken creature an opponent controls enters, create a token that's a copy of that creature except it's an artifact in addition to its other types. Then exile all other tokens created with this creature.",
+        "Faerie Artisans",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Faerie".to_string(), "Artificer".to_string()],
+    );
+    let execute = parsed
+        .triggers
+        .first()
+        .and_then(|t| t.execute.as_ref())
+        .expect("REACH: Faerie Artisans must parse its ETB trigger");
+    assert!(
+        matches!(execute.effect.as_ref(), Effect::CopyTokenOf { .. }),
+        "REACH: expected CopyTokenOf head, got {:?}",
+        execute.effect
+    );
+    let exile_all = execute
+        .sub_ability
+        .as_deref()
+        .expect("REACH: Faerie Artisans must chain ChangeZoneAll after CopyTokenOf");
+    let Effect::ChangeZoneAll {
+        destination: Zone::Exile,
+        target: TargetFilter::Typed(typed),
+        ..
+    } = exile_all.effect.as_ref()
+    else {
+        panic!(
+            "REACH: expected Typed ChangeZoneAll to Exile, got {:?}",
+            exile_all.effect
+        );
+    };
+    assert!(
+        typed.properties.contains(&FilterProp::Another),
+        "Faerie Artisans ChangeZoneAll must retain FilterProp::Another while creator provenance is unmodeled, got {:?}",
+        typed.properties
+    );
+    assert!(
+        !typed.properties.contains(&FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        }),
+        "Faerie Artisans ChangeZoneAll must be fenced out of DistinctFrom {{ LastCreated }}, got {:?}",
+        typed.properties
+    );
+}
+
+/// Building-block unit test for `oracle_target::exclude_last_created_from_others`:
+/// verifies recursive traversal across `And`, `Or`, `Not`, and `TrackedSetFiltered`
+/// rewrites every `FilterProp::Another` to `DistinctFrom { LastCreated }` while
+/// preserving `FilterProp::Token` and existing `DistinctFrom { ParentTarget }`.
+#[test]
+fn exclude_last_created_from_others_rewrites_compound_filters() {
+    let make_leg = || {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Creature],
+            controller: Some(ControllerRef::You),
+            properties: vec![
+                FilterProp::Another,
+                FilterProp::Token,
+                FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                },
+            ],
+        })
+    };
+
+    let mut compound = TargetFilter::And {
+        filters: vec![
+            TargetFilter::Or {
+                filters: vec![
+                    make_leg(),
+                    TargetFilter::Not {
+                        filter: Box::new(make_leg()),
+                    },
+                ],
+            },
+            TargetFilter::TrackedSetFiltered {
+                id: crate::types::identifiers::TrackedSetId(0),
+                filter: Box::new(make_leg()),
+                caused_by: None,
+            },
+        ],
+    };
+
+    crate::parser::oracle_target::exclude_last_created_from_others(&mut compound);
+
+    let expected_props = vec![
+        FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        },
+        FilterProp::Token,
+        FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::ParentTarget),
+        },
+    ];
+    let TargetFilter::And { filters } = compound else {
+        unreachable!();
+    };
+    let TargetFilter::Or { filters: or_legs } = &filters[0] else {
+        unreachable!();
+    };
+    let TargetFilter::Typed(or_first) = &or_legs[0] else {
+        unreachable!();
+    };
+    assert_eq!(or_first.properties, expected_props);
+    let TargetFilter::Not { filter: not_inner } = &or_legs[1] else {
+        unreachable!();
+    };
+    let TargetFilter::Typed(not_typed) = not_inner.as_ref() else {
+        unreachable!();
+    };
+    assert_eq!(not_typed.properties, expected_props);
+    let TargetFilter::TrackedSetFiltered {
+        filter: tracked_inner,
+        ..
+    } = &filters[1]
+    else {
+        unreachable!();
+    };
+    let TargetFilter::Typed(tracked_typed) = tracked_inner.as_ref() else {
+        unreachable!();
+    };
+    assert_eq!(tracked_typed.properties, expected_props);
+}
+
+// ── "discard one or more" floor (from the card text) ─────────────────────────
+
+/// Every `Effect::Discard` a card's parse produces, in walk order.
+fn card_discard_effects(parsed: &crate::parser::oracle::ParsedAbilities) -> Vec<Effect> {
+    all_card_defs(parsed)
+        .into_iter()
+        .filter(|def| matches!(&*def.effect, Effect::Discard { .. }))
+        .map(|def| (*def.effect).clone())
+        .collect()
+}
+
+fn discard_up_to_hand_size() -> QuantityExpr {
+    QuantityExpr::up_to(QuantityExpr::Ref {
+        qty: QuantityRef::HandSize {
+            player: PlayerScope::Controller,
+        },
+    })
+}
+
+/// Loamcrafter Faun: "you may discard one or more land cards" lowers to a
+/// chosen up-to discard of land cards with floor 1, and the reflexive "When you
+/// do" return keeps its `EventContextAmount` cap. No node is Unimplemented.
+#[test]
+fn loamcrafter_faun_discard_one_or_more_land_cards_carries_floor_one() {
+    let text = "When this creature enters, you may discard one or more land cards. When you do, return up to that many target nonland permanent cards from your graveyard to your hand.";
+    let parsed = parse_oracle_text(
+        text,
+        "Loamcrafter Faun",
+        &[],
+        &["Creature".to_string()],
+        &["Satyr".to_string(), "Druid".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let trigger = &parsed.triggers[0];
+    assert!(trigger.optional, "the discard is a \"may\"");
+    let execute = trigger.execute.as_deref().expect("ETB trigger body");
+    assert!(
+        !crate::parser::oracle::has_unimplemented(execute),
+        "no Unimplemented node: {execute:?}"
+    );
+    // The land filter is the same one "any number of land cards" (Nantuko
+    // Cultivator) produces; only the floor differs.
+    let any_number = parse_effect("discard any number of land cards");
+    let Effect::Discard {
+        filter: land_filter,
+        min_count: any_number_floor,
+        ..
+    } = &any_number
+    else {
+        panic!("expected Discard, got {any_number:?}");
+    };
+    assert_eq!(*any_number_floor, 0);
+    assert!(land_filter.is_some(), "land filter: {any_number:?}");
+    assert_eq!(
+        *execute.effect,
+        Effect::Discard {
+            count: discard_up_to_hand_size(),
+            target: TargetFilter::Controller,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: land_filter.clone(),
+            min_count: 1,
+        }
+    );
+    let reflexive = execute.sub_ability.as_deref().expect("When you do return");
+    assert!(matches!(
+        reflexive.condition,
+        Some(crate::types::ability::AbilityCondition::WhenYouDo)
+    ));
+    assert!(matches!(&*reflexive.effect, Effect::ChangeZone { .. }));
+    let spec = reflexive.multi_target.as_ref().expect("up to that many");
+    assert_eq!(spec.min, QuantityExpr::Fixed { value: 0 });
+    assert_eq!(
+        spec.max,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount
+        })
+    );
+    // The serialized form carries the floor.
+    let json = serde_json::to_value(&*execute.effect).unwrap();
+    assert_eq!(json["min_count"], serde_json::json!(1));
+}
+
+/// Fail-closed and sibling shapes of the floor quantifier on the discard arm:
+/// no printed card discards "one or more ... at random" (a random discard has
+/// no choice to floor), an unfiltered "one or more cards" keeps floor 1 with no
+/// filter, and "any number of" keeps floor 0.
+#[test]
+fn discard_floor_quantifier_siblings() {
+    let random = parse_effect("discard one or more land cards at random");
+    assert!(
+        matches!(random, Effect::Unimplemented { .. }),
+        "random floored discard fails closed: {random:?}"
+    );
+    // Reach guard: the same quantifier without "at random" does parse.
+    assert_eq!(
+        parse_effect("discard one or more cards"),
+        Effect::Discard {
+            count: discard_up_to_hand_size(),
+            target: TargetFilter::Controller,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            unless_filter: None,
+            filter: None,
+            min_count: 1,
+        }
+    );
+    let Effect::Discard {
+        count, min_count, ..
+    } = parse_effect("discard any number of land cards")
+    else {
+        panic!("expected Discard");
+    };
+    assert_eq!(count, discard_up_to_hand_size());
+    assert_eq!(min_count, 0);
+}
+
+/// Floor-0 members of the class keep their serialized form: no `min_count` key.
+/// Flux (`player_scope` All, not optional), Fervent Mastery (an opponent
+/// discards any number; its trailing random discard is untouched) and Steal the
+/// Show mode 1 (target player discards any number).
+#[test]
+fn any_number_discard_class_serializes_without_min_count() {
+    let flux = parse_oracle_text(
+        "Each player discards any number of cards, then draws that many cards.\nDraw a card.",
+        "Flux",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let flux_head = &flux.abilities[0];
+    assert!(!flux_head.optional, "Flux's discard is not a \"may\"");
+    let flux_json = serde_json::to_value(flux_head).unwrap();
+    assert_eq!(flux_json["player_scope"]["type"], "All", "{flux_json}");
+
+    let fervent = parse_oracle_text(
+        "You may pay {2}{R}{R} rather than pay this spell's mana cost.\nIf the {2}{R}{R} cost was paid, an opponent discards any number of cards, then draws that many cards.\nSearch your library for up to three cards, put them into your hand, shuffle, then discard three cards at random.",
+        "Fervent Mastery",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let steal = parse_oracle_text(
+        "Choose one or both —\n• Target player discards any number of cards, then draws that many cards.\n• Steal the Show deals damage equal to the number of instant and sorcery cards in your graveyard to target creature or planeswalker.",
+        "Steal the Show",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    let flux_discards = card_discard_effects(&flux);
+    let fervent_discards = card_discard_effects(&fervent);
+    let steal_discards = card_discard_effects(&steal);
+    // Reach guards: each card produced its discard nodes.
+    assert_eq!(flux_discards.len(), 1, "{flux_discards:?}");
+    assert_eq!(fervent_discards.len(), 2, "{fervent_discards:?}");
+    assert_eq!(steal_discards.len(), 1, "{steal_discards:?}");
+
+    for effect in flux_discards
+        .iter()
+        .chain(&fervent_discards)
+        .chain(&steal_discards)
+    {
+        let json = serde_json::to_value(effect).unwrap();
+        assert!(
+            json.get("min_count").is_none(),
+            "floor-0 discard must not serialize min_count: {json}"
+        );
+    }
+    for effect in [&flux_discards[0], &fervent_discards[0], &steal_discards[0]] {
+        let Effect::Discard {
+            count,
+            selection,
+            min_count,
+            ..
+        } = effect
+        else {
+            unreachable!()
+        };
+        assert_eq!(*count, discard_up_to_hand_size());
+        assert!(selection.is_chosen());
+        assert_eq!(*min_count, 0);
+    }
+    // Fervent Mastery's "discard three cards at random" is unchanged.
+    let Effect::Discard {
+        count, selection, ..
+    } = &fervent_discards[1]
+    else {
+        unreachable!()
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 3 });
+    assert!(selection.is_random());
+    assert!(matches!(
+        &steal_discards[0],
+        Effect::Discard {
+            target: TargetFilter::Player,
+            ..
+        }
+    ));
+}
+
 #[test]
 fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
     use crate::types::ability::{
@@ -122673,8 +123557,10 @@ fn gollum_damage_history_subject_uses_printed_order_and_commits_to_gaps() {
             &*ability.effect,
             Effect::LoseLife {
                 amount: QuantityExpr::Ref {
-                    qty: QuantityRef::LifeGainedThisTurn {
-                        player: PlayerScope::Controller
+                    qty: QuantityRef::LifeGained {
+                        basis: crate::types::ability::LifeGainBasis::ThisTurn(
+                            PlayerScope::Controller
+                        )
                     },
                 },
                 target: None,

@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -14,8 +15,8 @@ use crate::game::filter;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::keywords;
 use crate::game::quantity::{
-    resolve_quantity_with_targets, resolve_quantity_with_targets_and_recipient,
-    resolve_quantity_with_targets_slice,
+    resolve_amount_with_targets, resolve_quantity_with_targets,
+    resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::AttackRelationReading;
@@ -823,7 +824,7 @@ fn damage_excess_with_siblings(
                     let mut excess = 0;
 
                     if obj.card_types.core_types.contains(&CoreType::Creature)
-                        && obj.toughness.is_some()
+                        && obj.toughness(Reader::Rule).is_some()
                     {
                         // CR 120.4a: lethal counts damage already marked, and is 1 from a deathtouch source.
                         let lethal = crate::game::combat_damage::lethal_damage_needed(
@@ -838,17 +839,25 @@ fn damage_excess_with_siblings(
                     if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
                         // CR 120.10: Excess for a planeswalker = damage beyond the
                         // loyalty it had before the damage was dealt.
-                        excess = excess.max(actual_amount.saturating_sub(
-                            obj.loyalty.unwrap_or(0).saturating_sub(siblings.amount),
-                        ));
+                        excess = excess.max(
+                            actual_amount.saturating_sub(
+                                obj.loyalty(Reader::Rule)
+                                    .unwrap_or(0)
+                                    .saturating_sub(siblings.amount),
+                            ),
+                        );
                     }
 
                     if obj.card_types.core_types.contains(&CoreType::Battle) {
                         // CR 120.10: Excess for a battle = damage beyond the defense it
                         // had before the damage was dealt.
-                        excess = excess.max(actual_amount.saturating_sub(
-                            obj.defense.unwrap_or(0).saturating_sub(siblings.amount),
-                        ));
+                        excess = excess.max(
+                            actual_amount.saturating_sub(
+                                obj.defense(Reader::Rule)
+                                    .unwrap_or(0)
+                                    .saturating_sub(siblings.amount),
+                            ),
+                        );
                     }
 
                     excess
@@ -1059,12 +1068,18 @@ pub(crate) fn apply_damage_after_replacement(
                     }
                 }
             } else if is_creature {
-                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
-                    // CR 120.3e: Damage to a creature marks damage.
+                if let Some(marked) = state
+                    .objects
+                    .get(obj_id)
+                    .map(|obj| obj.damage_marked(Reader::Bookkeeping))
+                {
+                    // CR 120.3e: damage dealt to a creature is marked on it. The
+                    // engine saturates the marked total at u32::MAX instead of
+                    // overflowing.
                     crate::game::object_state::resolve_and_apply_marked_damage(
                         state,
                         *obj_id,
-                        marked + primary_amount,
+                        marked.saturating_add(primary_amount),
                     )
                     .expect("a present creature accepts its marked damage");
                     // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
@@ -1720,8 +1735,8 @@ fn emit_damage_dealt_at_recipient(
             record.source_subtypes = obj.card_types.subtypes.clone();
             record.source_supertypes = obj.card_types.supertypes.clone();
             record.source_keywords = obj.keywords.clone();
-            record.source_power = obj.power;
-            record.source_toughness = obj.toughness;
+            record.source_power = obj.power(Reader::Bookkeeping).into();
+            record.source_toughness = obj.toughness(Reader::Bookkeeping).into();
             // CR 202.3d + CR 702.102b: snapshot the source's colors / mana value
             // through the split-aware authority so a FUSED split spell freezes its
             // COMBINED colors and mana value for damage-history source filters. For
@@ -1744,8 +1759,8 @@ fn emit_damage_dealt_at_recipient(
                 record.source_subtypes = lki.subtypes.clone();
                 record.source_supertypes = lki.supertypes.clone();
                 record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power;
-                record.source_toughness = lki.toughness;
+                record.source_power = lki.power.read(Reader::Bookkeeping).into();
+                record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
                 record.source_colors = lki.colors.clone();
                 record.source_mana_value = lki.mana_value;
                 record.source_controller_snapshot = lki.controller;
@@ -6352,7 +6367,9 @@ fn collect_joined_damage_portions(
     match &ability.effect {
         Effect::DealDamage { amount, excess, .. } => {
             ctx.excess_recipient = active_excess_recipient(state, &ctx, *excess);
-            let amount = resolve_quantity_with_targets(state, amount, ability).max(0) as u32;
+            // CR 120.1 + CR 107.1b: the damage amount (a power/toughness Sum is
+            // exact; see resolve_amount_with_targets), floored at 0.
+            let amount = resolve_amount_with_targets(state, amount, ability);
             Some(collect_deal_damage_portions(
                 ability,
                 &ctx,
@@ -6697,7 +6714,9 @@ fn resolve_with_splice(
                 target,
                 excess: _,
             } => (
-                resolve_quantity_with_targets(state, amount, ability).max(0) as u32,
+                // CR 120.1 + CR 107.1b: the damage amount (a power/toughness Sum is
+                // exact; see resolve_amount_with_targets), floored at 0.
+                resolve_amount_with_targets(state, amount, ability),
                 *damage_source,
                 target,
             ),
@@ -7838,6 +7857,8 @@ fn collect_all_damage(
     } else {
         filter::FilterContext::from_ability(ability)
     };
+    let last_created = filter::scan_last_created(state, &target_filter, &filter_ctx);
+    let filter_ctx = filter_ctx.scoped_to_last_created(&last_created);
     let matching_objects: Vec<_> = state
         .battlefield
         .iter()
@@ -8966,8 +8987,13 @@ fn object_power_with_lki(state: &GameState, id: ObjectId) -> i32 {
     state
         .objects
         .get(&id)
-        .and_then(|obj| obj.power)
-        .or_else(|| state.lki_cache.get(&id).and_then(|lki| lki.power))
+        .and_then(|obj| obj.power(Reader::Ability))
+        .or_else(|| {
+            state
+                .lki_cache
+                .get(&id)
+                .and_then(|lki| lki.power.read(Reader::Ability))
+        })
         .unwrap_or(0)
 }
 
@@ -9584,10 +9610,10 @@ mod tests {
         for src in [src_a, src_b] {
             let obj = state.objects.get_mut(&src).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.base_power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         // CR 120.3e: a 0/9 recipient survives 2 marked damage, so the marked total
         // is directly observable post-resolution.
@@ -9601,10 +9627,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&recipient).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(0);
-            obj.base_power = Some(0);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
 
         // "each creature you control deals 1 damage to <recipient>"; the recipient
@@ -9628,9 +9654,9 @@ mod tests {
 
         // CR 120.1 + CR 120.6: two controlled sources each deal 1 → 2 marks; the
         // opponent's recipient is not a source ("you control").
-        assert_eq!(state.objects[&recipient].damage_marked, 2);
-        assert_eq!(state.objects[&src_a].damage_marked, 0);
-        assert_eq!(state.objects[&src_b].damage_marked, 0);
+        assert_eq!(state.objects[&recipient].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&src_a].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&src_b].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 120.1 + CR 616.1e: `EachSourceDealsDamage` Phase B can pause before
@@ -9664,10 +9690,10 @@ mod tests {
         for source in [source_a, source_b] {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.base_power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
         }
         let recipient = create_object(
             &mut state,
@@ -9679,10 +9705,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&recipient).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(0);
-            obj.base_power = Some(0);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
 
         install_optional_damage_replacement(&mut state);
@@ -9764,7 +9790,8 @@ mod tests {
             );
         }
         assert_eq!(
-            state.objects[&recipient].damage_marked, 2,
+            state.objects[&recipient].damage_marked(Reader::Outside),
+            2,
             "accepted first source and resumed second source must both mark damage"
         );
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -9807,10 +9834,10 @@ mod tests {
         for (id, power) in [(source, 2), (recipient, 0)] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.base_power = Some(power);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(power));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
         install_optional_damage_replacement(&mut state);
         let incarnation = state.objects[&source].incarnation;
@@ -10216,10 +10243,10 @@ mod tests {
         for c in [mine, theirs] {
             let obj = state.objects.get_mut(&c).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.base_power = Some(1);
-            obj.toughness = Some(1);
-            obj.base_toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_copiable_base_power(Some(1));
+            obj.set_toughness(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
         }
         let p0_life = state.players[0].life;
         let p1_life = state.players[1].life;
@@ -10271,10 +10298,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.base_power = Some(4);
-            obj.toughness = Some(4);
-            obj.base_toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_copiable_base_power(Some(4));
+            obj.set_toughness(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
         }
         // The triggering creature ("that creature"), controlled by the opponent.
         let attacker = create_object(
@@ -10287,10 +10314,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&attacker).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(5);
-            obj.base_power = Some(5);
-            obj.toughness = Some(5);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_copiable_base_power(Some(5));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_toughness(Some(5));
         }
         // CR 603.2: bind `TriggeringSource` to the attacker via the trigger event.
         state.current_trigger_event = Some(GameEvent::PermanentUntapped {
@@ -10316,8 +10343,8 @@ mod tests {
 
         // CR 120.1: the attacker (TriggeringSource) takes 1 from the P0 source; the
         // P0 source is not itself a recipient.
-        assert_eq!(state.objects[&attacker].damage_marked, 1);
-        assert_eq!(state.objects[&source].damage_marked, 0);
+        assert_eq!(state.objects[&attacker].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 120.3f + CR 120.4b + CR 616.1e: In the `EachTarget` simultaneous batch,
@@ -10349,10 +10376,10 @@ mod tests {
         for (source, power) in [(source_a, 2), (source_b, 3)] {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.base_power = Some(power);
-            obj.toughness = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(power));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.keywords.push(Keyword::Lifelink);
         }
         let recipient = create_object(
@@ -10365,10 +10392,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&recipient).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(0);
-            obj.base_power = Some(0);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
 
         let replacement_host = create_object(
@@ -10418,7 +10445,8 @@ mod tests {
             WaitingFor::ReplacementChoice { .. }
         ));
         assert_eq!(
-            state.objects[&recipient].damage_marked, 2,
+            state.objects[&recipient].damage_marked(Reader::Outside),
+            2,
             "first source's post-replacement damage applies before lifelink pauses"
         );
         let cont = state
@@ -10481,10 +10509,10 @@ mod tests {
         for source in [source_a, source_b] {
             let obj = state.objects.get_mut(&source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.base_power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.keywords.push(Keyword::Lifelink);
         }
         let recipient = create_object(
@@ -10497,10 +10525,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&recipient).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(0);
-            obj.base_power = Some(0);
-            obj.toughness = Some(9);
-            obj.base_toughness = Some(9);
+            obj.set_power(Some(0));
+            obj.set_copiable_base_power(Some(0));
+            obj.set_toughness(Some(9));
+            obj.set_copiable_base_toughness(Some(9));
         }
 
         let replacement_host = create_object(
@@ -10544,7 +10572,8 @@ mod tests {
             WaitingFor::ReplacementChoice { .. }
         ));
         assert_eq!(
-            state.objects[&recipient].damage_marked, 2,
+            state.objects[&recipient].damage_marked(Reader::Outside),
+            2,
             "first source's damage applies before lifelink gain pauses"
         );
         let cont = state
@@ -10595,7 +10624,8 @@ mod tests {
             );
         }
         assert_eq!(
-            state.objects[&recipient].damage_marked, 4,
+            state.objects[&recipient].damage_marked(Reader::Outside),
+            4,
             "remaining post-replacement survivor must apply without re-running Phase B"
         );
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -10626,7 +10656,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
 
         let ability = make_ability(3, vec![TargetRef::Object(obj_id)]);
@@ -10634,11 +10664,14 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&obj_id].damage_marked, 0,
+            state.objects[&obj_id].damage_marked(Reader::Outside),
+            0,
             "shield counter prevents the damage"
         );
         assert_eq!(
-            state.objects[&obj_id].counters.get(&CounterType::Shield),
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             None,
             "the shield counter is consumed"
         );
@@ -11466,7 +11499,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&obj_id].damage_marked, 3);
+        assert_eq!(state.objects[&obj_id].damage_marked(Reader::Outside), 3);
     }
 
     #[test]
@@ -11737,8 +11770,8 @@ mod tests {
         for id in [source, recipient] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(3);
-            obj.base_power = Some(3);
+            obj.set_power(Some(3));
+            obj.set_copiable_base_power(Some(3));
         }
         let ability = ResolvedAbility::new(
             Effect::DealDamage {
@@ -11760,8 +11793,8 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&source].damage_marked, 0);
-        assert_eq!(state.objects[&recipient].damage_marked, 3);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&recipient].damage_marked(Reader::Outside), 3);
     }
 
     /// #699 (one-sided fight — full Ambuscade-class shape). The boosted creature
@@ -11793,14 +11826,14 @@ mod tests {
         {
             let s = state.objects.get_mut(&source).unwrap();
             s.card_types.core_types.push(CoreType::Creature);
-            s.power = Some(5);
-            s.base_power = Some(5);
+            s.set_power(Some(5));
+            s.set_copiable_base_power(Some(5));
         }
         {
             let r = state.objects.get_mut(&recipient).unwrap();
             r.card_types.core_types.push(CoreType::Creature);
-            r.power = Some(2);
-            r.base_power = Some(2);
+            r.set_power(Some(2));
+            r.set_copiable_base_power(Some(2));
         }
         let ability = ResolvedAbility::new(
             Effect::DealDamage {
@@ -11824,8 +11857,8 @@ mod tests {
 
         // Boosted creature deals its power (5), not the recipient's (2);
         // recipient (targets[1]) receives it, boosted (targets[0]) is unscathed.
-        assert_eq!(state.objects[&source].damage_marked, 0);
-        assert_eq!(state.objects[&recipient].damage_marked, 5);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&recipient].damage_marked(Reader::Outside), 5);
     }
 
     /// #699 (one-sided fight — `Power{Anaphoric}` amount). Same shape as the
@@ -11860,14 +11893,14 @@ mod tests {
         {
             let s = state.objects.get_mut(&source).unwrap();
             s.card_types.core_types.push(CoreType::Creature);
-            s.power = Some(5);
-            s.base_power = Some(5);
+            s.set_power(Some(5));
+            s.set_copiable_base_power(Some(5));
         }
         {
             let r = state.objects.get_mut(&recipient).unwrap();
             r.card_types.core_types.push(CoreType::Creature);
-            r.power = Some(2);
-            r.base_power = Some(2);
+            r.set_power(Some(2));
+            r.set_copiable_base_power(Some(2));
         }
         // ResolvedAbility::new leaves effect_context_object = None and
         // cost_paid_object = None, so only the new targets[0] fallback can seed
@@ -11892,8 +11925,8 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&source].damage_marked, 0);
-        assert_eq!(state.objects[&recipient].damage_marked, 5);
+        assert_eq!(state.objects[&source].damage_marked(Reader::Outside), 0);
+        assert_eq!(state.objects[&recipient].damage_marked(Reader::Outside), 5);
     }
 
     #[test]
@@ -12155,8 +12188,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hydra).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(7);
-            obj.toughness = Some(7);
+            obj.set_power(Some(7));
+            obj.set_toughness(Some(7));
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::DamageDone)
                     .prevention_shield(PreventionAmount::All)
@@ -12188,12 +12221,13 @@ mod tests {
             events
         );
         assert_eq!(
-            hydra_obj.damage_marked, 0,
+            hydra_obj.damage_marked(Reader::Outside),
+            0,
             "prevention must absorb the damage (no marked damage)"
         );
         assert_eq!(
             hydra_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -12235,10 +12269,11 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hydra).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(5);
-            obj.toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
             // Enters with five +1/+1 counters.
-            obj.counters.insert(CounterType::Plus1Plus1, 5);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 5);
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::DamageDone)
                     .prevention_shield(PreventionAmount::All)
@@ -12270,12 +12305,13 @@ mod tests {
             "expected DamagePrevented event with amount 3, got {events:?}"
         );
         assert_eq!(
-            hydra_obj.damage_marked, 0,
+            hydra_obj.damage_marked(Reader::Outside),
+            0,
             "prevention must absorb the damage (no marked damage)"
         );
         assert_eq!(
             hydra_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -12405,8 +12441,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&hydra).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(7);
-            obj.toughness = Some(7);
+            obj.set_power(Some(7));
+            obj.set_toughness(Some(7));
             obj.replacement_definitions.push(
                 ReplacementDefinition::new(ReplacementEvent::DamageDone)
                     .prevention_shield(PreventionAmount::All)
@@ -12432,7 +12468,7 @@ mod tests {
         let hydra_obj = state.objects.get(&hydra).unwrap();
         assert_eq!(
             hydra_obj
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -12493,8 +12529,8 @@ mod tests {
 
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&bear1].damage_marked, 2);
-        assert_eq!(state.objects[&bear2].damage_marked, 2);
+        assert_eq!(state.objects[&bear1].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&bear2].damage_marked(Reader::Outside), 2);
     }
 
     /// #4960 follow-up (maintainer review on PR #5834, second pass): pins the
@@ -12544,8 +12580,8 @@ mod tests {
         for id in [source, recipient_p0, recipient_p1] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.base_power = Some(4);
+            obj.set_power(Some(4));
+            obj.set_copiable_base_power(Some(4));
         }
 
         let ability = ResolvedAbility::new(
@@ -12573,12 +12609,14 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&recipient_p0].damage_marked, 3,
+            state.objects[&recipient_p0].damage_marked(Reader::Outside),
+            3,
             "\"you control\" resolves against the ABILITY's controller (P0), \
              per FilterContext's documented source_controller invariant"
         );
         assert_eq!(
-            state.objects[&recipient_p1].damage_marked, 0,
+            state.objects[&recipient_p1].damage_marked(Reader::Outside),
+            0,
             "the resolved damage source's controller (P1) must NOT be used \
              for \"you control\" — only source_id (object identity) is \
              overridden to the resolved damage source, not source_controller"
@@ -12671,9 +12709,9 @@ mod tests {
 
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&bear1].damage_marked, 4);
-        assert_eq!(state.objects[&bear2].damage_marked, 2);
-        assert_eq!(state.objects[&bear3].damage_marked, 0);
+        assert_eq!(state.objects[&bear1].damage_marked(Reader::Outside), 4);
+        assert_eq!(state.objects[&bear2].damage_marked(Reader::Outside), 2);
+        assert_eq!(state.objects[&bear3].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -12690,8 +12728,9 @@ mod tests {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             // CR 306.5b: loyalty field and counter map mirror each other.
-            obj.loyalty = Some(5);
-            obj.counters.insert(CounterType::Loyalty, 5);
+            obj.set_loyalty(Some(5));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 5);
         }
         let ability = make_ability(3, vec![TargetRef::Object(pw_id)]);
         let mut events = Vec::new();
@@ -12699,8 +12738,8 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // Damage removes loyalty, not damage_marked
-        assert_eq!(state.objects[&pw_id].loyalty, Some(2)); // 5 - 3
-        assert_eq!(state.objects[&pw_id].damage_marked, 0);
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(2)); // 5 - 3
+        assert_eq!(state.objects[&pw_id].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -12717,8 +12756,9 @@ mod tests {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             // CR 306.5b: loyalty field and counter map mirror each other.
-            obj.loyalty = Some(2);
-            obj.counters.insert(CounterType::Loyalty, 2);
+            obj.set_loyalty(Some(2));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 2);
         }
         let ability = make_ability(5, vec![TargetRef::Object(pw_id)]);
         let mut events = Vec::new();
@@ -12726,7 +12766,7 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // Damage exceeds loyalty: clamped to 0 via saturating_sub
-        assert_eq!(state.objects[&pw_id].loyalty, Some(0));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(0));
     }
 
     /// CR 120.3h + CR 310.6: Damage to a battle removes defense counters equal
@@ -12745,9 +12785,10 @@ mod tests {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
             obj.card_types.subtypes.push("Siege".to_string());
-            obj.defense = Some(5);
+            obj.set_defense(Some(5));
             obj.base_defense = Some(5);
-            obj.counters.insert(CounterType::Defense, 5);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 5);
         }
         let ability = make_ability(3, vec![TargetRef::Object(battle_id)]);
         let mut events = Vec::new();
@@ -12755,9 +12796,18 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = &state.objects[&battle_id];
-        assert_eq!(obj.defense, Some(2), "5 - 3 = 2");
-        assert_eq!(obj.counters.get(&CounterType::Defense).copied(), Some(2));
-        assert_eq!(obj.damage_marked, 0, "battles don't mark damage");
+        assert_eq!(obj.defense(Reader::Outside), Some(2), "5 - 3 = 2");
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Defense)
+                .copied(),
+            Some(2)
+        );
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            0,
+            "battles don't mark damage"
+        );
         assert!(
             events.iter().any(|e| matches!(
                 e,
@@ -12787,19 +12837,20 @@ mod tests {
         {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
-            obj.defense = Some(2);
+            obj.set_defense(Some(2));
             obj.base_defense = Some(2);
-            obj.counters.insert(CounterType::Defense, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 2);
         }
         let ability = make_ability(5, vec![TargetRef::Object(battle_id)]);
         let mut events = Vec::new();
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&battle_id].defense, Some(0));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(0));
         assert!(
             !state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Defense),
             "zero-count defense entry should be pruned after damage removes the last counter"
         );
@@ -13099,7 +13150,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&target_id].damage_marked, 3);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 3);
         // CR 702.15b: Lifelink triggers on creature damage too.
         assert_eq!(state.players[0].life, 23); // 20 + 3
         assert_eq!(
@@ -13175,7 +13226,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&target_id].damage_marked, 1);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 1);
         // CR 702.2b: Deathtouch damage tracked for SBA.
         assert!(state.objects[&target_id].dealt_deathtouch_damage);
     }
@@ -13194,8 +13245,9 @@ mod tests {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
             // CR 306.5b: loyalty field and counter map mirror each other.
-            obj.loyalty = Some(4);
-            obj.counters.insert(CounterType::Loyalty, 4);
+            obj.set_loyalty(Some(4));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 4);
         }
 
         let ability = ResolvedAbility::new(
@@ -13218,8 +13270,8 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         // CR 120.3c: Damage to planeswalker removes loyalty, not damage_marked.
-        assert_eq!(state.objects[&pw_id].loyalty, Some(2));
-        assert_eq!(state.objects[&pw_id].damage_marked, 0);
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&pw_id].damage_marked(Reader::Outside), 0);
     }
 
     /// Issue #3293: Joyful Stormsculptor — opponent+battle compound damage must
@@ -13237,8 +13289,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(3);
-            obj.base_toughness = Some(3);
+            obj.set_toughness(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
         }
         let battle_id = create_object(
             &mut state,
@@ -13250,9 +13302,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
-            obj.defense = Some(3);
+            obj.set_defense(Some(3));
             obj.base_defense = Some(3);
-            obj.counters.insert(CounterType::Defense, 3);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 3);
             obj.chosen_attributes
                 .push(ChosenAttribute::Player(PlayerId(1)));
         }
@@ -13278,10 +13331,11 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&creature_id].damage_marked, 0,
+            state.objects[&creature_id].damage_marked(Reader::Outside),
+            0,
             "opponent creatures must not be damaged"
         );
-        assert_eq!(state.objects[&battle_id].defense, Some(2));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(2));
         assert_eq!(state.players[1].life, p1_life_before - 1);
     }
 
@@ -13349,7 +13403,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(2);
+            obj.set_toughness(Some(2));
         }
         let ability = make_ability(5, vec![TargetRef::Object(obj_id)]);
         let mut events = Vec::new();
@@ -13383,7 +13437,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&target_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(5);
+            obj.set_toughness(Some(5));
         }
         let ability = make_ability_with_source(3, vec![TargetRef::Object(target_id)], source_id);
         let mut events = Vec::new();
@@ -13432,7 +13486,7 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&target_id).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.toughness = Some(2);
+                obj.set_toughness(Some(2));
             }
             let ability = ResolvedAbility::new(
                 Effect::DealDamage {
@@ -13454,7 +13508,10 @@ mod tests {
         }
 
         let (trample_state, trample_events, trample_target) = run(true);
-        assert_eq!(trample_state.objects[&trample_target].damage_marked, 2);
+        assert_eq!(
+            trample_state.objects[&trample_target].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(trample_state.players[1].life, 17);
         assert_eq!(
             trample_events
@@ -13467,7 +13524,7 @@ mod tests {
 
         let (no_trample_state, no_trample_events, no_trample_target) = run(false);
         assert_eq!(
-            no_trample_state.objects[&no_trample_target].damage_marked,
+            no_trample_state.objects[&no_trample_target].damage_marked(Reader::Outside),
             5
         );
         assert_eq!(no_trample_state.players[1].life, 20);
@@ -13512,7 +13569,7 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&target_id).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.toughness = Some(toughness);
+                obj.set_toughness(Some(toughness));
             }
             let mut ability = make_ability(amount, vec![TargetRef::Object(target_id)]);
             let mut followup = ResolvedAbility::new(
@@ -13597,8 +13654,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&obj_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.toughness = Some(3);
-            obj.damage_marked = 1; // Pre-existing damage
+            obj.set_toughness(Some(3));
+            obj.set_damage_marked(1); // Pre-existing damage
         }
         let ability = make_ability(4, vec![TargetRef::Object(obj_id)]);
         let mut events = Vec::new();
@@ -13655,8 +13712,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&pw_id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.loyalty = Some(3);
-            obj.counters.insert(CounterType::Loyalty, 3);
+            obj.set_loyalty(Some(3));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 3);
         }
         let ability = make_ability(6, vec![TargetRef::Object(pw_id)]);
         let mut events = Vec::new();
@@ -13689,9 +13747,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&battle_id).unwrap();
             obj.card_types.core_types.push(CoreType::Battle);
-            obj.defense = Some(2);
+            obj.set_defense(Some(2));
             obj.base_defense = Some(2);
-            obj.counters.insert(CounterType::Defense, 2);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Defense, 2);
         }
         let ability = make_ability(5, vec![TargetRef::Object(battle_id)]);
         let mut events = Vec::new();
@@ -13726,9 +13785,10 @@ mod tests {
             let obj = state.objects.get_mut(&permanent_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.toughness = Some(5);
-            obj.loyalty = Some(3);
-            obj.counters.insert(CounterType::Loyalty, 3);
+            obj.set_toughness(Some(5));
+            obj.set_loyalty(Some(3));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 3);
         }
         let ability = make_ability(6, vec![TargetRef::Object(permanent_id)]);
         let mut events = Vec::new();
@@ -13736,8 +13796,16 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = state.objects.get(&permanent_id).unwrap();
-        assert_eq!(obj.damage_marked, 6, "creature damage must be marked");
-        assert_eq!(obj.loyalty, Some(0), "planeswalker loyalty must be removed");
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            6,
+            "creature damage must be marked"
+        );
+        assert_eq!(
+            obj.loyalty(Reader::Outside),
+            Some(0),
+            "planeswalker loyalty must be removed"
+        );
 
         let dmg_event = events
             .iter()
@@ -13778,10 +13846,10 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         // CR 702.80: Wither applies -1/-1 counters instead of marking damage.
-        assert_eq!(state.objects[&target_id].damage_marked, 0);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 0);
         assert_eq!(
             state.objects[&target_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -13830,7 +13898,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&target_id].damage_marked, 0);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 0);
         assert!(!events
             .iter()
             .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
@@ -13864,7 +13932,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&target_id].damage_marked, 0);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 0);
         assert!(!events
             .iter()
             .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
@@ -13922,7 +13990,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        assert_eq!(state.objects[&target_id].damage_marked, 0);
+        assert_eq!(state.objects[&target_id].damage_marked(Reader::Outside), 0);
         assert!(!events
             .iter()
             .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
@@ -14525,8 +14593,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&opp_pw).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.loyalty = Some(5);
-            obj.counters.insert(CounterType::Loyalty, 5);
+            obj.set_loyalty(Some(5));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 5);
         }
 
         // Controller's own creature MUST NOT take damage — controller=Opponent.
@@ -14580,11 +14649,17 @@ mod tests {
         // CR 120.3a: opponent lost 1 life.
         assert_eq!(state.players[1].life, life_before - 1);
         // CR 120.3e: opponent's creature marked 1.
-        assert_eq!(state.objects[&opp_creature].damage_marked, 1);
+        assert_eq!(
+            state.objects[&opp_creature].damage_marked(Reader::Outside),
+            1
+        );
         // CR 120.3c: opponent's planeswalker lost 1 loyalty (5 - 1).
-        assert_eq!(state.objects[&opp_pw].loyalty, Some(4));
+        assert_eq!(state.objects[&opp_pw].loyalty(Reader::Outside), Some(4));
         // controller's own creature untouched.
-        assert_eq!(state.objects[&own_creature].damage_marked, 0);
+        assert_eq!(
+            state.objects[&own_creature].damage_marked(Reader::Outside),
+            0
+        );
 
         // CR 609.7: ALL damage events must share one source_id — the single
         // damage source that replacement shields (Awe Strike et al.) watch.
@@ -14769,8 +14844,9 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Planeswalker);
-            obj.loyalty = Some(6);
-            obj.counters.insert(CounterType::Loyalty, 6);
+            obj.set_loyalty(Some(6));
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Loyalty, 6);
             id
         };
         let own_pw = make_pw(&mut state, controller, "Own PW");
@@ -14806,13 +14882,13 @@ mod tests {
             state.players[controller.0 as usize].life,
             life_controller_before
         );
-        assert_eq!(state.objects[&own_pw].loyalty, Some(6));
+        assert_eq!(state.objects[&own_pw].loyalty(Reader::Outside), Some(6));
         // Both opponents: -4 life.
         assert_eq!(state.players[opp_a.0 as usize].life, life_opp_a_before - 4);
         assert_eq!(state.players[opp_b.0 as usize].life, life_opp_b_before - 4);
         // Both opponents' planeswalkers: -4 loyalty (6 - 4 = 2).
-        assert_eq!(state.objects[&opp_a_pw].loyalty, Some(2));
-        assert_eq!(state.objects[&opp_b_pw].loyalty, Some(2));
+        assert_eq!(state.objects[&opp_a_pw].loyalty(Reader::Outside), Some(2));
+        assert_eq!(state.objects[&opp_b_pw].loyalty(Reader::Outside), Some(2));
     }
 
     /// CR 120.3a + CR 120.3e: Pyrohemia / Pestilence runtime behavior — when
@@ -14901,8 +14977,14 @@ mod tests {
             life_opponent_before - 1
         );
         // CR 120.3e: BOTH creatures marked 1 (controller=None means no exclusion).
-        assert_eq!(state.objects[&own_creature].damage_marked, 1);
-        assert_eq!(state.objects[&opp_creature].damage_marked, 1);
+        assert_eq!(
+            state.objects[&own_creature].damage_marked(Reader::Outside),
+            1
+        );
+        assert_eq!(
+            state.objects[&opp_creature].damage_marked(Reader::Outside),
+            1
+        );
     }
 
     // --- "deals damage equal to <source quantity> to any other target" ---
@@ -15195,10 +15277,10 @@ mod tests {
                     obj.card_types.subtypes = vec!["Wolf".to_string()];
                 }
                 obj.base_card_types = obj.card_types.clone();
-                obj.power = Some(p);
-                obj.base_power = Some(p);
-                obj.toughness = Some(p);
-                obj.base_toughness = Some(p);
+                obj.set_power(Some(p));
+                obj.set_copiable_base_power(Some(p));
+                obj.set_toughness(Some(p));
+                obj.set_copiable_base_toughness(Some(p));
                 o
             };
         let w1 = mk(&mut state, 50, PlayerId(0), "Wolf One", 1, true);
@@ -15254,11 +15336,12 @@ mod tests {
             assert!(state.objects[&w].tapped, "untapped Wolf becomes tapped");
         }
         assert_eq!(
-            state.objects[&target].damage_marked, 7,
+            state.objects[&target].damage_marked(Reader::Outside),
+            7,
             "only the three newly tapped Wolves deal their own power (1+2+4)"
         );
         for w in [w1, w2, w3, w4] {
-            assert_eq!(state.objects[&w].damage_marked, 0);
+            assert_eq!(state.objects[&w].damage_marked(Reader::Outside), 0);
         }
     }
 
@@ -15286,10 +15369,10 @@ mod tests {
             obj.card_types.subtypes = vec!["Wolf".to_string()];
         }
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(power);
-        obj.base_power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_toughness(Some(toughness));
         id
     }
 
@@ -15471,8 +15554,8 @@ mod tests {
             state.waiting_for,
             WaitingFor::DistributeAmong { .. }
         ));
-        assert_eq!(state.objects[&w1].damage_marked, 5);
-        assert_eq!(state.objects[&giant].damage_marked, 0);
+        assert_eq!(state.objects[&w1].damage_marked(Reader::Outside), 5);
+        assert_eq!(state.objects[&giant].damage_marked(Reader::Outside), 0);
         assert!(deal_damage_resolved(&events));
     }
 
@@ -15520,7 +15603,7 @@ mod tests {
             state.waiting_for,
             WaitingFor::DistributeAmong { .. }
         ));
-        assert_eq!(state.objects[&untracked].damage_marked, 0);
+        assert_eq!(state.objects[&untracked].damage_marked(Reader::Outside), 0);
         assert_eq!(damage_dealt_count(&events), 0);
         assert!(deal_damage_resolved(&events));
     }
@@ -15573,9 +15656,9 @@ mod tests {
             &mut events,
         )
         .unwrap();
-        assert_eq!(state.objects[&w1].damage_marked, 1);
-        assert_eq!(state.objects[&w2].damage_marked, 4);
-        assert_eq!(state.objects[&giant].damage_marked, 0);
+        assert_eq!(state.objects[&w1].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&w2].damage_marked(Reader::Outside), 4);
+        assert_eq!(state.objects[&giant].damage_marked(Reader::Outside), 0);
         assert!(events.iter().any(|e| matches!(
             e,
             GameEvent::DamageDealt { source_id, target: TargetRef::Object(t), amount: 4, .. }
@@ -15632,8 +15715,8 @@ mod tests {
         )
         .expect("DistributeAmong answer must succeed");
 
-        assert_eq!(state.objects[&w1].damage_marked, 1);
-        assert_eq!(state.objects[&w2].damage_marked, 4);
+        assert_eq!(state.objects[&w1].damage_marked(Reader::Outside), 1);
+        assert_eq!(state.objects[&w2].damage_marked(Reader::Outside), 4);
         assert_eq!(state.players[0].life, 25);
         assert!(result.events.iter().any(|e| matches!(
             e,
@@ -15734,8 +15817,8 @@ mod tests {
             !matches!(state.waiting_for, WaitingFor::DistributeAmong { .. }),
             "an announced division is never re-chosen at resolution"
         );
-        assert!(state.objects[&t1].damage_marked > 0);
-        assert!(state.objects[&t2].damage_marked > 0);
+        assert!(state.objects[&t1].damage_marked(Reader::Outside) > 0);
+        assert!(state.objects[&t2].damage_marked(Reader::Outside) > 0);
         assert!(deal_damage_resolved(&events));
     }
 
@@ -16672,10 +16755,10 @@ mod attacked_referent_recipient_tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(power);
-            obj.base_power = Some(power);
-            obj.toughness = Some(toughness);
-            obj.base_toughness = Some(toughness);
+            obj.set_power(Some(power));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_toughness(Some(toughness));
+            obj.set_copiable_base_toughness(Some(toughness));
             if lifelink {
                 obj.keywords.push(Keyword::Lifelink);
                 obj.base_keywords.push(Keyword::Lifelink);

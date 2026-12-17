@@ -6,6 +6,7 @@ use engine::game::game_object::GameObject;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -458,19 +459,44 @@ fn assert_combat_result(
     match board {
         CombatBoard::LoneWolfBlocked => {
             assert_eq!(
-                state.objects.get(&blockers[0]).unwrap().damage_marked,
+                state
+                    .objects
+                    .get(&blockers[0])
+                    .unwrap()
+                    .damage_marked(Reader::Outside),
                 if bypass { 0 } else { 2 }
             );
             // CR 510.1d + CR 609.4: assigning as though unblocked leaves the blocker's damage intact.
-            assert_eq!(state.objects.get(&attacker).unwrap().damage_marked, 1);
+            assert_eq!(
+                state
+                    .objects
+                    .get(&attacker)
+                    .unwrap()
+                    .damage_marked(Reader::Outside),
+                1
+            );
         }
         CombatBoard::BearsDoubleBlocked => {
             for blocker in blockers {
-                assert_eq!(state.objects.get(blocker).unwrap().damage_marked, 1);
+                assert_eq!(
+                    state
+                        .objects
+                        .get(blocker)
+                        .unwrap()
+                        .damage_marked(Reader::Outside),
+                    1
+                );
             }
         }
         CombatBoard::LastBlockerGone => {
-            assert_eq!(state.objects.get(&attacker).unwrap().damage_marked, 0);
+            assert_eq!(
+                state
+                    .objects
+                    .get(&attacker)
+                    .unwrap()
+                    .damage_marked(Reader::Outside),
+                0
+            );
         }
         CombatBoard::BandingBlocker => {
             assert_eq!(
@@ -481,7 +507,14 @@ fn assert_combat_result(
                     Zone::Graveyard
                 }
             );
-            assert_eq!(state.objects.get(&attacker).unwrap().damage_marked, 1);
+            assert_eq!(
+                state
+                    .objects
+                    .get(&attacker)
+                    .unwrap()
+                    .damage_marked(Reader::Outside),
+                1
+            );
         }
     }
 }
@@ -662,6 +695,6 @@ fn game_object_fixture_matches_curated_client_contract() {
     assert_eq!(parsed.name, "Fixture Bear");
     assert_eq!(parsed.id.0, 1);
     assert_eq!(parsed.card_id.0, 100);
-    assert_eq!(parsed.power, Some(2));
-    assert_eq!(parsed.toughness, Some(2));
+    assert_eq!(parsed.power(Reader::Outside), Some(2));
+    assert_eq!(parsed.toughness(Reader::Outside), Some(2));
 }

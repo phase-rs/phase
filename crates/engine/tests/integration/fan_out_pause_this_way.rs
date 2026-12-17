@@ -9,6 +9,7 @@
 //! seat's results. A seat or instruction that chooses its counter recipient
 //! while resolving (CR 608.2d) extends that set too, rather than replacing it.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -219,7 +220,7 @@ fn agitator_ant_end_step_with_bears(accept: [bool; 3], bears: [usize; 3]) -> Vec
             let creature = &runner.state().objects[&id];
             (
                 creature
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -442,7 +443,7 @@ fn kathril_counts_each_resolution_chosen_recipient_this_way() {
 
     let counters = |id: ObjectId, counter: CounterType| {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0)

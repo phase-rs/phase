@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     AbilityCondition, AbilityCost, BlightCount, Effect, EffectKind, ResolvedAbility,
@@ -134,6 +135,40 @@ pub(super) fn handle_resolution_optional_payment_choice(
     handle_optional_effect_choice(state, true, events)
 }
 
+/// The continuation that will consume the answer, borrowed for presentation
+/// before any cursor advances or the live prompt is replaced by priority.
+pub(super) enum OptionalPromptOwner<'a> {
+    ScopedSearch(PlayerId, &'a ResolvedAbility),
+    RepeatedPayment(&'a ResolvedAbility),
+    Frame(&'a OptionalEffectFrame),
+    ModalTrigger(&'a ResolvedAbility),
+}
+
+pub(super) fn optional_prompt_owner(state: &GameState) -> Option<OptionalPromptOwner<'_>> {
+    if let Some((player, ability)) = effects::scoped_library_search::acceptance_offer(state) {
+        return Some(OptionalPromptOwner::ScopedSearch(player, ability));
+    }
+    // CR 603.12a: only an outstanding iteration of the repeated payment
+    // owns an answer before the once-after-loop reflexive trigger.
+    if let Some(pending) = state
+        .active_repeated_optional_payment_frame()
+        .and_then(|frame| frame.pending.as_ref())
+    {
+        return Some(OptionalPromptOwner::RepeatedPayment(&pending.payment_unit));
+    }
+    if let Some(frame) = state.active_optional_effect_frame() {
+        return Some(OptionalPromptOwner::Frame(frame));
+    }
+    // An unexpected top must fail the frame take, never fall through to
+    // a trigger still under construction.
+    if !state.resolution_stack.is_empty() {
+        return None;
+    }
+    let trigger = state.pending_trigger.as_ref()?;
+    (trigger.ability.optional && trigger.modal.is_some() && !trigger.mode_abilities.is_empty())
+        .then_some(OptionalPromptOwner::ModalTrigger(&trigger.ability))
+}
+
 fn handle_optional_effect_choice_inner(
     state: &mut GameState,
     accept: bool,
@@ -142,29 +177,26 @@ fn handle_optional_effect_choice_inner(
     let events_before = events.len();
     state.cost_payment_failed_flag = false;
 
-    // CR 603.12a: a repeated-optional-payment process (Hawkeye, Master Marksman)
-    // drives its own per-iteration payment + once-after-loop reflexive modal,
-    // distinct from the generic single up-front optional effect below.
-    if effects::scoped_library_search::handle_optional_decision(state, accept, events)
-        .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?
-    {
-        // CR 101.4 + CR 701.23i: This optional decision belongs to the
-        // simultaneous scoped-library-search protocol. It owns the next APNAP
-        // prompt / final delivery and must not be mistaken for a normal
-        // optional-effect frame continuation.
-    } else {
-        set_active_priority(state);
-        if state
-            .active_repeated_optional_payment_frame()
-            .is_some_and(|frame| frame.pending.is_some())
-        {
+    match optional_prompt_owner(state) {
+        Some(OptionalPromptOwner::ScopedSearch(player, _)) => {
+            // CR 101.4 + CR 701.23i: the search protocol owns the next APNAP
+            // prompt or final delivery.
+            effects::scoped_library_search::handle_optional_decision(state, player, accept, events)
+                .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
+        }
+        Some(OptionalPromptOwner::RepeatedPayment(_)) => {
+            set_active_priority(state);
             effects::resolve_repeated_optional_payment_choice(state, accept, events)
                 .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
-        } else if let Some(frame) = state
-            .take_active_optional_effect_frame()
-            .map_err(|error| EngineError::InvalidAction(error.to_string()))?
-        {
+        }
+        Some(OptionalPromptOwner::Frame(_)) => {
+            set_active_priority(state);
+            let frame = state
+                .take_active_optional_effect_frame()
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+                .expect("selected the active optional-effect frame");
             let OptionalEffectFrame {
+                completed_look: _,
                 ability,
                 trigger_event: pending_event,
                 trigger_events: pending_events,
@@ -233,12 +265,9 @@ fn handle_optional_effect_choice_inner(
             state.current_trigger_match_count = previous_trigger_match_count;
             state.current_trigger_damage_total = previous_damage_total;
             result.map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
-        } else if state.pending_trigger.as_ref().is_some_and(|t| {
-            t.ability.optional
-                && t.modal
-                    .as_ref()
-                    .is_some_and(|_| !t.mode_abilities.is_empty())
-        }) {
+        }
+        Some(OptionalPromptOwner::ModalTrigger(_)) => {
+            set_active_priority(state);
             // CR 608.2c + CR 700.2b: Optional triggered modal ("you may choose N") —
             // the decline/accept gate runs before mode selection while the stack
             // entry is still mid-construction.
@@ -269,6 +298,14 @@ fn handle_optional_effect_choice_inner(
             // active player, not the trigger controller.
             let next = super::triggers::finish_trigger_construction_action(state, events, produced);
             state.set_waiting_for(next);
+        }
+        None => {
+            set_active_priority(state);
+            // An empty stack is a no-op. Preserve the stack's UnexpectedTop
+            // error for any other unclaimed continuation.
+            state
+                .take_active_optional_effect_frame()
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
         }
     }
 
@@ -618,6 +655,7 @@ fn handle_opponent_may_choice_inner(
                 // replacement action it was made in included, rather than capturing the
                 // context now (this action's guard has already dropped).
                 let mut offer = OptionalEffectFrame {
+                    completed_look: Default::default(),
                     parked_poll: None,
                     ability: reoffered,
                     ..frame.clone()
@@ -2273,7 +2311,7 @@ pub(super) fn handle_unless_payment(
                             state
                                 .objects
                                 .get(&source_id)?
-                                .counters
+                                .counters(Reader::Ability)
                                 .get(ct)
                                 .copied()
                         })
@@ -2289,7 +2327,7 @@ pub(super) fn handle_unless_payment(
                         .objects
                         .get(&source_id)
                         .map(|obj| {
-                            obj.counters
+                            obj.counters(Reader::Ability)
                                 .iter()
                                 .map(|(ty, n)| (ty.clone(), *n))
                                 .collect()
@@ -2305,7 +2343,7 @@ pub(super) fn handle_unless_payment(
                         state
                             .objects
                             .get(&source_id)
-                            .and_then(|obj| obj.counters.get(&resolved))
+                            .and_then(|obj| obj.counters(Reader::Ability).get(&resolved))
                             .copied()
                             .unwrap_or(0)
                     } else {
@@ -4628,12 +4666,15 @@ fn sacrifice_pool_meets_aggregate_constraint(
 ) -> bool {
     // CR 701.21: The maximum power obtainable from any subset is the sum of all positive powers.
     let total_positive_power: i32 = match stat {
-        crate::types::ability::SacrificeAggregateStat::TotalPower => eligible
-            .iter()
-            .filter_map(|id| state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0))
-            .filter(|&p| p > 0)
-            .sum(),
+        crate::types::ability::SacrificeAggregateStat::TotalPower => {
+            crate::game::arithmetic::sum_saturating_i32(
+                eligible
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .map(|obj| obj.power(Reader::Ability).unwrap_or(0))
+                    .filter(|&p| p > 0),
+            )
+        }
     };
     comparator.evaluate(total_positive_power, value)
 }
@@ -6090,7 +6131,7 @@ mod tests {
                             .objects
                             .get_mut(&subject)
                             .unwrap()
-                            .counters
+                            .counters_mut(Reader::Outside)
                             .insert(CounterType::Plus1Plus1, 1);
                     }
                     let filter = if binding == 1 {
@@ -6147,7 +6188,7 @@ mod tests {
                     let result = payment_action(&mut state, pay);
                     assert_eq!(
                         state.objects[&subject]
-                            .counters
+                            .counters(Reader::Outside)
                             .get(&CounterType::Plus1Plus1)
                             .copied()
                             .unwrap_or(0),
@@ -7387,7 +7428,7 @@ mod tests {
             // Every firing resolved once, with its own occurrence's amount.
             assert_eq!(
                 runner.state().objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&crate::types::counter::CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7621,7 +7662,7 @@ mod tests {
             assert_eq!(runner.state().players[2].hand.len(), hand + gains);
             assert_eq!(
                 runner.state().objects[&sentinel]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7629,7 +7670,7 @@ mod tests {
             );
             assert_eq!(
                 runner.state().objects[&cost]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -7653,6 +7694,7 @@ mod tests {
         ability.optional = true;
         ability.optional_for = Some(crate::types::ability::OpponentMayScope::AnyPlayer);
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -8064,6 +8106,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8103,6 +8146,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8148,6 +8192,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8190,6 +8235,7 @@ mod tests {
         )));
         optional.sub_ability = Some(Box::new(if_you_do));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8230,6 +8276,7 @@ mod tests {
         continuation_sub.sub_link = SubAbilityLink::ContinuationStep;
         optional.sub_ability = Some(Box::new(continuation_sub));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8269,6 +8316,7 @@ mod tests {
         });
         optional.sub_ability = Some(Box::new(decline_branch));
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -8308,6 +8356,7 @@ mod tests {
         let mut optional = ResolvedAbility::new(gain_life(2), vec![], source_id, PlayerId(0));
         optional.optional = true;
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -9728,7 +9777,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let pending = ResolvedAbility::new(gain_life(4), vec![], source, PlayerId(0));
@@ -9756,7 +9805,7 @@ mod tests {
         let remaining = state
             .objects
             .get(&source)
-            .and_then(|o| o.counters.get(&CounterType::Plus1Plus1))
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Plus1Plus1))
             .copied()
             .unwrap_or(0);
         assert_eq!(remaining, 1, "1 +1/+1 counter removed, 1 remains");
@@ -10495,7 +10544,7 @@ mod tests {
 
     fn ward_rock_powered(state: &mut GameState, name: &str, card: u64, power: i32) -> ObjectId {
         let id = ward_rock(state, name, card);
-        state.objects.get_mut(&id).unwrap().power = Some(power);
+        state.objects.get_mut(&id).unwrap().set_power(Some(power));
         id
     }
 

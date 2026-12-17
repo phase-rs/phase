@@ -1,5 +1,6 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
@@ -290,7 +291,7 @@ fn setup_nils(
 
 fn counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or_default()

@@ -10,6 +10,7 @@
 //! the runtime counter effect must resolve that source power during trigger
 //! resolution.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::phase::Phase;
@@ -42,7 +43,11 @@ fn halana_alena_partners_runtime_puts_source_power_counters() {
         .state()
         .objects
         .get(&receiver)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0);
     assert_eq!(
         counters, 3,

@@ -650,6 +650,7 @@ pub fn handle_choice(
 mod tests {
     use super::*;
     use crate::game::engine;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, ReplacementDefinition,
@@ -788,7 +789,7 @@ mod tests {
         // DigChoice, with the second explore stashed as a continuation.
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -815,7 +816,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -845,7 +846,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -961,13 +962,15 @@ mod tests {
         // C1's first explore paused on its DigChoice; C1 has one counter, C2 none.
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None
         );
 
@@ -977,14 +980,16 @@ mod tests {
 
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "C1's two explores must be consecutive — C2 must not interleave between them"
         );
         assert_eq!(
-            state.objects[&c2].counters.get(&CounterType::Plus1Plus1),
+            state.objects[&c2]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
             None,
             "C2 must not have explored until C1's doubled explore fully completes"
         );
@@ -995,7 +1000,7 @@ mod tests {
         engine::apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).unwrap();
         assert_eq!(
             state.objects[&c1]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -1003,7 +1008,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&c2]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1097,7 +1102,7 @@ mod tests {
         }
         assert!(
             !state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "the explore must not run until the scry choice resolves"
         );
@@ -1117,7 +1122,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&explorer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1141,8 +1146,12 @@ mod tests {
             "Jadelight Ranger".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&explorer).unwrap().power = Some(2);
-        state.objects.get_mut(&explorer).unwrap().toughness = Some(1);
+        state.objects.get_mut(&explorer).unwrap().set_power(Some(2));
+        state
+            .objects
+            .get_mut(&explorer)
+            .unwrap()
+            .set_toughness(Some(1));
         state
             .objects
             .get_mut(&explorer)
@@ -1174,7 +1183,7 @@ mod tests {
 
         // CR 701.44a: Land revealed — no counter on explorer
         assert!(!state.objects[&explorer]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
         // Land moved to hand
         assert!(state.players[0].hand.contains(&land_id));
@@ -1223,7 +1232,7 @@ mod tests {
 
         // CR 701.44a: Nonland revealed — explorer gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
 
@@ -1388,7 +1397,7 @@ mod tests {
 
         // With empty library, explorer still gets +1/+1 counter
         assert_eq!(
-            state.objects[&explorer].counters[&CounterType::Plus1Plus1],
+            state.objects[&explorer].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
     }
@@ -1457,7 +1466,7 @@ mod tests {
             "the reveal must not publish the explore completion, events: {events:?}"
         );
         assert_eq!(
-            state.objects[&target].counters[&CounterType::Plus1Plus1],
+            state.objects[&target].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1,
             "targeted explore should put the counter on the chosen creature"
         );
@@ -1656,7 +1665,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -1676,7 +1685,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&ranger]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),

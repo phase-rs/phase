@@ -1,4 +1,5 @@
 //! CR 704.3 + CR 614.4: co-dying replacement sources remain until all consultations settle.
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::WaitingFor;
@@ -114,7 +115,10 @@ fn consumed_one_shot_approval_does_not_deliver_etching_before_the_bears_choice()
         .alternative_cast(AlternativeCastDecision::Alternative)
         .resolve();
     for id in bears {
-        assert_eq!(runner.state().objects[&id].damage_marked, 1);
+        assert_eq!(
+            runner.state().objects[&id].damage_marked(Reader::Outside),
+            1
+        );
         assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
     }
     runner.state_mut().priority_player = P0;
@@ -315,7 +319,10 @@ fn real_mutated_components_settle_sba_deaths_after_restore() {
         let components = &runner.state().objects[&host].merged_components;
         assert_eq!(components.len(), 2);
         assert!(components.contains(&gemrazer) && components.contains(&host));
-        assert_eq!(runner.state().objects[&host].toughness, Some(2));
+        assert_eq!(
+            runner.state().objects[&host].toughness(Reader::Outside),
+            Some(2)
+        );
         for source in [rip, leyline] {
             assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
         }
@@ -545,7 +552,7 @@ fn public_reknit_and_shock_regenerate_without_a_departure() {
         if regenerate {
             let object = &runner.state().objects[&host];
             assert!(object.tapped);
-            assert_eq!(object.damage_marked, 0);
+            assert_eq!(object.damage_marked(Reader::Outside), 0);
             // CR 701.19a: the next destruction spends the one-shot shield;
             // its retained definition is not another available regeneration.
             assert!(object

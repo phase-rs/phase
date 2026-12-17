@@ -2397,7 +2397,7 @@ fn prompt_identity_ignores_nested_printing_but_not_lki_power() {
         if let Some(code) = code {
             stamp(&mut state, bear, code);
         }
-        state.objects.get_mut(&bear).unwrap().power = Some(power);
+        state.objects.get_mut(&bear).unwrap().set_power(Some(power));
         let record = state.objects[&bear].snapshot_for_zone_change(
             bear,
             Some(Zone::Battlefield),

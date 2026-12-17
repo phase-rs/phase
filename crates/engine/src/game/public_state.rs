@@ -984,10 +984,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(1);
-            source.base_toughness = Some(1);
-            source.power = Some(1);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(1));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(1));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::Green];
             source.color = vec![ManaColor::Green];
             source.base_card_types = CardType {
@@ -1354,10 +1354,10 @@ mod tests {
             subtypes: vec!["Elf".to_string(), "Druid".to_string()],
         };
         dork.card_types = dork.base_card_types.clone();
-        dork.base_power = Some(1);
-        dork.base_toughness = Some(1);
-        dork.power = Some(1);
-        dork.toughness = Some(1);
+        dork.set_copiable_base_power(Some(1));
+        dork.set_copiable_base_toughness(Some(1));
+        dork.set_power(Some(1));
+        dork.set_toughness(Some(1));
         // Enters under control before this turn so it is not summoning-sick and
         // can tap for mana.
         dork.entered_battlefield_turn = Some(0);

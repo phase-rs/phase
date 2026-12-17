@@ -1,5 +1,6 @@
 //! CR 707.10: a spell copy keeps announced cost choices while remaining a copy.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::ability::{AbilityCost, KickerVariant};
@@ -282,7 +283,10 @@ fn copied_second_kicker_keeps_its_variant_specific_entry_rider() {
         assert_eq!(object.zone, Zone::Battlefield, "both spells must resolve");
         assert_eq!(object.kickers_paid, vec![KickerVariant::Second]);
         assert_eq!(
-            object.counters.get(&CounterType::Plus1Plus1).copied(),
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "only the second kicker replacement places one counter"
         );

@@ -31,10 +31,11 @@ use super::super::oracle_quantity::{
     parse_player_attribute_attr_clause, parse_quantity_ref,
 };
 use super::super::oracle_target::{
-    parse_bare_was_dealt_damage_suffix, parse_block_history_clause,
-    parse_controller_predicate_leaves, parse_except_for_qualified_subset, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_that_clause_suffix,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, TargetSyntax,
+    exclude_last_created_from_others, parse_bare_was_dealt_damage_suffix,
+    parse_block_history_clause, parse_controller_predicate_leaves,
+    parse_except_for_qualified_subset, parse_target, parse_target_with_ctx,
+    parse_target_with_syntax, parse_that_clause_suffix, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, TargetSyntax,
 };
 use super::super::oracle_util::{
     parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
@@ -76,9 +77,10 @@ use crate::types::zones::{EtbTapState, Zone};
 use super::subject;
 use super::{
     declared_player_controller_ref, each_target_filter_mut, has_typed_target,
-    is_broadcast_population_filter, parse_effect_clause, parse_event_context_ref_with_ctx,
-    parse_for_each_object_copy_parts, refine_damage_target_remainder, replace_player_anaphor,
-    scan_contains_phrase, target_filter_controller_ref, ParsedEffectClause,
+    is_broadcast_population_filter, mass_population_filter_mut, parse_effect_clause,
+    parse_event_context_ref_with_ctx, parse_for_each_object_copy_parts,
+    refine_damage_target_remainder, replace_player_anaphor, scan_contains_phrase,
+    target_filter_controller_ref, ParsedEffectClause,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::generic_effect_population_filter;
@@ -3824,6 +3826,49 @@ pub(super) fn exclude_this_way_cards_from_other_linked_pile(def: &mut AbilityDef
     }
     if let Some(els) = def.else_ability.as_deref_mut() {
         exclude_this_way_cards_from_other_linked_pile(els);
+    }
+}
+
+/// CR 608.2c + CR 111.1 + CR 701.7a: when a token-creating instruction
+/// (`Effect::is_token_creator`: `Token`, `CopyTokenOf`, `Populate`) is
+/// immediately followed by a mass-population effect whose filter carries
+/// `"other"` (`FilterProp::Another`), `"other"` excludes the token(s) just
+/// created (`FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`),
+/// not the resolving ability's source (Command the Stage, Abyssal Harvester,
+/// Martial Coup, White Sun's Twilight).
+///
+/// Restricted to the direct `sub_ability` boundary: an intervening selection
+/// step (Brudiclad, Telchor Engineer: create token → choose a token → each
+/// other token becomes a copy of that token; Gatherer ruling 2018-07-13)
+/// separates token creation from the mass-copy clause, so `"other"` there
+/// excludes the chosen token rather than the created token.
+pub(super) fn exclude_created_tokens_from_other_population(def: &mut AbilityDefinition) {
+    if is_token_creating_effect(def.effect.as_ref()) {
+        if let Some(sub) = def.sub_ability.as_deref_mut() {
+            // Reuse `super::mass_population_filter_mut` (which also covers
+            // `Effect::SetTapState { scope: EffectScope::All, .. }` automatically)
+            // with a local `ChangeZoneAll`/`GoadAll` match arm (single mutable borrow)
+            // rather than widening `mass_population_filter_arms!` globally —
+            // widening the shared macro would also widen `clause_ir_mass_population`,
+            // `oracle.rs::producer_population`, and
+            // `oracle_trigger.rs::retarget_each_other_to_attached_host_in_effect`
+            // across unrelated `ChangeZoneAll` cards.
+            let filter = match sub.effect.as_mut() {
+                Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target, .. } => {
+                    Some(target)
+                }
+                effect => mass_population_filter_mut(effect),
+            };
+            if let Some(filter) = filter {
+                exclude_last_created_from_others(filter);
+            }
+        }
+    }
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(sub);
+    }
+    if let Some(els) = def.else_ability.as_deref_mut() {
+        exclude_created_tokens_from_other_population(els);
     }
 }
 
@@ -14252,12 +14297,12 @@ impl<'a> WhereXBinding<'a> {
     }
 
     #[inline(never)]
-    pub(crate) fn resolve_player_population(
+    pub(crate) fn resolve_player_quantity(
         &self,
         expression: &str,
     ) -> Option<Result<QuantityExpr, nom_quantity::InvalidWhereXPlayerPopulation>> {
         let empty = PlayerAntecedents::default();
-        nom_quantity::bind_where_x_player_population(
+        nom_quantity::bind_where_x_player_quantity(
             &expression.to_lowercase(),
             self.antecedents.unwrap_or(&empty),
         )
@@ -14390,10 +14435,10 @@ fn parse_where_x_quantity_with_owner(
     .map_or((expression, lower.as_str()), |(_, quantity)| {
         (&expression[..quantity.len()], quantity)
     });
-    // A recognized player population must bind before the generic readers
-    // can apply an implicit controller or drop the zone's owner.
+    // A recognized player quantity owns its failure before the generic
+    // readers can apply an implicit controller or lose the event window.
     if let Some(bound) =
-        nom_quantity::bind_where_x_player_population(expression_lower, player_antecedents)
+        nom_quantity::bind_where_x_player_quantity(expression_lower, player_antecedents)
     {
         return bound.ok().map(|qty| QuantityExpr::Ref { qty });
     }
@@ -19987,7 +20032,9 @@ mod where_x_tests {
 
     #[test]
     fn where_x_damage_dealt_preserves_suffix_meaning() {
-        use crate::types::ability::{AggregateFunction, DamageChannel, DamageKindFilter};
+        use crate::types::ability::{
+            AggregateFunction, DamageChannel, DamageKindFilter, TurnWindow,
+        };
 
         assert_eq!(
             parse_where_x_quantity_expression("the damage dealt to target opponent this turn"),
@@ -20006,6 +20053,7 @@ mod where_x_tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             })
         );
@@ -21425,6 +21473,90 @@ mod where_x_tests {
         );
         // An already-floored X is not wrapped twice.
         assert_eq!(WhereXSlot::PtAdjustment.bind(clamped.clone()), clamped);
+    }
+
+    #[test]
+    fn where_x_life_gain_needs_the_named_event_or_an_explicit_window() {
+        use super::parse_pump_clause_with_context as pump;
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::types::ability::PlayerScope;
+
+        let gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        let bare = "gets +X/+X until end of turn, where X is the amount of life you gained";
+        let unrelated = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        for ctx in [
+            ParseContext::default(),
+            unrelated,
+            gain.clone_for_independent_body(),
+        ] {
+            assert!(pump(bare, &ctx).is_none());
+        }
+        let mut delayed = gain.clone();
+        delayed.enter_delayed_trigger_body();
+        assert!(pump(bare, &delayed).is_none());
+        // CR 107.1b + CR 608.2c: both signed slots share the same clamped X.
+        for (text, qty) in [
+            (
+                bare.to_owned(),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+            ),
+            (
+                format!("{bare} this turn"),
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::ThisTurn(PlayerScope::Controller),
+                },
+            ),
+        ] {
+            let (power, toughness, _) = pump(&text, &gain).unwrap();
+            let expected = PtValue::Quantity(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Ref { qty }),
+                minimum: 0,
+            });
+            assert_eq!(power, expected);
+            assert_eq!(toughness, expected);
+        }
+        assert!(pump(&format!("{bare} last week"), &gain).is_none());
+        assert!(pump(
+            bare,
+            &ParseContext {
+                life_gain_player: Some(PlayerScope::Target),
+                ..Default::default()
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn where_x_count_cannot_retry_an_unlicensed_gain_as_a_turn_total() {
+        use crate::parser::oracle_ir::context::ParseContext;
+        use crate::parser::oracle_util::{parse_count_expr, parse_count_slot};
+        use crate::types::ability::PlayerScope;
+
+        // Well of Lost Dreams is the nearest printed case. It caps a payment
+        // before drawing, so this isolates the count grammar's fallback.
+        let text = "X cards, where X is the life you gained";
+        assert!(parse_count_expr("X, where X is the life you gained").is_err());
+        assert!(parse_count_slot(text, &mut ParseContext::default()).is_none());
+        let mut gain = ParseContext {
+            life_gain_player: Some(PlayerScope::Controller),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_count_slot(text, &mut gain).unwrap().count,
+            QuantityExpr::Ref {
+                qty: QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent
+                }
+            }
+        );
     }
 
     /// CR 613.4c + CR 107.1b + CR 608.2k: the pump-clause consumer marks its X

@@ -47,6 +47,7 @@ import {
 } from "../ws-adapter";
 import { NativeP2PBridge } from "../p2p-adapter";
 import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
+import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -5222,7 +5223,11 @@ function deltaFrame(envelope: string): string {
 }
 
 describe("WebSocketAdapter — negotiated StateCodecV1", () => {
-  it.each([undefined, 0, 2])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=%s)", async (normalTotal) => {
+  it.each([
+    { normalTotal: undefined, viewer: 1 },
+    { normalTotal: 0, viewer: 0 },
+    { normalTotal: 2, viewer: 1 },
+  ])("checks snapshot and codec state, metadata, removals and command completion against explicit envelopes (normal total=$normalTotal, viewer=$viewer)", async ({ normalTotal, viewer }) => {
     const initial = createMockState();
     const changed = {
       ...initial,
@@ -5232,10 +5237,13 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       derived: { marker: "old-derived" },
     };
     const removed = { ...initial, turn_number: 5 };
-    const derived = normalTotal === undefined ? undefined : { combat_damage_normal_total: normalTotal };
+    const derived = normalTotal === undefined ? undefined : {
+      combat_damage_normal_total: normalTotal,
+      ...ponderDerived(viewer, 0),
+    };
     const started = {
       type: "GameStarted",
-      data: { state: initial, derived, your_player: 0, player_token: "codec-token",
+      data: { state: initial, derived, your_player: viewer, player_token: "codec-token",
         full_key: REPLY_OWNERSHIP_FULL_KEY, state_revision: 7 },
     };
     const enriched = {
@@ -5292,10 +5300,13 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
       try {
         deliver(started, true);
         await init;
-        expect((await adapter.getSnapshot()).state).toEqual({ ...initial, derived });
+        const snapshot = await adapter.getSnapshot();
+        expect(snapshot.state).toEqual({ ...initial, derived });
+        expectPonderView(snapshot.state, viewer === 0);
         expect(states).toEqual([]); // Initial state is consumed through getSnapshot.
         deliver(enriched, true); // GameStarted is FullOnly; the first update is Full.
         await vi.waitFor(() => expect(states).toHaveLength(1));
+        expectPonderView((await adapter.getSnapshot()).state, viewer === 0);
         expect(states[0]).toEqual({
           type: "stateChanged", snapshot: {
             seq: expect.any(Number),
@@ -5322,7 +5333,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
             state: { ...removed, derived: undefined }, legalResult: expectedLegal },
           events: [], logEntries: undefined, serverRevision: 8, rewindTargets: [],
         });
-        const pending = adapter.submitAction({ type: "PassPriority" }, 0);
+        const pending = adapter.submitAction({ type: "PassPriority" }, viewer);
         const id = lastSubmissionCommandId(raw);
         deliver({ ...lean, command_id: id, data: { ...lean.data, state_revision: 9,
           events: [{ marker: "own" }], log_entries: [{ marker: "own-log" }] } });

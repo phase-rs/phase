@@ -481,6 +481,7 @@ describe("StackDisplay with a stack taller than its room", () => {
       // A fractional position within half a pixel of the previous end stays
       // at the end when the rail grows.
       pileScroller().scrollTop = pileScrollEnd() - 0.5;
+      fireEvent.scroll(pileScroller());
       railTopPx = RAIL_TOP;
       act(() => railObservers[0].callback([], {} as ResizeObserver));
 
@@ -573,6 +574,7 @@ describe("StackDisplay with a stack taller than its room", () => {
       // The player scrolls up to the oldest entries; the game state updates
       // without changing the pile.
       pileScroller().scrollTop = 0;
+      fireEvent.scroll(pileScroller());
       seed(DEEP_STACK);
       expect(pileScroller().scrollTop).toBe(0);
 
@@ -586,6 +588,7 @@ describe("StackDisplay with a stack taller than its room", () => {
       seed(DEEP_STACK);
       render(board());
       pileScroller().scrollTop = 0;
+      fireEvent.scroll(pileScroller());
 
       // In one update the top entry resolves and another goes on the stack.
       seedIds([...Array.from({ length: DEEP_STACK - 1 }, (_, index) => 100 + index), 200]);
@@ -599,6 +602,7 @@ describe("StackDisplay with a stack taller than its room", () => {
       seed(DEEP_STACK);
       render(board());
       pileScroller().scrollTop = 0;
+      fireEvent.scroll(pileScroller());
 
       // The player scales the stack up: the card grows from 156px to 159px
       // while the controller-clearance fan step stays the same.
@@ -619,6 +623,7 @@ describe("StackDisplay with a stack taller than its room", () => {
       seed(DEEP_STACK);
       render(board());
       pileScroller().scrollTop = 40;
+      fireEvent.scroll(pileScroller());
 
       railTopPx = RAIL_TOP;
       act(() => observersOf(railElement())[0].callback([], {} as ResizeObserver));

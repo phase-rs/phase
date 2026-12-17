@@ -1,6 +1,7 @@
 //! CR 615.12 through printed spells, combat, and the damage replacement pipeline.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{PreventionAmount, ShieldKind, TargetRef};
 use engine::types::actions::GameAction;
@@ -186,7 +187,10 @@ fn baloth_disables_holy_day_but_allows_mending_hands_to_stop_shock() {
     settled(&runner.cast(hands).target_object(shielded).resolve());
     let outcome = runner.cast(shock).target_object(shielded).resolve();
     settled(&outcome);
-    assert_eq!(outcome.state().objects[&shielded].damage_marked, 0);
+    assert_eq!(
+        outcome.state().objects[&shielded].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(outcome.state().objects[&shielded].zone, Zone::Battlefield);
     assert!(outcome
         .events()
@@ -291,7 +295,10 @@ fn malignus_prevents_damage_prevention_only_for_its_own_incarnation() {
             .act(GameAction::PassPriority)
             .expect("pass over Shock");
         runner.act(GameAction::PassPriority).expect("resolve Shock");
-        assert_eq!(runner.state().objects[&malignus].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&malignus].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(
             runner.state().stack.len(),
             1,

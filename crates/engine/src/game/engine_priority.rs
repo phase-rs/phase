@@ -2028,11 +2028,11 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&victim).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.base_power = Some(2);
-                obj.base_toughness = Some(2);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
-                obj.damage_marked = 2;
+                obj.set_copiable_base_power(Some(2));
+                obj.set_copiable_base_toughness(Some(2));
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
+                obj.set_damage_marked(2);
             }
             // Exiled card linked "until victim leaves the battlefield" so
             // `check_exile_returns` runs and emits a `ZoneChanged` event between

@@ -52,7 +52,7 @@ fn destroy_creature_with_lethal_damage(
         .objects
         .get_mut(&object_id)
         .unwrap()
-        .damage_marked = 3;
+        .set_damage_marked(3);
 
     let mut events = Vec::new();
     // CR 704.5g: lethal damage destroys the creature through the production SBA path.

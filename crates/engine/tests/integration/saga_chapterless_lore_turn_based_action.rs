@@ -17,6 +17,7 @@
 //! scenario's battlefield entry applied the CR 714.3a entry counter does not matter.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -52,7 +53,7 @@ fn assert_oracle(db: &CardDatabase, name: &str, oracle: &str) {
 
 fn lore(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)

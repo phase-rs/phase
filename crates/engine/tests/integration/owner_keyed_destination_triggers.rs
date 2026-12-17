@@ -1,6 +1,7 @@
 //! Real-card runtime tests for owner-keyed destination-zone triggers (CR 400.3, CR 108.2b, CR 110.1).
 
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -387,7 +388,9 @@ fn v5b_robot_domination_nontoken_death_draws_loses_life_and_adds_plan_counter() 
     let mut runner = s.build();
     assert_settled(&runner);
     let before = life(&runner, P0);
-    assert!(runner.state().objects[&robot].counters.is_empty());
+    assert!(runner.state().objects[&robot]
+        .counters(Reader::Outside)
+        .is_empty());
     cast_until_resolved(&mut runner, murder, &[victim]);
     assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
     assert_eq!(
@@ -402,7 +405,7 @@ fn v5b_robot_domination_nontoken_death_draws_loses_life_and_adds_plan_counter() 
     assert_eq!(runner.state().objects[&drawn].zone, Zone::Hand);
     assert_eq!(
         runner.state().objects[&robot]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("plan".into()))
             .copied()
             .unwrap_or(0),
@@ -437,7 +440,7 @@ fn v5v_voracious_brood_nontoken_death_adds_one_counter() {
     assert_settled(&runner);
     // CR 603.2c: one matching subject supplies one additional counter.
     assert_eq!(
-        runner.state().objects[&brood].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&brood].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
 }
@@ -696,7 +699,7 @@ fn v6_clear_the_mind_two_card_batch_resolves_each_observer_once() {
         } else {
             assert_eq!(
                 runner.state().objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1),
                 Some(&1)
             );
@@ -825,7 +828,7 @@ fn v5v_voracious_brood_two_milled_creatures_add_two_counters() {
     assert_settled(&runner);
     assert_eq!(
         runner.state().objects[&brood]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );
@@ -1423,7 +1426,7 @@ fn card_observer_victim_pairs(name: &str, text: &str, opponent: bool) {
             CounterType::Plus1Plus1
         };
         let counters = runner.state().objects[&observer]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter_type)
             .copied()
             .unwrap_or(0);
@@ -1454,7 +1457,7 @@ fn card_observer_victim_pairs(name: &str, text: &str, opponent: bool) {
             ),
             "Quest for Ancient Secrets" | "The Haunt of Hightower" => assert_eq!(
                 runner.state().objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&counter_type)
                     .copied()
                     .unwrap_or(0)
@@ -1676,7 +1679,7 @@ fn v11_devourer_mill_pumps_but_token_death_does_not() {
         assert_settled(&runner);
         let obj = &runner.state().objects[&source];
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             if mill {
                 (Some(3), Some(2))
             } else {
@@ -1747,7 +1750,10 @@ fn devourer_mill_pumps_and_makes_unblockable() {
 
     // The pump half lands on the Devourer itself.
     let obj = &runner.state().objects[&source];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(2))
+    );
 
     // Attack with the pumped Devourer and the decoy bears.
     runner.advance_to_combat();
@@ -1881,7 +1887,10 @@ fn devourer_blink_drops_evasion_returned_devourer_is_blockable() {
 
     // The pump half lands on the Devourer itself, with the evasion graft.
     let obj = &runner.state().objects[&devourer];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(2))
+    );
     assert!(
         has_cant_be_blocked_static(runner.state(), devourer),
         "the pumped Devourer can't be blocked"
@@ -1960,7 +1969,10 @@ fn devourer_blink_drops_evasion_returned_devourer_is_blockable() {
     );
     // Both halves left with the old incarnation.
     let obj = &runner.state().objects[&devourer];
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(1))
+    );
     assert!(
         !has_cant_be_blocked_static(runner.state(), devourer),
         "the returned Devourer lost the evasion with its old incarnation"
@@ -2082,7 +2094,7 @@ fn typed_batched_card_heads_reject_tokens_and_resolve_cards(robot: bool) {
             CounterType::Plus1Plus1
         };
         let before_counter = runner.state().objects[&observer]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0);
@@ -2097,7 +2109,7 @@ fn typed_batched_card_heads_reject_tokens_and_resolve_cards(robot: bool) {
         assert_settled(&runner);
         assert_eq!(
             runner.state().objects[&observer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&counter)
                 .copied()
                 .unwrap_or(0)
@@ -2257,7 +2269,7 @@ fn v6_library_observers_oust_token_and_card_pairs() {
             } else {
                 assert_eq!(
                     runner.state().objects[&observer]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -2443,7 +2455,9 @@ fn v9_bloodchief_condition_rechecks_and_optional_decline() {
                 .stop_at_optional()
                 .resolve();
             assert_eq!(runner.state().objects[&hexmage].zone, Zone::Graveyard);
-            assert!(runner.state().objects[&observer].counters.is_empty());
+            assert!(runner.state().objects[&observer]
+                .counters(Reader::Outside)
+                .is_empty());
         }
         drain_to_optional_or_priority(&mut runner);
         if initial == 3 && !remove_counters {
@@ -2860,7 +2874,7 @@ fn v5_quest_counter_accept_and_decline() {
         assert_settled(&runner);
         assert_eq!(
             runner.state().objects[&observer]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Generic("quest".into()))
                 .copied()
                 .unwrap_or(0),
@@ -3293,10 +3307,10 @@ fn v12_disa_mill_returns_only_owned_lhurgoyf_and_excludes_battlefield() {
         if origin == Zone::Library {
             stage_library_creature(&mut runner, victim);
             let object = runner.state_mut().objects.get_mut(&victim).unwrap();
-            object.power = Some(2);
-            object.toughness = Some(2);
-            object.base_power = Some(2);
-            object.base_toughness = Some(2);
+            object.set_power(Some(2));
+            object.set_toughness(Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
             if lhurgoyf {
                 let object = runner.state_mut().objects.get_mut(&victim).unwrap();
                 object.card_types.subtypes.push("Lhurgoyf".into());

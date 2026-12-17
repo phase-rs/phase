@@ -14,6 +14,7 @@
 //! explorer's identity travels through the replacement chain.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
@@ -231,6 +232,11 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
             selectable_cards,
             ..
         } => {
+            // CR 701.20a: Explore reveals publicly, even at the same DigChoice prompt.
+            assert!(runner
+                .state()
+                .active_ability_continuation()
+                .is_none_or(|pending| pending.pending_look.is_none()));
             assert_eq!(*actual, player, "{why} (actor)");
             assert_eq!(cards.as_slice(), options, "{why} (options)");
             assert_eq!(selectable_cards.as_slice(), options, "{why} (selectable)");
@@ -241,7 +247,7 @@ fn assert_digchoice(runner: &GameRunner, player: PlayerId, options: &[ObjectId],
 
 fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -251,7 +257,7 @@ fn plus1(runner: &GameRunner, id: ObjectId) -> u32 {
 fn assert_all_plus1_zero(runner: &GameRunner, why: &str) {
     for (id, object) in runner.state().objects.iter() {
         let count = object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -271,7 +277,7 @@ fn total_plus1(runner: &GameRunner) -> u32 {
         .iter()
         .map(|(_, object)| {
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

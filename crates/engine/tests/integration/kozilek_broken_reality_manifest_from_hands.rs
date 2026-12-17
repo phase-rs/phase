@@ -25,6 +25,7 @@
 //! CR 601.2c + CR 115.1d: "up to two target players" is a multi-target
 //! selection bound when the trigger goes on the stack.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -196,8 +197,16 @@ fn kozilek_cast_trigger_manifests_two_from_each_targeted_players_hand() {
             "{label} must be manifested onto the battlefield"
         );
         assert!(obj.face_down, "{label} must be face down");
-        assert_eq!(obj.base_power, Some(2), "{label} is a printed-over 2/2");
-        assert_eq!(obj.base_toughness, Some(2), "{label} is a printed-over 2/2");
+        assert_eq!(
+            obj.copiable_base_power(Reader::Outside),
+            Some(2),
+            "{label} is a printed-over 2/2"
+        );
+        assert_eq!(
+            obj.copiable_base_toughness(Reader::Outside),
+            Some(2),
+            "{label} is a printed-over 2/2"
+        );
     }
     // DISCRIMINATOR — control follows the manifesting player (CR 701.40a), and
     // Kozilek's own static ("Other colorless creatures you control get +3/+2")
@@ -218,16 +227,16 @@ fn kozilek_cast_trigger_manifests_two_from_each_targeted_players_hand() {
     assert_eq!(runner.state().objects[&b2].controller, P1);
     assert_eq!(
         (
-            runner.state().objects[&a1].power,
-            runner.state().objects[&a1].toughness
+            runner.state().objects[&a1].power(Reader::Outside),
+            runner.state().objects[&a1].toughness(Reader::Outside)
         ),
         (Some(5), Some(4)),
         "the caster's colorless manifest gets Kozilek's +3/+2"
     );
     assert_eq!(
         (
-            runner.state().objects[&b1].power,
-            runner.state().objects[&b1].toughness
+            runner.state().objects[&b1].power(Reader::Outside),
+            runner.state().objects[&b1].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the opponent's manifest is NOT pumped — it is not a creature P0 controls"

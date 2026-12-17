@@ -9,6 +9,7 @@
 //! is SelfRef-anchored — the manifested creature enters bare and the
 //! `== 2` assertion fails.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -26,7 +27,11 @@ fn plus_counters(runner: &GameRunner, object: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object)
-        .and_then(|card| card.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|card| {
+            card.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
