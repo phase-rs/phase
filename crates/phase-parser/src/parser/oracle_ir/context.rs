@@ -1330,6 +1330,25 @@ pub struct ParseContext {
     /// function of the pushed clauses, restored after. Empty on every standalone
     /// parse. Never serialized.
     pub chain_declared_slots: DeclaredSlotRegistry,
+    /// CR 608.2c + CR 120.1: the declared-slot registry read only by a
+    /// subject-clause damage recipient's singular object demonstrative. Mirrors
+    /// [`Self::chain_declared_slots`] but also numbers single-target
+    /// `GenericEffect` clauses, without widening the registry consumed by
+    /// delayed-trigger conditions or attachment anaphors. Same per-chunk
+    /// lifecycle; empty on every standalone parse. Never serialized.
+    pub chain_damage_declared_slots: DeclaredSlotRegistry,
+    /// CR 608.2c + CR 120.1: whether the damage predicate being parsed belongs
+    /// to a clause whose subject is itself a declared target ("Target creature
+    /// you control deals damage equal to its power to that permanent") or an
+    /// each-source class ("Each creature you control deals damage equal to
+    /// their power to that permanent"). Only then does a singular object
+    /// demonstrative recipient bind a numbered earlier target slot instead of
+    /// collapsing to `ParentTarget`/`TriggeringSource`; self-named damage
+    /// continuations ("Tap target creature. This creature deals damage … to
+    /// that creature") keep their established `ParentTarget` binding. Set and
+    /// restored around the one predicate parse; `false` everywhere else. Never
+    /// serialized.
+    pub prefer_chain_slot_damage_recipient: bool,
     /// CR 700.2: whether the text being parsed is one mode of a modal spell or
     /// ability. Declared-slot numbering is mode-local at runtime
     /// (`targeting::parent_slot_base`), so declared-slot referents are not

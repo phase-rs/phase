@@ -44176,6 +44176,94 @@ fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
     }
 }
 
+/// CR 608.2c + CR 120.1: Flourishing Grapple's second sentence refers back to
+/// the first sentence's chosen permanent ("that permanent"), even though the
+/// second sentence also declares its own damage-source creature. The damage
+/// recipient must bind to the first declared target slot, not to the triggering
+/// source or to the damage-source creature.
+#[test]
+fn flourishing_grapple_damages_the_first_target_with_the_chosen_creature() {
+    let text = "Target creature or planeswalker an opponent controls that's red or white loses all abilities until end of turn. Target creature you control deals damage equal to its power to that permanent.";
+    let parsed = parse_oracle_text(
+        text,
+        "Flourishing Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let root = parsed.abilities.first().expect("spell ability");
+    let Effect::GenericEffect {
+        target: Some(TargetFilter::Or { filters }),
+        static_abilities,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = root.effect.as_ref()
+    else {
+        panic!(
+            "expected the first sentence's targeted ability loss, got {:?}",
+            root.effect
+        );
+    };
+    assert!(
+        static_abilities
+            .iter()
+            .any(
+                |definition| definition.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::RemoveAllAbilities)
+                })
+            ),
+        "the first sentence must remove all abilities: {static_abilities:?}"
+    );
+    assert_eq!(filters.len(), 2, "creature-or-planeswalker disjunction");
+    assert!(
+        filters.iter().all(|filter| matches!(
+            filter,
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::Opponent)
+        )),
+        "both first-sentence target branches must be opponent-controlled: {filters:?}"
+    );
+
+    let source = root.sub_ability.as_deref().expect("second sentence");
+    let Effect::TargetOnly { target } = source.effect.as_ref() else {
+        panic!(
+            "expected the damage-source target declaration, got {:?}",
+            source.effect
+        );
+    };
+    assert!(
+        matches!(
+            target,
+            TargetFilter::Typed(typed)
+                if typed.controller == Some(ControllerRef::You)
+                    && typed.type_filters == [TypeFilter::Creature]
+        ),
+        "the second sentence must declare a creature you control as the damage source: {target:?}"
+    );
+
+    let damage = source.sub_ability.as_deref().expect("damage instruction");
+    let Effect::DealDamage {
+        target,
+        damage_source,
+        ..
+    } = damage.effect.as_ref()
+    else {
+        panic!(
+            "expected the second sentence's damage effect, got {:?}",
+            damage.effect
+        );
+    };
+    assert_eq!(
+        *target,
+        TargetFilter::ParentTargetSlot { index: 0 },
+        "that permanent must bind to the first sentence's target slot"
+    );
+    assert_eq!(
+        *damage_source,
+        Some(crate::types::ability::DamageSource::Target),
+        "the declared creature you control must deal the damage"
+    );
+}
+
 #[test]
 fn additional_cost_instead_dragon_fire_keeps_payment_amount_and_target() {
     let text = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Dragon you control.\nDragon's Fire deals 3 damage to target creature or planeswalker. If you revealed a Dragon card or chose a Dragon as you cast this spell, Dragon's Fire deals damage equal to the power of that card or creature instead.";

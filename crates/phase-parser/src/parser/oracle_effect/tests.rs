@@ -37,6 +37,131 @@ use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
 #[test]
+fn declared_slot_anaphor_declines_coordinated_damage_recipient() {
+    let slot = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::Opponent),
+            ),
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::Opponent),
+            ),
+        ],
+    };
+    let ctx = ParseContext {
+        chain_declared_slots: DeclaredSlotRegistry::Known(vec![DeclaredSlotEntry {
+            index: Some(0),
+            filter: slot,
+        }]),
+        ..ParseContext::default()
+    };
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent", &ctx),
+        Some((0, ""))
+    );
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent or player", &ctx),
+        None,
+        "a coordinated object-or-player recipient must not narrow to the object slot"
+    );
+    assert_eq!(
+        resolve_declared_slot_anaphor("that permanent or a player", &ctx),
+        None
+    );
+}
+
+/// CR 608.2c: the chain-local slot lookup must cover the recipient-first and
+/// plural-power damage shapes too, not only the singular expression-first form.
+/// No printed card exhibits either word order with a chain-local "that
+/// permanent"; the nearest printed card is Flourishing Grapple, whose singular
+/// expression-first shape is covered by the full-card parser test.
+#[test]
+fn chain_declared_slot_binds_recipient_first_and_plural_power_damage_shapes() {
+    let prefix = "Target creature or planeswalker an opponent controls that's red or white loses all abilities until end of turn. ";
+
+    let recipient_first = parse_oracle_text(
+        &format!(
+            "{prefix}Target creature you control deals damage to that permanent equal to its power."
+        ),
+        "Synthetic Recipient-First Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let source = recipient_first.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("recipient-first source declaration");
+    let damage = source
+        .sub_ability
+        .as_deref()
+        .expect("recipient-first damage instruction");
+    assert!(
+        matches!(
+            damage.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTargetSlot { index: 0 },
+                damage_source: Some(crate::types::ability::DamageSource::Target),
+                ..
+            }
+        ),
+        "recipient-first damage must bind slot 0 to the first target: {:?}",
+        damage.effect
+    );
+
+    let plural_power = parse_oracle_text(
+        &format!(
+            "{prefix}Each creature you control deals damage equal to their power to that permanent."
+        ),
+        "Synthetic Plural-Power Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let plural_damage = plural_power.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("plural-power damage instruction");
+    assert!(
+        matches!(
+            plural_damage.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTargetSlot { index: 0 },
+                damage_source: Some(crate::types::ability::DamageSource::EachTarget),
+                ..
+            }
+        ),
+        "plural-power damage must bind slot 0 to the first target: {:?}",
+        plural_damage.effect
+    );
+
+    // The dedicated each-source parser path returns EachSourceDealsDamage
+    // directly when the each-source clause has no per-source damage marker.
+    let fixed_each_source = parse_oracle_text(
+        &format!("{prefix}Each creature you control deals 2 damage to that permanent."),
+        "Synthetic Fixed Each-Source Grapple",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let fixed_damage = fixed_each_source.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("fixed each-source damage instruction");
+    assert!(
+        matches!(
+            fixed_damage.effect.as_ref(),
+            Effect::EachSourceDealsDamage {
+                recipient: EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot { index: 0 }),
+                ..
+            }
+        ),
+        "fixed each-source damage must bind slot 0 to the first target: {:?}",
+        fixed_damage.effect
+    );
+}
+
+#[test]
 fn timed_cast_grants_bind_the_printed_graveyard_redirect() {
     for (name, text, keywords, types, subtypes) in [
         (

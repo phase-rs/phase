@@ -32624,7 +32624,11 @@ fn replace_target_with_parent(effect: &mut Effect) {
         // the object-effect guard does not apply here.
         Effect::DealDamage { target, .. }
             if !matches!(target, TargetFilter::ParentTargetController)
-                && !target.is_player_scope() =>
+                && !target.is_player_scope()
+                // CR 608.2c: a numbered chain slot names a specific earlier
+                // declared target; it is not a generic parent-target anaphor,
+                // so collapse would lose the slot.
+                && !matches!(target, TargetFilter::ParentTargetSlot { .. }) =>
         {
             *target = TargetFilter::ParentTarget;
         }
@@ -34412,11 +34416,14 @@ fn unless_payer_controller_antecedent(clauses: &[ClauseIr]) -> Option<Controller
 /// parse-time walk cannot number (paired subjects, fights, counter moves,
 /// attach operands, damage sources, companion player slots, …). `Ok(None)` for
 /// a node that announces nothing.
-fn single_declared_slot_filter(effect: &Effect) -> Result<Option<&TargetFilter>, ()> {
+fn single_declared_slot_filter(
+    effect: &Effect,
+    include_generic_effect_target: bool,
+) -> Result<Option<&TargetFilter>, ()> {
     let Some(filter) = extract_target_filter_from_effect(effect) else {
         return Ok(None);
     };
-    let plain_single_slot = matches!(
+    let plain_single_slot = (matches!(
         effect,
         Effect::DealDamage {
             damage_source: None,
@@ -34429,7 +34436,15 @@ fn single_declared_slot_filter(effect: &Effect) -> Result<Option<&TargetFilter>,
             | Effect::SetTapState { .. }
             | Effect::LoseLife { .. }
             | Effect::Pump { .. }
-    ) && !filter_names_target_player(filter);
+    ) || (include_generic_effect_target
+        && matches!(
+            effect,
+            Effect::GenericEffect {
+                target: Some(_),
+                ..
+            }
+        )))
+        && !filter_names_target_player(filter);
     if plain_single_slot {
         Ok(Some(filter))
     } else {
@@ -34514,6 +34529,23 @@ fn clause_declares_object_target(clause: &ClauseIr) -> bool {
 /// `Indeterminate`. A variable-count node (a non-fixed `multi_target`, or
 /// `optional_targeting`) ends the numbered prefix.
 fn chain_declared_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
+    chain_declared_slot_registry_with(clauses, false)
+}
+
+/// CR 608.2c + CR 120.1: the declared-slot registry read by chain-local
+/// subject-clause damage recipients. Same numbering as
+/// [`chain_declared_slot_registry`], plus single-target `GenericEffect`
+/// instructions (e.g. "loses all abilities until end of turn") so a later
+/// damage sentence can name that object by its declared slot. Other consumers
+/// (delayed-trigger conditions, attachment anaphors) keep the narrower registry.
+fn chain_damage_recipient_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
+    chain_declared_slot_registry_with(clauses, true)
+}
+
+fn chain_declared_slot_registry_with(
+    clauses: &[ClauseIr],
+    include_generic_effect_target: bool,
+) -> DeclaredSlotRegistry {
     let mut entries = Vec::new();
     let mut next_index = Some(0usize);
     for clause in clauses {
@@ -34546,7 +34578,7 @@ fn chain_declared_slot_registry(clauses: &[ClauseIr]) -> DeclaredSlotRegistry {
             sub = def.sub_ability.as_deref();
         }
         for (effect, multi, optional_targeting, timing) in nodes {
-            let filter = match single_declared_slot_filter(effect) {
+            let filter = match single_declared_slot_filter(effect, include_generic_effect_target) {
                 Ok(Some(filter)) => filter,
                 Ok(None) => continue,
                 Err(()) => return DeclaredSlotRegistry::Indeterminate,
@@ -34591,6 +34623,24 @@ pub(super) fn resolve_declared_slot_anaphor<'a>(
     phrase_lower: &'a str,
     ctx: &ParseContext,
 ) -> Option<(usize, &'a str)> {
+    resolve_declared_slot_anaphor_in(phrase_lower, ctx, &ctx.chain_declared_slots)
+}
+
+/// CR 608.2c + CR 120.1: [`resolve_declared_slot_anaphor`] against the
+/// subject-clause damage-recipient registry, which also numbers single-target
+/// `GenericEffect` instructions.
+pub(super) fn resolve_damage_recipient_slot_anaphor<'a>(
+    phrase_lower: &'a str,
+    ctx: &ParseContext,
+) -> Option<(usize, &'a str)> {
+    resolve_declared_slot_anaphor_in(phrase_lower, ctx, &ctx.chain_damage_declared_slots)
+}
+
+fn resolve_declared_slot_anaphor_in<'a>(
+    phrase_lower: &'a str,
+    ctx: &ParseContext,
+    registry: &DeclaredSlotRegistry,
+) -> Option<(usize, &'a str)> {
     if ctx.body_scope == crate::parser::oracle_ir::context::BodyScope::ModalMode {
         return None;
     }
@@ -34600,7 +34650,16 @@ pub(super) fn resolve_declared_slot_anaphor<'a>(
     if tag::<_, _, OracleError<'_>>("'").parse(rest).is_ok() {
         return None;
     }
-    declared_slot_named_by(&anaphor, &ctx.chain_declared_slots).map(|slot| (slot, rest))
+    // CR 608.2c + CR 120.1: a coordinated recipient ("that permanent or
+    // player") is a disjunction, not the single declared object slot the
+    // definite anaphor names. Leave it to the disjunction-aware recipient path.
+    if preceded(space1, tag::<_, _, OracleError<'_>>("or "))
+        .parse(rest)
+        .is_ok()
+    {
+        return None;
+    }
+    declared_slot_named_by(&anaphor, registry).map(|slot| (slot, rest))
 }
 
 /// CR 601.2c + CR 608.2c: the declared-slot index the anaphor's noun phrase
@@ -35183,7 +35242,7 @@ fn announced_target_antecedent(
     if clauses[k + 1..i].iter().any(|clause| {
         matches!(clause.disposition, ClauseDisposition::Emit { .. })
             && matches!(
-                single_declared_slot_filter(&clause.parsed.effect),
+                single_declared_slot_filter(&clause.parsed.effect, false),
                 Ok(Some(filter)) if anaphor.names_slot(filter)
             )
     }) {
@@ -35217,7 +35276,7 @@ fn announced_target_antecedent(
             known_declared_slot_count(&clauses[..p]) == Some(slot)
                 && known_declared_slot_count(&clauses[..=p]) == Some(slot + 1)
                 && matches!(
-                    single_declared_slot_filter(&clauses[p].parsed.effect),
+                    single_declared_slot_filter(&clauses[p].parsed.effect, false),
                     Ok(Some(_))
                 )
         })
@@ -36932,6 +36991,30 @@ fn target_announcer_from_subject(
 ///
 /// Both are restored before returning, so neither leaks past this clause.
 fn lower_subject_predicate_ast(
+    subject: SubjectPhraseAst,
+    predicate: PredicateAst,
+    ctx: &mut ParseContext,
+    original_clause: &str,
+    damage_context: DamageTargetContext,
+) -> ParsedEffectClause {
+    let previous_prefer_slot = ctx.prefer_chain_slot_damage_recipient;
+    if subject.target.is_some()
+        || subject.affected.as_ref().is_some_and(|filter| {
+            matches!(
+                filter,
+                TargetFilter::Typed(_) | TargetFilter::Or { .. } | TargetFilter::And { .. }
+            )
+        })
+    {
+        ctx.prefer_chain_slot_damage_recipient = true;
+    }
+    let result =
+        lower_subject_predicate_ast_inner(subject, predicate, ctx, original_clause, damage_context);
+    ctx.prefer_chain_slot_damage_recipient = previous_prefer_slot;
+    result
+}
+
+fn lower_subject_predicate_ast_inner(
     subject: SubjectPhraseAst,
     predicate: PredicateAst,
     ctx: &mut ParseContext,
@@ -55373,6 +55456,7 @@ fn parse_effect_chain_ir_body(
     let outer_prior_object_target = ctx.prior_trigger_body_object_target;
     let outer_declared_object_target = ctx.chain_declared_object_target.take();
     let outer_declared_slots = std::mem::take(&mut ctx.chain_declared_slots);
+    let outer_damage_declared_slots = std::mem::take(&mut ctx.chain_damage_declared_slots);
     // CR 608.2c + CR 601.2c: the enclosing chunk's plural-demonstrative antecedent;
     // a nested chain takes it while its own builder is empty, restored after the loop.
     let outer_plural_demonstrative = ctx.plural_demonstrative_object_ref.take();
@@ -55410,6 +55494,7 @@ fn parse_effect_chain_ir_body(
         // a stale antecedent for the next chunk.
         ctx.chain_declared_object_target = chain_declared_object_target(builder.clauses()).cloned();
         ctx.chain_declared_slots = chain_declared_slot_registry(builder.clauses());
+        ctx.chain_damage_declared_slots = chain_damage_recipient_slot_registry(builder.clauses());
         if ctx.departure_subject_noun.is_some() {
             ctx.prior_trigger_body_object_target = if outer_prior_object_target
                 == PriorTriggerBodyTargets::ObjectTargetDeclared
@@ -59036,6 +59121,7 @@ fn parse_effect_chain_ir_body(
             // CR 601.2c + CR 608.2c: the typed declared-slot registry, published
             // with the same lifecycle as `chain_declared_object_target`.
             chain_declared_slots: ctx.chain_declared_slots.clone(),
+            chain_damage_declared_slots: ctx.chain_damage_declared_slots.clone(),
             // CR 700.2: a mode's chunks stay inside the mode.
             body_scope: ctx.body_scope,
             // CR 116.2b + CR 708.7: a granted activated-ability body context is a
@@ -62509,6 +62595,7 @@ fn parse_effect_chain_ir_body(
     ctx.chain_declared_object_target = outer_declared_object_target;
     ctx.prior_trigger_body_object_target = outer_prior_object_target;
     ctx.chain_declared_slots = outer_declared_slots;
+    ctx.chain_damage_declared_slots = outer_damage_declared_slots;
     // CR 608.2c + CR 601.2c: pairs with the `outer_plural_demonstrative` take above.
     ctx.plural_demonstrative_object_ref = outer_plural_demonstrative;
 

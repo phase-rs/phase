@@ -2716,9 +2716,10 @@ impl DefiniteAnaphor {
     /// `slot` — its controller qualifier, if any, agrees with the slot's, and
     /// its noun and zone class match (`slot_matches_anaphor`).
     pub(super) fn names_slot(&self, slot: &TargetFilter) -> bool {
-        let controller_matches = self.controller.as_ref().is_none_or(
-            |ctrl| matches!(slot, TargetFilter::Typed(tf) if tf.controller.as_ref() == Some(ctrl)),
-        );
+        let controller_matches = self
+            .controller
+            .as_ref()
+            .is_none_or(|controller| slot_controller_matches_anaphor(slot, controller));
         controller_matches && slot_matches_anaphor(&self.noun, self.zone_class, slot)
     }
 }
@@ -2847,40 +2848,110 @@ pub(super) fn slot_zone_class(slot: &TargetFilter) -> AnaphorZoneClass {
     }
 }
 
+/// CR 601.2c: Whether a declared slot's controller restriction agrees with the
+/// anaphor's printed controller qualifier. A disjunctive slot qualifies only
+/// when every branch carries the same controller; a conjunctive slot qualifies
+/// when any branch does.
+fn slot_controller_matches_anaphor(slot: &TargetFilter, controller: &ControllerRef) -> bool {
+    match slot {
+        TargetFilter::Typed(tf) => tf.controller.as_ref() == Some(controller),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(|filter| slot_controller_matches_anaphor(filter, controller))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .any(|filter| slot_controller_matches_anaphor(filter, controller)),
+        _ => false,
+    }
+}
+
 /// CR 205.3 + CR 400.1: Whether a declared target slot filter matches an
 /// anaphor's parsed noun and zone class. Type match is by core-type membership,
-/// subtype equality, or — CR 111.1 — the token object property; the zone
-/// conjunct requires the slot's own derived `AnaphorZoneClass` to equal the
-/// anaphor's, so a graveyard-scoped slot never answers a bare demonstrative.
+/// subtype equality, or — CR 111.1 — the token object property; a disjunctive
+/// slot matches only when every branch names the noun, and a conjunctive slot
+/// when any branch does. The zone conjunct requires the slot's own derived
+/// `AnaphorZoneClass` to equal the anaphor's, so a graveyard-scoped slot never
+/// answers a bare demonstrative.
 pub(super) fn slot_matches_anaphor(
     noun: &AnaphorNoun,
     zone_class: AnaphorZoneClass,
     slot: &TargetFilter,
 ) -> bool {
-    let TargetFilter::Typed(tf) = slot else {
-        return false;
-    };
-    if !typed_filter_admits_anaphor_noun(noun, tf) {
-        return false;
-    }
     // CR 400.1: a bare demonstrative names a battlefield permanent; a printed
     // "card" qualifier names a non-battlefield zone (Goblin Welder's graveyard
     // slot). The two classes must agree.
-    slot_zone_class(slot) == zone_class
+    if slot_zone_class(slot) != zone_class {
+        return false;
+    }
+    match slot {
+        TargetFilter::Typed(tf) => typed_filter_admits_anaphor_noun(noun, tf),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(|filter| slot_matches_anaphor(noun, zone_class, filter))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .any(|filter| slot_matches_anaphor(noun, zone_class, filter)),
+        _ => false,
+    }
 }
 
-/// CR 205.3 + CR 111.1: whether a typed filter carries the anaphor noun's
-/// matching axis — core-type membership, subtype equality, or the token object
-/// property.
+/// CR 205.3 + CR 111.1 + CR 110.1: whether a typed filter carries the anaphor
+/// noun's matching axis — core-type membership, subtype equality, or the token
+/// object property. `Permanent` names any permanent on the battlefield
+/// (CR 110.1: a card or token), so a token-only slot and a slot over the six
+/// permanent card types (CR 110.4) both answer a later "that permanent"
+/// anaphor.
 fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> bool {
     match noun {
         AnaphorNoun::Type(TypeFilter::Subtype(sub)) => tf
             .get_subtype()
             .is_some_and(|slot_sub| slot_sub.eq_ignore_ascii_case(sub)),
-        // CR 111.1: a token is not a card type; a "that token" anaphor names a
+        // CR 111.1: a token is not a card type, so a "that token" anaphor names a
         // slot carrying the token object property.
         AnaphorNoun::Token => tf.properties.iter().any(|p| matches!(p, FilterProp::Token)),
+        AnaphorNoun::Type(TypeFilter::Permanent) => {
+            tf.properties.iter().any(|p| matches!(p, FilterProp::Token))
+                || tf
+                    .type_filters
+                    .iter()
+                    .any(type_filter_admits_permanent_noun)
+        }
         AnaphorNoun::Type(other) => tf.type_filters.iter().any(|t| t == other),
+    }
+}
+
+/// CR 110.1 + CR 110.4: Whether a slot's type constraint can denote a
+/// permanent. An explicit permanent card type (or `Permanent` itself) qualifies;
+/// a negated or subtype constraint is permanent-capable because the slot's
+/// battlefield zone class was already checked, while spell/card-only type
+/// leaves and a bare `Kindred` card (which may not have another permanent type)
+/// do not. A `AnyOf` disjunction qualifies only when every branch does.
+fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+    match filter {
+        TypeFilter::Artifact
+        | TypeFilter::Battle
+        | TypeFilter::Creature
+        | TypeFilter::Enchantment
+        | TypeFilter::Land
+        | TypeFilter::Planeswalker
+        | TypeFilter::Permanent
+        | TypeFilter::Subtype(_)
+        | TypeFilter::Non(_) => true,
+        TypeFilter::AnyOf(filters) => {
+            !filters.is_empty() && filters.iter().all(type_filter_admits_permanent_noun)
+        }
+        TypeFilter::Instant
+        | TypeFilter::Sorcery
+        | TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Card
+        | TypeFilter::Any => false,
     }
 }
 
@@ -20004,6 +20075,116 @@ mod tests {
             None
         );
         assert_eq!(unique_slot_for_anaphor(&anaphor, &[artifact]), None);
+    }
+
+    #[test]
+    fn that_permanent_anaphor_names_a_disjunctive_permanent_slot() {
+        // CR 608.2c: "that permanent" names the unique earlier declared slot
+        // whose every branch is a battlefield permanent, even when the slot is
+        // a creature-or-planeswalker disjunction (Flourishing Grapple).
+        let typed = |ty, controller, properties| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![ty],
+                controller: Some(controller),
+                properties,
+            })
+        };
+        let slot = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::Opponent, vec![]),
+            ],
+        };
+        let (_, anaphor) = parse_definite_anaphor("that permanent").expect("permanent anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&anaphor, std::slice::from_ref(&slot)),
+            Some(0)
+        );
+        assert_eq!(
+            parse_definite_parent_reference("that permanent.", std::slice::from_ref(&slot)),
+            Some((TargetFilter::ParentTargetSlot { index: 0 }, "."))
+        );
+
+        // CR 601.2c: a controller qualifier over a disjunction requires every
+        // branch to carry the controller; over a conjunction any branch suffices.
+        let you_or_you = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::You, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::You, vec![]),
+            ],
+        };
+        let you_or_opponent = TargetFilter::Or {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::You, vec![]),
+                typed(TypeFilter::Planeswalker, ControllerRef::Opponent, vec![]),
+            ],
+        };
+        let (_, you_control) =
+            parse_definite_anaphor("that permanent you control").expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&you_control, &[you_or_you]),
+            Some(0)
+        );
+        assert_eq!(
+            unique_slot_for_anaphor(&you_control, &[you_or_opponent]),
+            None
+        );
+        // Only the first conjunct carries the noun and controller; the second is
+        // a property-only conjunct. Both `.any` rules must accept the slot.
+        let conjunction = TargetFilter::And {
+            filters: vec![
+                typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    }],
+                }),
+            ],
+        };
+        let (_, opponent_control) = parse_definite_anaphor("that creature an opponent controls")
+            .expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&opponent_control, std::slice::from_ref(&conjunction)),
+            Some(0)
+        );
+        let (_, permanent_control) = parse_definite_anaphor("that permanent an opponent controls")
+            .expect("controller anaphor");
+        assert_eq!(
+            unique_slot_for_anaphor(&permanent_control, &[conjunction]),
+            Some(0)
+        );
+
+        // CR 110.4: a disjunction or AnyOf with a nonpermanent branch is not a
+        // permanent; a bare Kindred card has no permanent type by itself.
+        for nonpermanent in [
+            TargetFilter::Or {
+                filters: vec![
+                    typed(TypeFilter::Creature, ControllerRef::Opponent, vec![]),
+                    typed(TypeFilter::Instant, ControllerRef::Opponent, vec![]),
+                ],
+            },
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
+                TypeFilter::Creature,
+                TypeFilter::Instant,
+            ]))),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Kindred)),
+        ] {
+            assert_eq!(
+                unique_slot_for_anaphor(&anaphor, std::slice::from_ref(&nonpermanent)),
+                None,
+                "{nonpermanent:?} must not answer \"that permanent\""
+            );
+        }
+
+        // CR 110.1: a token is a permanent even when the slot has no card type.
+        let token_slot = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller: None,
+            properties: vec![FilterProp::Token],
+        });
+        assert_eq!(unique_slot_for_anaphor(&anaphor, &[token_slot]), Some(0));
     }
 
     #[test]
