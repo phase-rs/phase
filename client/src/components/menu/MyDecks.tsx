@@ -68,7 +68,7 @@ import {
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
 import { resolveBracketDrawBase, resolveRandomDrawPool, type BracketTaggedCandidate } from "../../services/aiRandomPool";
 import { RandomPoolTree } from "./RandomPoolTree";
-import { ImportDeckModal } from "./ImportDeckModal";
+import { ImportDeckModal, type ImportDeckLaunchRequest } from "./ImportDeckModal";
 import { PreconDeckModal } from "./PreconDeckModal";
 import type { ImportSession } from "./importSession";
 import { savePreconDeck } from "../../services/preconDecks";
@@ -662,6 +662,9 @@ interface MyDecksProps {
    * selection applies alone there).
    */
   aiCatalog?: AiDeckCatalogResult;
+  /** An import deep link: mounts a second, prefilled Import dialog while set. */
+  importLink?: { text: string; error: string | null; launchRequest: ImportDeckLaunchRequest | null } | null;
+  onImportLinkClose?: () => void;
 }
 
 type MyDecksTab = "decks" | "subscriptions";
@@ -681,6 +684,8 @@ export function MyDecks({
   bare = false,
   onActiveDeckCompatChange,
   aiCatalog,
+  importLink,
+  onImportLinkClose,
 }: MyDecksProps) {
   const { t } = useTranslation(["menu", "common"]);
   const effectiveOffline = useEffectiveOffline();
@@ -2290,6 +2295,17 @@ export function MyDecks({
         onClose={() => setShowImport(false)}
         onImported={handleImported}
       />
+      {/* A fresh mount seeds the prefill, including a `start=now` fallback that arrives after the first render. */}
+      {importLink && (
+        <ImportDeckModal
+          open
+          initialText={importLink.text}
+          initialError={importLink.error}
+          launchRequest={importLink.launchRequest ?? undefined}
+          onClose={() => onImportLinkClose?.()}
+          onImported={handleImported}
+        />
+      )}
       <PreconDeckModal
         open={showPrecon}
         onClose={() => setShowPrecon(false)}
