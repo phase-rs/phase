@@ -63,6 +63,7 @@
 use engine::game::effects::attach;
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::{sba, triggers};
 use engine::types::ability::{ReplacementDefinition, TargetFilter};
@@ -187,7 +188,7 @@ fn assert_enchanted_host_is_four_four(runner: &mut GameRunner, host: ObjectId) {
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&host];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(4), Some(4)),
         "reach guard: the Aura's +2/+2 must have reached the layer input"
     );
@@ -199,7 +200,7 @@ fn mark_lethal(runner: &mut GameRunner, id: ObjectId) {
         .objects
         .get_mut(&id)
         .expect("object must exist to be marked")
-        .damage_marked = 99;
+        .set_damage_marked(99);
 }
 
 fn set_token(runner: &mut GameRunner, id: ObjectId, is_token: bool) {

@@ -1,4 +1,5 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::object_reads::Reader;
 use crate::game::players;
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
@@ -966,6 +967,21 @@ pub fn apply_with_rejection(
     actor: PlayerId,
     action: GameAction,
 ) -> Result<ActionResult, ActionRejection> {
+    // A raw index or dense vector cannot prove which occurrence prompt
+    // issued it. Only the interaction boundary authenticates the live slot.
+    if effects::deal_damage::is_damage_decision(&state.waiting_for)
+        && matches!(
+            &action,
+            GameAction::ChooseReplacement { .. }
+                | GameAction::ChooseReplacementAndRemember { .. }
+                | GameAction::DistributeAmong { .. }
+        )
+    {
+        return Err(ActionRejection::from_code(
+            ActionRejectionCode::StaleAction,
+            Vec::new(),
+        ));
+    }
     let related_object_ids = action.related_object_ids();
     if matches!(&action, GameAction::Debug(_)) {
         if let Some(rejection) =
@@ -2921,6 +2937,8 @@ pub(crate) fn finalize_persisted_restore(
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_replicate_payment(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
+    effects::deal_damage::validate_restored_damage_decision(state)
+        .map_err(|err| PersistedRestoreError::PrioritySettlementFailed(err.to_string()))?;
     restore_engine_derived_retarget_prompts(state)?;
     let recovered_terminal_rest =
         recovered_terminal_rest || recover_terminal_resolution_rest_on_restore(state)?;
@@ -2933,6 +2951,7 @@ pub(crate) fn finalize_persisted_restore(
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
     effects::counters::restore_counter_removal_choice(state);
+    effects::proliferate::restore_proliferate_choice(state);
     // CR 509.1a + CR 101.1: a blocker prompt saved before it published
     // `block_capacities` or `block_draft_rooms` restores with an empty map,
     // which the client reads as "no grant" and "no room". Every offered
@@ -3452,9 +3471,12 @@ pub(super) fn emit_power_toughness_presentation(
         {
             continue;
         }
-        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) =
-            (old.power, old.toughness, new.power, new.toughness)
-        else {
+        let (Some(old_p), Some(old_t), Some(new_p), Some(new_t)) = (
+            old.power(Reader::Outside),
+            old.toughness(Reader::Outside),
+            new.power(Reader::Outside),
+            new.toughness(Reader::Outside),
+        ) else {
             continue;
         };
         if (old_p, old_t) != (new_p, new_t) {
@@ -4308,9 +4330,20 @@ fn mandatory_outcome(
             residual,
             period,
             count,
+            signature,
+            objects,
         } => {
             super::play_trace::note_offered(state, span);
-            offer_draw(state, result, residual, counted_take, *period, count);
+            offer_draw(
+                state,
+                result,
+                residual,
+                counted_take,
+                *period,
+                count,
+                signature.map(|signature| *signature),
+                objects,
+            );
             true
         }
         Witnessed::Refused | Witnessed::Breakable => false,
@@ -4367,11 +4400,14 @@ fn decide_mandatory_span(
         if profile.is_forced() {
             Witnessed::Declared
         } else if profile.is_offered() {
+            let (signature, objects) = reading.statement(state, span);
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
                 count: reading.offered.count(state, span, &reading.delta),
+                signature: signature.map(Box::new),
+                objects,
             }
         } else {
             Witnessed::Refused
@@ -4383,7 +4419,7 @@ fn decide_mandatory_span(
     if !continuing.is_forced() && !continuing.is_offered() {
         return MandatoryDecision::Keep(Witnessed::Refused);
     }
-    let profile = reading.profile;
+    let profile = reading.profile.clone();
     let verdict = if profile.holds_unproven_option() {
         // An option tree costs more than the replay, so only a period that holds is asked it.
         super::period_confirm::mandatory_period_holds(state, span)
@@ -4404,7 +4440,9 @@ fn decide_mandatory_span(
 
 /// CR 732.2a + CR 732.5: offers the priority holder `count` repetitions of a recurring period nobody
 /// is forced to stop, a draw only when `count` is `WithoutEnd` (CR 104.4b). `period` is the one its
-/// take performs.
+/// take performs, `signature` what one repetition of it moves and `objects` what that repetition
+/// names.
+#[allow(clippy::too_many_arguments)]
 fn offer_draw(
     state: &mut GameState,
     result: &mut ActionResult,
@@ -4412,6 +4450,8 @@ fn offer_draw(
     counted_take: crate::analysis::loop_check::CountedTake,
     period: super::period_confirm::ConfirmedPeriod,
     count: crate::analysis::decision_template::IterationCount,
+    signature: Option<crate::analysis::resource::PeriodSignature>,
+    objects: crate::analysis::resource::PeriodObjects,
 ) {
     let WaitingFor::Priority { player: proposer } = state.waiting_for else {
         unreachable!("the recorded block only runs during priority")
@@ -4426,7 +4466,8 @@ fn offer_draw(
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: residual,
-            per_cycle: None,
+            per_cycle: signature,
+            period_objects: objects,
         },
         schema: build_shortcut_schema(Vec::new(), count, None),
         declaration: None,
@@ -4483,10 +4524,10 @@ fn build_cert(
         // The offer is only reached for an OPTIONAL loop.
         mandatory: false,
         residual_board_delta: crate::analysis::resource::board_delta(prior, state),
-        // CR 732.2a: only a producer that NARROWED the repetition bound states a per-period
-        // signature. The bounded-cycle offer overrides this field with functional-update
-        // syntax at its own call site; every other producer publishes none.
+        // CR 732.2a: a producer that states a per-period signature or its objects sets them at
+        // its own call site.
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -4771,9 +4812,10 @@ fn bounded_offer_tail(
         base.rising.push(ResourceAxis::ExtraTurns);
     }
     let certificate = crate::analysis::loop_check::LoopCertificate {
-        per_cycle: Some(crate::analysis::resource::PeriodSignature::EveryRepetition(
-            periodic,
-        )),
+        per_cycle: Some(crate::analysis::resource::PeriodSignature {
+            period: periodic,
+            scope: crate::analysis::resource::SignatureScope::EveryRepetition,
+        }),
         // CR 732.5: read by nothing in production.
         mandatory: false,
         ..base
@@ -6331,7 +6373,7 @@ struct ConsumptionBound {
 /// reduction measures nothing here published a prediction THIS board no longer supports. A consumer
 /// that cannot tell them apart grants the second the first's fall-through.
 enum ConsumptionDerivation {
-    /// No per-period signature: nothing to re-derive, and no prediction to diverge from.
+    /// No signature a producer bounded the count with: nothing to re-derive, and no prediction to diverge from.
     Unsigned,
     /// Signed, and the re-derived reduction consumed no living seat on this board, so it measured
     /// no CR 704 threshold — CR 800.4 + CR 102.1 put the period's victims outside the population
@@ -6403,14 +6445,17 @@ fn shortcut_consumption_bound(
                 .collect(),
         );
     }
+    use crate::analysis::resource::SignatureScope;
     let per_cycle = match proposal.per_cycle.as_ref() {
         None => return ConsumptionDerivation::Unsigned,
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(per_cycle)) => per_cycle,
-        // CR 732.2a: one repetition's signature bounds no other; a take of it predicts no
-        // departure, so any departure refuses it whole.
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) => {
-            return ConsumptionDerivation::Replayed(Vec::new());
-        }
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => &signature.period,
+            // CR 732.2a: one repetition's signature bounds no other; a take of it predicts no
+            // departure, so any departure refuses it whole.
+            SignatureScope::OneRepetition => return ConsumptionDerivation::Replayed(Vec::new()),
+            // CR 732.2a: no producer bounded the count with it, so it predicts as none does.
+            SignatureScope::Unbounded => return ConsumptionDerivation::Unsigned,
+        },
     };
     // CR 732.2a + CR 601.2c: the declaration the drive REPLAYS is the one the cascade is taken
     // under, resolved exactly as `handle_declare_shortcut` resolves it — the proposal's own
@@ -7073,7 +7118,11 @@ fn materialize_fixed_shortcut(
     // the shortcut is taken" — the accepted count is performed here.
     // CR 732.2b: a shortened take declines the unbounded advance, so only an unbounded,
     // unshortened accept keeps the board it started from for the display below.
-    let before = (proposal.per_cycle.is_none()
+    let before = (proposal
+        .per_cycle
+        .as_ref()
+        .and_then(crate::analysis::resource::PeriodSignature::bounding)
+        .is_none()
         && proposal.shortened_by.is_none()
         && !proposal.unbounded.is_empty())
     .then(|| state.clone());
@@ -7622,13 +7671,13 @@ fn new_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| !before.battlefield.contains(id) && !before.objects.contains_key(id))
+        .filter(|id| !before.objects.contains_key(id) && !before.battlefield.contains(id))
         .collect()
 }
 
 /// CR 111.7 + CR 111.3: each battlefield object of `before` that has ceased to exist in `after`,
 /// with one object `after` made that has its tapped status, its content and its copiable values.
-fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
+pub(crate) fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
     let spent: Vec<_> = before
         .battlefield
         .iter()
@@ -7806,12 +7855,15 @@ fn try_offer_object_growth_shortcut(
     })?;
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
-    if let Some(parts) = confirmation.bounded {
+    if let Some(mut parts) = confirmation.bounded {
+        parts.certificate.period_objects = confirmation
+            .stated
+            .objects(state, parts.certificate.per_cycle.as_ref());
         super::play_trace::note_offered(state, span);
         return Some((parts, confirmation.period));
     }
     let [s_n1, s_n2] = *confirmation.frames;
-    let certificate = build_cert(
+    let mut certificate = build_cert(
         &s_n1,
         &s_n2,
         &confirmation.delta,
@@ -7851,6 +7903,14 @@ fn try_offer_object_growth_shortcut(
         None,
         budget,
     );
+    // CR 707.2 + CR 732.2a: a multiplying period states no fixed per-repetition signature.
+    certificate.per_cycle = confirmation
+        .multiplying
+        .is_none()
+        .then(|| confirmation.stated.signature(state));
+    certificate.period_objects = confirmation
+        .stated
+        .objects(state, certificate.per_cycle.as_ref());
     super::play_trace::note_offered(state, span);
     Some((
         super::period_confirm::BoundedOfferParts {
@@ -8054,8 +8114,9 @@ pub(crate) fn counted_offer(
         win_kind_at: ending.map(|_| count),
         mandatory: false,
         residual_board_delta: crate::analysis::resource::board_delta(prior, current),
-        per_cycle: Some(crate::analysis::resource::PeriodSignature::OneRepetition(
-            crate::analysis::resource::PeriodicDelta {
+        per_cycle: Some(crate::analysis::resource::PeriodSignature {
+            scope: crate::analysis::resource::SignatureScope::OneRepetition,
+            period: crate::analysis::resource::PeriodicDelta {
                 delta: crate::analysis::resource::ResourceVector::published_period(
                     prior, current, holder,
                 ),
@@ -8070,7 +8131,8 @@ pub(crate) fn counted_offer(
                 seat_takes: Vec::new(),
                 zero_lifetimes: Vec::new(),
             },
-        )),
+        }),
+        period_objects: Default::default(),
     };
     let schema = build_shortcut_schema(
         points,
@@ -8675,36 +8737,37 @@ fn declare_step<'t>(
     ),
     EngineError,
 > {
-    let deliverable_capacity =
-        if let Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) =
-            &offer.certificate.per_cycle
-        {
-            let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
-                periodic,
-                state,
-                offer.schema.deliverable_capacity,
-            );
-            rep.map_or(offer.schema.deliverable_capacity, |r| {
-                offer.schema.deliverable_capacity.min(r)
-            })
-        } else if !offer.period.is_empty() {
-            representable_on_replay(
-                state,
-                offer.proposer,
-                offer.period,
-                offer.schema.deliverable_capacity,
-            )
-            .map_or(offer.schema.deliverable_capacity, |r| {
-                offer.schema.deliverable_capacity.min(r)
-            })
-        } else {
-            match offer.schema.headroom {
-                crate::analysis::decision_template::RepresentableHeadroom::Measured => {
-                    offer.schema.deliverable_capacity
-                }
-                crate::analysis::decision_template::RepresentableHeadroom::Unmeasured => 0,
+    let deliverable_capacity = if let Some(crate::analysis::resource::PeriodSignature {
+        period: periodic,
+        scope: crate::analysis::resource::SignatureScope::EveryRepetition,
+    }) = &offer.certificate.per_cycle
+    {
+        let rep = crate::analysis::headroom::PeriodExcursions::representable_under_schedule(
+            periodic,
+            state,
+            offer.schema.deliverable_capacity,
+        );
+        rep.map_or(offer.schema.deliverable_capacity, |r| {
+            offer.schema.deliverable_capacity.min(r)
+        })
+    } else if !offer.period.is_empty() {
+        representable_on_replay(
+            state,
+            offer.proposer,
+            offer.period,
+            offer.schema.deliverable_capacity,
+        )
+        .map_or(offer.schema.deliverable_capacity, |r| {
+            offer.schema.deliverable_capacity.min(r)
+        })
+    } else {
+        match offer.schema.headroom {
+            crate::analysis::decision_template::RepresentableHeadroom::Measured => {
+                offer.schema.deliverable_capacity
             }
-        };
+            crate::analysis::decision_template::RepresentableHeadroom::Unmeasured => 0,
+        }
+    };
     // CR 732.2a fail-closed firewall: validate the declared pins against the offered schema
     // BEFORE `template` is moved into `proposal` and BEFORE APNAP opens. Coverage
     // (`predictability_gate`) and value-legality (`validate_pins`) both consult the SAME
@@ -15541,7 +15604,7 @@ fn apply_non_priority_pass_action(
                     mana_sources::record_undoable_mana_tap(state, acting, source_id, &events);
                 }
                 wf
-            } else if obj.loyalty.is_some()
+            } else if obj.loyalty(Reader::Rule).is_some()
                 && ability_index < obj.abilities.len()
                 && matches!(
                     obj.abilities[ability_index].cost,
@@ -20185,8 +20248,8 @@ fn apply_non_priority_pass_action(
         ) => {
             let p = *player;
 
-            // CR 601.2d + CR 608.2d: the single division validator (sum, each
-            // entry ≥ 1, legal recipient, no duplicates) for both scopes.
+            // CR 601.2d + CR 608.2d + CR 614.9: the scope selects target,
+            // subset or bounded occurrence coverage under one checked total.
             ability_utils::validate_distribution(
                 &distribution,
                 *total,
@@ -20196,6 +20259,13 @@ fn apply_non_priority_pass_action(
             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
 
             match scope {
+                DistributionScope::DamageReplacement { .. } => {
+                    effects::deal_damage::answer_damage_decision(
+                        state,
+                        effects::deal_damage::DamageAnswer::Allocate(&distribution),
+                        &mut events,
+                    )?
+                }
                 // CR 608.2d + CR 608.2c: an untargeted division chosen while the
                 // effect is applied. The damage follows the choice at once — no
                 // player receives priority in between (CR 704.3: SBAs are checked
@@ -21866,9 +21936,7 @@ pub(super) struct PendingTriggerDepartureAnswers {
 fn live_trigger_target_entry(state: &GameState) -> Option<ObjectId> {
     // CR 603.3c + CR 603.3d: only the topmost in-construction entry is the
     // ability being put on the stack.
-    state
-        .pending_trigger_entry
-        .filter(|&id| state.stack.back().is_some_and(|entry| entry.id == id))
+    super::triggers::trigger_entry_under_construction(state).map(|entry| entry.id)
 }
 
 /// CR 706.2 + CR 603.12: use the firing event and its die result for both reads.
@@ -23734,7 +23802,8 @@ fn handle_crew_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < crew_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23851,11 +23920,12 @@ fn handle_crew_announcement(
             ));
         }
         // CR 702.122a: apply any crew power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Crew,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Crew,
+            ));
     }
 
     // CR 702.122a: Total power must meet threshold
@@ -23974,7 +24044,7 @@ fn handle_station_activation(
 }
 
 /// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its power per CR 113.7a, and pushes a
+/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
 /// `KeywordAction::Station` stack entry. Charge counters are applied at
 /// stack resolution, after a priority window (CR 113.3b).
 fn handle_station_announcement(
@@ -24032,13 +24102,14 @@ fn handle_station_announcement(
         ));
     }
 
-    // CR 702.184a + CR 113.7a: Snapshot the creature's power BEFORE tapping —
-    // the counter count is determined at cost-payment time and survives the
-    // creature leaving the battlefield before resolution. CR 702.184c:
-    // static abilities may modify the contributed value ("stations
-    // permanents as though its power were N greater"); the helper applies any
-    // such modifier and otherwise reads `power`, the default per the rule.
-    let snapshot_power = super::static_abilities::object_crew_power_contribution(
+    // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
+    // creature's power, or the characteristic a static ability names, plus
+    // every delta. CR 608.2h: the rules determine that number once, when the
+    // effect is applied at resolution, from the creature's current or last
+    // known information. Engine limitation: the value is captured here, at
+    // announcement before the creature is tapped, and resolution places
+    // exactly this snapshot, so a change in the priority window is not seen.
+    let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,
         crate::types::statics::CrewAction::Station,
@@ -24140,7 +24211,8 @@ fn handle_saddle_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < saddle_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -24221,11 +24293,12 @@ fn handle_saddle_announcement(
             ));
         }
         // CR 702.171a: apply any saddle power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Saddle,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Saddle,
+            ));
     }
 
     if total_power < saddle_power as i32 {
@@ -25959,6 +26032,62 @@ mod shortcut_schema_tests {
     }
 }
 
+#[cfg(test)]
+mod consumption_bound_scope_tests {
+    use super::{shortcut_consumption_bound, ConsumptionDerivation};
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::loop_check::ShortcutProposal;
+    use crate::analysis::resource::{
+        PeriodSignature, PeriodicDelta, ResourceVector, SignatureScope,
+    };
+    use crate::types::game_state::GameState;
+    use crate::types::player::PlayerId;
+
+    /// CR 732.2a: a signature no producer bounded the count with predicts no departure, as no
+    /// signature does; the same period bounding the count is re-derived by the cascade.
+    #[test]
+    fn an_unbounded_signature_is_unsigned_at_consumption() {
+        let state = GameState::new_two_player(0);
+        let derive = |scope| {
+            let proposal = ShortcutProposal {
+                proposer: PlayerId(0),
+                predicted_winner: None,
+                count: IterationCount::Fixed(30),
+                unbounded: Vec::new(),
+                rising: Vec::new(),
+                win_kind: None,
+                win_kind_at: None,
+                template: None,
+                per_cycle: Some(PeriodSignature {
+                    period: PeriodicDelta {
+                        delta: ResourceVector {
+                            life: std::collections::BTreeMap::from([(PlayerId(1), -1)]),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    scope,
+                }),
+                shortened_by: None,
+                published_declaration: None,
+                leading_aims: Vec::new(),
+                counted_take: Default::default(),
+                period: Default::default(),
+                deliverable_capacity: Some(30),
+            };
+            shortcut_consumption_bound(&state, &proposal, 30)
+        };
+        assert!(matches!(
+            derive(SignatureScope::Unbounded),
+            ConsumptionDerivation::Unsigned
+        ));
+        assert!(matches!(
+            derive(SignatureScope::EveryRepetition),
+            ConsumptionDerivation::Measured(_)
+        ));
+    }
+}
+
 /// item-4 C2b — `build_bounded_declaration`, the consumer that turns the window's observed
 /// answers into the offer's own CR 732.2a declaration.
 ///
@@ -26434,6 +26563,7 @@ mod stage2_injector_tests {
                 mandatory: false,
                 residual_board_delta: BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema,
             declaration: None,
@@ -27778,6 +27908,11 @@ mod stage2_injector_tests {
     /// invisible to this census by construction). The producer multiset is byte-identical
     /// to the previous pin, so no PRODUCER appeared; with #11781's fixture merged in, the
     /// partition is `4 / 11 / 49`.
+    ///
+    /// `game/derived_views.rs::choice_presentation` reads the filtered optional prompt
+    /// for display and finds the decided ability through the dispatcher's shared
+    /// `optional_prompt_owner`. Its opponent-may arm is outside this census, so this adds
+    /// one reader and leaves all four producer keys unchanged: `4 / 15 / 52`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -27820,7 +27955,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            70,
+            71,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -27828,10 +27963,10 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 14, 52),
+            (4, 15, 52),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 14 PRODUCTION \
-             readers (including the two optional-subject projection reads, the two \
+             search's offer_acceptance), 15 PRODUCTION \
+             readers (including choice_presentation and acceptance_offer, the two optional-subject projection reads, the two \
              source-display-name projection reads and the two optional-payment \
              mana-resumption sites), and 52 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
@@ -28329,6 +28464,7 @@ mod stage2_injector_tests {
         );
         optional.optional = true;
         state.push_optional_effect_frame(crate::types::resolution::OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(optional),
             trigger_event: None,
@@ -29125,6 +29261,7 @@ mod resolving_carrier_settle_tests {
         resolving_stack_entry_can_settle, settle_resolving_stack_entry_after_continuation_resume,
         take_transition_deferred_probe_for_test, PreActionPlayWindow,
     };
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::actions::GameAction;
@@ -29931,7 +30068,7 @@ mod resolving_carrier_settle_tests {
                 GameEvent::StackResolved { object_id, .. } if *object_id == lower)));
             let observer_counters = |state: &GameState| {
                 state.objects[&observer]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -30280,7 +30417,7 @@ mod resolving_carrier_settle_tests {
                 resolve_from_nonactive_window(&mut runner);
                 assert_eq!(
                     runner.state().objects[&observer]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1),
                     Some(&1)
                 );
@@ -32474,8 +32611,8 @@ mod pt_publication_work_tests {
         assert_eq!(glows(&batch.events), bears.len());
         assert!(bears
             .iter()
-            .all(|id| ordinary.objects[id].power == Some(2)
-                && ordinary.objects[id].toughness == Some(4)));
+            .all(|id| ordinary.objects[id].power(Reader::Outside) == Some(2)
+                && ordinary.objects[id].toughness(Reader::Outside) == Some(4)));
         let rules = batch.events.len() - bears.len();
         assert!(rules > 0);
         let (bounded, bounded_batch) = drive(rules + 1);
@@ -32523,7 +32660,7 @@ mod pt_publication_work_tests {
             );
             let started = std::time::Instant::now();
             let result = apply(state, P1, GameAction::PassPriority).unwrap();
-            assert_eq!(state.objects[&bears[0]].power, Some(5));
+            assert_eq!(state.objects[&bears[0]].power(Reader::Outside), Some(5));
             assert_eq!(super::super::perf_counters::pt_publication_scans(), 1);
             assert_eq!(result.events.iter().filter(|e| matches!(e,
                 GameEvent::PowerToughnessChanged { kind: crate::types::events::PowerToughnessChangeKind::BoundaryPresentation, .. }
@@ -32554,11 +32691,19 @@ mod pt_publication_work_tests {
             );
             let mut before = s.build().state().clone();
             super::super::layers::flush_layers(&mut before);
-            before.objects.get_mut(&bear).unwrap().power = Some(old);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(new);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(old));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(new));
             let mut after = before.clone();
-            after.objects.get_mut(&bear).unwrap().power = Some(new);
-            after.objects.get_mut(&bear).unwrap().toughness = Some(old);
+            after.objects.get_mut(&bear).unwrap().set_power(Some(new));
+            after
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(old));
             let mut events = Vec::new();
             emit_power_toughness_presentation(&before, &after, &mut events);
             assert_eq!(events.len(), 1);
@@ -32608,13 +32753,17 @@ mod pt_publication_work_tests {
                 apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
             }
             .unwrap();
-            assert_eq!(r.state().objects[&bear].power, Some(5));
+            assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(5));
             assert!(result.events.iter().all(
                 |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"
             ));
             let mut before = r.state().clone();
-            before.objects.get_mut(&bear).unwrap().power = Some(2);
-            before.objects.get_mut(&bear).unwrap().toughness = Some(2);
+            before.objects.get_mut(&bear).unwrap().set_power(Some(2));
+            before
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .set_toughness(Some(2));
             let mut outer = Vec::new();
             emit_power_toughness_presentation(&before, r.state(), &mut outer);
             assert_eq!(

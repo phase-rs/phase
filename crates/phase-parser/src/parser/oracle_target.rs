@@ -5397,11 +5397,14 @@ fn parse_type_phrase_folding_unbound<'a>(
     let mut counters_put_this_way = false;
     let remaining_counters = lower[pos..].trim_start();
     let counters_offset = lower[pos..].len() - remaining_counters.len();
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("that had counters put on it this way"),
-        tag::<_, _, OracleError<'_>>("that had a counter put on it this way"),
-    ))
-    .parse(remaining_counters)
+    if let Ok((rest, _)) = (
+        tag::<_, _, OracleError<'_>>("that had "),
+        alt((tag("a counter"), tag("counters"))),
+        tag(" put on "),
+        alt((tag("it"), tag("them"))),
+        tag(" this way"),
+    )
+        .parse(remaining_counters)
     {
         counters_put_this_way = true;
         pos += counters_offset + (remaining_counters.len() - rest.len());
@@ -10476,6 +10479,7 @@ pub(crate) fn parse_controller_predicate_leaves(input: &str) -> OracleResult<'_,
         // "was dealt combat damage" with no "by <source>" restriction.
         value(
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::CombatOnly,
                 source: None,
                 min_sources: 1,
@@ -10528,6 +10532,7 @@ fn parse_controller_dealt_combat_damage_by(input: &str) -> OracleResult<'_, Play
     Ok((
         rest,
         PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisTurn,
             kind: DamageKindFilter::CombatOnly,
             source: Some(Box::new(source)),
             min_sources,
@@ -14703,6 +14708,7 @@ mod tests {
             matches!(
                 &pf,
                 PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     source: Some(src),
                     min_sources: 1,
                     ..
@@ -14727,6 +14733,7 @@ mod tests {
                     if matches!(
                         &**player,
                         PlayerFilter::OpponentDealtDamage {
+                            window: crate::types::ability::HistoryWindow::ThisTurn,
                             kind: DamageKindFilter::CombatOnly,
                             source: Some(src),
                             min_sources: 1,

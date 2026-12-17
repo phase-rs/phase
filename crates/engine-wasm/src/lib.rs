@@ -5515,6 +5515,7 @@ fn resume_multiplayer_host_state_inner(
 #[cfg(test)]
 mod restored_card_db_requirements_tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use engine::types::phase::Phase;
 
     #[test]
@@ -5701,6 +5702,146 @@ mod restored_card_db_requirements_tests {
             cached_before,
             token,
             generation_before,
+        }
+    }
+
+    mod booster {
+        include!("../../engine/tests/fixtures/player_damage/booster.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-booster.json");
+    }
+
+    #[test]
+    fn booster_player_damage_history_after_owner_concedes() {
+        let db = booster::database();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(booster::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        let mut state = booster::after_cleanup(&db);
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        restore_game_state_inner(&json).unwrap();
+        booster::assert_payoff(with_state(Clone::clone).unwrap());
+        clear_game_state();
+    }
+
+    mod momir {
+        include!("../../engine/tests/fixtures/player_damage/momir.rs");
+        pub const LEGACY: &str =
+            include_str!("../../engine/tests/fixtures/player_damage/legacy-momir.json");
+    }
+
+    #[test]
+    fn momir_player_damage_history_after_token_departs() {
+        let db = momir::database();
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(momir::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        let mut state = momir::after_cleanup(db);
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        restore_game_state_inner(&json).unwrap();
+        momir::assert_payoff(with_state(Clone::clone).unwrap());
+        clear_game_state();
+    }
+
+    mod damage_restore {
+        include!("../../engine/tests/fixtures/player_damage/restore.rs");
+    }
+
+    #[test]
+    fn restore_player_damage_history_after_printed_refresh() {
+        let db = damage_restore::database();
+        damage_restore::assert_legacy_refresh(&db);
+        clear_game_state();
+        set_multiplayer_mode(false);
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(db.clone()));
+        let error = restore_game_state_inner(damage_restore::LEGACY).unwrap_err();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
+            "{error}"
+        );
+        assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
+
+        for hit in [true, false] {
+            let mut state = damage_restore::after_cleanup(&db, hit);
+            let json = serialize_trusted_game_state(&mut state).unwrap();
+            restore_game_state_inner(&json).unwrap();
+            damage_restore::assert_payoff(with_state(Clone::clone).unwrap(), hit);
+            clear_game_state();
+        }
+
+        // An unrelated installed database entry is not a reachable reader.
+        let mut old = serde_json::to_value(TrustedGameStateEnvelope::capture(
+            GameState::new_two_player(17),
+        ))
+        .unwrap();
+        old["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .unwrap();
+        restore_game_state_inner(&old.to_string()).unwrap();
+        assert!(with_state(|state| state.player_damage_history.is_empty()).unwrap());
+        clear_game_state();
+    }
+
+    #[test]
+    fn player_damage_history_survives_wasm_restore_and_changes_wire_hash() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        use state_codec::{state_hash, WireState};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 18);
+        let state = runner.state();
+        assert_eq!(state.player_damage_history.len(), 1);
+        let current = serde_json::to_string(state).unwrap();
+        let mut legacy = serde_json::to_value(state).unwrap();
+        assert!(legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .is_some());
+        let legacy = legacy.to_string();
+
+        let hash = |state: &GameState| state_hash(&WireState::from_game_state(state).unwrap());
+        let mut without_fact = state.clone();
+        without_fact.player_damage_history = Default::default();
+        assert_ne!(hash(state), hash(&without_fact));
+
+        for (snapshot, expected) in [
+            (current, state.player_damage_history.as_ref().clone()),
+            (legacy, Default::default()),
+        ] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            load_minimal_test_card_database();
+            restore_game_state_inner(&snapshot).expect("restore succeeds");
+            assert_eq!(
+                with_state(|restored| restored.player_damage_history.as_ref().clone()).unwrap(),
+                expected
+            );
         }
     }
 
@@ -8094,10 +8235,10 @@ mod restored_card_db_requirements_tests {
                 name: object.name.clone(),
                 card_type: object.base_card_types.clone(),
                 power: object
-                    .base_power
+                    .copiable_base_power(Reader::Outside)
                     .map(engine::types::ability::PtValue::Fixed),
                 toughness: object
-                    .base_toughness
+                    .copiable_base_toughness(Reader::Outside)
                     .map(engine::types::ability::PtValue::Fixed),
                 keywords: object.base_keywords.clone(),
                 abilities: (*object.base_abilities).clone(),
@@ -9659,6 +9800,7 @@ mod legacy_pending_shortcut_take_restore_tests {
 
 #[cfg(test)]
 mod legacy_pending_cast_timing_restore_tests {
+    use engine::game::object_reads::Reader;
     use std::io::Read;
 
     use super::*;
@@ -9914,7 +10056,12 @@ mod legacy_pending_cast_timing_restore_tests {
         runner.resolve_top();
         let gnarlid = &runner.state().objects[&gnarlid];
         assert_eq!(gnarlid.zone, Zone::Battlefield);
-        assert_eq!(gnarlid.counters.get(&CounterType::Plus1Plus1), Some(&2));
+        assert_eq!(
+            gnarlid
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            Some(&2)
+        );
     }
 
     /// The release spent Primal Prayers' {E} at announcement, then offered it again.
@@ -10232,7 +10379,7 @@ mod legacy_pending_cast_timing_restore_tests {
         );
         assert_eq!(
             runner.state().objects[&barrens]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
@@ -10503,6 +10650,7 @@ mod pre_entry_onset_restore_tests {
 mod exact_attack_authority_restore_tests {
     use super::*;
     use engine::game::combat::AttackTarget;
+    use engine::game::object_reads::Reader;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
     use engine::game::zones;
@@ -10540,9 +10688,9 @@ mod exact_attack_authority_restore_tests {
             .id();
         let mut r = sc.build();
         assert_eq!(r.state().objects[&walker].base_loyalty, Some(5));
-        assert_eq!(r.state().objects[&walker].loyalty, Some(5));
+        assert_eq!(r.state().objects[&walker].loyalty(Reader::Outside), Some(5));
         assert_eq!(
-            r.state().objects[&walker].counters[&CounterType::Loyalty],
+            r.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
             5
         );
         r.advance_to_combat();
@@ -10556,9 +10704,9 @@ mod exact_attack_authority_restore_tests {
             blink_through_zone_pipeline(r.state_mut(), walker);
             assert_ne!(r.state().objects[&walker].incarnation, pin.incarnation);
             assert_eq!(r.state().objects[&walker].base_loyalty, Some(5));
-            assert_eq!(r.state().objects[&walker].loyalty, Some(5));
+            assert_eq!(r.state().objects[&walker].loyalty(Reader::Outside), Some(5));
             assert_eq!(
-                r.state().objects[&walker].counters[&CounterType::Loyalty],
+                r.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
                 5
             );
             assert!(r
@@ -10659,12 +10807,12 @@ mod exact_attack_authority_restore_tests {
             2
         );
         if r.state().objects[&sphere].zone == Zone::Battlefield {
-            assert_eq!(r.state().objects[&sphere].power, Some(6));
+            assert_eq!(r.state().objects[&sphere].power(Reader::Outside), Some(6));
         } else {
             assert_eq!(r.state().objects[&sphere].zone, Zone::Graveyard);
         }
         assert_eq!(
-            r.state().objects[&walker].counters[&CounterType::Loyalty],
+            r.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
             if blink { 5 } else { 3 }
         );
         assert_eq!(
@@ -10798,8 +10946,11 @@ mod exact_attack_authority_restore_tests {
                         departure.attack_target_identity.unwrap().incarnation
                     );
                     assert_eq!(state.objects[&walker].base_loyalty, Some(5));
-                    assert_eq!(state.objects[&walker].loyalty, Some(5));
-                    assert_eq!(state.objects[&walker].counters[&CounterType::Loyalty], 5);
+                    assert_eq!(state.objects[&walker].loyalty(Reader::Outside), Some(5));
+                    assert_eq!(
+                        state.objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
+                        5
+                    );
                 } else if timing == 3 {
                     let object = state.objects.get_mut(&walker).unwrap();
                     object.controller = P0;
@@ -12243,6 +12394,7 @@ mod bracket_estimate_tests {
 #[cfg(all(test, target_arch = "wasm32"))]
 mod tests {
     use super::*;
+    use engine::game::object_reads::Reader;
     use std::sync::Arc;
 
     use engine::game::deck_loading::create_object_from_card_face;
@@ -12535,9 +12687,9 @@ mod tests {
         );
         let object = state.objects.get_mut(&object_id).expect("created walker");
         object.card_types.core_types.push(CoreType::Planeswalker);
-        object.loyalty = Some(loyalty);
+        object.set_loyalty(Some(loyalty));
         object
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Loyalty, loyalty);
         object.abilities = Arc::new(abilities);
         object_id
@@ -13721,7 +13873,7 @@ mod tests {
             &mut Vec::new(),
         );
         let obj = state.objects.get_mut(&object_id).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(engine::types::CounterType::Plus1Plus1, 1);
         state.add_transient_continuous_effect(
             object_id,
@@ -13745,7 +13897,7 @@ mod tests {
         assert!(obj.base_keywords.contains(&Keyword::Trample));
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&engine::types::CounterType::Plus1Plus1)
                 .copied(),
             Some(1)

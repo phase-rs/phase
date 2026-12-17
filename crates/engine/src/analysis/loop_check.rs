@@ -189,14 +189,22 @@ pub struct LoopCertificate {
     /// untapped" seed), as `board_delta` measures it between the cycle's two boards; empty
     /// when the battlefield recurred exactly. NOT a `ResourceAxis` — concrete permanents.
     pub residual_board_delta: BoardDelta,
-    /// CR 732.2a: the measured resource signature of ONE repetition, published only by a
-    /// producer that bounded the repetitions (the threshold authority's offer, or the counting
-    /// replay's).
-    /// `None` for every other offer, and for every save written before this field existed
-    /// — in which case a drive falls back to the recurrence disjunct. `skip_serializing_if`
-    /// omits it when `None`.
+    /// CR 732.2a: the measured resource signature of ONE repetition, its scope saying whether a
+    /// producer bounded the count with it ([`PeriodSignature::bounding`]).
+    /// `None` for a multiplying period, a draw whose replay drew a random outcome, and every save
+    /// written before this field existed — in which case a drive falls back to the recurrence
+    /// disjunct. `skip_serializing_if` omits it when `None`.
+    ///
+    /// [`PeriodSignature::bounding`]: crate::analysis::resource::PeriodSignature::bounding
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_cycle: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 732.2a: the objects one repetition names, by offer-frame identity; empty for a producer
+    /// that states none and for every save written before this field existed.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::analysis::resource::PeriodObjects::is_empty"
+    )]
+    pub period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 impl LoopCertificate {
@@ -247,6 +255,24 @@ pub fn offered_fixed_count(
         Some(WinKind::LethalDamage | WinKind::PoisonLoss)
     );
     (schema.is_bounded() || (predicted_winner.is_none() && lethal_drain)).then_some(count)
+}
+
+/// CR 732.2a: whether an offer can take no positive count and proves no predictable outcome —
+/// unmeasured headroom, no signature a producer bounded the count with, no confirmed period, and
+/// a fixed count.
+pub(crate) fn offer_proves_no_count(
+    schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
+    certificate: &LoopCertificate,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+) -> bool {
+    schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+        && certificate
+            .per_cycle
+            .as_ref()
+            .and_then(crate::analysis::resource::PeriodSignature::bounding)
+            .is_none()
+        && period.is_empty()
+        && schema.iteration_count != IterationCount::WithoutEnd
 }
 
 /// CR 732.2a: whether a counted take of an offer performs, or why none does.
@@ -558,8 +584,9 @@ pub fn detect_loop(
         // residual and an exact recurrence's residual is empty.
         residual_board_delta: crate::analysis::resource::board_delta(cycle_start, cycle_end),
         // CR 732.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
-        // per-period signature either. Only the bounded-cycle offer does.
+        // per-period signature either.
         per_cycle: None,
+        period_objects: Default::default(),
     })
 }
 
@@ -895,6 +922,7 @@ mod tests {
     use super::*;
     use crate::analysis::resource::{CounterClass, ObjectClass, ResourceVector};
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{ManaType, ManaUnit};
@@ -1166,7 +1194,7 @@ mod tests {
         end.objects
             .get_mut(&grown)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1); // ...non-inert
 
         let mut delta = ResourceVector::default();
@@ -1326,6 +1354,7 @@ mod tests {
             mandatory: true,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         };
         assert!(cert.covers(&[ResourceAxis::DamageDealt(pid(1))]));
         assert!(cert.covers(&[

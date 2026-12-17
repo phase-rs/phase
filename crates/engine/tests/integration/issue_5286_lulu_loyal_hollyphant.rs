@@ -4,6 +4,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/5286
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::actions::GameAction;
@@ -73,7 +74,9 @@ fn issue_5286_lulu_counters_and_untaps_tapped_creatures_after_revolt() {
     for id in [tapped_a, tapped_b] {
         let obj = runner.state().objects.get(&id).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Plus1Plus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "tapped creature {id:?} should receive a +1/+1 counter"
         );
@@ -85,7 +88,9 @@ fn issue_5286_lulu_counters_and_untaps_tapped_creatures_after_revolt() {
 
     let untapped_obj = runner.state().objects.get(&_untapped).unwrap();
     assert!(
-        !untapped_obj.counters.contains_key(&CounterType::Plus1Plus1),
+        !untapped_obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Plus1Plus1),
         "untapped creatures must not receive counters"
     );
     assert!(
@@ -117,7 +122,8 @@ fn issue_5286_lulu_does_nothing_without_revolt() {
 
     let obj = runner.state().objects.get(&tapped).unwrap();
     assert!(
-        !obj.counters.contains_key(&CounterType::Plus1Plus1),
+        !obj.counters(Reader::Outside)
+            .contains_key(&CounterType::Plus1Plus1),
         "without a revolt event, Lulu must not place counters"
     );
     assert!(

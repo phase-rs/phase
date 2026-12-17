@@ -51,6 +51,7 @@ let capturedOnP2PEvent: ((event: P2PAdapterEvent) => void) | undefined;
 let capturedServerUrl: string | undefined;
 let capturedPile: string | undefined;
 let capturedGameId: string | undefined;
+let capturedFreshAiLaunch: boolean | undefined;
 
 const {
   mockCanActForWaitingState,
@@ -100,6 +101,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     setActionPending: vi.fn(),
     setLatency: vi.fn(),
     clearToast: vi.fn(),
+    clearPlayerToasts: vi.fn(),
     showToast: vi.fn(),
   };
   const mockUseMultiplayerStore = Object.assign(
@@ -120,6 +122,7 @@ vi.mock("../../providers/GameProvider", () => ({
   GameProvider: ({
     children,
     gameId,
+    freshAiLaunch,
     onNoDeck,
     onWsEvent,
     onP2PEvent,
@@ -130,6 +133,7 @@ vi.mock("../../providers/GameProvider", () => ({
   }: {
     children: React.ReactNode;
     gameId: string;
+    freshAiLaunch?: boolean;
     onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
@@ -139,6 +143,7 @@ vi.mock("../../providers/GameProvider", () => ({
     pile?: string;
   }) => {
     capturedGameId = gameId;
+    capturedFreshAiLaunch = freshAiLaunch;
     capturedOnNoDeck = onNoDeck;
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
@@ -496,6 +501,7 @@ beforeEach(() => {
   capturedOnP2PEvent = undefined;
   capturedServerUrl = undefined;
   capturedGameId = undefined;
+  capturedFreshAiLaunch = undefined;
   capturedGameMenuProps = undefined;
   storeOverrides.adapter = null;
   storeOverrides.gameState = null;
@@ -596,14 +602,71 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   it("gates board input, tap-through included, only while reconnecting", () => {
     renderGamePage();
     const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    const dock = () => grid().querySelector("[data-action-dock]");
     expect(grid().className).not.toContain("pointer-events-none");
+    expect(dock()).not.toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
     // handTaps.spec.ts proves what these two classes block in a real browser.
     expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
+    expect(dock()).toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
     expect(grid().className).not.toContain("tap-through-events");
+    expect(dock()).not.toHaveAttribute("inert");
+  });
+
+  it("closes an open phase-stop sheet when reconnect gates its rail", () => {
+    mockIsMobile.mockReturnValue(true);
+    const state = gameStateFactory.withPlayers(0, 1).build();
+    storeOverrides.gameState = state;
+    storeOverrides.waitingFor = state.waiting_for;
+    renderGamePage();
+    const trigger = document.querySelector<HTMLButtonElement>("[data-mobile-action-left] button[aria-haspopup=dialog]")!;
+    fireEvent.click(trigger);
+    const row = screen.getByRole("button", { name: /First main phase/ });
+    expect(row).toBeEnabled();
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(row).not.toBeInTheDocument();
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(screen.queryByText("Turn phases")).toBeNull();
+  });
+
+  it("keeps the reconnect banner above the measured grid without a second top inset", () => {
+    renderGamePage();
+    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    const topTrack = () => Number(grid().style.gridTemplateRows.split(" ")[0].replace("px", ""));
+    const before = topTrack();
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    expect(grid().parentElement!.previousElementSibling?.textContent).toMatch(/reconnect/i);
+    expect(topTrack()).toBe(before);
+
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(topTrack()).toBe(before);
+  });
+
+  // Sol review finding 1: in portrait the rail is a full-width bottom bar, not
+  // a side column beside the hand - `rail.width` there is the WHOLE viewport
+  // width (gameLayout.ts's own `railWidth = portrait ? width : ...`, a
+  // correct number for the rail's own box). `--corner-hand-reserve` reusing
+  // that number regardless of portrait fed PlayerArea's HUD-centering clamp a
+  // reserve the hand never actually gives up in portrait.
+  it("does not reserve a side corner for the docked rail in portrait", () => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    mockIsMobile.mockReturnValue(true);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+    try {
+      renderGamePage();
+      const column = document.querySelector<HTMLElement>("[data-corner-column]")!;
+      expect(column.style.getPropertyValue("--corner-hand-reserve")).toBe("0px");
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    }
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
@@ -763,6 +826,55 @@ describe("GamePage — takeback rewind signal", () => {
       });
 
       expect(countRewinds()).toBe(rewinds);
+    }
+  });
+
+  // A refused interaction preview is asked again only when this count moves, so every way a vote
+  // can end must move it, whether or not it rewound anything.
+  it.each(["approved", "declined", "cancelled", "withdrawn"] as const)(
+    "counts a %s takeback as settled on either transport",
+    (resolution) => {
+      for (const mode of ["host", "p2p-host"] as const) {
+        cleanup();
+        renderGamePage(`/game/test-game-123?mode=${mode}`);
+        mockSetGameState.mockClear();
+        const event: TakebackEvent = { type: "takebackResolved", resolution, resolvedBy: 1 };
+
+        act(() => {
+          if (mode === "host") capturedOnWsEvent?.(event);
+          else capturedOnP2PEvent?.(event);
+        });
+
+        const settled = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+          if (typeof update !== "function") return count;
+          return (update({ rewindCount: 0, previewRetryCount: count }) as { previewRetryCount?: number })
+            .previewRetryCount ?? count;
+        }, 0);
+        expect(settled).toBe(1);
+      }
+    },
+  );
+});
+
+describe("GamePage — paused play resumed", () => {
+  // The authority refuses interaction previews while play is paused and publishes no board when
+  // it resumes, so a refused preview is asked again only when this count moves.
+  it("counts a resume as a preview retry on either transport", () => {
+    for (const mode of ["host", "p2p-host"] as const) {
+      cleanup();
+      renderGamePage(`/game/test-game-123?mode=${mode}`);
+      mockSetGameState.mockClear();
+
+      act(() => {
+        if (mode === "host") capturedOnWsEvent?.({ type: "gameResumed" });
+        else capturedOnP2PEvent?.({ type: "gameResumed" });
+      });
+
+      const retries = mockSetGameState.mock.calls.reduce((count: number, [update]) => {
+        if (typeof update !== "function") return count;
+        return (update({ previewRetryCount: count }) as { previewRetryCount?: number }).previewRetryCount ?? count;
+      }, 0);
+      expect(retries).toBe(1);
     }
   });
 });
@@ -2044,7 +2156,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     MotionGlobalConfig.skipAnimations = false;
   });
 
-  it("hands the engine's own format config to the new game", async () => {
+  it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
     const user = userEvent.setup();
     // A Commander game played at 25 life rather than the format's 40.
     storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({
@@ -2052,7 +2164,7 @@ describe("GamePage — rematch preserves the format the game was played with", (
     });
     storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
 
-    renderGamePage("/game/old-game-id?mode=ai&format=Commander");
+    renderGamePage("/game/old-game-id?mode=ai&format=Commander" + source);
 
     await user.click(await screen.findByRole("button", { name: "Rematch" }));
 
@@ -2061,6 +2173,8 @@ describe("GamePage — rematch preserves the format the game was played with", (
     // `FORMAT_DEFAULTS` is a Proxy in this suite, so a lost hand-over surfaces
     // as `undefined` here rather than as the real 40.
     expect(capturedFormatConfig?.starting_life).toBe(25);
+    expect(capturedGameId).not.toBe("old-game-id");
+    expect(capturedFreshAiLaunch).toBe(true);
   });
 
   // A resumed game's URL carries neither `match` nor `loop`.

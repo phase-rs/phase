@@ -19,6 +19,7 @@
 //! beyond the second, or any other permanent. With fewer than two creature
 //! cards in the library, there are as many iterations as were found.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -204,10 +205,10 @@ pub(crate) fn finish_muster_library(
                 }
                 obj.card_types.core_types.push(CoreType::Creature);
                 obj.base_card_types = obj.card_types.clone();
-                obj.power = Some(2);
-                obj.toughness = Some(2);
-                obj.base_power = Some(2);
-                obj.base_toughness = Some(2);
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
+                obj.set_copiable_base_power(Some(2));
+                obj.set_copiable_base_toughness(Some(2));
             }
             MusterCard::OracleCreature { .. } => {
                 // Insertion in increasing staged index lands every relocated
@@ -251,7 +252,11 @@ pub(crate) fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -260,7 +265,11 @@ pub(crate) fn total_p1p1(runner: &GameRunner) -> u32 {
         .state()
         .objects
         .values()
-        .filter_map(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .filter_map(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .sum()
 }
 

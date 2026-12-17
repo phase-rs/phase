@@ -1,4 +1,5 @@
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -121,14 +122,20 @@ fn saga_chapter_one_uses_the_bearer_just_chosen_for_every_player() {
         .players
         .iter()
         .all(|player| player.library.len() == 5));
-    assert_eq!(runner.state().objects[&bearer].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&bearer].power(Reader::Outside),
+        Some(3)
+    );
 
     choose_bearer(&mut runner, P0, bearer);
 
     assert_eq!(runner.state().ring_tempt_count.get(&P0), Some(&1));
     // The controller's own mill increased the bearer's power. Every seat
     // still mills the original three cards from this one instruction.
-    assert_eq!(runner.state().objects[&bearer].power, Some(6));
+    assert_eq!(
+        runner.state().objects[&bearer].power(Reader::Outside),
+        Some(6)
+    );
     for player in &runner.state().players {
         assert_eq!(player.library.len(), 2, "{:?}", player.id);
         assert_eq!(player.graveyard.len(), if player.id == P0 { 6 } else { 3 });
@@ -397,7 +404,10 @@ fn saga_mill_reads_the_bearer_after_it_becomes_legendary() {
         }
 
         assert_eq!(runner.state().ring_bearer.get(&P0), Some(&Some(bear)));
-        assert_eq!(runner.state().objects[&bear].power, Some(4));
+        assert_eq!(
+            runner.state().objects[&bear].power(Reader::Outside),
+            Some(4)
+        );
         for player in &runner.state().players {
             assert_eq!(player.library.len(), 2, "{bears} bears, {:?}", player.id);
         }
@@ -457,7 +467,13 @@ fn saurons_bane_becomes_a_rogue_only_from_scout() {
         "{subtypes:?}"
     );
     let object = &runner.state().objects[&frodo];
-    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(3))
+    );
     assert!(object.has_keyword(&engine::types::keywords::Keyword::Lifelink));
     assert!(runner.state().ring_tempt_count.is_empty());
     assert!(!runner.state().players[1].is_eliminated);

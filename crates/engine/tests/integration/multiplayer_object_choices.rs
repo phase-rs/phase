@@ -3,6 +3,7 @@ use engine::database::synthesis::synthesize_planechase;
 use engine::game::deck_loading::create_planar_deck_card;
 use engine::game::engine::apply;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::planechase::{active_plane, restamp_planar_objects_to_controller, PlanarDieFace};
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -511,7 +512,7 @@ fn start_chapter(r: &mut GameRunner, saga: ObjectId, lore: u32) -> Vec<GameEvent
     );
     assert_eq!(
         r.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied(),
         Some(lore)
@@ -798,7 +799,10 @@ fn yangchen_chapter_one_starts_with_controller_and_exiles_distinct_opposing_perm
     for id in [a, physical] {
         assert_eq!(r.state().objects[&id].zone, Zone::Exile);
     }
-    assert_eq!(r.state().objects[&source].counters[&CounterType::Lore], 1);
+    assert_eq!(
+        r.state().objects[&source].counters(Reader::Outside)[&CounterType::Lore],
+        1
+    );
     assert_done(&r);
 }
 

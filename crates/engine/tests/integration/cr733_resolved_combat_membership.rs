@@ -32,6 +32,7 @@ use engine::game::combat::{
 };
 use engine::game::engine::EngineError;
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
@@ -292,13 +293,15 @@ fn permanent_ninjutsu_attack(battle: bool) -> (GameRunner, ObjectId, ObjectId, u
         object.card_types.core_types = vec![CoreType::Battle];
         object.card_types.subtypes = vec!["Siege".to_string()];
         object.base_card_types = object.card_types.clone();
-        object.power = None;
-        object.toughness = None;
-        object.base_power = None;
-        object.base_toughness = None;
-        object.defense = Some(8);
+        object.set_power(None);
+        object.set_toughness(None);
+        object.set_copiable_base_power(None);
+        object.set_copiable_base_toughness(None);
+        object.set_defense(Some(8));
         object.base_defense = Some(8);
-        object.counters.insert(CounterType::Defense, 8);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 8);
         object.chosen_attributes.push(ChosenAttribute::Player(P1));
     }
     let target = if battle {
@@ -1444,8 +1447,9 @@ fn demonic_stench_skips_a_token_that_entered_blocking() {
         &[(declared, second)],
         P1,
     );
-    let toughness =
-        |runner: &GameRunner, object: ObjectId| runner.state().objects[&object].toughness;
+    let toughness = |runner: &GameRunner, object: ObjectId| {
+        runner.state().objects[&object].toughness(Reader::Outside)
+    };
     assert_eq!(toughness(&runner, tokens[0]), Some(3));
     assert_eq!(toughness(&runner, tokens[1]), Some(2));
     assert_eq!(toughness(&runner, declared), Some(2));
@@ -1626,7 +1630,7 @@ fn cathedral_membrane_token_copy_never_blocked() {
         "reach guard: the token copy died during combat"
     );
     assert_eq!(
-        runner.state().objects[&membrane].damage_marked,
+        runner.state().objects[&membrane].damage_marked(Reader::Outside),
         0,
         "CR 509.4: the token copy never \"blocked\" the attacker"
     );
@@ -1640,7 +1644,7 @@ fn cathedral_membrane_token_copy_never_blocked() {
     runner.advance_until_stack_empty();
     assert_resolution_completed(&runner);
     assert_eq!(
-        runner.state().objects[&filler].damage_marked,
+        runner.state().objects[&filler].damage_marked(Reader::Outside),
         6,
         "CR 509.1g: the declared Membrane blocked this attacker"
     );

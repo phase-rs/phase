@@ -1,9 +1,8 @@
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::counter::CounterType;
 use crate::game::game_object::LinkedAbilitySource;
+use crate::game::object_reads::{SnapshotCounters, SnapshotPt};
 use crate::types::ability::AttachmentReferent;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
@@ -391,17 +390,16 @@ pub struct EventObjectSnapshot {
     pub colors: Vec<ManaColor>,
     pub keywords: Vec<Keyword>,
     /// CR 208.1: Power/toughness as of capture.
-    pub power: Option<i32>,
-    pub toughness: Option<i32>,
+    pub power: SnapshotPt,
+    pub toughness: SnapshotPt,
     /// CR 208.4b + CR 613.4b: layer-7b base P/T, so `PtComparison { scope: Base }` and
     /// `PowerExceedsBase` are answerable from the snapshot.
-    pub base_power: Option<i32>,
-    pub base_toughness: Option<i32>,
+    pub base_power: SnapshotPt,
+    pub base_toughness: SnapshotPt,
     /// CR 202.3: effective mana value as of capture.
     pub mana_value: u32,
     /// CR 122.1: counters on the subject as of capture.
-    #[serde(with = "crate::types::counter::counter_map_serde")]
-    pub counters: HashMap<CounterType, u32>,
+    pub counters: SnapshotCounters,
 
     pub is_token: bool,
     pub is_commander: bool,

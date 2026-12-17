@@ -270,10 +270,10 @@ mod tests {
             power: 1,
             once_per_turn: None,
         });
-        vehicle_object.base_power = Some(1);
-        vehicle_object.base_toughness = Some(1);
-        vehicle_object.power = Some(1);
-        vehicle_object.toughness = Some(1);
+        vehicle_object.set_copiable_base_power(Some(1));
+        vehicle_object.set_copiable_base_toughness(Some(1));
+        vehicle_object.set_power(Some(1));
+        vehicle_object.set_toughness(Some(1));
         vehicle_object.summoning_sick = false;
 
         let crew_member = create_object(
@@ -288,8 +288,8 @@ mod tests {
             .get_mut(&crew_member)
             .expect("crew member exists");
         crew_object.card_types.core_types.push(CoreType::Creature);
-        crew_object.power = Some(1);
-        crew_object.toughness = Some(1);
+        crew_object.set_power(Some(1));
+        crew_object.set_toughness(Some(1));
         (state, vehicle, crew_member)
     }
 
@@ -582,8 +582,8 @@ mod tests {
         );
         let body2_obj = state.objects.get_mut(&body2).expect("body2 exists");
         body2_obj.card_types.core_types.push(CoreType::Creature);
-        body2_obj.power = Some(1);
-        body2_obj.toughness = Some(1);
+        body2_obj.set_power(Some(1));
+        body2_obj.set_toughness(Some(1));
         assert!(
             crew_has_exact_combat_use(&state, AI, vehicle, &activation),
             "reach-guard: with a fresh body the re-crew crews the Vehicle into an exact attack use"

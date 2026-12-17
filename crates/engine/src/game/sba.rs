@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::game::functioning_abilities::static_kind_present;
@@ -240,7 +241,11 @@ fn run_state_based_action_iterations(
             .iter()
             .filter_map(|&id| {
                 let obj = state.objects.get(&id)?;
-                Some((id, obj.power?, obj.toughness?))
+                Some((
+                    id,
+                    obj.power(Reader::Outside)?,
+                    obj.toughness(Reader::Outside)?,
+                ))
             })
             .collect();
 
@@ -249,7 +254,9 @@ fn run_state_based_action_iterations(
         // Emit events for P/T changes (creatures only — skip objects that lost P/T).
         for (id, old_p, old_t) in &pt_snapshot {
             if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) = (obj.power, obj.toughness) {
+                if let (Some(new_p), Some(new_t)) =
+                    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+                {
                     if new_p != *old_p || new_t != *old_t {
                         events.push(GameEvent::power_toughness_change(
                             *id,
@@ -1070,8 +1077,9 @@ fn check_creature_deaths(
         .copied()
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
+                // CR 704.5f: a creature with toughness 0 or less is put into its owner's graveyard.
                 obj.card_types.core_types.contains(&CoreType::Creature)
-                    && obj.toughness.is_some_and(|t| t <= 0)
+                    && obj.toughness(Reader::Rule).is_some_and(|t| t <= 0)
             })
         })
         .map(CreatureDeathSba::ZeroToughness)
@@ -1119,7 +1127,7 @@ fn lethal_damage_candidates(state: &GameState, battlefield_snapshot: &[ObjectId]
                     && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
                         state,
                         obj,
-                        obj.damage_marked,
+                        obj.damage_marked(Reader::Rule),
                         obj.dealt_deathtouch_damage,
                         &[],
                     )
@@ -2196,7 +2204,7 @@ fn check_zero_loyalty(
         .filter(|id| {
             live_battlefield_object(state, id).is_some_and(|obj| {
                 obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                    && obj.loyalty.is_some_and(|l| l == 0)
+                    && obj.loyalty(Reader::Rule).is_some_and(|l| l == 0)
             })
         })
         .collect();
@@ -2282,7 +2290,7 @@ fn check_zero_defense(
             if !obj.card_types.core_types.contains(&CoreType::Battle) {
                 return false;
             }
-            if obj.defense.unwrap_or(0) != 0 {
+            if obj.defense(Reader::Rule).unwrap_or(0) != 0 {
                 return false;
             }
             // CR 704.5w: a non-Siege battle has no trigger-on-stack deferral —
@@ -2594,7 +2602,11 @@ fn check_saga_sacrifice(
                 Some(n) => n,
                 None => return false,
             };
-            let lore_count = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+            let lore_count = obj
+                .counters(Reader::Rule)
+                .get(&CounterType::Lore)
+                .copied()
+                .unwrap_or(0);
             if lore_count < final_ch {
                 return false;
             }
@@ -2630,7 +2642,11 @@ fn check_saga_sacrifice(
             Some(n) => n,
             None => continue,
         };
-        let lore_count = saga.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+        let lore_count = saga
+            .counters(Reader::Rule)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0);
         if lore_count < final_ch {
             continue;
         }
@@ -2670,12 +2686,12 @@ fn check_counter_cancellation(
             continue;
         };
         let p1p1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         let m1m1 = obj
-            .counters
+            .counters(Reader::Rule)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0);
@@ -2980,9 +2996,10 @@ mod tests {
             obj.chosen_attributes
                 .push(ChosenAttribute::Player(protector));
         }
-        obj.defense = Some(0);
+        obj.set_defense(Some(0));
         obj.base_defense = Some(0);
-        obj.counters.insert(CounterType::Defense, 0);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 0);
     }
 
     fn waiting_batch_for(
@@ -3088,8 +3105,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&other_source).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         let waiting = waiting_batch_for(other_source, controller);
 
@@ -3184,6 +3201,7 @@ mod tests {
         )
         .expect("the fixture begins with no carrier installed");
         state.push_optional_effect_frame(OptionalEffectFrame {
+            completed_look: Default::default(),
             parked_poll: None,
             ability: Box::new(ability),
             trigger_event: None,
@@ -3252,8 +3270,8 @@ mod tests {
         let id = create_object(state, card_id, owner, name.to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
     }
@@ -3464,7 +3482,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3556,7 +3574,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3569,7 +3587,7 @@ mod tests {
     fn sba_lethal_damage_creature_dies() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 2;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(2);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -3582,7 +3600,7 @@ mod tests {
     fn sba_healthy_creature_survives() {
         let mut state = setup();
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 1;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(1);
         let mut events = Vec::new();
 
         check_state_based_actions(&mut state, &mut events);
@@ -4106,7 +4124,7 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die from lethal damage
         let id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&id).unwrap().damage_marked = 3;
+        state.objects.get_mut(&id).unwrap().set_damage_marked(3);
 
         // Create an aura attached to that creature
         let aura_id = create_object(
@@ -4889,7 +4907,11 @@ mod tests {
         let mut state = setup();
         // Create a creature that will die
         let creature_id = create_creature(&mut state, CardId(1), PlayerId(0), "Bear", 2, 2);
-        state.objects.get_mut(&creature_id).unwrap().damage_marked = 3;
+        state
+            .objects
+            .get_mut(&creature_id)
+            .unwrap()
+            .set_damage_marked(3);
 
         // Create an aura attached to the creature
         let aura_id = create_object(
@@ -4925,8 +4947,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.entered_battlefield_turn = Some(state.turn_number);
         id
@@ -5057,7 +5079,7 @@ mod tests {
             .objects
             .get_mut(&zero)
             .expect("zero-toughness creature exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
         let lethal = create_creature(
             &mut state,
@@ -5071,7 +5093,7 @@ mod tests {
             .objects
             .get_mut(&lethal)
             .expect("lethal creature exists")
-            .damage_marked = 2;
+            .set_damage_marked(2);
 
         let redirect_source = create_object(
             &mut state,
@@ -5755,7 +5777,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
         let mut events = Vec::new();
 
@@ -5776,7 +5798,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 2);
         let mut events = Vec::new();
 
@@ -5796,7 +5818,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Put a chapter trigger from this saga on the stack
@@ -5841,7 +5863,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 3);
 
         // Simulate a lore counter having just been added in this batch
@@ -5870,7 +5892,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Lore, 3);
             if queued {
                 state.deferred_triggers =
@@ -5902,9 +5924,9 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.damage_marked = 3; // lethal
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_damage_marked(3); // lethal
 
             // Add regeneration shield
             let shield = ReplacementDefinition::new(ReplacementEvent::Destroy)
@@ -5924,7 +5946,11 @@ mod tests {
         );
         // Damage cleared by regeneration
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.damage_marked, 0, "Regeneration should remove damage");
+        assert_eq!(
+            obj.damage_marked(Reader::Outside),
+            0,
+            "Regeneration should remove damage"
+        );
         assert!(obj.tapped, "Regeneration should tap the creature");
         // Shield consumed
         assert!(obj.replacement_definitions[0].is_consumed);
@@ -6312,17 +6338,19 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -6330,7 +6358,7 @@ mod tests {
             "Should have 1 +1/+1 counter remaining"
         );
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0),
@@ -6355,18 +6383,27 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 3);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         // Reach guard: the SBA annihilated the pairs.
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
 
         let removals_of = |kind: CounterType| -> Vec<u32> {
             events
@@ -6398,20 +6435,25 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
         assert!(
-            !obj.counters.contains_key(&CounterType::Plus1Plus1),
+            !obj.counters(Reader::Outside)
+                .contains_key(&CounterType::Plus1Plus1),
             "Both counter types should be fully removed"
         );
-        assert!(!obj.counters.contains_key(&CounterType::Minus1Minus1));
+        assert!(!obj
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Minus1Minus1));
     }
 
     #[test]
@@ -6423,15 +6465,25 @@ mod tests {
             toughness: -1,
         };
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
-        obj.counters.insert(pt_counter.clone(), 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(pt_counter.clone(), 1);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
 
         let obj = state.objects.get(&id).unwrap();
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(1));
-        assert_eq!(obj.counters.get(&pt_counter).copied(), Some(1));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+        assert_eq!(
+            obj.counters(Reader::Outside).get(&pt_counter).copied(),
+            Some(1)
+        );
     }
 
     // --- CR 704.5d: Token cease-to-exist tests ---
@@ -7954,7 +8006,11 @@ mod tests {
     fn sba_city_blessing_late_guard_ignores_dead_ascend_permanent() {
         let mut state = setup();
         let ascender = add_ascend_permanent(&mut state, PlayerId(0), "Dead Ascender");
-        state.objects.get_mut(&ascender).unwrap().toughness = Some(0);
+        state
+            .objects
+            .get_mut(&ascender)
+            .unwrap()
+            .set_toughness(Some(0));
         for i in 0..9 {
             add_filler_permanent(&mut state, PlayerId(0), &format!("Filler{i}"));
         }
@@ -8016,7 +8072,7 @@ mod tests {
             .objects
             .get_mut(&augment)
             .expect("augment exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Finality, 1);
 
         let mut events = Vec::new();
@@ -8072,7 +8128,7 @@ mod tests {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9906), PlayerId(0), "Touched", 2, 2);
         let obj = state.objects.get_mut(&creature).unwrap();
-        obj.damage_marked = 1;
+        obj.set_damage_marked(1);
         obj.dealt_deathtouch_damage = true;
 
         let mut events = Vec::new();
@@ -8092,7 +8148,11 @@ mod tests {
     fn sba_lethal_damage_destruction_has_no_source() {
         let mut state = setup();
         let creature = create_creature(&mut state, CardId(9910), PlayerId(0), "Burned", 2, 2);
-        state.objects.get_mut(&creature).unwrap().damage_marked = 2;
+        state
+            .objects
+            .get_mut(&creature)
+            .unwrap()
+            .set_damage_marked(2);
 
         let mut events = Vec::new();
         check_state_based_actions(&mut state, &mut events);
@@ -8118,7 +8178,7 @@ mod tests {
         );
         for creature in [zero, negative] {
             let obj = state.objects.get_mut(&creature).unwrap();
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
 
@@ -8151,7 +8211,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&stale).unwrap();
             obj.zone = Zone::Graveyard;
-            obj.damage_marked = 1;
+            obj.set_damage_marked(1);
             obj.dealt_deathtouch_damage = true;
         }
         state.players[0].graveyard.push_back(stale);
@@ -8197,7 +8257,7 @@ mod tests {
         let victim = create_creature(&mut state, CardId(1), PlayerId(0), "Resilient Bear", 2, 2);
         {
             let obj = state.objects.get_mut(&victim).unwrap();
-            obj.damage_marked = 2; // CR 704.5g: lethal damage.
+            obj.set_damage_marked(2); // CR 704.5g: lethal damage.
             let def = ReplacementDefinition::new(ReplacementEvent::Moved)
                 .destination_zone(Zone::Graveyard)
                 .valid_card(TargetFilter::SelfRef)
@@ -8272,7 +8332,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&victim]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -8480,6 +8540,7 @@ mod designation_walk_tests {
 
 #[cfg(all(test, feature = "test-support"))]
 mod pt_report_arithmetic_tests {
+    use crate::game::object_reads::Reader;
     #[test]
     fn sba_deathtouch_record_clear_preserves_sharing() {
         use crate::game::{
@@ -8512,7 +8573,7 @@ mod pt_report_arithmetic_tests {
             .shares_object_with(&false_records.objects, bear));
 
         let object = state.objects.get_mut(&myr).unwrap();
-        object.damage_marked = 1;
+        object.set_damage_marked(1);
         object.dealt_deathtouch_damage = true;
         let true_record = state.clone();
         // CR 702.12b: indestructibility excludes Myr from destruction despite the damage record.
@@ -8524,7 +8585,7 @@ mod pt_report_arithmetic_tests {
         super::check_state_based_actions(&mut state, &mut events);
         assert!(!state.objects[&myr].dealt_deathtouch_damage);
         assert_eq!(state.objects[&myr].zone, Zone::Battlefield);
-        assert_eq!(state.objects[&myr].damage_marked, 1);
+        assert_eq!(state.objects[&myr].damage_marked(Reader::Outside), 1);
         assert_eq!(
             state.objects.unshared_ids(&true_record.objects),
             std::collections::BTreeSet::from([myr])
@@ -8558,8 +8619,8 @@ mod pt_report_arithmetic_tests {
             let mut state = s.build().state().clone();
             crate::game::layers::flush_layers(&mut state);
             let object = state.objects.get_mut(&bear).unwrap();
-            object.power = Some(old);
-            object.base_power = Some(new);
+            object.set_power(Some(old));
+            object.set_copiable_base_power(Some(new));
             state.layers_dirty.mark_full();
             let mut events = Vec::new();
             super::check_state_based_actions(&mut state, &mut events);
@@ -8573,8 +8634,8 @@ mod pt_report_arithmetic_tests {
             assert_eq!(report["data"]["power_delta"], delta);
             assert_eq!(report["data"]["toughness_delta"], 0);
             assert_eq!(report["data"]["toughness"], 2);
-            assert_eq!(state.objects[&bear].power, Some(new));
-            assert_eq!(state.objects[&bear].toughness, Some(2));
+            assert_eq!(state.objects[&bear].power(Reader::Outside), Some(new));
+            assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(2));
             assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
         }
     }

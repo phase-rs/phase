@@ -79,6 +79,7 @@ pub fn resolve(
 mod tests {
     use super::*;
     use crate::game::engine::apply_as_current;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{AbilityCondition, ControllerRef, TargetFilter, TargetRef};
     use crate::types::actions::GameAction;
@@ -218,8 +219,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(5);
-            obj.toughness = Some(4);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(4));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -255,7 +256,7 @@ mod tests {
             "the face-down creature must be turned face up"
         );
         assert_eq!(obj.name, "Real Beast", "real face restored");
-        assert_eq!(obj.power, Some(5));
+        assert_eq!(obj.power(Reader::Outside), Some(5));
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::TurnedFaceUp { object_id, .. } if *object_id == id)));
@@ -283,8 +284,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -355,8 +356,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&target_obj).unwrap();
-            obj.power = Some(6);
-            obj.toughness = Some(6);
+            obj.set_power(Some(6));
+            obj.set_toughness(Some(6));
             obj.card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -419,7 +420,7 @@ mod tests {
             "the revealed creature card must be turned face up after accepting"
         );
         assert_eq!(obj.name, "Hidden Wurm", "real face restored on turn-up");
-        assert_eq!(obj.power, Some(6));
+        assert_eq!(obj.power(Reader::Outside), Some(6));
     }
 
     /// Parse Etrata, Deadly Fugitive's full granted activated ability, build the
@@ -475,8 +476,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -537,8 +538,8 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types = crate::types::card_type::CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],

@@ -9,6 +9,7 @@
 use engine::game::deck_loading::{
     load_and_hydrate_decks, momir_emblem_ability, DeckPayload, MOMIR_SNOW_BASICS,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameRunner;
 use engine::types::ability::{
     CardSelectionMode, Comparator, Effect, PtValue, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -749,7 +750,7 @@ fn momir_emblem_copying_tribute_creature_runs_entry_chain_and_enters() {
     );
     assert_eq!(
         tokens[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(2),

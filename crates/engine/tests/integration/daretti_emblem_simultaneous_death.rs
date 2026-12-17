@@ -194,7 +194,7 @@ fn daretti_emblem_simultaneous_artifact_death_produces_n_returns() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .damage_marked = 2;
+            .set_damage_marked(2);
     }
 
     let mut sba_events = Vec::new();
@@ -377,7 +377,7 @@ fn daretti_emblem_single_artifact_death_returns_one() {
         .objects
         .get_mut(&lone_golem)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
 
     let mut sba_events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut sba_events);

@@ -261,8 +261,8 @@ fn creature(
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(p);
-    obj.toughness = Some(t);
+    obj.set_power(Some(p));
+    obj.set_toughness(Some(t));
     obj.summoning_sick = false;
     id
 }
@@ -775,8 +775,8 @@ fn add_opposing_notion_thief(state: &mut GameState, ids: &mut Ids) -> ObjectId {
     replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(3);
-    obj.toughness = Some(1);
+    obj.set_power(Some(3));
+    obj.set_toughness(Some(1));
     obj.summoning_sick = false;
     obj.keywords.push(Keyword::Indestructible);
     obj.replacement_definitions.push(replacement);

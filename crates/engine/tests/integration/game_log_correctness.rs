@@ -5,6 +5,7 @@ use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::engine::apply_with_rejection;
 use engine::game::game_object::{AttachTarget, BackFaceData};
 use engine::game::log::resolve_log_entries;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
@@ -942,7 +943,9 @@ fn saga_search_exile_face_down_stays_hidden_until_chapter_two() {
     assert!(state.turn_number > chapter_one_turn);
     assert_eq!(state.active_player, P0);
     assert_eq!(
-        state.objects[&saga].counters.get(&CounterType::Lore),
+        state.objects[&saga]
+            .counters(Reader::Outside)
+            .get(&CounterType::Lore),
         Some(&2)
     );
     assert_eq!(view_name(state, P1, found), "Probe Found");
@@ -1776,8 +1779,8 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     assert_eq!(copy_obj.card_id, CardId(0));
     assert!(copy_obj.name.is_empty());
     assert!(copy_obj.base_name.is_empty());
-    assert_eq!(copy_obj.power, Some(2));
-    assert_eq!(copy_obj.toughness, Some(2));
+    assert_eq!(copy_obj.power(Reader::Outside), Some(2));
+    assert_eq!(copy_obj.toughness(Reader::Outside), Some(2));
     assert!(copy_obj.card_types.core_types.contains(&CoreType::Creature));
     assert!(
         copy_obj
@@ -1836,8 +1839,8 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     assert!(resolved_copy.back_face.is_none());
     assert_eq!(resolved_copy.card_id, CardId(0));
     assert!(resolved_copy.name.is_empty());
-    assert_eq!(resolved_copy.power, Some(2));
-    assert_eq!(resolved_copy.toughness, Some(2));
+    assert_eq!(resolved_copy.power(Reader::Outside), Some(2));
+    assert_eq!(resolved_copy.toughness(Reader::Outside), Some(2));
     assert!(resolved_copy
         .card_types
         .core_types
@@ -2041,8 +2044,14 @@ fn play_face_down_from_gonti_face_down_exile() {
     assert_eq!(stack_state.objects[&ambusher].zone, Zone::Stack);
     assert!(stack_state.objects[&ambusher].face_down);
     assert_eq!(stack_state.objects[&ambusher].controller, P0);
-    assert_eq!(stack_state.objects[&ambusher].power, Some(2));
-    assert_eq!(stack_state.objects[&ambusher].toughness, Some(2));
+    assert_eq!(
+        stack_state.objects[&ambusher].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        stack_state.objects[&ambusher].toughness(Reader::Outside),
+        Some(2)
+    );
     assert!(stack_state.objects[&ambusher]
         .keywords
         .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
@@ -2083,8 +2092,8 @@ fn play_face_down_from_gonti_face_down_exile() {
     assert_eq!(perm.zone, Zone::Battlefield);
     assert!(perm.face_down);
     assert_eq!(perm.controller, P0);
-    assert_eq!(perm.power, Some(2));
-    assert_eq!(perm.toughness, Some(2));
+    assert_eq!(perm.power(Reader::Outside), Some(2));
+    assert_eq!(perm.toughness(Reader::Outside), Some(2));
     assert!(perm
         .keywords
         .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
@@ -2738,8 +2747,8 @@ fn copying_purelaced_face_down_spell_stays_colorless_on_stack() {
     assert_eq!(copy_obj.card_id, CardId(0));
     assert!(copy_obj.name.is_empty());
     assert!(copy_obj.base_name.is_empty());
-    assert_eq!(copy_obj.power, Some(2));
-    assert_eq!(copy_obj.toughness, Some(2));
+    assert_eq!(copy_obj.power(Reader::Outside), Some(2));
+    assert_eq!(copy_obj.toughness(Reader::Outside), Some(2));
     assert!(copy_obj.card_types.core_types.contains(&CoreType::Creature));
     assert!(
         copy_obj
@@ -2794,7 +2803,7 @@ fn face_up_exile_to_hand_stays_public() {
         .objects
         .get_mut(&exiled)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("silver".to_string()), 1);
     let outcome = runner.activate(karn, 1).target_object(exiled).resolve();
     let state = outcome.state();
@@ -2973,10 +2982,10 @@ fn searched_player_shuffles_their_library() {
         let obj = runner.state_mut().objects.get_mut(&found).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     let events = cast_at_p1(&mut runner, spell, found);
     assert_eq!(runner.state().objects[&found].zone, Zone::Battlefield);
@@ -3195,13 +3204,15 @@ fn illegal_later_mode_fighter_means_no_fight() {
     let objects = &runner.state().objects;
     assert_eq!(objects[&foe].zone, Zone::Graveyard);
     assert_eq!(
-        objects[&countered].counters.get(&CounterType::Plus1Plus1),
+        objects[&countered]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
     assert_eq!(
         (
-            objects[&countered].damage_marked,
-            objects[&fighter].damage_marked
+            objects[&countered].damage_marked(Reader::Outside),
+            objects[&fighter].damage_marked(Reader::Outside)
         ),
         (0, 0)
     );

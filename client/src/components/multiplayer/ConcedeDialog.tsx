@@ -2,6 +2,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useId, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { FocusScope } from "../ui/FocusScope";
 
 interface GameConcessionAction {
@@ -54,7 +55,7 @@ export function ConcedeDialog({
           {isOpen && (
             <div
               ref={overlayRef}
-              className="fixed inset-0 z-50 flex items-center justify-center"
+              className={`fixed inset-0 ${GAME_Z_LAYER.nestedDialog} flex items-center justify-center`}
               onKeyDown={onKeyDown}
             >
               <motion.button

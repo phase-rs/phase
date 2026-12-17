@@ -66,6 +66,7 @@
 
 use engine::game::combat::AttackerInfo;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, TargetFilter, TargetRef};
 use engine::types::card_type::CoreType;
@@ -122,7 +123,10 @@ fn board(p1_life: i32, p2_life: i32) -> Board {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = runner.state().objects.get(&id).expect("object must exist");
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -333,10 +337,10 @@ fn namor_pump_is_a_resolution_snapshot_cr_611_2c() {
         // fails the pump filter's `type_filters: [Creature]` and the row proves
         // nothing.
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(2);
-        object.toughness = Some(2);
-        object.base_power = Some(2);
-        object.base_toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_power(Some(2));
+        object.set_copiable_base_toughness(Some(2));
     }
     // CR 508.1a: register it as an attacker against the SAME defender Namor is
     // attacking, so `FilterProp::Attacking { defender: DefendingPlayer { reading: AsDeclared } }` is

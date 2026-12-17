@@ -67,10 +67,10 @@ fn add_vehicle(state: &mut GameState, name: &str, crew_power: u32) -> ObjectId {
             once_per_turn: None,
         },
     ]);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(3);
-    obj.power = Some(2);
-    obj.toughness = Some(3);
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(3));
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(3));
     obj.entered_battlefield_turn = Some(0);
     obj.summoning_sick = false;
     id
