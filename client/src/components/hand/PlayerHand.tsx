@@ -467,6 +467,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
         const { left, right } = flankingHandIndices(slot, fromIdx, rects.length);
         const fan = handFanGeometry(
           exileCards.length + rects.length + graveyardCards.length + companionCount,
+          "--hand-card-w", 1, 1, slimBar,
         );
         const rotations = [left, right]
           .filter((idx): idx is number => idx != null)
@@ -767,7 +768,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
         cardHeight: displayed ? height : 0,
         reach: Math.ceil(handFanReach(displayed, width, height, isCompactHeight, expanded, pose)),
         organizer: organizerVisible,
-        peekHeight: slimBar ? Math.ceil(peekMetrics.peek + (expanded ? 50 : 0)) : undefined,
+        // The resting peek: a hand the player expanded may cover the field.
+        peekHeight: slimBar ? Math.ceil(peekMetrics.peek) : undefined,
       });
     };
     publish();

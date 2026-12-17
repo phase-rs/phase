@@ -381,7 +381,7 @@ export function handFanGeometry(
    *  a wing + hand + companion could not fit at all once cards stop shrinking. */
   slimBar = false,
 ) {
-  const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
+  const geometry = fanGeometry(totalCards, cardWidthVar, slimBar ? "slim" : "wide");
   const maxOverlap = maximumOverlap(totalCards);
   const edge = edgeReserve(totalCards);
   // Tighten spacing within the same budget that caps the card widths: each run
@@ -455,7 +455,6 @@ export interface HandDemand {
   peekHeight?: number;
 }
 
-/** Preserve the responsive card size until the painted fan exceeds its slot. */
 /** A slim fan's painted width in card widths, apart from the spacing between
  *  its cards: one whole card plus the tilt of both end cards. */
 function slimHandEndsWidth(rotation: number): string {
@@ -474,7 +473,7 @@ export function playerHandFanSizingStyle(
 ): CSSProperties {
   const cardWidth = "calc(var(--card-w) * var(--hand-card-scale))";
   if (slimBar) {
-    const rotation = fanGeometry(totalCards, "--hand-card-w", "wide").rotation(0);
+    const rotation = fanGeometry(totalCards, "--hand-card-w", "slim").rotation(0);
     const spacing = (totalCards - 1) * HAND_SLIM_MIN_SPACING_PX;
     const fitCap = totalCards > 1
       ? `, max(1.5rem, calc((${HAND_FAN_WIDTH_BUDGET} - ${spacing}px) / ${slimHandEndsWidth(rotation)}))`

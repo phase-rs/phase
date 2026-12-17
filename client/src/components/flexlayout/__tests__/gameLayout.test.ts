@@ -243,13 +243,19 @@ describe("game column reservations", () => {
     expect(bar.fanReach).toBe(plain.fanReach + bar.fanLift - 32);
   });
 
-  it("stands a peeking hand on the bar top without a second reveal", () => {
+  it("stands a peeking hand on the bar's measured top and keeps the field above it", () => {
     const base = inputs(1366, 1024);
-    const peeking = resolveGameLayout({ ...base, hand: { ...base.hand, peekHeight: 147 } });
+    const hand = { ...base.hand, peekHeight: 100 };
+    const peeking = resolveGameLayout({ ...base, hand });
     expect(peeking.fanLift).toBe(60);
-    expect(peeking.fanReach).toBe(resolveGameLayout(base).fanReach - base.hand.cardHeight / 4);
+    expect(peeking.hand.height).toBeGreaterThanOrEqual(60 + 100 + 11);
     // The overlap budget is the row between both reservations, less its gutter.
     expect(peeking.fanWidth).toBe(peeking.hand.width - peeking.fanLeft - peeking.fanRight - 16);
+    const thin = resolveGameLayout({ ...base, hand, barRise: 36 });
+    expect(thin.fanLift).toBe(36);
+    expect(thin.fanReach).toBeLessThanOrEqual(peeking.fanReach);
+    const tall = resolveGameLayout({ ...base, hand: { ...hand, peekHeight: 260 } });
+    expect(tall.hand.height).toBeGreaterThanOrEqual(60 + 260 + 11);
   });
 
   it("uses space beside a floating rail only while it intersects the resting hand", () => {

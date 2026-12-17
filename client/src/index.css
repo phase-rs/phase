@@ -1177,15 +1177,9 @@ select.select-dark option {
 
 [data-slim-player-hand] {
   --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
-  /* How much of a resting card stands above the bar; the rest runs behind it. */
-  --hand-card-peek: min(14.4dvh, var(--hand-card-h));
-}
-
-@media (orientation: portrait) {
-  [data-slim-player-hand] {
-    /* Clear the fan's deepest arc and the bottom corners of its tilted cards. */
-    --hand-card-peek: calc(var(--hand-card-h) + var(--hand-card-w) * 0.105 + var(--hand-fan-max-arc));
-  }
+  /* How much of a resting card stands above the bar; the rest runs behind it.
+     Half, in either orientation, as MTG Arena's desktop hand does. */
+  --hand-card-peek: calc(var(--hand-card-h) * 0.5);
 }
 
 [data-hand-peek] > :not([data-carry-slot]) {

@@ -19,6 +19,8 @@ export interface GameLayoutInputs extends Size {
   piles: Size;
   pileScale: number;
   barHeight: number;
+  /** How far the docked bar plate's top stands above the hand row's bottom. */
+  barRise?: number;
   hand: HandDemand;
   heldReach: number;
   stackWidth: number;
@@ -78,6 +80,8 @@ export interface LayoutPlan {
 
 const MIN_FAN_WIDTH = 128;
 const FAN_GUTTER = 16;
+/** A 3px playable outline and 8px clear above the resting peeking hand. */
+const HAND_CLEAR_PX = 11;
 
 /** Everything is relative to the safe, in-flow game column (after the log,
  * banners and edit toolbar). Width decisions never depend on measured heights:
@@ -152,12 +156,16 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Match the slim bar's resting reveal. Only the origin moves; the
   // measured card cannot increase the height used to size itself.
   // A hand that reports its own peek already stands its cards above the bar,
-  // so it takes the bar top as its origin with no further reveal.
-  // The bar slot can be taller than its visible 54px plate when controls
-  // wrap. Keep the fan on the same baseline across those transitions.
-  const reveal = hand.peekHeight === undefined ? (input.referenceCardHeight || hand.cardHeight) / 4 : 0;
-  const fanLift = bar ? 54 * scale + 6 + reveal
+  // so it takes the plate's real top as its origin with no further reveal: a
+  // thinner bar lets the hand sit lower.
+  const peek = hand.count ? hand.peekHeight : undefined;
+  const fanLift = bar
+    ? (hand.peekHeight === undefined ? 54 * scale + 6 + (input.referenceCardHeight || hand.cardHeight) / 4
+      : input.barRise || 54 * scale + 6)
     : mobile && !portrait && hand.count ? input.gestureInset ?? 0 : 0;
+  // The resting peeking hand never covers the field: the bottom band holds its
+  // painted top, the playable outline's width and a little clear space.
+  const handClear = peek === undefined ? 0 : fanLift + peek + HAND_CLEAR_PX;
   // A floating rail gives up its dock. If it still covers the right end
   // of the fan, keep the cards to its left without narrowing the bar.
   const offset = input.railOffset;
@@ -193,8 +201,8 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const insideReservations = railScale > 1 || growth > 0 || hand.peekHeight !== undefined;
   const fanWidth = Math.max(MIN_FAN_WIDTH, Math.min(freeWidth - fanInset,
     insideReservations ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
-  const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
-    hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
+  const fanReach = Math.max(handClear, fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
+    peek === undefined && hand.cardHeight ? fanAnchor + hand.reach + 4 : 0));
   // Keep the combat line and the opponents on their saved tracks. Spend
   // space inside the local seat first, leaving one creature and one support
   // row. Only the excess needs to move the whole battlefield.
@@ -203,7 +211,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     ? Math.max(0, (height - reach - (input.split ? 0 : bandPixels(input.bands.top, height, scale, compact)) - 10)
       * (input.split ? 0.4 : 0.5) - 2 * MINI_CARD_H - ROW_GAP_PX)
     : 0;
-  const handFloor = Math.max(bar, pileHeight, reach - localRoom);
+  const handFloor = Math.max(bar, pileHeight, reach - localRoom, handClear);
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
   const shared = Math.max(handFloor, reach, bandPixels(input.bands.bottom, height, scale, compact));

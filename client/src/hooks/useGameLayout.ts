@@ -61,7 +61,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const [sizes, setSizes] = useState(() => ({
     width: window.innerWidth, height: window.innerHeight, scale: screenScale(),
     portrait: window.innerWidth <= window.innerHeight,
-    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0, referenceCardHeight: 0, gestureInset: 0,
+    railHeight: 0, pileWidth: 0, pileHeight: 0, barHeight: 0, barRise: 0, referenceCardHeight: 0, gestureInset: 0,
     viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
   }));
   useLayoutEffect(() => {
@@ -71,11 +71,17 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const piles = frame.querySelector<HTMLElement>('[data-flex-zone="playerPiles"]');
     const bar = frame.querySelector<HTMLElement>("[data-player-bar-slot]");
     const reference = frame.querySelector<HTMLElement>("[data-hand-reference]");
+    const row = frame.querySelector<HTMLElement>('[data-flex-zone="player-row"]');
     const measure = () => {
+      // Only a docked bar carries the hand: one dragged up the board would
+      // drag the cards over the field with it.
+      const plate = bar?.querySelector<HTMLElement>("[data-player-bar-layout]");
+      const rise = plate && row ? Math.ceil(row.getBoundingClientRect().bottom - plate.getBoundingClientRect().top) : 0;
       const next = {
         width: frame.clientWidth || window.innerWidth, height: frame.clientHeight || window.innerHeight,
         portrait: window.innerWidth <= window.innerHeight, scale: screenScale(),
         railHeight: rail?.offsetHeight ?? 0, barHeight: bar?.offsetHeight ?? 0,
+        barRise: bar && rise > 0 && rise <= bar.offsetHeight + 16 ? rise : 0,
         referenceCardHeight: reference?.offsetHeight ?? 0,
         gestureInset: reference?.getBoundingClientRect().width ?? 0,
         pileWidth: piles?.offsetWidth ?? 0, pileHeight: piles?.offsetHeight ?? 0,
@@ -90,7 +96,10 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
     const stop = observeViewportSize(measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     for (const el of [frame, rail, piles, bar, reference]) if (el) observer?.observe(el);
-    return () => { stop(); observer?.disconnect(); };
+    // Moving the bar widget restyles it without resizing anything.
+    const moved = new MutationObserver(measure);
+    if (bar) moved.observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "data-player-bar-layout"] });
+    return () => { stop(); observer?.disconnect(); moved.disconnect(); };
   }, [mobile, compact]);
 
   const [held, setHeld] = useState({ reach: 0, count: 0, width: 0, height: 0 });
