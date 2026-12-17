@@ -563,6 +563,8 @@ Deck
   it("keeps the import-only dialog without play buttons or the opponent catalog", () => {
     render(<ImportDeckModal open onClose={vi.fn()} onImported={vi.fn()} initialText={BOLT_LIST} />);
     expect(screen.getByRole("button", { name: "Import" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "From URL" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "From File" })).toBeInTheDocument();
     expect(screen.getByLabelText("Set up as an Oathbreaker deck")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Import & Play" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Play without saving" })).toBeNull();
@@ -570,6 +572,17 @@ Deck
   });
 
   describe("play mode", () => {
+    it("offers only the pasted list, without the URL and file imports that never launch", () => {
+      render(<ImportDeckModal open onClose={vi.fn()} onImported={vi.fn()} initialText={BOLT_LIST} launchRequest={launchRequest(vi.fn())} />);
+
+      expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
+      expect(screen.getByRole("button", { name: "Import & Play" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Play without saving" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "From URL" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "From File" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Paste Text" })).toBeNull();
+    });
+
     it("plays the list without saving it, against a Random opponent by default", async () => {
       const user = userEvent.setup();
       const onPlay = vi.fn();
@@ -655,7 +668,7 @@ Deck
       await user.click(screen.getByRole("button", { name: "Import & Play" }));
       await user.click(await screen.findByRole("button", { name: "Back to import" }));
 
-      expect(screen.getByRole("button", { name: "Paste Text" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Import & Play" })).toBeInTheDocument();
       expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
       expect(listSavedDeckNames()).toEqual([]);
       expect(onPlay).not.toHaveBeenCalled();

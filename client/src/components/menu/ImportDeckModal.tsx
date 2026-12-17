@@ -553,21 +553,20 @@ export function ImportDeckModal({
               </div>
             ) : (
               <>
-                {/* Tabs */}
-                <div className="flex">
-                  <button className={TAB_CLASS(tab === "paste")} onClick={() => { setTab("paste"); setFileError(null); }}>
-                    {t("importDeck.tabPaste")}
-                  </button>
-                  <button className={TAB_CLASS(tab === "url")} onClick={() => setTab("url")}>
-                    {t("importDeck.tabUrl")}
-                  </button>
-                  <button className={TAB_CLASS(tab === "file")} onClick={() => { setTab("file"); setPasteError(null); }}>
-                    {t("importDeck.tabFile")}
-                  </button>
-                </div>
-
+                {/* Play mode stays on the paste tab: URL and file imports save and close without launching. */}
                 {!launchRequest && (
                   <>
+                    <div className="flex">
+                      <button className={TAB_CLASS(tab === "paste")} onClick={() => { setTab("paste"); setFileError(null); }}>
+                        {t("importDeck.tabPaste")}
+                      </button>
+                      <button className={TAB_CLASS(tab === "url")} onClick={() => setTab("url")}>
+                        {t("importDeck.tabUrl")}
+                      </button>
+                      <button className={TAB_CLASS(tab === "file")} onClick={() => { setTab("file"); setPasteError(null); }}>
+                        {t("importDeck.tabFile")}
+                      </button>
+                    </div>
                     <label className="flex items-center gap-2 rounded-lg border border-purple-400/25 bg-purple-950/20 px-3 py-2 text-sm text-purple-100">
                       <input
                         type="checkbox"

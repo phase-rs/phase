@@ -1,14 +1,14 @@
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 
 import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX, listSavedDeckNames } from "../../constants/storage";
 import { launchAiGame } from "../../services/aiGameLaunch";
 import type { DeckCatalogCandidate } from "../../services/deckCatalog";
 import type { DeckCompatibilityResult } from "../../services/deckCompatibility";
-import { loadActiveGame } from "../../stores/gameStore";
+import { loadActiveGame, saveActiveGame } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { UNDECLARED_COMBO } from "../../types/bracketEstimate";
 import { MyDecksPage } from "../MyDecksPage";
@@ -94,6 +94,14 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}|${location.hash}`}</div>;
 }
 
+let navigateInRouter: NavigateFunction;
+
+/** Navigates inside the rendered router, so `MyDecksPage` sees a new location without remounting. */
+function NavigateProbe() {
+  navigateInRouter = useNavigate();
+  return null;
+}
+
 function GameRoute() {
   return <div data-testid="game-route">{JSON.stringify(useLocation().state)}</div>;
 }
@@ -102,6 +110,7 @@ function renderAt(hash: string, { strict = false } = {}) {
   const tree = (
     <MemoryRouter initialEntries={[`/my-decks${hash}`]}>
       <LocationProbe />
+      <NavigateProbe />
       <Routes>
         <Route path="/my-decks" element={<MyDecksPage />} />
         <Route path="/game/:id" element={<GameRoute />} />
@@ -210,6 +219,61 @@ describe("MyDecksPage import link", () => {
     await screen.findByTestId("game-route");
     expect(loadActiveGame()?.formatConfig?.format).toBe("Commander");
     expect(mocks.formatGate).not.toHaveBeenCalled();
+  });
+
+  it("opens the dialog for a link that arrives after the page mounted", async () => {
+    renderAt("");
+    expect(await screen.findByRole("button", { name: "Create New" })).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Paste deck list here/i)).toBeNull();
+
+    act(() => {
+      void navigateInRouter(`/my-decks#import=${encodeURIComponent(BOLT_LIST)}`);
+    });
+
+    expect(await screen.findByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/));
+  });
+
+  it("shows a second link's list when it arrives while the first link's dialog is open", async () => {
+    const otherList = "4 Counterspell\n20 Island";
+    renderAt(`#import=${encodeURIComponent(BOLT_LIST)}`);
+    expect(await screen.findByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
+
+    act(() => {
+      void navigateInRouter(`/my-decks#import=${encodeURIComponent(otherList)}`);
+    });
+
+    await waitFor(() => expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(otherList));
+    expect(screen.getAllByPlaceholderText(/Paste deck list here/i)).toHaveLength(1);
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/));
+  });
+
+  it("launches a start=now link that arrives after the page mounted, once", async () => {
+    renderAt("", { strict: true });
+    expect(await screen.findByRole("button", { name: "Create New" })).toBeInTheDocument();
+
+    act(() => {
+      void navigateInRouter(`/my-decks#import=${encodeURIComponent(BOLT_LIST)}&play=ai&start=now`);
+    });
+
+    const state = await routeState();
+    expect(launchAiGame).toHaveBeenCalledOnce();
+    expect(state.launchDeck.parsedDeck.main).toEqual(BOLT_ROWS);
+  });
+
+  it("asks before a start=now link replaces a resumable game", async () => {
+    const pointer = { id: "in-progress", mode: "ai" as const, difficulty: "Medium" };
+    saveActiveGame(pointer);
+    renderAt(`#import=${encodeURIComponent(BOLT_LIST)}&play=ai&start=now`, { strict: true });
+
+    expect(await screen.findByRole("button", { name: "Play without saving" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import & Play" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Paste deck list here/i)).toHaveValue(BOLT_LIST);
+    expect(screen.queryByText("Failed to import deck.")).toBeNull();
+    expect(screen.queryByText(NO_CARDS)).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(/^\/my-decks\|$/));
+    expect(launchAiGame).not.toHaveBeenCalled();
+    expect(loadActiveGame()).toEqual(pointer);
   });
 
   it("ignores an oversized link and clears the hash", async () => {

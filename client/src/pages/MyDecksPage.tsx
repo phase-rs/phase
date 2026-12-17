@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
@@ -10,6 +10,7 @@ import { MyDecks } from "../components/menu/MyDecks";
 import { launchImportedDeck, prepareImportedDeckLaunch, type ImportedDeckLaunch } from "../services/deckImport";
 import { parseDeckImportLink, type DeckImportLink } from "../services/deckImportLink";
 import { captureParsedLaunchDeck } from "../services/deckSubmission";
+import { loadActiveGame } from "../services/gamePersistence";
 import { useCardDataStore } from "../stores/cardDataStore";
 
 export function MyDecksPage() {
@@ -17,31 +18,44 @@ export function MyDecksPage() {
   const location = useLocation();
   const { t } = useTranslation("menu");
   useAudioContext("deck_builder");
-  // An import deep link is read once, at mount; the effect below then clears it from the URL.
-  const [link] = useState(() => parseDeckImportLink(location.hash.slice(1)));
-  const [linkDialog, setLinkDialog] = useState<{ link: DeckImportLink; error: string | null } | null>(
-    () => (link && link.launch?.confirmation !== "Immediate" ? { link, error: null } : null),
+  const [linkDialog, setLinkDialog] = useState<{ id: number; link: DeckImportLink; error: string | null } | null>(
+    null,
   );
+  const [immediateLink, setImmediateLink] = useState<DeckImportLink | null>(null);
+  // Each opened dialog gets a fresh id, so a link that replaces an open dialog remounts it with its own text.
+  const linkDialogSeq = useRef(0);
+  const openLinkDialog = useCallback((link: DeckImportLink, error: string | null) => {
+    linkDialogSeq.current += 1;
+    setLinkDialog({ id: linkDialogSeq.current, link, error });
+  }, []);
   const playImportedDeck = useCallback(
     (launch: ImportedDeckLaunch) => launchImportedDeck(navigate, launch),
     [navigate],
   );
 
+  // An import deep link is read once per arrival, at mount or on a later navigation to this
+  // page, and then cleared from the URL. `start=now` falls back to the dialog while a resumable
+  // game exists, because launching would replace that game's resume pointer.
   useEffect(() => {
-    if (location.hash) navigate({ pathname: location.pathname, search: location.search }, { replace: true });
-  }, [location.hash, location.pathname, location.search, navigate]);
+    if (!location.hash) return;
+    const link = parseDeckImportLink(location.hash.slice(1));
+    navigate({ pathname: location.pathname, search: location.search }, { replace: true });
+    if (!link) return;
+    if (link.launch?.confirmation === "Immediate" && !loadActiveGame()) setImmediateLink(link);
+    else openLinkDialog(link, null);
+  }, [location.hash, location.pathname, location.search, navigate, openLinkDialog]);
 
   // `start=now`: launch without saving. A list with no cards, or a failed preparation, falls
   // back to the prefilled dialog with its error.
   useEffect(() => {
-    const launch = link?.launch;
-    if (!link || launch?.confirmation !== "Immediate") return;
+    const launch = immediateLink?.launch;
+    if (!immediateLink || !launch) return;
     let cancelled = false;
-    prepareImportedDeckLaunch(link.text, launch.format).then(
+    prepareImportedDeckLaunch(immediateLink.text, launch.format).then(
       (prepared) => {
         if (cancelled) return;
         if (prepared.type === "NoCards") {
-          setLinkDialog({ link, error: t("importDeck.errorNoCards") });
+          openLinkDialog(immediateLink, t("importDeck.errorNoCards"));
           return;
         }
         launchImportedDeck(navigate, {
@@ -53,14 +67,14 @@ export function MyDecksPage() {
       },
       () => {
         if (cancelled) return;
-        setLinkDialog({ link, error: t("importDeck.errorGeneric") });
+        openLinkDialog(immediateLink, t("importDeck.errorGeneric"));
       },
     );
-    // StrictMode runs this effect twice; the discarded first run must not launch.
+    // A run superseded by a later link, or by unmounting, must not launch.
     return () => {
       cancelled = true;
     };
-  }, [link, navigate, t]);
+  }, [immediateLink, navigate, openLinkDialog, t]);
 
   // Warm the shared card DB so deck compat/coverage scans below are instant.
   // Idempotent; closes the deep-link hole when opening /my-decks directly.
@@ -90,6 +104,7 @@ export function MyDecksPage() {
             navigate(`/deck-builder?deck=${encodeURIComponent(name)}&returnTo=%2Fmy-decks`)
           }
           importLink={linkDialog && {
+            id: linkDialog.id,
             text: linkDialog.link.text,
             error: linkDialog.error,
             launchRequest: linkDialog.link.launch && { launch: linkDialog.link.launch, onPlay: playImportedDeck },
