@@ -670,6 +670,7 @@ mod issue_3322_airbend_owner_cast;
 mod issue_3323_nexus_of_fate_extra_turn;
 mod issue_3324_haunted_one;
 mod issue_3325_umbral_mantle;
+mod issue_333_ripples_of_potential;
 mod issue_3425_legend_rule_exemption_scopes;
 mod issue_3466_counter_unless_non_mana;
 mod issue_3647_gaeas_cradle;

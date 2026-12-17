@@ -2601,24 +2601,38 @@ pub(super) fn handle_collect_evidence_cancel(
     resume: &CollectEvidenceResume,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if let CollectEvidenceResume::Casting { pending_cast, .. } = resume {
-        let pending_cast = state
-            .pending_cast
-            .clone()
-            .unwrap_or_else(|| pending_cast.clone());
-        return cancel_pending_cast(state, player, &pending_cast, events);
-    }
-    // CR 608.2d + CR 701.59b + CR 117.2e: an effect's evidence prompt is a
-    // choice made while that ability resolves. The instruction is mandatory or
-    // was accepted as an option, which is offered only while it is payable, so
-    // there is no cast to back out of and no priority to return to: the prompt
-    // stays until evidence is chosen.
-    if matches!(resume, CollectEvidenceResume::Resolution { .. }) {
-        return Err(EngineError::ActionNotAllowed(
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            let pending_cast = state
+                .pending_cast
+                .clone()
+                .unwrap_or_else(|| pending_cast.clone());
+            cancel_pending_cast(state, player, &pending_cast, events)
+        }
+        // CR 605.3a permits the inner mana-ability activation during the
+        // enclosing payment. Phase lets the player withdraw at this unpaid cost
+        // prompt and reuses the CR 733.1 reversal path for that inner activation
+        // only, through its saved resume; the enclosing payment window or
+        // activation continues unchanged.
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => super::mana_abilities::cancel_mana_ability_activation(
+            state,
+            player,
+            pending_mana_ability.source_id,
+            pending_mana_ability.resume.clone(),
+            events,
+        ),
+        // CR 608.2d + CR 701.59b + CR 117.2e: an effect's evidence prompt is a
+        // choice made while that ability resolves. The instruction is mandatory
+        // or was accepted as an option, which is offered only while it is
+        // payable, so there is no cast to back out of and no priority to return
+        // to: the prompt stays until evidence is chosen.
+        CollectEvidenceResume::Resolution { .. } => Err(EngineError::ActionNotAllowed(
             "Collect evidence was chosen while resolving; choose the evidence to exile".into(),
-        ));
+        )),
+        CollectEvidenceResume::Effect { .. } => Ok(WaitingFor::Priority { player }),
     }
-    Ok(WaitingFor::Priority { player })
 }
 
 pub(super) fn handle_harmonize_tap_choice(
