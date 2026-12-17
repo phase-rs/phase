@@ -1572,17 +1572,16 @@ function CardImagePreview({
     for (const action of collectObjectActions(legalActionsByObject, obj.id)) {
       if (action.type !== "ActivateAbility") continue;
       const ability = obj.abilities[action.data.ability_index];
-      if (!ability) continue;
+      // The engine can offer an activation beyond the stored ability list.
+      const previewText = activationPreviewText?.[action.data.ability_index];
+      if (!ability && !previewText) continue;
       // CR 201.5: bind self-references to the host before deduplicating the visible labels.
-      const rawLabel = renderDescription(
-        activationPreviewText?.[action.data.ability_index] ?? abilityLabel(ability),
-        obj.name,
-      );
+      const rawLabel = renderDescription(previewText ?? abilityLabel(ability), obj.name);
       if (!rawLabel || seen.has(rawLabel)) continue;
       seen.add(rawLabel);
       // CR 606.1: a Loyalty ability cost renders as a mana-font badge; strip
       // the "[+2]"-style prefix so the cost isn't shown twice.
-      const loyalty = loyaltyBadge(ability.cost);
+      const loyalty = loyaltyBadge(ability?.cost);
       result.push({
         rawLabel,
         label: loyalty ? stripLoyaltyCostPrefix(rawLabel) : rawLabel,

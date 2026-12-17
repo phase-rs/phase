@@ -21,6 +21,7 @@ use std::num::NonZeroUsize;
 use crate::analysis::resource::ResourceAxis;
 use crate::database::card_db::CardDbHandle;
 use crate::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
+use crate::game::casting::activated_ability_definitions;
 use crate::game::combat::{active_attack_target, AttackTarget, TrampleKind};
 use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
@@ -40,9 +41,10 @@ use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, CharacteristicSetRef,
-    ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction,
-    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
+    ActivationRestriction, CharacteristicSetRef, ContinuousModification, CounterCostSelection,
+    Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity, RestrictionPlayerScope,
+    TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -60,7 +62,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{Keyword, KeywordKind};
 use crate::types::layers::Layer;
 use crate::types::mana::{ManaCost, ManaPipId, ManaPool, PaymentContext};
 use crate::types::player::PlayerId;
@@ -2104,15 +2106,47 @@ fn turn_view(state: &GameState) -> Option<TurnView> {
     Some(TurnView { owner })
 }
 
-fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTreeMap<usize, String> {
-    fn activated_text(definition: &AbilityDefinition) -> Option<&str> {
+fn activation_preview_text(
+    state: &GameState,
+    obj: &GameObject,
+    db: Option<&CardDbHandle>,
+) -> BTreeMap<usize, String> {
+    fn activated_text(definition: &AbilityDefinition) -> Option<Cow<'_, str>> {
         if definition.kind != AbilityKind::Activated {
             return None;
+        }
+        // CR 702.6a: render ordinary Equip identically for printed, granted
+        // and synthesized instances. The lookup already resolved the cost.
+        // CR 702.6c + CR 702.6e: preserve the text of other target restrictions.
+        if let (
+            Some(AbilityTag::Equip),
+            Some(AbilityCost::Mana {
+                cost: ManaCost::Cost { shards, generic },
+            }),
+            Effect::Attach { target, .. },
+        ) = (
+            definition.ability_tag,
+            &definition.cost,
+            definition.effect.as_ref(),
+        ) {
+            if *target == TargetFilter::equip_target()
+                && definition.activation_restrictions == [ActivationRestriction::AsSorcery]
+                && definition.cost_reduction.is_none()
+            {
+                // CR 107.4d: a zero cost still needs its {0} symbol.
+                let generic = (*generic > 0 || shards.is_empty()).then(|| format!("{{{generic}}}"));
+                let symbols = shards.iter().map(|shard| format!("{{{}}}", shard.symbol()));
+                let cost = generic.into_iter().chain(symbols).collect::<String>();
+                return Some(Cow::Owned(format!(
+                    "Equip {cost}: Attach ~ to target creature you control. Activate only as a sorcery."
+                )));
+            }
         }
         definition
             .description
             .as_deref()
             .filter(|text| !text.trim().is_empty())
+            .map(Cow::Borrowed)
     }
 
     // Quoted grants can omit the final period of a standalone ability.
@@ -2139,9 +2173,9 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
     });
 
     let mut text = BTreeMap::new();
-    for (index, definition) in obj.abilities.iter().enumerate() {
+    let mut record = |index, definition: &AbilityDefinition| {
         let Some(description) = activated_text(definition) else {
-            continue;
+            return;
         };
         // CR 602.1: compare the entire activation, including its effect and instructions.
         // CR 707.9a: a retained activation can be characteristic yet absent from the image.
@@ -2149,7 +2183,7 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
             Some(abilities) => !abilities
                 .iter()
                 .filter_map(activated_text)
-                .any(|printed| comparable(printed) == comparable(description)),
+                .any(|printed| comparable(&printed) == comparable(&description)),
             None => match obj.activated_ability_provenance(index) {
                 AbilityProvenance::Granted => true,
                 AbilityProvenance::Characteristic(CharacteristicSetRef::Own) => false,
@@ -2160,7 +2194,19 @@ fn activation_preview_text(obj: &GameObject, db: Option<&CardDbHandle>) -> BTree
             },
         };
         if missing {
-            text.insert(index, description.to_owned());
+            text.insert(index, description.into_owned());
+        }
+    };
+    // CR 702.6d: use the activation lookup's indices for all instances,
+    // including the ones appended after the stored list. Only Equip can
+    // append battlefield slots, so other permanents need no definition clones.
+    if obj.has_keyword_kind(KeywordKind::Equip) {
+        for (index, definition) in activated_ability_definitions(state, obj.id) {
+            record(index, &definition);
+        }
+    } else {
+        for (index, definition) in obj.abilities.iter().enumerate() {
+            record(index, definition);
         }
     }
     text
@@ -2301,7 +2347,7 @@ fn derive_views_with_authority(
         if let Some(source_id) = temporary_cant_be_blocked_source(state, obj_id) {
             views.temporary_cant_be_blocked.insert(obj_id, source_id);
         }
-        let text = activation_preview_text(obj, authority.card_db.as_ref());
+        let text = activation_preview_text(state, obj, authority.card_db.as_ref());
         if !text.is_empty() {
             views.activation_preview_text.insert(obj_id, text);
         }

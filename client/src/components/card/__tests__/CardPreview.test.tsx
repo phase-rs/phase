@@ -874,6 +874,32 @@ describe("CardPreview activate labels", () => {
     return render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
   }
 
+  it("shows the offered runtime Equip on Millstone alongside its printed cost", () => {
+    const millstone = gameObjectFactory.onBattlefield().named("Millstone").build({
+      abilities: [{ kind: "Activated", description: "{2}, {T}: Target player mills two cards." }],
+    });
+    const equip = "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery.";
+    const { container } = inspect(millstone, [0, 1], { 1: equip });
+
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+    expect(screen.getByText(/Equip/)).toHaveTextContent(
+      ": Attach Millstone to target creature you control. Activate only as a sorcery.",
+    );
+    expect(screen.getAllByAltText("2")).toHaveLength(2);
+    expect(screen.getAllByText(/Activate/)).toHaveLength(2);
+    expect(container.textContent).not.toMatch(/~|mills two cards/);
+
+    // The text alone cannot offer Equip outside its timing window.
+    setGameStoreForTest({
+      gameState: useGameStore.getState().gameState!,
+      legalActionsByObject: {
+        [millstone.id]: [{ type: "ActivateAbility", data: { source_id: millstone.id, ability_index: 0 } }],
+      },
+    });
+    expect(screen.queryByText(/Equip/)).not.toBeInTheDocument();
+    expect(screen.getByAltText("T")).toBeInTheDocument();
+  });
+
   it("shows Likeness Looter's retained activation including its timing on Grizzly Bears", () => {
     const description = "{X}: ~ becomes a copy of target creature card in your graveyard with mana value X, except it has flying and this ability. Activate only as a sorcery.";
     const bears = gameObjectFactory.onBattlefield().named("Grizzly Bears").build({
