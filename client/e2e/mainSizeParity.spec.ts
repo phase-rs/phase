@@ -194,6 +194,8 @@ for (const [width, height, scale] of [[1920, 1080, 1], [2560, 1440, 4 / 3], [384
 // drawn in a flat colour and then not at all, so the difference is their ink
 // alone. Doing it again with the name's and the card frame's own clips lifted
 // gives the whole glyphs: ink found only there was cut by one of the two boxes.
+// `accentInk` is what shows of an É above the capitals, and `tailInk` what
+// shows of a y below the baseline, so neither depends on the machine's font.
 const BAR = "[data-permanent-card] div.shrink-0.z-10";
 async function paintedNames(page: Page) {
   const shot = async (css: string) => {
@@ -216,6 +218,7 @@ async function paintedNames(page: Page) {
       context.drawImage(image, 0, 0);
       return context.getImageData(0, 0, image.width, image.height);
     }));
+    const text = new OffscreenCanvas(1, 1).getContext("2d")!;
     const magenta = ({ data }: ImageData, at: number) => data[at] + data[at + 2] - 2 * data[at + 1];
     return Array.from(document.querySelectorAll<HTMLElement>(bar)).map((header) => {
       const name = header.querySelector("span")!;
@@ -223,18 +226,31 @@ async function paintedNames(page: Page) {
       const [box, barBox] = [name.getBoundingClientRect(), header.getBoundingClientRect()];
       const zoom = barBox.width / Number.parseFloat(getComputedStyle(header).width);
       const upright = Math.abs(barBox.height / zoom / Number.parseFloat(getComputedStyle(header).height) - 1) < 0.02;
-      // The one-line box the name is set in, without the room around it.
-      const lineTop = Math.round(box.top + Number.parseFloat(style.paddingTop) * zoom);
-      const lineBottom = Math.round(box.bottom - Number.parseFloat(style.paddingBottom) * zoom);
+      text.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const capital = text.measureText("E");
+      const [up, down] = [capital.fontBoundingBoxAscent, capital.fontBoundingBoxDescent];
+      const lineTop = box.top + Number.parseFloat(style.paddingTop) * zoom;
+      const lineHeight = Number.parseFloat(style.lineHeight) * zoom;
+      const baseline = Math.round(lineTop + lineHeight / 2 + (up - down) / 2 * zoom);
+      const capitals = Math.round(baseline - capital.actualBoundingBoxAscent * zoom);
+      const columns = (letter: string) => {
+        const at = name.textContent!.indexOf(letter);
+        if (at < 0) return { left: 0, right: 0 };
+        const range = document.createRange();
+        range.setStart(name.firstChild!, at);
+        range.setEnd(name.firstChild!, at + 1);
+        return range.getBoundingClientRect();
+      };
+      const [accent, tail] = [columns("\u00c9"), columns("y")];
       const result = { name: name.textContent!, upright, accentInk: 0, tailInk: 0, cutAbove: 0, cutBelow: 0 };
       for (let y = Math.max(0, Math.floor(barBox.top) - 4); y < Math.min(drawn.height, barBox.bottom + 4); y++) {
         for (let x = Math.max(0, Math.floor(box.left)); x < Math.min(drawn.width, box.right); x++) {
           const at = (y * drawn.width + x) * 4;
           const seen = magenta(drawn, at) - magenta(drawnBlank, at);
           const full = magenta(whole, at) - magenta(wholeBlank, at);
-          if (seen > 64 && y < lineTop) result.accentInk++;
-          if (seen > 64 && y >= lineBottom) result.tailInk++;
-          if (full - seen > 64) result[y < (lineTop + lineBottom) / 2 ? "cutAbove" : "cutBelow"]++;
+          if (seen > 64 && y < capitals && x >= accent.left && x < accent.right) result.accentInk++;
+          if (seen > 64 && y >= baseline && x >= tail.left && x < tail.right) result.tailInk++;
+          if (full - seen > 64) result[y < lineTop + lineHeight / 2 ? "cutAbove" : "cutBelow"]++;
         }
       }
       return result;
@@ -249,8 +265,8 @@ async function loadAccentedNames(page: Page, width: number, height: number, seat
   await expect(accentedName(page).first()).toBeVisible({ timeout: 30_000 });
 }
 
-// Every bar is read, tapped cards' too. The ink outside the one-line box is what
-// a tight clip would take, so the accented name must show some there.
+// Every bar is read, tapped cards' too, and none may lose ink. The accented name
+// must also show its accent and its tail, so there is something to lose.
 for (const [width, height, seats] of [[1920, 1080, 2], [1920, 1080, 6], [3840, 2160, 2]] as const) {
   test(`${width}x${height} ${seats} seats: art-crop names are painted whole, with their accents and tails`, async ({ page }) => {
     await loadAccentedNames(page, width, height, seats);
