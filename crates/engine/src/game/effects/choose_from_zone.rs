@@ -2912,7 +2912,8 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
 
 /// CR 608.2c-e: Resolve the `Chooser` enum to an actual `PlayerId`.
 /// For `Opponent`, first checks ability targets for a pre-targeted opponent player
-/// (handles "target opponent chooses"), then falls back to the first opponent in APNAP order.
+/// (definitions exported before "target opponent chooses" lowered to a
+/// `DeclaredPlayer` chooser), then falls back to the first opponent in APNAP order.
 fn resolve_chooser(
     state: &GameState,
     ability: &ResolvedAbility,

@@ -523,5 +523,22 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
       await press();
       await expect(page.locator("body")).toHaveAttribute("data-pressed", "card");
     });
+
+    if (!touch) {
+      test("the slim HUD plate takes nothing while gated, and works again after", async ({ page }) => {
+        const connection = await onlineHand(page);
+        const plate = page.locator("[data-board-grid] [data-player-bar-slot] [data-hud-plate]");
+        const box = (await plate.boundingBox())!;
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        const takesPointer = () => page.evaluate(({ x, y }) =>
+          Boolean(document.elementFromPoint(x, y)?.closest("[data-hud-plate]")), at);
+
+        expect(await takesPointer()).toBe(true);
+        await connection.disconnect();
+        expect(await takesPointer()).toBe(false);
+        await connection.recover();
+        expect(await takesPointer()).toBe(true);
+      });
+    }
   });
 }
