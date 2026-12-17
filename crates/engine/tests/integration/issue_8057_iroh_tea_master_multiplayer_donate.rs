@@ -27,7 +27,7 @@ use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{AbilityKind, Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastPaymentMode, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -339,15 +339,26 @@ fn iroh_illegal_recipient_does_nothing() {
         "Blossoming Calm resolved (P2 gained 2 life and hexproof)"
     );
 
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("Iroh's trigger must remain on the stack");
+    assert_eq!(top.source_id, iroh);
+    let trigger_stack_id = top.id;
     let (offered, events) = settle_with_optional_collecting(&mut runner, true);
     assert!(
         !offered,
         "CR 608.2d: the 'you may' choice must NOT be offered once the chosen recipient is illegal"
     );
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == iroh)),
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == trigger_stack_id
+        )),
         "reach guard: Iroh's trigger must resolve off the stack rather than stall: {events:?}"
     );
     assert!(
@@ -905,15 +916,26 @@ fn iroh_illegal_object_does_nothing() {
     assert_eq!(runner.state().objects[&bear].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&bear].owner, P0);
 
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("Iroh's trigger must remain on the stack");
+    assert_eq!(top.source_id, iroh);
+    let trigger_stack_id = top.id;
     let (offered, events) = settle_with_optional_collecting(&mut runner, true);
     assert!(
         !offered,
         "CR 608.2d: the 'you may' choice must NOT be offered once the target permanent left the battlefield"
     );
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == iroh)),
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::Resolved,
+            } if *object_id == trigger_stack_id
+        )),
         "reach guard: Iroh's trigger must resolve off the stack: {events:?}"
     );
     assert!(
@@ -1169,6 +1191,12 @@ fn slicer_departed_auto_declines_without_offering_optional_choice() {
             assert_eq!(runner.state().objects[&slicer].zone, Zone::Hand);
         }
 
+        let trigger_stack_id = runner
+            .state()
+            .stack
+            .last()
+            .expect("Slicer's upkeep trigger must remain on the stack")
+            .id;
         let (offered, events) = settle_with_optional_collecting(&mut runner, true);
         if bounce_first {
             assert!(
@@ -1178,7 +1206,10 @@ fn slicer_departed_auto_declines_without_offering_optional_choice() {
             assert!(
                 events.iter().any(|event| matches!(
                     event,
-                    GameEvent::StackResolved { object_id, .. } if *object_id == slicer
+                    GameEvent::StackResolved {
+                        object_id,
+                        outcome: StackResolutionOutcome::Resolved,
+                    } if *object_id == trigger_stack_id
                 )),
                 "reach guard: Slicer's upkeep trigger must resolve cleanly off the stack: {events:?}"
             );
