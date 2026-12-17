@@ -176,6 +176,16 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::engine_resolution_choices::handle_resolution_choice",
             "derivability": "The chosen Dig order supplies DisplayOnly evidence for prompt wording. Shuffling that library or ending the resolution clears the evidence. Only the library order itself affects rules state."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "viewer_serialization",
+            "classification": "out_of_closure_clone",
+            "clone_site_ids": ["crates/engine/src/game/visibility.rs:1891:filter_state_for_scope:assign"],
+            "provenance_ref": "crates/engine/src/game/visibility.rs::filter_state_for_scope",
+            "reason": "Only the filtered clone receives the serialization policy, including for unseated viewers. The comparison destructure ignores it. Neither site writes authoritative game state."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

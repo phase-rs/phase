@@ -39,9 +39,19 @@ fn mana(s: &mut GameScenario, color: ManaType, n: usize) {
             .collect(),
     );
 }
+fn hydrate(state: &mut GameState) {
+    let db = shared_card_db().unwrap();
+    engine::game::rehydrate_game_from_card_db(state, db);
+    let names = state.objects.values().map(|o| o.name.clone()).collect();
+    let subset =
+        engine::database::card_db::CardDatabase::from_json_str(&db.export_subset_json(&names))
+            .unwrap();
+    engine::game::install_card_db(state, std::sync::Arc::new(subset));
+}
+
 fn build(s: GameScenario) -> GameRunner {
     let mut r = s.build();
-    engine::game::rehydrate_game_from_card_db(r.state_mut(), shared_card_db().unwrap());
+    hydrate(r.state_mut());
     r
 }
 fn wire(state: &GameState, viewer: Option<PlayerId>) -> Value {
@@ -49,6 +59,7 @@ fn wire(state: &GameState, viewer: Option<PlayerId>) -> Value {
     assert!(envelope["state"]
         .get("arranged_libraries_this_resolution")
         .is_none());
+    assert!(!envelope.to_string().contains("printed_clause"));
     let filtered = envelope["state"].to_string();
     for key in ["pending_look", "predecessor_look", "completed_look"] {
         assert!(!filtered.contains(key), "leaked {key}");
@@ -87,6 +98,9 @@ fn choice(r: &GameRunner, seat: PlayerId) -> Value {
         "expected presentation for {seat:?} at {:?}",
         state.waiting_for
     );
+    if view["question"]["type"] != "ShuffleLibrary" {
+        assert!(view.get("rules_text").is_none());
+    }
     view.clone()
 }
 fn generic(r: &GameRunner, seat: PlayerId) {
@@ -183,6 +197,7 @@ fn ponder_decline_preserves_the_selected_order() {
     let view = choice(&r, P0);
     own_steps(&view, 3);
     assert_eq!(view["source"]["name"], "Ponder");
+    assert_eq!(view["rules_text"]["highlighted"], "You may shuffle.");
     assert!(view["interaction_id"].is_string());
     assert_eq!(view, choice(&r, P0));
     shuffle(&view, json!({"type":"You"}), ["safe", "discards"]);
@@ -374,6 +389,8 @@ fn turn_control_names_the_library_relative_to_the_submitter() {
     let seat = json!({"type":"Player","id":1});
     steps(&view, Some((seat.clone(), 3)), Some(seat.clone()));
     shuffle(&view, seat, ["safe", "discards"]);
+    assert_rules(&view, "Ponder", "You may shuffle.");
+    assert_private(r.state());
     apply(
         r.state_mut(),
         P0,
@@ -1492,11 +1509,7 @@ fn reorder_then_optional_shuffle_then_draw_on_either_answer() {
             s.at_phase(Phase::PreCombatMain)
                 .with_library_top(P0, &["Forest", "Island", "Mountain"]);
             let mage = name == "Pondering Mage";
-            let spell = if mage {
-                s.add_creature_to_hand_from_oracle(P0,name,3,4,"When this creature enters, look at the top three cards of your library, then put them back in any order. You may shuffle. Draw a card.").id()
-            } else {
-                card(&mut s, P0, name, Zone::Hand)
-            };
+            let spell = card(&mut s, P0, name, Zone::Hand);
             mana(&mut s, ManaType::Blue, 5);
             let mut r = build(s);
             r.cast(spell).commit();
@@ -1508,6 +1521,7 @@ fn reorder_then_optional_shuffle_then_draw_on_either_answer() {
                 json!({"type":"ShuffleLibrary","library":{"type":"You"}})
             );
             own_steps(&view, 3);
+            assert_rules(&view, name, "You may shuffle.");
             assert_eq!(
                 view["trigger_events"].as_array().unwrap().len(),
                 usize::from(mage),
@@ -1589,7 +1603,7 @@ fn restore(checkpoint: Value) -> GameRunner {
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
         .unwrap()
         .finalize_after_rehydration(|state| {
-            engine::game::rehydrate_game_from_card_db(state, shared_card_db().unwrap());
+            hydrate(state);
             Ok(())
         })
         .unwrap();
@@ -1844,6 +1858,7 @@ fn copy_and_original_look_independently() {
     let mut r = twincast_ponder(&["Forest", "Island", "Mountain"]);
     arrange(&mut r);
     own_steps(&choice(&r, P0), 3);
+    assert!(choice(&r, P0).get("rules_text").is_none());
     assert!(has_look(r.state(), "completed_look"));
     decide(&mut r, false);
     assert!(!has_look(r.state(), "completed_look"));
@@ -1851,6 +1866,7 @@ fn copy_and_original_look_independently() {
     r.advance_until_stack_empty();
     arrange(&mut r);
     own_steps(&choice(&r, P0), 2);
+    assert_rules(&choice(&r, P0), "Ponder", "You may shuffle.");
     decide(&mut r, false);
     assert_eq!(r.state().players[0].hand.len(), 2);
     assert!(r.state().stack.is_empty());
@@ -1911,4 +1927,249 @@ fn evidence_requires_the_same_library_and_a_matching_frame() {
         .ability
         .source_id = ObjectId(999);
     generic(&r, P0);
+}
+
+fn assert_rules(view: &Value, name: &str, clause: &str) {
+    let face = shared_card_db().unwrap().get_face_by_name(name).unwrap();
+    let text = face.oracle_text.as_deref().unwrap();
+    let (before, after) = text.split_once(clause).unwrap();
+    assert_eq!(
+        view["rules_text"],
+        json!({"before":before,"highlighted":clause,"after":after}),
+        "{name}"
+    );
+}
+
+fn assert_private(state: &GameState) {
+    assert!(serde_json::to_string(state)
+        .unwrap()
+        .contains("printed_clause"));
+    for viewer in [Some(P0), Some(P1), None] {
+        let filtered = match viewer {
+            Some(id) => filter_state_for_viewer(state, id),
+            None => engine::game::visibility::filter_state_for_unseated_viewer(state),
+        };
+        assert!(!serde_json::to_string(&filtered)
+            .unwrap()
+            .contains("printed_clause"));
+        wire(state, viewer);
+    }
+}
+
+#[test]
+fn targeted_printed_shuffles_preserve_the_look_and_both_answers() {
+    for (name, color, count, clause) in [
+        (
+            "Portent",
+            ManaType::Blue,
+            3,
+            "You may have that player shuffle.",
+        ),
+        (
+            "Natural Selection",
+            ManaType::Green,
+            3,
+            "You may have that player shuffle.",
+        ),
+        (
+            "Visions",
+            ManaType::White,
+            5,
+            "You may then have that player shuffle that library.",
+        ),
+    ] {
+        for accept in [false, true] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain)
+                .with_library_top(P1, &["Forest", "Island", "Mountain", "Swamp", "Plains"]);
+            let spell = card(&mut s, P0, name, Zone::Hand);
+            mana(&mut s, color, 5);
+            let mut r = build(s);
+            let initial = r.state().library_of(P1).clone();
+            r.cast(spell).target_player(P1).commit();
+            r.advance_until_stack_empty();
+            if name == "Visions" {
+                assert_eq!(r.state().library_of(P1), &initial);
+            } else {
+                assert_eq!(arrange(&mut r).len(), 3);
+            }
+            let ordered = r.state().library_of(P1).clone();
+            let view = choice(&r, P0);
+            steps(&view, Some((json!({"type":"Player","id":1}), count)), None);
+            assert_rules(&view, name, clause);
+            let events = decide(&mut r, accept);
+            assert_eq!(
+                events.iter().any(|e| matches!(
+                    e,
+                    GameEvent::PlayerPerformedAction {
+                        player_id: P1,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    }
+                )),
+                accept,
+                "{name}"
+            );
+            if !accept {
+                assert_eq!(r.state().library_of(P1), &ordered);
+            }
+            assert!(r.state().players[0].hand.is_empty());
+            assert!(r.state().stack.is_empty());
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        }
+    }
+}
+
+#[test]
+fn printed_clause_survives_checked_restore_but_is_never_inferred() {
+    let mut r = cast_ponder();
+    r.advance_until_stack_empty();
+    for reorder in [true, false] {
+        assert_private(r.state());
+        let mut current = restore(checkpoint(r.state()));
+        let old = engine::types::ability::without_printed_clauses(|| checkpoint(r.state()));
+        assert!(!old.to_string().contains("printed_clause"));
+        let mut legacy = restore(old);
+        assert_neutral(current.state(), legacy.state());
+        if reorder {
+            arrange(&mut current);
+            arrange(&mut legacy);
+            arrange(&mut r);
+        }
+        let mut view = choice(&current, P0);
+        assert_rules(&view, "Ponder", "You may shuffle.");
+        view.as_object_mut().unwrap().remove("rules_text");
+        assert_eq!(choice(&legacy, P0), view);
+        for runner in [&mut current, &mut legacy] {
+            decide(runner, false);
+            assert_eq!(runner.state().players[0].hand.len(), 1);
+        }
+    }
+}
+
+fn mage_trigger() -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island", "Mountain", "Swamp"]);
+    let mage = card(&mut s, P0, "Pondering Mage", Zone::Hand);
+    let resonator = card(&mut s, P0, "Strionic Resonator", Zone::Battlefield);
+    mana(&mut s, ManaType::Blue, 8);
+    card(&mut s, P0, "Cloudshift", Zone::Hand);
+    card(&mut s, P0, "Plains", Zone::Battlefield);
+    let mut r = build(s);
+    r.cast(mage).commit();
+    for _ in 0..2 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack.back().unwrap().source_id, mage);
+    assert_eq!(r.state().objects[&mage].zone, Zone::Battlefield);
+    (r, mage, resonator)
+}
+
+#[test]
+fn resonator_copy_does_not_borrow_the_original_trigger_clause() {
+    let (mut r, _, resonator) = mage_trigger();
+    let original = r.state().stack.back().unwrap().id;
+    r.act(GameAction::ActivateAbility {
+        source_id: resonator,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert_eq!(
+        r.state().stack.back().unwrap().ability().unwrap().targets,
+        [TargetRef::Object(original)]
+    );
+    for _ in 0..2 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(r.state().stack.len(), 2);
+    assert_ne!(r.state().stack.back().unwrap().id, original);
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().stack.back().unwrap().id, original);
+    arrange(&mut r);
+    let copy = choice(&r, P0);
+    own_steps(&copy, 3);
+    assert!(copy.get("rules_text").is_none());
+    decide(&mut r, false);
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    assert_rules(&choice(&r, P0), "Pondering Mage", "You may shuffle.");
+    decide(&mut r, false);
+    assert_eq!(r.state().players[0].hand.len(), 3);
+}
+
+#[test]
+fn blinking_the_actual_source_only_authorizes_the_new_mage_trigger() {
+    let (mut r, mage, _) = mage_trigger();
+    let old = r.state().objects[&mage].incarnation;
+    let blink = r.state().players[0].hand[0];
+    r.cast(blink).target_object(mage).commit();
+    r.advance_until_stack_empty();
+    assert!(r.state().objects[&mage].incarnation > old);
+    arrange(&mut r);
+    assert_rules(&choice(&r, P0), "Pondering Mage", "You may shuffle.");
+    decide(&mut r, false);
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    assert_private(r.state());
+    assert!(choice(&r, P0).get("rules_text").is_none());
+    decide(&mut r, false);
+    assert_eq!(r.state().players[0].hand.len(), 2);
+}
+
+#[test]
+fn changed_or_concealed_trigger_source_cannot_authorize_a_clause() {
+    let (mut r, mage, _) = mage_trigger();
+    r.advance_until_stack_empty();
+    arrange(&mut r);
+    assert_rules(&choice(&r, P0), "Pondering Mage", "You may shuffle.");
+    for change in 0..3 {
+        let mut state = r.state().clone();
+        let obj = state.objects.get_mut(&mage).unwrap();
+        match change {
+            0 => obj.face_down = true,
+            1 => obj.incarnation += 1,
+            _ => obj.printed_ref.as_mut().unwrap().face_name = "Changed".into(),
+        }
+        assert_private(&state);
+        let view = choice(&GameRunner::from_state(state), P0);
+        assert!(view.get("rules_text").is_none());
+    }
+}
+
+/// Refresh all three consumers together, from the same production game path.
+#[test]
+#[ignore = "writes the browser and transport fixtures"]
+fn capture_printed_shuffle_fixtures() {
+    use engine::types::game_state::TrustedGameStateEnvelope;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client");
+    let (mut r, _) = ponder(4, false);
+    bind_interaction_authority(r.state_mut(), InteractionSessionId("ponder".into())).unwrap();
+    let view = choice(&r, P0);
+    assert_rules(&view, "Ponder", "You may shuffle.");
+    std::fs::write(
+        root.join("src/adapter/__tests__/ponder-choice.json"),
+        format!("{}\n", serde_json::to_string_pretty(&view).unwrap()),
+    )
+    .unwrap();
+    let (mut r, cards) = ponder(3, false);
+    assert_eq!(
+        cards
+            .iter()
+            .map(|id| r.state().objects[id].name.as_str())
+            .collect::<Vec<_>>(),
+        ["Mountain", "Island", "Forest"]
+    );
+    r.state_mut().capture_rng_word_pos();
+    let names = r.state().objects.values().map(|o| o.name.clone()).collect();
+    let db = shared_card_db().unwrap().export_subset_json(&names);
+    let state = TrustedGameStateEnvelope::capture(r.state().clone());
+    std::fs::write(
+        root.join("e2e/ponderKeepOrder.state.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(root.join("e2e/ponderKeepOrder.cards.json"), db).unwrap();
 }

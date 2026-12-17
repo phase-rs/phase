@@ -44674,3 +44674,86 @@ fn each_player_chooses_quality_rejects_unbound_consumers_and_unread_tails() {
         );
     }
 }
+
+#[test]
+fn printed_shuffle_tracks_only_the_owned_sentence() {
+    let before = "Look at the top three cards of your library, then put them back in any order. ";
+    for (sentence, expected) in [
+        ("You may shuffle.", true),
+        ("You may shuffle. You may shuffle.", false),
+        ("You may (reminder) shuffle.", false),
+        ("(Épreuve 🂠) You may shuffle.", false),
+        ("You may shuffle if you control an artifact.", false),
+        ("You may shuffle ~.", false),
+    ] {
+        let parsed = parse_oracle_text(
+            &format!("{before}{sentence}"),
+            "Épreuve",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let json = serde_json::to_value(&parsed.abilities).unwrap();
+        assert_eq!(
+            json.to_string().matches("printed_clause").count(),
+            usize::from(expected),
+            "{sentence}: {json}"
+        );
+        assert_eq!(
+            json[0]["sub_ability"]["printed_clause"]["fragment"],
+            if expected {
+                serde_json::json!("You may shuffle.")
+            } else {
+                serde_json::Value::Null
+            },
+            "{sentence}: {json}"
+        );
+    }
+}
+
+#[test]
+fn printed_shuffle_uses_the_final_spell_or_trigger_track() {
+    use crate::types::ability::PrintedProducer;
+    let look = "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.";
+    let targeted = "Look at the top three cards of target player's library, then put them back in any order. You may have that player shuffle.";
+    let portent = format!("{targeted}\nDraw a card at the beginning of the next turn's upkeep.");
+    let visions = "Look at the top five cards of target player's library. You may then have that player shuffle that library.";
+    let mage = "When this creature enters, look at the top three cards of your library, then put them back in any order. You may shuffle. Draw a card.";
+    let targeted_clause = "You may have that player shuffle.";
+    let visions_clause = "You may then have that player shuffle that library.";
+    for (name, kind, text, fragment) in [
+        ("Ponder", "Sorcery", look, "You may shuffle."),
+        ("Omen", "Sorcery", look, "You may shuffle."),
+        ("Natural Selection", "Instant", targeted, targeted_clause),
+        ("Portent", "Sorcery", portent.as_str(), targeted_clause),
+        ("Visions", "Sorcery", visions, visions_clause),
+        ("Pondering Mage", "Creature", mage, "You may shuffle."),
+    ] {
+        let types = [kind.to_owned()];
+        let parsed = parse_oracle_text(text, name, &[], &types, &[]);
+        let (root, producer) = if kind == "Creature" {
+            (
+                parsed.triggers[0].execute.as_deref().unwrap(),
+                PrintedProducer::Trigger(0),
+            )
+        } else {
+            (&parsed.abilities[0], PrintedProducer::Spell(0))
+        };
+        assert!(!root.optional && root.printed_clause.is_none());
+        let shuffle = root.sub_ability.as_deref().unwrap();
+        let clause = shuffle
+            .printed_clause
+            .get()
+            .as_ref()
+            .unwrap_or_else(|| panic!("missing printed shuffle on {name}"));
+        assert_eq!(clause.face_name, name);
+        assert_eq!(clause.fragment, fragment);
+        assert_eq!(clause.depth, 1);
+        assert_eq!(clause.producer, producer);
+        assert!(shuffle.optional);
+        assert!(shuffle
+            .sub_ability
+            .as_deref()
+            .is_none_or(|node| node.printed_clause.is_none()));
+    }
+}
