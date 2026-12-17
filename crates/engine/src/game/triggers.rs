@@ -22889,8 +22889,9 @@ fn delayed_whenever_event_firings(
                 damage_total: group.damage_total,
             });
             // CR 400.7 + CR 603.2c: the watched incarnation departs once.
-            // Repeated records of that departure cannot add another firing.
-            if watched_incarnation.is_some() {
+            // CR 603.7b + CR 614.9: a duration-bearing damage watch can
+            // fire for multiple recipients of the same split damage.
+            if departure_watch(delayed).is_some() {
                 return Some(firings);
             }
         }
@@ -22904,7 +22905,7 @@ fn delayed_whenever_event_firings(
 }
 
 /// CR 603.7 + CR 603.7b: Match-only delayed-trigger collection. It fires
-/// matching instances, removes fired one-shots and incarnation-pinned
+/// matching instances, removes fired one-shots and pinned departure
 /// watchers, keeps recurring sources installed, synthesizes Epic upkeep copies,
 /// records delayed-due provenance and consumed raw identities, and returns the
 /// batch in APNAP order.
@@ -22949,7 +22950,7 @@ fn collect_matching_delayed_triggers_with(
     }
 
     // Separate "abilities to fire" from "indices to remove".
-    // Fired one-shots and incarnation-pinned watchers are removed here.
+    // Fired one-shots and pinned departure watchers are removed here.
     // Each firing carries the raw batch indices it consumes and its event group.
     // The trailing `usize` on the fire/remove tuples is the matched
     // `or_trigger` alternative (0 = primary); it threads to the carried

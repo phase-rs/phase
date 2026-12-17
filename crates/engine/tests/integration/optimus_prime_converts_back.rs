@@ -9,8 +9,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DelayedTriggerCondition, TargetFilter, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -56,10 +57,19 @@ fn cast_converted(mut scenario: GameScenario) -> (GameRunner, ObjectId) {
 }
 
 fn assert_choice(runner: &GameRunner, prime: ObjectId, chosen: ObjectId) {
-    assert!(runner.state().stack.is_empty());
     let creature = &runner.state().objects[&chosen];
     assert_eq!(creature.power(Reader::Outside), Some(3));
     assert_eq!(creature.toughness(Reader::Outside), Some(3));
+    assert_riders(runner, prime, chosen);
+}
+
+fn assert_riders(runner: &GameRunner, prime: ObjectId, chosen: ObjectId) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let creature = &runner.state().objects[&chosen];
     assert!(creature.keywords.contains(&Keyword::Trample));
     let [watcher] = runner.state().delayed_triggers.as_slice() else {
         panic!("expected one watcher")
@@ -172,6 +182,18 @@ fn unique_minimum_double_strike_converts_once() {
         .contains(&Keyword::Trample));
 }
 
+fn choose_tied(runner: &mut GameRunner, chosen: ObjectId, other: ObjectId) {
+    // CR 701.39a: the controller must choose exactly one of the tied creatures.
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::ChooseFromZoneChoice { cards, count: 1, up_to: false, player: P0, .. } if cards.len() == 2 && cards.contains(&chosen) && cards.contains(&other))
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![chosen],
+        })
+        .unwrap();
+}
+
 fn tied_attack(block_chosen: bool) {
     let db = shared_card_db().unwrap();
     let mut scenario = GameScenario::new();
@@ -186,15 +208,7 @@ fn tied_attack(block_chosen: bool) {
         ])
         .unwrap();
     runner.resolve_top();
-    // CR 701.39a: the controller must choose exactly one of the tied creatures.
-    assert!(
-        matches!(&runner.state().waiting_for, WaitingFor::ChooseFromZoneChoice { cards, count: 1, up_to: false, player: P0, .. } if cards.len() == 2 && cards.contains(&chosen) && cards.contains(&other))
-    );
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![chosen],
-        })
-        .unwrap();
+    choose_tied(&mut runner, chosen, other);
     assert_choice(&runner, prime, chosen);
     assert!(!runner.state().objects[&other]
         .keywords
@@ -248,4 +262,203 @@ fn unchosen_attacker_connecting_does_not_convert() {
 #[test]
 fn chosen_attacker_connecting_converts() {
     tied_attack(false);
+}
+
+fn pass_to_damage(runner: &mut GameRunner) -> Vec<GameEvent> {
+    for _ in 0..8 {
+        let events = runner.pass_holding_team().unwrap();
+        if runner.state().phase == Phase::CombatDamage {
+            return events;
+        }
+    }
+    panic!("expected combat damage")
+}
+
+/// CR 614.9 + CR 603.2c + CR 603.7b: redirected combat damage hits two
+/// players in one step, so the same duration-bearing watch fires twice.
+#[test]
+fn split_combat_damage_triggers_twice_in_one_step() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    // Eye Collector's own triggers make the ordering choice observable.
+    let attacker = scenario.add_real_card(P0, "Eye Collector", Zone::Battlefield, db);
+    let redirect = scenario.add_real_card(P1, "Harm's Way", Zone::Hand, db);
+    scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+    let (mut runner, prime) = cast_converted(scenario);
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.resolve_top();
+    assert_choice(&runner, prime, attacker);
+    runner.act(GameAction::PassPriority).unwrap();
+    let cast = runner.cast(redirect).target_player(P0).resolve();
+    assert!(
+        matches!(cast.final_waiting_for(), WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&attacker))
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: attacker })
+        .unwrap();
+    assert_eq!(runner.state().objects[&redirect].zone, Zone::Graveyard);
+    let damage = pass_to_damage(&mut runner);
+    let dealt = hits(&damage, attacker);
+    assert_eq!(dealt.len(), 2);
+    assert!(dealt.contains(&(TargetRef::Player(P0), 2)));
+    assert!(dealt.contains(&(TargetRef::Player(P1), 1)));
+    // CR 510.2 + CR 603.3b: both hits must be available together for
+    // ordering. A later priority scan can otherwise mask a missed firing.
+    let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected simultaneous triggers, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(triggers.iter().filter(|t| t.source_id == prime).count(), 2);
+    let order = (0..triggers.len()).rev().collect();
+    runner.act(GameAction::OrderTriggers { order }).unwrap();
+    let entries = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == prime)
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry.controller, P0);
+        assert!(matches!(
+            entry.kind,
+            StackEntryKind::TriggeredAbility { .. }
+        ));
+    }
+    // CR 701.28e: the first conversion prevents the second.
+    let end = runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(conversions(end.events(), prime), 1);
+    assert_eq!(runner.state().objects[&prime].name, HERO);
+}
+
+/// CR 400.7 + CR 603.7c: the Goblin that returns is a new object, even
+/// though its storage ID is unchanged.
+#[test]
+fn returned_attacker_does_not_inherit_the_watch() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    let goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Battlefield, db);
+    let other = scenario.add_real_card(P0, "Memnite", Zone::Battlefield, db);
+    let blink = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    let assault = scenario.add_real_card(P0, "Relentless Assault", Zone::Hand, db);
+    scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    }
+    let (mut runner, prime) = cast_converted(scenario);
+    runner
+        .declare_attackers(&[(other, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.resolve_top();
+    choose_tied(&mut runner, goblin, other);
+    assert_choice(&runner, prime, goblin);
+    let old = runner.state().delayed_triggers[0]
+        .ability
+        .context
+        .delayed_watch_incarnation
+        .unwrap();
+    runner.cast(blink).target_objects(&[goblin]).resolve();
+    let returned = &runner.state().objects[&old.object_id];
+    assert_eq!(returned.zone, Zone::Battlefield);
+    assert_ne!(returned.incarnation, old.incarnation);
+    runner.combat_damage();
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    runner.cast(assault).resolve();
+    runner.advance_to_combat();
+    // CR 702.10b: haste lets the returned Goblin attack immediately.
+    runner
+        .declare_attackers(&[(goblin, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.resolve_top();
+    choose_tied(&mut runner, other, goblin);
+    let watches = &runner.state().delayed_triggers;
+    assert_eq!(watches.len(), 2);
+    assert!(watches
+        .iter()
+        .any(|w| w.ability.context.delayed_watch_incarnation == Some(old)));
+    assert!(watches.iter().any(|w| w
+        .ability
+        .context
+        .delayed_watch_incarnation
+        .is_some_and(|pin| pin.object_id == other)));
+    let damage = pass_to_damage(&mut runner);
+    assert_eq!(hits(&damage, goblin), [(TargetRef::Player(P1), 1)]);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let end = runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(conversions(end.events(), prime), 0);
+    assert_eq!(runner.state().objects[&prime].name, LEADER);
+}
+
+/// CR 616.1: applying the doubler before the extra counter gives 2 × 2 + 1.
+#[test]
+fn ordered_counter_replacements_resume_both_riders() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    let chosen = scenario.add_real_card(P0, "Memnite", Zone::Battlefield, db);
+    let scales = scenario.add_real_card(P0, "Hardened Scales", Zone::Battlefield, db);
+    let evolution = scenario.add_real_card(P0, "Branching Evolution", Zone::Battlefield, db);
+    let (mut runner, prime) = cast_converted(scenario);
+    runner
+        .declare_attackers(&[(chosen, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.resolve_top();
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P0 to order the counter replacements")
+    };
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|c| c.source_id == scales));
+    let index = candidates
+        .iter()
+        .position(|c| c.source_id == evolution)
+        .unwrap();
+    runner.act(GameAction::ChooseReplacement { index }).unwrap();
+    assert_eq!(
+        runner.state().objects[&chosen]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&5)
+    );
+    assert_riders(&runner, prime, chosen);
+    let end = runner.combat_damage();
+    assert_eq!(runner.state().phase, Phase::EndCombat);
+    assert_eq!(hits(end.events(), chosen), [(TargetRef::Player(P1), 6)]);
+    assert_eq!(conversions(end.events(), prime), 1);
+    assert_eq!(runner.state().objects[&prime].name, HERO);
+}
+
+/// CR 701.39a + CR 609.3: impossible placement does not undo the choice.
+#[test]
+fn prevented_counter_placement_preserves_both_riders() {
+    let db = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new();
+    let chosen = scenario.add_real_card(P0, "Melira's Keepers", Zone::Battlefield, db);
+    let (mut runner, prime) = cast_converted(scenario);
+    runner
+        .declare_attackers(&[(chosen, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.resolve_top();
+    assert!(runner.state().objects[&chosen]
+        .counters(Reader::Outside)
+        .is_empty());
+    assert_riders(&runner, prime, chosen);
 }
