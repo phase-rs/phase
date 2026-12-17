@@ -2989,9 +2989,14 @@ fn component_arrangement_admission(
     })
 }
 
-/// CR 701.44b: the completion that classifies a batch's kind. A settled
-/// explore that wraps its disposition's own completion is classified by that
-/// completion, recursively; a bare settled explore classifies as itself.
+/// CR 701.44b: the completion that classifies a batch's kind for settlement
+/// (collector selection, trigger consumption and the state-based-death
+/// predicate). A settled explore that wraps its disposition's own completion
+/// is classified by that completion, recursively; a bare settled explore
+/// classifies as itself. `then` wraps only a dig disposition's cleanup today;
+/// `count_hand_exile`, `own_exile_links` and the `PendingBatchDeliveries`
+/// validators still read the outer completion, so a producer that wraps a
+/// ChangeZone or destroy completion must route them through this helper.
 fn batch_kind_completion(completion: Option<&BatchCompletion>) -> Option<&BatchCompletion> {
     match completion {
         Some(BatchCompletion::ExploreSettled {
@@ -7742,6 +7747,22 @@ mod settled_batch_trigger_consumption_tests {
                 ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
                 DelayedDepartureHandoff::PinnedOnly
             )
+        );
+        // A wrapped state-based death population offers its departures to
+        // every delayed watcher, as a bare one does.
+        let sba = BatchCompletion::StateBasedDestroyPopulationSettled {
+            settled_deaths: None,
+        };
+        assert_eq!(
+            consumption(unmerged, sba.clone()),
+            (
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllWatchers
+            )
+        );
+        assert_eq!(
+            consumption(unmerged, settled_explore(Some(sba.clone()))),
+            consumption(unmerged, sba)
         );
         assert_eq!(
             consumption(unmerged, settled_explore(None)),
