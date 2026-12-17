@@ -2010,7 +2010,7 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 
 /// CR 106.6 + CR 903.3d / CR 108.3 / CR 113.1 + CR 113.3 / CR 202.1 + CR 107.3:
 /// Parse the static spell-property spend clauses:
-/// - "noncreature spell(s)" (Chandra, Chill of Compliance; CR 205.1)
+/// - "noncreature spell(s)" (Chandra, Chill of Compliance; CR 205.2a)
 /// - "kicked spell(s)" (Elfhame Druid; CR 702.33a + CR 702.33d)
 /// - "multicolored spell(s)" (Obsidian Obelisk; CR 105.2b color count)
 /// - "your commander" (Jeweled Lotus, Queen's Diamond)
@@ -2028,7 +2028,7 @@ fn parse_monocolored_spell_of_source_chosen_color(rest: &str) -> bool {
 fn parse_spell_property_clause(rest: &str) -> Option<Vec<ManaSpendRestriction>> {
     let rest_lower = rest.to_lowercase();
 
-    // CR 106.6 + CR 205.1: "noncreature spell(s)" is a spell-property leaf, not
+    // CR 106.6 + CR 205.2a: "noncreature spell(s)" is a spell-property leaf, not
     // the card-type name "Noncreature" (which no spell carries).
     if nom_on_lower(rest, &rest_lower, |i| {
         value(

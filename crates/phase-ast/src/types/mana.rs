@@ -591,7 +591,7 @@ pub enum SpellProperty {
     NoAbilities,
     /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
     WithoutXInManaCost,
-    /// CR 205.1 + CR 106.6: the spell is not a creature spell
+    /// CR 205.2a + CR 106.6: the spell is not a creature spell
     /// ("noncreature spell(s)").
     Noncreature,
     /// CR 702.33a + CR 702.33d + CR 106.6: the spell was kicked
@@ -3560,7 +3560,7 @@ mod tests {
         assert!(without_x_restriction.allows_spell(&SpellMeta::default()));
         assert!(!without_x_restriction.allows_spell(&with_x));
 
-        // CR 205.1 + CR 106.6: "noncreature spell" excludes creature spells.
+        // CR 205.2a + CR 106.6: "noncreature spell" excludes creature spells.
         let noncreature_restriction =
             ManaRestriction::OnlyForSpellProperty(SpellProperty::Noncreature);
         let creature_spell = SpellMeta {
