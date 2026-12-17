@@ -13,6 +13,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useSelectionPreview } from "../../hooks/useSelectionPreview.ts";
 import type {
   CounterType,
   ExileCostSourceZone,
@@ -444,13 +445,17 @@ export function CardChoiceModal() {
           key={waitingFor.data.cards.join(",")}
           data={waitingFor.data}
           title={
-            waitingFor.data.up_to
-              ? t("cardChoice.discard.titleUpTo", {
-                  count: waitingFor.data.count,
+            waitingFor.data.up_to && (waitingFor.data.min_count ?? 0) > 0
+              ? t("cardChoice.discard.titleMin", {
+                  count: waitingFor.data.min_count,
                 })
-              : t("cardChoice.discard.titleExact", {
-                  count: waitingFor.data.count,
-                })
+              : waitingFor.data.up_to
+                ? t("cardChoice.discard.titleUpTo", {
+                    count: waitingFor.data.count,
+                  })
+                : t("cardChoice.discard.titleExact", {
+                    count: waitingFor.data.count,
+                  })
           }
         />
       );
@@ -2935,6 +2940,7 @@ function DiscardModal({
 }: {
   data: { cards: ObjectId[]; count: number } & {
     up_to?: boolean;
+    min_count?: number;
     unless_filter?: TargetFilter;
   };
   title?: string;
@@ -2956,6 +2962,10 @@ function DiscardModal({
   const hasUnlessOption = data.unless_filter != null;
   const isUpTo = data.up_to === true;
   const canCancel = canCancelProp && allowsCancelCast !== false;
+  // Engine-supplied floor of an "up to" discard ("discard one or more"); 0 when absent.
+  // Display only: it words the subtitle, and the engine's preview decides readiness.
+  const minCount = data.min_count ?? 0;
+  const selectInteractionId = useGameStore((s) => selectionInteractionId(s.viewerInteraction));
 
   // Keep-mode is offered only for fixed-count exact discards with room to keep
   // (covers DiscardToHandSize + exact DiscardChoice/ConniveDiscard; hidden for
@@ -2966,6 +2976,12 @@ function DiscardModal({
   const active = keepMode && keepEligible;
   const keepCap = data.cards.length - data.count;
   const cap = active ? keepCap : data.count;
+  // A ranged ("up to") discard is ready only when the engine's selection preview says the
+  // current selection is an answer it would accept; no answer yet means not ready.
+  const rangedConfirmable = useSelectionPreview(
+    isUpTo && !active ? selectInteractionId : null,
+    selected,
+  );
 
   const onToggleKeep = useCallback(() => {
     setKeepMode((m) => !m);
@@ -2985,22 +3001,24 @@ function DiscardModal({
 
   if (!objects) return null;
 
-  // CR 701.9b: "up to N" allows 0..=count; exact requires precisely count.
+  // The engine's selection preview answers this (interaction.rs DiscardChoice projection); exact requires precisely count.
   // CR 608.2c: "discard N unless you discard a [type]" — accept 1 card OR count cards.
   // Keep-mode: keeping exactly keepCap leaves exactly `count` to discard.
   const isReady = active
     ? selected.size === keepCap
     : isUpTo
-      ? selected.size <= data.count
+      ? rangedConfirmable
       : selected.size === data.count || (hasUnlessOption && selected.size === 1);
 
   const subtitle = active
     ? t("cardChoice.discard.subtitleKeep", { count: keepCap })
-    : isUpTo
-      ? t("cardChoice.discard.subtitleUpTo", { count: data.count })
-      : hasUnlessOption
-        ? t("cardChoice.discard.subtitleUnless", { count: data.count })
-        : t("cardChoice.discard.subtitleExact", { count: data.count });
+    : isUpTo && minCount > 0
+      ? t("cardChoice.discard.subtitleMin", { count: minCount })
+      : isUpTo
+        ? t("cardChoice.discard.subtitleUpTo", { count: data.count })
+        : hasUnlessOption
+          ? t("cardChoice.discard.subtitleUnless", { count: data.count })
+          : t("cardChoice.discard.subtitleExact", { count: data.count });
 
   const tone = active
     ? EFFECT_ZONE_VISUAL_CLASSES.Battlefield // green ring/overlay/badge = "keep"

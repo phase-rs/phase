@@ -520,6 +520,8 @@ fn terminal_reconcile_does_not_run_sbas_for_cant_lose_player() {
         unless_filter: None,
         discard_frame: None,
         occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
+        min_count: 0,
+        noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
     };
     let original_waiting_for = state.waiting_for.clone();
     let mut result = ActionResult::applied(Vec::new(), original_waiting_for.clone());
@@ -546,6 +548,8 @@ fn terminal_reconcile_runs_player_loss_sba_for_unprotected_player() {
         unless_filter: None,
         discard_frame: None,
         occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
+        min_count: 0,
+        noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
     };
     let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
 
@@ -14347,6 +14351,7 @@ fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
         &PendingDiscardBatchCompletion::DiscardChoice {
             chosen: vec![selected],
         },
+        Some(&crate::types::game_state::DiscardNoun::Unrestricted),
         source_id,
         discard_frame,
         &events,

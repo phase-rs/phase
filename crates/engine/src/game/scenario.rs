@@ -4284,12 +4284,13 @@ fn drive_resolution(
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             } => {
                 if discard_cards.is_empty() {
                     break;
                 }
-                let min = if *up_to { 0 } else { *count };
+                let min = if *up_to { *min_count } else { *count };
                 let chosen =
                     pick_declared_cards(cards, min, *count, &mut discard_cards, "DiscardChoice");
                 act_collect(

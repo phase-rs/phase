@@ -64,6 +64,7 @@ fn discard(target: TargetFilter) -> Effect {
         selection: Default::default(),
         unless_filter: None,
         filter: None,
+        min_count: 0,
     }
 }
 

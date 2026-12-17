@@ -4527,7 +4527,7 @@ impl AdvanceOperands for KeywordAction {
                         *paid_creature_id,
                         Characteristic::Power,
                     )),
-                    ReadingRef::I32(snapshot_power),
+                    ReadingRef::U32(snapshot_power),
                 );
             }
         }
