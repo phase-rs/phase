@@ -433,7 +433,7 @@ pub fn record_turn_tally_by(
     )
 }
 
-/// CR 605.3b: withdraw one occurrence from the per-turn tally `tally` names,
+/// Withdraw one occurrence from the per-turn tally `tally` names,
 /// the inverse of [`record_turn_tally`] for an action the engine reverses (an
 /// undone manual mana tap). The entry is removed when it reaches zero. A tally
 /// with no occurrence to withdraw is refused as an invalid edit.
@@ -1293,7 +1293,7 @@ mod tests {
     use crate::types::zones::Zone;
     use crate::types::CardId;
 
-    /// CR 605.3b: a retract withdraws one recorded tap and removes the entry at
+    /// A retract withdraws one recorded tap and removes the entry at
     /// zero; it refuses a tally with nothing to withdraw and leaves it
     /// unchanged. Recording still increases the same key.
     #[test]

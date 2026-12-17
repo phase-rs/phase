@@ -1504,7 +1504,7 @@ pub enum ResolvedTallyChange {
     /// The tally counts `by` more occurrences.
     #[default]
     Increase,
-    /// CR 605.3b: an undone manual mana tap withdraws the tap occurrence it
+    /// An undone manual mana tap withdraws the tap occurrence it
     /// counted; the entry is removed when it reaches zero.
     Decrease,
 }
@@ -7341,8 +7341,8 @@ mod tests {
 
     /// CR 400.7: a journal written before the tap tally was keyed by incarnation
     /// stored the tapped object as a bare id, which decodes to
-    /// `LEGACY_INCARNATION`. An `Increase` omits `change`, so the edit serializes
-    /// exactly as before; a `Decrease` names its direction.
+    /// `LEGACY_INCARNATION`. An `Increase` omits `change`, and a `Decrease`
+    /// includes it.
     #[test]
     fn object_tapped_tally_edit_reads_legacy_journals_and_omits_an_increase() {
         let legacy: ResolvedLedgerEdit = serde_json::from_str(

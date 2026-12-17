@@ -23149,7 +23149,7 @@ pub(super) fn handle_untap_land_for_mana(
     // CR 605.3b: the tap is on record and some of its mana is unspent — the
     // same check that publishes the undo affordance.
     super::mana_sources::check_mana_tap_undoable(state, player, object_id)?;
-    // CR 605.3b + CR 701.26a: the undo reverses the tap, so the tap leaves the
+    // CR 701.26a: the undo reverses the tap, so the tap leaves the
     // permanent's tap history this turn ("for the first time" readers). Resolve
     // the exact entry before refunding anything, so a missing entry refuses the
     // undo with the state unchanged.

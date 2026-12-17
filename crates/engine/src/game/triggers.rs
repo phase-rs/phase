@@ -7389,7 +7389,7 @@ pub(crate) fn tapped_object_ref(
     Some(ObjectIncarnationRef::of(*object_id, incarnation))
 }
 
-/// CR 605.3b: the tap-tally key an undone manual mana tap of `object_id`
+/// The tap-tally key an undone manual mana tap of `object_id`
 /// withdraws: the live incarnation when it has a recorded tap, else the
 /// `LEGACY_INCARNATION` key a pre-incarnation save decoded to (the save-side
 /// counterpart of [`tapped_object_ref`]'s live fallback). `None` when neither

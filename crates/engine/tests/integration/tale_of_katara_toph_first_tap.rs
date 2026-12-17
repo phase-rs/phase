@@ -810,7 +810,7 @@ fn cast_tale_and_attack_with(runner: &mut GameRunner, tale: ObjectId, arbor: Obj
     );
 }
 
-/// CR 605.3b + CR 603.2: undoing a manual mana tap reverses the tap, so it is
+/// CR 603.2: undoing a manual mana tap reverses the tap, so it is
 /// no longer in the creature's tap history. Dryad Arbor's attack is then its
 /// first tap of the turn and Tale's granted trigger puts a counter on it.
 /// Leaving the undone tap in the history makes the attack read as the second
@@ -845,7 +845,7 @@ fn undone_mana_tap_leaves_the_first_tap_available() {
     );
 }
 
-/// CR 603.2 + CR 605.3b: the undo withdraws only the tap it reverses. A real
+/// CR 603.2: the undo withdraws only the tap it reverses. A real
 /// earlier tap (Twiddle) stays in the history, so the attack after the undo is
 /// not the first tap and puts no counter.
 #[test]
