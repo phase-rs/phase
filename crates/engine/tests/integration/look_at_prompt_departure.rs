@@ -9,6 +9,7 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolution::LookEvidence;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -56,13 +57,23 @@ fn portent_at_prompt() -> (GameRunner, Vec<ObjectId>) {
     runner.advance_until_stack_empty();
     let cards = assert_dig_choice(&runner, 3, Zone::Library);
     assert_eq!(cards.len(), 3);
-    assert!(!runner
+    assert_eq!(
+        pending_look(&runner),
+        Some(LookEvidence {
+            library: P1,
+            count: 3
+        })
+    );
+    (runner, cards)
+}
+
+fn pending_look(runner: &GameRunner) -> Option<LookEvidence> {
+    *runner
         .state()
         .active_ability_continuation()
-        .unwrap()
+        .expect("pending Portent continuation")
         .pending_look
-        .is_none());
-    (runner, cards)
+        .get()
 }
 
 fn assert_portent_steps(runner: &GameRunner, count: u32) {
@@ -186,6 +197,7 @@ fn portent_prompt_shrinks_to_the_cards_still_in_the_library() {
         state.objects.get_mut(&moved).unwrap().zone = Zone::Hand;
     }
     concede(&mut runner, P2);
+    assert_eq!(pending_look(&runner), None);
 
     let WaitingFor::DigChoice {
         cards: live,
@@ -213,7 +225,9 @@ fn portent_prompt_shrinks_to_the_cards_still_in_the_library() {
 fn portent_prompt_is_unchanged_when_a_bystander_concedes() {
     let (mut runner, cards) = portent_at_prompt();
     let prompt = runner.state().waiting_for.clone();
+    let look = pending_look(&runner);
     concede(&mut runner, P2);
+    assert_eq!(pending_look(&runner), look);
 
     assert_eq!(runner.state().waiting_for, prompt);
     let order = vec![cards[2], cards[0], cards[1]];

@@ -6,7 +6,7 @@ use engine::game::interaction::bind_interaction_authority;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, ControllerRef, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, ControllerRef, Effect, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::display_only::rules_projection;
@@ -19,6 +19,7 @@ use engine::types::interaction::InteractionSessionId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use serde_json::{json, Value};
@@ -1452,8 +1453,31 @@ fn reorder_then_optional_shuffle_then_draw_on_either_answer() {
             );
             let hand = &r.state().players[0].hand;
             assert_eq!(hand.len(), 1);
-            assert!(cards.contains(&hand[0]));
-            if !accept {
+            if accept {
+                let mut shuffles = r
+                    .state()
+                    .resolved_rules_journal
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match &entry.command {
+                        Some(ResolvedRulesCommand::LibraryShuffle(command)) => Some(command),
+                        _ => None,
+                    });
+                let shuffle = shuffles.next().expect("accepted shuffle is journaled");
+                assert!(shuffles.next().is_none(), "{name}");
+                // CR 701.24a + CR 121.1: shuffle the whole library, then draw its new top.
+                assert_eq!(shuffle.player, P0, "{name}");
+                assert_eq!(shuffle.precondition_order, cards, "{name}");
+                assert!(shuffle.excluded.is_empty(), "{name}");
+                assert_eq!(shuffle.resulting_order.len(), cards.len(), "{name}");
+                assert!(
+                    cards.iter().all(|id| shuffle.resulting_order.contains(id)),
+                    "{name}"
+                );
+                let (drawn, rest) = shuffle.resulting_order.split_first().unwrap();
+                assert_eq!(hand[0], *drawn, "{name}");
+                assert!(r.state().library_of(P0).iter().eq(rest), "{name}");
+            } else {
                 assert_eq!(hand[0], cards[0]);
                 assert!(r.state().library_of(P0).iter().eq(&cards[1..]));
             }
@@ -1692,12 +1716,11 @@ fn typed_shuffle_poll_does_not_publish_ordinary_steps() {
     steps(&view, None, None);
 }
 
-#[test]
-fn copy_and_original_look_independently() {
+fn twincast_ponder(library: &[&str]) -> GameRunner {
     // CR 707.10: the copy makes its own resolution choices before the original.
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain)
-        .with_library_top(P0, &["Forest", "Island", "Mountain"]);
+        .with_library_top(P0, library);
     let ponder = card(&mut s, P0, "Ponder", Zone::Hand);
     let twincast = card(&mut s, P0, "Twincast", Zone::Hand);
     mana(&mut s, ManaType::Blue, 3);
@@ -1706,6 +1729,12 @@ fn copy_and_original_look_independently() {
     r.cast(twincast).target_object(ponder).commit();
     r.advance_until_stack_empty();
     assert_eq!(r.state().stack.back().unwrap().source_id, ponder);
+    r
+}
+
+#[test]
+fn copy_and_original_look_independently() {
+    let mut r = twincast_ponder(&["Forest", "Island", "Mountain"]);
     arrange(&mut r);
     own_steps(&choice(&r, P0), 3);
     assert!(has_look(r.state(), "completed_look"));
@@ -1718,6 +1747,42 @@ fn copy_and_original_look_independently() {
     decide(&mut r, false);
     assert_eq!(r.state().players[0].hand.len(), 2);
     assert!(r.state().stack.is_empty());
+}
+
+#[test]
+fn empty_original_does_not_inherit_look_from_copy() {
+    // CR 707.10 + CR 609.3: the original resolves independently with nothing left to look at.
+    let mut r = twincast_ponder(&["Forest"]);
+    let cards = arrange(&mut r);
+    assert_eq!(cards.len(), 1);
+    let copy = choice(&r, P0);
+    assert_eq!(copy["question"]["type"], "ShuffleLibrary");
+    own_steps(&copy, 1);
+    decide(&mut r, false);
+    assert!(r.state().players[0].hand.contains(&cards[0]));
+    assert!(r.state().library_of(P0).is_empty());
+
+    r.advance_until_stack_empty();
+    assert!(r.state().stack.is_empty());
+    let original = choice(&r, P0);
+    shuffle(&original, json!({"type":"You"}), ["neutral"; 2]);
+    own_steps(&original, 0);
+}
+
+#[test]
+fn constructed_chain_does_not_preview_a_context_dependent_draw() {
+    // Constructed chain: an unbound scoped player falls back to the controller.
+    let (mut r, _) = ponder(3, false);
+    own_steps(&choice(&r, P0), 3);
+    let frame = r.state_mut().active_optional_effect_frame_mut().unwrap();
+    let Effect::Draw { target, .. } = &mut frame.ability.sub_ability.as_mut().unwrap().effect
+    else {
+        panic!("expected a Draw after Shuffle");
+    };
+    *target = TargetFilter::ScopedPlayer;
+    let view = choice(&r, P0);
+    assert_eq!(view["question"]["type"], "ShuffleLibrary");
+    steps(&view, Some((json!({"type":"You"}), 3)), None);
 }
 
 #[test]

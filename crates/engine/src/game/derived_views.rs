@@ -1012,9 +1012,10 @@ fn direct_draw(
     use super::engine_resolution_choices::has_direct_execution;
     use crate::types::ability::{QuantityExpr, SubAbilityLink};
     let child = offer.sub_ability.as_deref()?;
+    // Context-dependent recipients can acquire bindings only when the offer resumes.
     let Effect::Draw {
         count: QuantityExpr::Fixed { value },
-        target,
+        target: TargetFilter::Controller,
     } = &child.effect
     else {
         return None;
@@ -1037,9 +1038,8 @@ fn direct_draw(
     {
         return None;
     }
-    let player = super::effects::resolve_player_for_context_ref(state, child, target)?;
-    (player == offer.controller).then_some(LaterStep::Draw {
-        player: PlayerRef::relative(player, viewer),
+    Some(LaterStep::Draw {
+        player: PlayerRef::relative(child.controller, viewer),
         count: *value as u32,
     })
 }
