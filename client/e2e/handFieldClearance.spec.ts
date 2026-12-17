@@ -27,7 +27,20 @@ const landEntry = (name: string, type: string) => ({
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: `({T}: Add {${type[0]}}.)`,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 });
+const SUPPORT = [
+  ["sol ring", "Sol Ring", 1, "Artifact", [], "{T}: Add {C}{C}."],
+  ["arcane signet", "Arcane Signet", 2, "Artifact", [], "{T}: Add one mana of any color in your commander's color identity."],
+  ["rhystic study", "Rhystic Study", 2, "Enchantment", [], "Whenever an opponent casts a spell, you may draw a card unless that player pays {1}."],
+  ["lightning greaves", "Lightning Greaves", 2, "Artifact", ["Equipment"], "Equipped creature has haste and shroud.\nEquip {0}"],
+] as const;
+const supportEntry = ([, name, generic, type, subtypes, text]: (typeof SUPPORT)[number]) => ({
+  name, mana_cost: { type: "Cost", generic, shards: name === "Rhystic Study" ? ["Blue"] : [] },
+  card_type: { supertypes: [], core_types: [type], subtypes: [...subtypes] },
+  power: null, toughness: null, loyalty: null, defense: null, oracle_text: text,
+  abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+});
 const database = {
+  ...Object.fromEntries(SUPPORT.map((entry) => [entry[0], supportEntry(entry)])),
   forest: landEntry("Forest", "Forest"),
   island: landEntry("Island", "Island"),
   swamp: landEntry("Swamp", "Swamp"),
@@ -41,7 +54,8 @@ const database = {
   },
 };
 
-function object(key: keyof typeof database, id: number, owner: number, zone: "Battlefield" | "Hand" | "Library", tapped = false, variant = 0) {
+type CardKey = (typeof BASICS)[number] | "grizzly bears";
+function object(key: CardKey, id: number, owner: number, zone: "Battlefield" | "Hand" | "Library", tapped = false, variant = 0) {
   const card = database[key];
   const power = card.power === null ? null : Number(card.power) + variant;
   const toughness = card.toughness === null ? null : Number(card.toughness);
@@ -66,8 +80,17 @@ function boardState(seats: number, creatures: number, lands: number) {
   const objects: ReturnType<typeof object>[] = [];
   const library: number[][] = [];
   for (let seat = 0; seat < seats; seat++) {
-    for (let i = 0; i < creatures; i++) objects.push(object("grizzly bears", next++, seat, "Battlefield", i % 3 === 1, i));
+    // The first creature stands as the commander: its badge and frame take their own room.
+    for (let i = 0; i < creatures; i++) objects.push({ ...object("grizzly bears", next++, seat, "Battlefield", i % 3 === 1, i), is_commander: i === 0 });
     for (let i = 0; i < lands; i++) objects.push(object(BASICS[i % BASICS.length], next++, seat, "Battlefield", i % 4 === 2));
+    for (const entry of SUPPORT) {
+      const card = supportEntry(entry);
+      objects.push({
+        ...object("forest", next++, seat, "Battlefield", entry[0] === "sol ring"),
+        name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
+        mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+      });
+    }
     library.push([]);
     for (let i = 0; i < 6; i++) { const card = object("forest", next++, seat, "Library"); library[seat].push(card.id); objects.push(card); }
   }
@@ -112,7 +135,7 @@ function handState(seats: number) {
 
 /** How far past a card's box its playable outline is drawn. */
 const OUTLINE_PX = 3;
-const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1920, 1080, false], [3840, 2160, false]] as const;
+const SIZES = [[1024, 768, true], [1366, 1024, true], [1024, 1366, true], [820, 1180, true], [1280, 720, false], [1366, 768, false], [1180, 820, true], [1920, 1080, false], [2560, 1440, false], [3840, 2160, false]] as const;
 
 async function open(page: Page, seats: number, cards: number, log: boolean) {
   handCount = cards;
