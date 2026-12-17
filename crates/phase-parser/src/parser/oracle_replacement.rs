@@ -8260,6 +8260,7 @@ fn replacement_condition_from_static(
         | StaticCondition::HasBoon { .. }
         // CR 500.8 + CR 506.1 + CR 608.2c: a per-turn phase-occurrence gate is
         // not a replacement condition; fail closed.
+        | StaticCondition::CurrentPhaseIs { .. }
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => None,
     }

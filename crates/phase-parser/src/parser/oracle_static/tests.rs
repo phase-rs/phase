@@ -47164,3 +47164,49 @@ fn mass_reanimation_riders_quoted_type_grant_preserves_original_case() {
         "{modifications:?}"
     );
 }
+
+#[test]
+fn zurgo_grants_the_prohibition_to_warrior_tokens_only_in_its_controllers_end_step() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        r#"Mobilize 2 (Whenever this creature attacks, create two tapped and attacking 1/1 red Warrior creature tokens. Sacrifice them at the beginning of the next end step.)
+During your end step, Warrior tokens you control have "This token can't be sacrificed.""#,
+        "Zurgo, Thunder's Decree",
+        &["Mobilize".into()],
+        &["Creature".into()],
+        &["Orc".into(), "Warrior".into()],
+    );
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("expected one grant, got {:?}", parsed.statics);
+    };
+    assert_eq!(grant.mode, StaticMode::Continuous);
+    assert_eq!(
+        grant.condition,
+        Some(StaticCondition::And {
+            conditions: vec![
+                StaticCondition::DuringYourTurn,
+                StaticCondition::CurrentPhaseIs {
+                    phases: vec![Phase::End]
+                }
+            ],
+        })
+    );
+    assert_eq!(
+        grant.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .subtype("Warrior".into())
+                .properties(vec![FilterProp::Token])
+                .controller(ControllerRef::You)
+        ))
+    );
+    let [ContinuousModification::GrantStaticAbility { definition }] =
+        grant.modifications.as_slice()
+    else {
+        panic!("expected a granted static, got {:?}", grant.modifications);
+    };
+    assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        definition.mode,
+        StaticMode::Other("CantBeSacrificed".into())
+    );
+}
